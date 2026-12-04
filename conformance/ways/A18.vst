@@ -1,0 +1,21 @@
+// A18: return a view of a local array past its life
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+func view(_ k: model.Lease[4], _ a: inout [16]UInt8) -> MutSpan[UInt8] {
+    a.mutSpan()
+}
+
+func inPlace(_ k: model.Lease[4]) {
+    var a: [16]UInt8 = [0; 16]
+    var s = view(k, &a)
+    s[0] = 1
+}
+
+func dangle(_ k: model.Lease[4]) -> MutSpan[UInt8] { // @bad
+    var a: [16]UInt8 = [0; 16] // @bad
+    view(k, &a) // @bad
+} // @bad
+
+public func caseBody(_ g: sink model.Grants) {} // @ok

@@ -1,0 +1,19 @@
+// A17: drop a guard through a pattern that does not match
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+linear enum Slot {
+    case idle
+    case busy(model.LockGuard)
+}
+
+func drain(_ s: sink Slot, _ lock: inout model.Lock) {
+    match sink s { // @ok
+        case .idle: {} // @ok
+        case .busy(let h): lock.unlock(h) // @ok
+    } // @ok
+    if let .idle = sink s {} // @bad
+}
+
+public func caseBody(_ g: sink model.Grants) {}

@@ -128,8 +128,6 @@ public nonescaping struct Regs[const N: Int] {
     public func status() -> UInt32 { rd(0x1401_0000 + N.to[UInt]() * 0x7_0000) }
 }
 
-// A lease must be move-only: a Trivial argument would not bound the view
-// that regs() returns (SPEC §5.4).
 public unique struct Lease[const N: Int] {
     private let seal: UInt8
     public func regs() -> Regs[N] { Regs[N](seal: 0) }

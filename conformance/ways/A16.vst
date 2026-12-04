@@ -1,0 +1,17 @@
+// A16: drop a guard by overwriting a slot filled through a dynamic index
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+public func caseBody(_ given: sink model.Grants) {
+    var g = given
+    var table: [1]model.LockGuard? = [nil]
+    let i = g.input.to[Int]()
+    table[i].put(g.lock.guarded())
+    table[0] = nil // @bad
+    for slot in sink table {
+        if let h = sink slot {
+            g.lock.unlock(h)
+        }
+    }
+}

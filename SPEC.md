@@ -37,7 +37,7 @@ Priorities, in order: **safety, performance, security — weighted by comprehens
 **The local-reasoning test.** Pick any line of Vestra 2; a developer can answer five questions from the signatures and types in scope and the line itself, without reading another file:
 
 1. Does this allocate? *(only if `Alloc` is in the row, or the line uses a value whose type names an allocator it owns — `Box[T, A]`, `Vec[T, A]`; §8.3)*
-2. Does this copy a non-trivial value? *(only where `copy` is written; implicit copies are `Trivial` and at most 64 bytes, §5.2)*
+2. Does this copy a non-trivial value? *(only where `copy` is written; implicit copies are `Trivial` values of at most 64 bytes and read-only views of two words, §5.2)*
 3. Does this call indirectly? *(only through `dyn Protocol`, a function value, or a protocol capability in the row, §8.1)*
 4. Can this fail recoverably? *(only if `throws(E)` / `try` is present. Traps are a separate, closed list: §9.1)*
 5. What authority can this reach? *(its `using` capability row, plus authority held by the values passed to it, §8.3)*
@@ -60,19 +60,20 @@ Everything else — `Box`, `Vec`/`Buffer`, `Arc`, `String`, `HashMap`, `Mutex`, 
 The surface syntax is Swift- and Scala-3-flavoured: `func`, `struct`, `enum`, `protocol`, `extension`, `match`, argument labels, `let`/`var`. Type parameters use brackets `[T]`, avoiding `<T>` ambiguity.
 
 - **Brace-delimited blocks always.** Indentation is formatting, never grammar.
-- **Statements are newline-terminated.** A statement continues across a newline *only*:
-  1. inside `()`/`[]`, or inside `{}` between statements;
-  2. when a line **ends** with a binary operator, `.`, `,`, `=` or `:`;
-  3. when the next line **begins** with `.` (a method chain) or with a binary operator that has no prefix form (so every binary operator except `-` and `&`);
-  4. in a declaration header, when the next line begins with `using`, `throws`, `->` or `where`.
+- **Newlines separate.** Inside `{ }`, and at file level, a newline ends a statement, declaration, member or `match` arm; `;` does the same and is optional. A newline does **not** separate:
+  1. while the innermost unclosed bracket is `(` or `[` (a `{` opened inside them separates by newline within its own body);
+  2. after a line that **ends** with a binary or assignment operator, `.`, `,`, `:` or `=>`, or with a complete attribute;
+  3. before a line that **begins** with `.`, `else`, `catch`, or a binary operator that has no prefix form (every binary operator except `-` and `&`);
+  4. in a declaration header, before a line that begins with `using`, `throws`, `->` or `where`;
+  5. between the strings of an `asm` template.
 
-  A newline followed by `(`, `[`, `-` or `&` always starts a *new* statement, never a call, index, subtraction or bit-and on the previous line. `;` is an optional separator.
+  So a line beginning with `(`, `[`, `-` or `&` always starts something new, never a call, index, subtraction or bit-and on the previous line. A line beginning with `.` continues a method chain; a leading-dot value such as `.none` that must stand on its own line follows a `;`.
 - **Expression blocks:** A block evaluates to its final expression; `return` is for early exit. `if` and `match` are expressions.
 - **Block heads:** In the head of `if`, `while`, `for` and `match`, a `{` always opens the body. A closure literal there must be parenthesized.
 - **Brackets after an expression:** `e[...]` parses as one *bracket-application*. It is a generic instantiation when `e` names a type or a generic function, and an index otherwise. The grammar stays context-free; the distinction is made in name resolution.
 - **Comments:** `//` to end of line; `/* ... */` block comments **nest**.
 - **Source encoding:** UTF-8. Identifiers are ASCII letters/digits/`_` (starting with letter or `_`).
-- **Contextual words:** `read`, `type` and `asm` are reserved only in the position where the grammar uses them (a parameter mode, a protocol or extension member, a statement opening with `asm(`). Elsewhere they are ordinary identifiers, so a method may be named `read`.
+- **Contextual words:** `read`, `type`, `asm`, `volatile`, `out` and `clobbers` are reserved only in the position where the grammar uses them (a parameter mode, a protocol or extension member, a statement opening with `asm(`, an `asm` argument). Elsewhere they are ordinary identifiers, so a method may be named `read`.
 
 ---
 
@@ -166,13 +167,40 @@ For any storage location `L` at any program point:
 
 A type may be declared **`nonescaping struct`** — generalizing the compiler's non-escapability rule from built-in `Span[T]`/`MutSpan[T]`/`Str` to **any library type** (such as a `RegisterView` tied to a hardware `Lease`).
 
-- **What can bound a view.** An argument of an implicitly copied `Trivial` type does not bound a returned view (below). A type whose borrow must hold its views in check, such as a lease, is therefore declared `unique` or `linear`, or has a `deinit`.
-- **The bound comes from the signature.** A `nonescaping` value returned by a function is bounded by the **intersection** of the lifetimes of all that function's `read` and `inout` arguments, and of any `nonescaping` value passed `sink`. Arguments of an implicitly copied `Trivial` type do not bound it. This is deliberately conservative: `find(in: table, key: k) -> Span[T]` is bounded by `k` too if `k` is a `Str`. There is no annotation to narrow it.
-- **No borrowed argument, no view.** A function with no bounding argument may return a `nonescaping` type only if it is minted from a `StrConst` or other static data (unbounded), or inside a `with RawMemory`/`with Mmio` discharge (bounded by that discharge block).
-- **Construction.** Building a `nonescaping struct` by its initializer inside a function gives a value bounded by the enclosing scope. It gains a wider bound only by being returned, under the rule above. So `RegisterView(base: lease.base)` built inside `regs(of:)` is tied to `lease` by `regs`'s signature, not by its fields.
-- It may **never** escape its bound: it cannot be returned past its source, stored in a static or heap container that outlives its source, or captured by an escaping closure.
+Every view has a **bound**: the set of *sources* it depends on. A source is a place, a temporary or a raw discharge. A view may be used only while all its sources are in scope and undisturbed. The bound is fixed by how the view arises:
+
+| How the view arises | Its bound |
+|---|---|
+| `a.span()`, `a.mutSpan()`, forming a `dyn P` | the place `a` |
+| A view of static data (a `StrConst`'s `str()`, a span of an immutable `static`) | empty: it may go anywhere |
+| A copy, a move, a view field read, a pattern binding | the bound of the original |
+| An initializer, tuple, array or enum case | every source of every view put into it; if no view was put in, it is **unattached**, tied to the scope that built it |
+| A raw mint (`Span.raw`, `MutSpan.raw`) inside a `with` discharge | unattached, tied to that discharge block |
+| The result or thrown error of a call | given by the signature, below |
+
+**At the call: the bound comes from the signature.** The sources of a returned view are gathered from the arguments, and no body is consulted:
+
+- Every `read` and `inout` argument, the receiver and each capability in the row is a source, **except a `read` argument that is a primitive, a `Ptr`/`MutPtr` or a `StrConst`.**
+- A `Span`, `Str` or `dyn P` argument passes on its own bound, so `first(a.span())` is bounded by `a`, not by the temporary span. Passed `inout`, the place holding it is a source too. A `MutSpan` passes on its own bound and, when it is a named place, that place as well, so a result reborrows it.
+- Any other argument contributes its place, and, if it is itself `nonescaping`, its own bound as well.
+- A `nonescaping` argument passed `sink` contributes its own bound. Other `sink` arguments contribute nothing.
+- A temporary that is a source lives to the end of the enclosing statement, and the view cannot be used after that.
+- A source reached through an `inout` argument is held exclusively while the result is live.
+- An unattached view keeps its scope through a call: a result that takes its bound from one is confined to that scope too.
+
+This is deliberately conservative: `find(in: table, key: k) -> Span[T]` is bounded by `k` too if `k` is a `Str` or a struct, though not if it is an `Int`. There is no annotation to narrow it.
+
+**In the body: what a returned view may be made from.** Every source of a returned or thrown view must be one of those the signature gives the caller, static data, or unattached. A view of a local, of a temporary, of storage owned by a `sink` parameter, or of anything else the caller cannot see is rejected. An unattached view may be returned only by a function whose signature gives it at least one source, and it then takes the signature's bound: so `RegisterView(base: lease.base)`, or a span minted from raw memory, returned from `regs(of lease:)` is tied to `lease`. Otherwise an unattached view stays in the scope that built it, and a raw mint inside its discharge block. A closure body is held to the same rule with its own parameters; its captures are not sources it may return.
+
+**Storing a view.**
+
+- A view may be put in a place only if every source stays in scope for as long as that place is used afterwards. The place then holds those sources; where paths join it holds all of them. No place may hold a view of itself.
+- Through an `inout` parameter, only static data or a view derived from that parameter's current bound may be stored, never one of its own inline storage. So a cursor may advance itself, but a callee cannot plant one argument's view in another. A closure likewise may not store anything derived from its parameters in a captured place.
+- A view goes in a `static` only if it is static data, and is never captured by an escaping closure. No view is written to heap storage or through a pointer: that requires the stored type to be `Escapable`, so a container such as `Box[T, A]` that keeps its elements behind a pointer requires `T: Escapable`.
+
 - Any type that holds a `nonescaping` value (§5.8) is itself `nonescaping`.
 - A `nonescaping` type may not declare a `deinit` and may not be `linear`, so shortening its life to its last use is never observable.
+- **A live view holds its sources.** While a view is live, no place in its bound can be moved, consumed or assigned. A view taken through a `read` borrow leaves the source readable; one taken through an `inout` borrow gives the view exclusive use of it (§5.3).
 - **Clean release of the source:** Once all `nonescaping` views derived from a binding `x` are no longer live (their scope ends or after their last use), `x` is unborrowed and may be mutated or consumed (`sink`).
 
 ```vestra
@@ -199,11 +227,14 @@ A `struct` or `enum` may be declared `linear`:
   3. **Prove it empty:** an `Optional[L]` the compiler knows is `nil` is consumed.
 
   There is **no implicit drop**, in the defining module or anywhere else: a `sink` parameter of a linear type carries the same obligation as a local. The `sink` loop and `sink` scrutinee forms below are transfers.
-- **Nothing discards one indirectly:**
+- **Nothing discards one indirectly.** No construct may take ownership of a linear value without binding, transferring or destructuring it, and no exit may strand one. The list below applies that rule to the cases most easily missed; it is not exhaustive:
   - A linear temporary may only be bound, transferred or destructured. It cannot be passed `read` or `inout`, matched by borrow, erased to `dyn P`, or be the receiver of a non-`sink` method, because nothing would be left to consume it.
   - Assigning over a place that holds a live linear value is an error.
   - `_`, `default` and `..` may not cover a linear field or payload that the pattern takes ownership of.
-  - `try?` requires an error type that is `Discardable`.
+  - A case pattern written without its payload list covers the whole payload.
+  - An `if let` or `while let` over an owned value must bind the whole wrapped value (§5.6).
+  - `try?`, and a `catch` without a pattern, require an error type that is `Discardable`.
+  - No `try` or other early exit may occur while a linear value is held by an unfinished expression: a temporary, or a binding already moved into a call, tuple, array or initializer that has not yet completed.
 - **Aggregates.** A linear array is consumed element by element with a consuming loop, `for x in sink table { ... }`, which moves each element into `x`; the body must consume `x`, and no `break`, `return`, `throw` or `try` may leave such a loop early. A linear struct or tuple is consumed by destructuring it and consuming each linear field.
 - **Storage discipline for tables (`Optional[Linear]`):**
   - Reading an `Optional` slot with `if let x = slot` borrows `x` (`read`).
@@ -218,7 +249,7 @@ A `struct` or `enum` may be declared `linear`:
 
 - **Left to right, always.** Operands of a binary operator, arguments of a call, elements of an array or tuple literal, and fields of a struct initializer are evaluated in the order **written** (not field-declaration order). A callee expression is evaluated before its arguments. In an assignment, the sub-expressions of the left side are evaluated first, then the right side, then the store. `&&`, `||` and `??` short-circuit in every context, including `static` and `const` initializers.
 - **An argument's access lasts until the call returns.** The `read`, `inout` or `sink` access of each argument begins when that argument is evaluated and ends when the call returns. So `f(x, eat(x))` with `eat` taking `sink` is a compile error: the move overlaps the earlier `read` of `x`. So are `g(&x, x)` and `g(&t, t.count)`; read the field into a local first.
-- **Scrutinees.** `match e` and `if let p = e` over a named place **borrow** it (`read`) for the arm, and their bindings are read-only views into it. Changing a place the arm borrows from, while a binding from it is still live, is an exclusivity error under §5.3 rule 4. To take ownership instead, write `match sink x` or `if let p = sink x`: the bindings then own their payloads and `x` is moved on every path, including the failing path of `if let`, where it was `nil`. A scrutinee that is a temporary (a call result, `.take()`) is always owned.
+- **Scrutinees.** `match e` and `if let p = e` over a named place **borrow** it (`read`) for the arm, and their bindings are read-only views into it. Changing a place the arm borrows from, while a binding from it is still live, is an exclusivity error under §5.3 rule 4. To take ownership instead, write `match sink x`, or, for an `Optional`, `if let p = sink x` (likewise `while let`), where `p` is a single name that takes the whole wrapped value. Any other pattern over an owned value goes through `match sink x`, which is exhaustive. The bindings own their payloads, and `x` is moved on every path, including the failing path of `if let`, where it was `nil`. A scrutinee that is a temporary (a call result, `.take()`) is always owned.
 
 ### 5.7 Initialization state
 
@@ -229,12 +260,13 @@ The compiler tracks, at every point of a function, whether each **place** — a 
 - **Assigning** a moved `var` initialises it again. A loop body must leave every place that is live at the loop head as it found it, on the back edge and on every `continue`.
 - **Assigning over a live value** destroys the old value (running its `deinit`) after the right side has been evaluated. Over a live `linear` value it is an error.
 - **Scope exit** destroys whatever is still initialised on the path taken. Where a value with a `deinit` was moved on only some paths, the compiler keeps a hidden flag to destroy it exactly once.
-- **Partial moves.** A field may be moved out of a local or a `sink` parameter, and reassigned if the root is a `var`. Until then the whole value cannot be used, and its other fields remain usable. At scope exit the remaining fields are destroyed in reverse declaration order. Nothing may be moved out of: a value whose type has a `deinit`; a `read` parameter or a borrowed capture; a `static`; or an indexed element (use `.take()` or a consuming loop). A field moved out of an `inout` parameter must be reassigned before every exit, including the error path of each `try`.
-- **Known `nil`.** For an `Optional` place, including an array element at a constant index, the compiler also tracks whether it is known to be `nil`. This becomes true when the place is initialised or assigned with `nil` (an array literal does so element by element), after `.take()`, inside `if x == nil`, after `if x != nil` whose body cannot complete, and after `if let p = sink x`. It holds at a point only if it holds on every path reaching it. It ends when the place is assigned anything else, `put` or `replace` is called on it, or it (or a value holding it) is passed `&`. A `linear` `Optional` that is known `nil` is consumed.
+- **Partial moves.** A field may be moved out of a local or a `sink` parameter, and reassigned if the root is a `var`. Until then the whole value cannot be used, and its other fields remain usable. At scope exit the remaining fields are destroyed in reverse declaration order. Nothing may be moved out of: a value whose type has a `deinit`; a `read` parameter; any closure capture; a borrowed pattern binding; a `static`; or an indexed element (use `.take()` or a consuming loop).
+- **`inout` parameters are whole at every exit.** Anything moved out of one, the whole value or a field, must be reassigned before every exit, including the error path of each `try`.
+- **Known `nil`.** For an `Optional` place, including an array element at a constant index, the compiler also tracks whether it is known to be `nil`. This becomes true when the place is initialised or assigned with `nil` (an array literal does so element by element), after `.take()`, inside `if x == nil`, and after `if x != nil` whose body cannot complete. It holds at a point only if it holds on every path reaching it. It ends at any write, or any `inout` access, that **may overlap** the place (§5.3 rule 4): assigning it anything but `nil`; `put` or `replace`; an assignment or `put` through a dynamic index into the same array; taking `mutSpan()`; an `inout` method on a value holding it; passing such a value `&`; or a closure that borrows it `inout`. A `linear` `Optional` that is known `nil` is consumed.
 
 ### 5.8 What a type holds
 
-A type **holds by value** the types of: its struct fields and enum payloads, the wrapped type of `Optional`, both sides of `Result`, the elements of a fixed array or tuple, and the contents of a `RawCell`, at any depth. `Ptr`, `MutPtr`, `Span`, `MutSpan`, `Str` and `dyn P` refer to a value and do not hold it.
+A type **holds by value** the types of: its struct fields and enum payloads, the wrapped type of `Optional`, both sides of `Result`, the elements of a fixed array or tuple, and the contents of a `RawCell`, at any depth. A closure value likewise holds its captures. `Ptr`, `MutPtr`, `Span`, `MutSpan`, `Str` and `dyn P` refer to a value and do not hold it.
 
 Every property that spreads from a part to a whole spreads along exactly this relation: linearity (§5.5), non-escapability (§5.4), being move-only (§5.2), and the visibility `as` demands (§4.2). A type is `Discardable` if it holds nothing linear, and `Escapable` if it holds nothing `nonescaping`.
 
@@ -352,7 +384,7 @@ Protocols may declare associated types (`type Element`), pinned by name in brack
 Closures are written `{ params => body }`. How a closure captures is decided by the type it is checked against, never by an annotation in the closure:
 
 - **An escaping closure captures by value** (copying implicitly copyable captures, moving the rest). It may outlive its scope, so it holds nothing borrowed. A closure bound to a `let`, stored, or returned is escaping.
-- **A closure passed directly to a `nonescaping` parameter captures by borrow.** A captured place the body only reads is borrowed `read`; one it assigns to, passes `&` or calls an `inout` method on is borrowed `inout`. The borrows last exactly as long as the call the closure is passed to, and obey the Law of Exclusivity (§5.3) like any other argument: `forEach(xs.span(), { x => sum += x })` is legal, while `apply(&sum, { x => sum += x })` is an error because `sum` is accessed `inout` twice in one call. A borrowed capture cannot be moved out of.
+- **A closure passed directly to a `nonescaping` parameter captures by borrow.** A captured place the body only reads is borrowed `read`; one it assigns to, passes `&` or calls an `inout` method on is borrowed `inout`. The borrows last exactly as long as the call the closure is passed to, and obey the Law of Exclusivity (§5.3) like any other argument: `forEach(xs.span(), { x => sum += x })` is legal, while `apply(&sum, { x => sum += x })` is an error because `sum` is accessed `inout` twice in one call. Nothing can be moved out of a capture, borrowed or owned, because a closure may run more than once.
 - **`nonescaping` closure parameters** may also receive and capture `nonescaping` views, because the callee cannot store or return the closure.
 - A closure's capability row is the row of the function type it is checked against (§8.2), never the row of the place it is written.
 - **Generative branding (rank-2 `nonescaping` closures):** A `nonescaping` closure parameter may introduce a universally-quantified phantom type parameter `[Brand]`:
@@ -408,7 +440,7 @@ A capability is an ordinary **type** named in a row. There are three kinds:
 - `with` binds lexically. A nested `with` of the same capability shadows the outer one for its block. `with Cap = place` borrows the place (`read`) for the block and never moves it; `with Cap = expression` over a temporary owns it for the block, so the temporary may not be `linear`.
 - **Row polymorphism:** Higher-order functions abstract over unknown capability sets with a row parameter, declared `using C` in the generic list:
   `func forEach[T, using C](_ xs: Span[T], _ f: nonescaping (T) using C -> Unit) using C`
-- **`@interrupt` functions** (§12.3) have an empty row, and their bodies may discharge only `RawMemory`, `Mmio` and `Asm`. No struct or protocol capability can be bound inside one, so nothing reachable from a handler can require `Sleep` or `Alloc`.
+- **`@interrupt` functions** (§12.3) have an empty row, and their bodies may discharge only `RawMemory`, `Mmio` and `Asm`. No struct or protocol capability can be bound inside one. This restricts the handler's own body: a function it calls may bind any capability whose value that function can obtain. So nothing reachable from a handler can require a capability that such a function cannot mint (one with a `private` field and no public source, §6.1). For a capability anyone can implement, such as a protocol, it gives no such guarantee.
 
 ### 8.3 Stored authority
 
@@ -436,7 +468,7 @@ So a forbidden module can neither exercise the capability nor be handed it by a 
 - **Typed errors only:** `throws(E)` is sugar for returning `Result[T, E]`. There is no untyped `throws` and no implicit error widening (convert explicitly with `.mapError(...)`). Methods may throw like any function.
 - `try expr` propagates the error (early return); `try? expr` converts to `T?`; `try! expr` panics on error. `try` and its variants cover the **whole expression to their right**: `try! f().field` is the field of the unwrapped value.
 - `do { ... } catch e { ... }` handles errors inline (as statement or expression). Every `try` inside one `do` must have the same error type `E`. `throw` is legal anywhere in a `throws(E)` function, including inside a `match` arm and inside a `catch` handler, and always returns the error.
-- **Optionals:** `T?` (`Optional[T]`) is the only form of absence. A `T` converts to `T?` where `T?` is expected; this is the only implicit conversion. Supports `??` (short-circuiting), `?.`, `if let`, `while let`, postfix `!`, `.take()`, `.put(...)` and `.replace(...)`.
+- **Optionals:** `T?` (`Optional[T]`) is the only form of absence. A `T` converts to `T?` where `T?` is expected. There are no implicit numeric or user-defined conversions; the other implicit adjustments are a literal adopting its context type, forming a `dyn P` view, and reading a `MutSpan` as a `Span`. Supports `??` (short-circuiting), `?.`, `if let`, `while let`, postfix `!`, `.take()`, `.put(...)` and `.replace(...)`.
 - **Niche optimization:** `Ptr[T]?` and `MutPtr[T]?` are guaranteed one machine word (null = `.none`), ABI-compatible with C `T*`.
 - **`panic`:** Terminal, no unwinding, no `deinit`s. Freestanding targets bind exactly one `@panic_handler` function at link time; zero or two is a link error. The handler receives the file and line, and must be `@nopanic` (§9.1) so that a panic cannot recurse.
 
@@ -547,7 +579,7 @@ Every `with` discharge of an unsafe capability is audit-visible (`vestra audit -
 - **Address-of-symbol:** `addr(decl)` yields `Ptr[T]` (or `MutPtr[T]` for `@noinit`) for a `static` or `func`, and `addr(table[i])` yields the address of one element of a `static` array (bounds-checked; a constant index is checked at compile time). It never applies to a local. Needs no capability; dereferencing requires `RawMemory`. Unambiguous with `&x` (`inout`).
 - **Pointers to integers:** `p.address -> UInt` on a `Ptr`, `MutPtr` or function pointer, and `s.baseAddress -> UInt` on a `Span`, `MutSpan` or `Str`, need no capability. They are how an address reaches a page-table descriptor, `VBAR`, or a `(ptr, len)` syscall. The way back, `Ptr.fromAddress`, requires `RawMemory`.
 - **Linkage attributes:** `@section("name")`, `@symbol("name")`, `@weak`, `@visibility(.default | .hidden | .protected)`, `@naked`, `@inline(.always | .never | .hint)`, `@panic_handler`. All but `@inline` change what a symbol is or where it lives, so they are rejected in a module that forbids `Extern` (§8.4), and `vestra audit --linkage` lists every use. A `@symbol` definition is Tier V unless it also carries `@extern("C")`.
-- **Inline assembly:** `asm(volatile: Bool, in: ..., out: ..., inout: ..., clobbers: ...) { "..." }` gated on `Asm`. Undeclared register writes are compile errors on known targets.
+- **Inline assembly:** `asm(volatile: true, in: [...], out: [...], inout: [...], clobbers: [...]) { "..." }` gated on `Asm`. Each operand is `name: value`, used in the template as `{name}`, or `"x0": value`, which pins a register. Undeclared register writes are compile errors on known targets.
 - **Interrupt handlers:** `@interrupt func handler(_ frame: inout TrapFrame)` — emits target prologue/epilogue (or marks a vector-table entry), returns `Unit`, cannot `throw`, and has an empty capability row (§8.2).
 - **FFI:** `@extern("C")` uses the platform C ABI (by-value scalars, C linkage, `Ptr[T]?` matching `T*`). Calling a foreign `@extern` function requires `Extern`.
 
@@ -577,7 +609,7 @@ Three checks that were language features in Vestra 1 are library patterns here. 
 - **ABI:** **Tier C** for `@extern("C")` and `@repr(C)` items. **Tier V** for native Vestra items:
   - marker capabilities and zero-sized struct capabilities are erased; other capabilities pass as hidden parameters (§8.1);
   - `throws(E)` returns `Result[T, E]`;
-  - `inout` passes by pointer; `read` passes an implicitly copyable value of at most two machine words by value, and anything else by pointer, with compile-time-only lifetimes.
+  - `inout` passes by pointer; `read` passes a primitive, pointer, `StrConst`, `Span`, `MutSpan`, `Str` or `dyn P` by value, and any other implicitly copyable value of at most two machine words by value unless the function's result or error type may be `nonescaping` (a returned view must not point at the callee's copy, §5.4); everything else passes by pointer, with compile-time-only lifetimes.
 
   So a typestate or capability layer over raw register access adds no instructions.
 - **Tooling (`vestra`):** `build`, `check`, `test`, `fmt`, `audit`. `audit --capabilities` lists each function's row; `--unsafe` lists every discharge with its `// Safety:` comment; `--asm` lists every `asm` block with its template, so system-register writes stay reviewable now that `Sysreg` is a library; `--linkage` lists every linkage attribute.
@@ -588,6 +620,16 @@ Three checks that were language features in Vestra 1 are library patterns here. 
 
 ```ebnf
 (* Lexical *)
+LETTER      ::= 'a'..'z' | 'A'..'Z'
+DIGIT       ::= '0'..'9'
+HEX         ::= DIGIT | 'a'..'f' | 'A'..'F'
+OCT         ::= '0'..'7'
+BIN         ::= '0' | '1'
+EXP         ::= ('e' | 'E') ('+' | '-')? DIGIT+
+CHAR        ::= (* any UTF-8 scalar except '"', '\' and newline *)
+BYTE        ::= (* any printable ASCII byte except '"', "'" and '\' *)
+NEWLINE     ::= (* a line end that separates, per §3 *)
+sep         ::= NEWLINE | ';'
 IDENT       ::= (LETTER | '_') (LETTER | DIGIT | '_')*
 INT         ::= DIGIT (DIGIT | '_')*
               | '0x' HEX (HEX|'_')* | '0o' OCT (OCT|'_')* | '0b' BIN (BIN|'_')*
@@ -597,7 +639,7 @@ ESCAPE      ::= '\' ('n' | 'r' | 't' | '0' | '\' | '"' | "'" | 'x' HEX HEX | 'u{
 STRING      ::= '"'  ( CHAR | ESCAPE )* '"'
 BYTESTRING  ::= 'b"' ( BYTE | ESCAPE )* '"'
 BYTECHAR    ::= "b'" ( BYTE | ESCAPE ) "'"
-COMMENT     ::= '//' ... <newline> | '/*' ... '*/'   (* nests *)
+COMMENT     ::= '//' CHAR* NEWLINE | '/*' (CHAR | COMMENT)* '*/'   (* nests *)
 
 (* Keywords (53) *)
 (* module import forbid func struct enum protocol extension deinit
@@ -606,10 +648,11 @@ COMMENT     ::= '//' ... <newline> | '/*' ... '*/'   (* nests *)
    comptime copy inout sink nonescaping some dyn linear unique
    try as derive true false nil self Self addr
    private internal package public *)
-(* Contextual, reserved only where the grammar names them: read type asm *)
+(* Contextual, reserved only where the grammar names them: read type asm volatile out clobbers *)
 
 (* Compilation unit *)
-file        ::= module forbid-decl* import* declaration*
+file        ::= sep* module sep+ (forbid-decl sep+)* (import sep+)*
+                (declaration (sep+ declaration)*)? sep*
 module      ::= 'module' dotted
 forbid-decl ::= 'forbid' type (',' type)*
 import      ::= 'import' dotted
@@ -619,6 +662,7 @@ declaration ::= attribute* visibility? ( func | struct | enum | protocol
                                        | extension | const | static | derive )
               | 'comptime' block                      (* module-scope assertion *)
 attribute   ::= '@' IDENT ('(' args? ')')?
+type-attr   ::= '@' IDENT                    (* sendable, nopanic: no arguments *)
 visibility  ::= 'private' | 'internal' | 'package' | 'public'
 
 func        ::= 'comptime'? 'static'? recv-mode? 'func' IDENT generics? params
@@ -629,29 +673,35 @@ gparam      ::= IDENT (':' bound)?          (* type parameter *)
               | 'const' IDENT ':' type      (* constant parameter *)
               | 'using' IDENT               (* capability-row parameter *)
 gargs       ::= '[' garg (',' garg)* ']'
-garg        ::= type | const-expr | IDENT '=' type
+garg        ::= type | const-expr | IDENT '=' type   (* type or constant: decided by name resolution *)
+const-expr  ::= expr                         (* must be comptime-evaluable, §10 *)
 params      ::= '(' (param (',' param)*)? ')'
-param       ::= (IDENT | '_')? IDENT ':' 'nonescaping'? pmode? type ('=' expr)?
+param       ::= (IDENT | '_')? IDENT ':' pmode? type ('=' expr)?
 pmode       ::= 'read' | 'inout' | 'sink'
 effects     ::= ('using' type (',' type)*)? ('throws' '(' type ')')?
 where       ::= 'where' expr
 
-struct      ::= ('linear' | 'unique'? 'nonescaping'?) 'struct' IDENT generics? where? '{' s-member* '}'
+struct      ::= ('linear' | 'unique'? 'nonescaping'?) 'struct' IDENT generics? where?
+                '{' sep* (s-member (sep+ s-member)*)? sep* '}'
 s-member    ::= attribute* visibility? ( ('var' | 'let') IDENT ':' type
                                        | const
                                        | 'deinit' block
                                        | func )
-enum        ::= ('linear' | 'nonescaping')? 'enum' IDENT generics? (':' type)? '{' e-member* '}'
-e-member    ::= 'case' IDENT ('(' (payload (',' payload)*)? ')' | '=' const-expr)?
+enum        ::= ('linear' | 'nonescaping')? 'enum' IDENT generics? (':' type)?
+                '{' sep* (e-member (sep+ e-member)*)? sep* '}'
+e-member    ::= 'case' variant (',' variant)*
               | attribute* visibility? (const | func)
+variant     ::= IDENT ('(' (payload (',' payload)*)? ')' | '=' const-expr)?
 payload     ::= (IDENT ':')? type
 
-protocol    ::= 'protocol' IDENT generics? (':' type (',' type)*)? '{' p-member* '}'
+protocol    ::= 'protocol' IDENT generics? (':' type (',' type)*)?
+                '{' sep* (p-member (sep+ p-member)*)? sep* '}'
 p-member    ::= 'type' IDENT (':' bound)?
               | 'static'? recv-mode? 'func' IDENT generics? params effects? ('->' type)?
               | 'comptime' func                       (* reflective default *)
               | 'comptime' block                      (* conformance requirement *)
-extension   ::= attribute* 'extension' type (':' type (',' type)*)? where? '{' ext-member* '}'
+extension   ::= attribute* 'extension' type (':' type (',' type)*)? where?
+                '{' sep* (ext-member (sep+ ext-member)*)? sep* '}'
                                                       (* attribute: @asserted, for Sendable only *)
 ext-member  ::= 'type' IDENT '=' type
               | attribute* visibility? (const | func)
@@ -661,20 +711,21 @@ static      ::= 'static' IDENT ':' type ('=' expr)?       (* '=' omitted only wi
 derive      ::= 'derive' '(' type (',' type)* ')' 'for' type
 
 (* Types *)
-type        ::= dotted gargs?
+type        ::= dotted gargs? | 'Self'
               | '[' const-expr ']' type
               | type '?'
-              | attribute* 'nonescaping'? ('[' IDENT (',' IDENT)* ']')?
+              | type-attr* ('nonescaping' brands?)?
                 '(' (fn-param (',' fn-param)*)? ')' effects? '->' type
-                                                      (* attributes: @sendable, @nopanic *)
+                                  (* '[' directly after 'nonescaping' opens a brand list *)
               | '(' type ')'                          (* grouping *)
               | '(' type (',' type)+ ')'
               | 'some' bound | 'dyn' bound
+brands      ::= '[' IDENT (',' IDENT)* ']'
 fn-param    ::= pmode? type
 bound       ::= type ('&' type)*
 
 (* Statements *)
-block       ::= '{' statement* '}'
+block       ::= '{' sep* (statement (sep+ statement)*)? sep* '}'
 statement   ::= ('let' | 'var') pattern (':' type)? '=' expr
               | expr
               | '_' '=' expr
@@ -684,8 +735,13 @@ statement   ::= ('let' | 'var') pattern (':' type)? '=' expr
               | (IDENT ':')? 'while' ('let' pattern '=' scrutinee | expr) block
               | 'with' w-bind (',' w-bind)* block
               | 'do' block ('catch' pattern? block)+
-              | 'asm' '(' args? ')' '{' STRING+ '}'
+              | asm-stmt
               | lvalue assign-op expr
+asm-stmt    ::= 'asm' '(' asm-arg (',' asm-arg)* ')' '{' sep* STRING (sep* STRING)* sep* '}'
+asm-arg     ::= 'volatile' ':' ('true' | 'false')
+              | ('in' | 'out' | 'inout') ':' '[' (asm-opnd (',' asm-opnd)*)? ']'
+              | 'clobbers' ':' '[' (STRING (',' STRING)*)? ']'
+asm-opnd    ::= (IDENT | STRING) ':' '&'? expr
 w-bind      ::= type ('=' expr)?
 assign-op   ::= '=' | '+=' | '-=' | '*=' | '/=' | '%=' | '&=' | '|=' | '^=' | '<<=' | '>>='
 lvalue      ::= IDENT | 'self' | lvalue '.' IDENT | lvalue '[' args ']'
@@ -694,14 +750,15 @@ scrutinee   ::= 'sink'? expr
 (* Expressions *)
 expr        ::= literal | path
               | expr '(' args? ')'
-              | expr '[' args ']'                     (* index or generic instantiation: §3 *)
+              | expr '[' bracket-arg (',' bracket-arg)* ']'   (* index or instantiation: §3 *)
               | expr '.' IDENT | expr '?.' IDENT
               | expr '!'                              (* force-unwrap; same line as expr *)
               | unop expr | expr binop expr
               | expr 'as' type
               | 'if' ('let' pattern '=' scrutinee | expr) block ('else' (expr | block))?
-              | 'match' scrutinee '{' arm+ '}'
-              | '{' closure-head? statement* '}'
+              | 'match' scrutinee '{' sep* arm (sep+ arm)* sep* '}'
+              | '{' closure-head? sep* (statement (sep+ statement)*)? sep* '}'
+                  (* where a block could also begin, '{' opens a block: parenthesize the closure *)
               | 'comptime' (block | expr)
               | ('try' | 'try?' | 'try!') expr        (* covers the whole expr to its right *)
               | 'do' block ('catch' pattern? block)+
@@ -709,8 +766,10 @@ expr        ::= literal | path
               | 'addr' '(' path ('[' expr ']')? ')'
               | '[' (expr (',' expr)* ','? | expr ';' const-expr)? ']'
               | '(' expr (',' expr)* ')'
-closure-head ::= ('[' IDENT (',' IDENT)* ']')? IDENT (',' IDENT)* '=>'
+closure-head ::= brands? IDENT (',' IDENT)* '=>'
+bracket-arg ::= arg | type
 literal     ::= INT | FLOAT | STRING | BYTESTRING | BYTECHAR | 'true' | 'false' | 'nil'
+              | '(' ')'                               (* the Unit value *)
 path        ::= IDENT | 'self' | 'Self' | dotted | '.' IDENT
 args        ::= arg (',' arg)*
 arg         ::= (IDENT ':')? '&'? expr
@@ -766,6 +825,7 @@ One decision is deliberately deferred.
 - Arithmetic overflow and out-of-range shifts trap in every profile (§4.1). Vestra 1 wrapped in release (decision of 2026-12-01).
 - `unique struct` declares a move-only type (§5.2). Without it a token struct is `Trivial` and copies silently.
 - `as` checks visibility at every depth and refuses type parameters and brands (§4.2); tuples are transitively `linear` and `nonescaping` (§5.4, §5.5); `derive` requires every field visible (§10). The first two close holes found by porting the conformance cases.
+- Every view has a bound, checked where a function returns one and wherever one is stored; only a `read` primitive, pointer or `StrConst` fails to bound a result (§5.4).
 - A `dyn P` is a borrowed view and owns nothing (§7.3); a `some P` result is linear and `nonescaping` unless its bounds say otherwise.
 - `Escapable` is a derived marker (§7.3). `RawCell[T]` holds its `T` and has a consuming `unwrap` (§12.4).
 - Initialization state, partial moves and known-`nil` are flow-sensitive rules (§5.7).

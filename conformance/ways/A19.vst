@@ -1,0 +1,18 @@
+// A19: wrap a register view and return it past its lease
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+nonescaping struct Wrapper {
+    var regs: model.Regs[4]
+}
+
+func wrap(_ k: model.Lease[4]) -> Wrapper {
+    Wrapper(regs: k.regs())
+}
+
+func leak(_ k: model.Lease[4], _ mine: sink model.Lease[4]) -> Wrapper { // @bad
+    Wrapper(regs: mine.regs()) // @bad
+} // @bad
+
+public func caseBody(_ g: sink model.Grants) {} // @ok

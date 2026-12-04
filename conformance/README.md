@@ -4,9 +4,10 @@ The 18 hazards (E01–E18), 11 valid-code controls (W1–W11) and 11 bypasses
 (A1–A11), written in Vestra 2 against [SPEC.md](../SPEC.md).
 
 **Nothing here has been compiled.** No Vestra 2 compiler or parser exists. The
-verdicts are readings of the specification: the author's, then one blind review
-of an earlier state: before A6 was rewritten, A12–A14 were added, the four
-fixes below were applied to `SPEC.md`, and the model switched to `unique struct`.
+verdicts are readings of the specification: the author's and two blind reviews.
+The second review read the state committed as `2d21097`. The rule changes made
+in answer to it, the view-bound rules, the grammar fixes and A15–A19 have had no
+independent check.
 
 ## Sources
 
@@ -41,63 +42,69 @@ code), **blocked** (rests on something the spec does not define),
 
 | Set | Finding |
 |---|---|
-| E01–E18 | 17 bad variants are rejected by a stated rule. E14 is blocked. E13 shows only that two token types differ. Several intents can still be defeated by the model flaws below |
-| W1–W11 | 8 are legal under the text. W1, W2 and W4 rest on unstated rules |
-| A1–A11 | Each program as written is rejected on this reading (A6 unreviewed; A8 assumes a manifest). A model flaw, `discover`, still gets round the purpose of A7, A10 and A11 |
-| A12, A13 | Written to show two holes, both now closed: the text rejects both |
-| A14 | Shows the hole still open: the text appears to accept the mistake |
+| E01–E18 | Each bad variant is rejected by a stated rule (E06 by rules added after the second review). E13 shows only that two token types differ. The model flaws defeat several intents |
+| W1–W11 | All are legal (W9 on the author's reading of the new view rules) |
+| A1–A11 | Each program as written is rejected (A8 assumes a manifest). The model flaw in `discover` gets round the purpose of A7, A10 and A11 |
+| A12–A19 | Written to show holes, all now closed on the author's reading |
 | X2 | The control is rejected: a type holding a `RawCell` cannot even be moved to another core. Rust accepts this because moving and sharing are separate properties there |
 
 ## Holes in the specification
 
 ### Closed on 2026-12-04
 
-| # | Hole | Fix applied to `SPEC.md` | Fix reviewed independently? |
-|---|---|---|---|
-| 1 | `as` forged private types through an array or wrapper (A12) | §4.2: visibility at every depth; no type parameters or brands | No |
-| 2 | A loan could be dropped inside a tuple (A13) | §5.4, §5.5: tuples are transitively `linear` and `nonescaping` | No |
-| 3 | `derive` on a foreign type was unconstrained | §10: every field visible and conforming; no `Clone` for `unique` or `linear` | No |
-| 4 | A token struct copied silently unless it had an empty `deinit` | §5.2: `unique struct` | No |
+| Hole | Fix in `SPEC.md` | Independently reviewed? |
+|---|---|---|
+| `as` forged private types through an array or wrapper (A12) | §4.2 | Yes, at `2d21097` |
+| A loan could be dropped inside a tuple or `RawCell` (A13, A14) | §5.8, §12.4 | Yes, at `2d21097` |
+| `derive` on a foreign type was unconstrained | §10 | Yes, at `2d21097` |
+| A token struct copied silently | §5.2 `unique struct` | Yes, at `2d21097` |
+| No rules for moved variables, partial moves, known-`nil`, `[N]T?`, reflection, `assert`, `with` binding | §5.7, §8.2, §10, §14 | Yes, at `2d21097`; the defects found are the rows below |
+| A closure could hand out its capture twice (A15); an `inout` parameter could be left moved | §5.7, §5.8, §7.4 | No |
+| Known-`nil` survived a write through another path (A16) | §5.7 | No |
+| A refutable `if let ... = sink` dropped a linear value (A17); so could a bare case pattern, a patternless `catch`, or a `try` mid-expression | §5.5, §5.6 | No |
+| No sentence forbade consuming a source while its view lived (E06) | §5.4 | No |
+| §8.2 claimed nothing reachable from an interrupt handler could require a capability | §8.2, claim narrowed | No |
+| A view of a local could be returned, a wrapper could outlive its source, and a view could be planted through `inout` (A18, A19) | §5.4 rewritten around view bounds; §13 passes more `read` arguments by pointer | No |
+| §14 lacked `const-expr`, `()`, `-> Self`, type arguments in expressions and member separators; the newline rule, `asm` operands and brand lists were broken or ambiguous | §3, §12.3, §14 | No |
 
-### Still open: soundness
+### Costs of the view rules
 
-**`RawCell[T]` and `dyn P` can hide a linear or non-escaping value.** Neither is
-in the §5.4 or §5.5 lists, so `_ = RawCell(loan)` appears to drop a loan (A14).
-*Proposed fix:* a `RawCell[T]` is `linear` or `nonescaping` when `T` is, and
-only a `Discardable`, escapable value may be erased into `dyn P`.
-
-### Rules the controls need
-
-5. Assigning to a moved `var` or field (W1, W2). Also, §7.4 borrows a captured place `inout` when the body assigns to it or passes `&`, and says nothing of calling an `inout` method on it (A6, W9-style loops).
-6. The state of a partly moved struct (most cases move fields out of `Grants`).
-7. Proof of emptiness through branches; the failing path of `if let p = sink x`;
-   wrapping `T` into `T?` (W4, X3).
-8. `[N]T?` is ambiguous (W4).
-9. §4.2's equal-alignment rule rejects `[8]UInt8 as Record` (W10). A by-value
-   reinterpretation needs equal size only.
+They are conservative. A result is bounded by every struct or view argument,
+whether or not it derives from it. A callee cannot store one argument's view into
+another, so a generic container reached through `inout` can take values only if
+its element is `Escapable`: a growable list of borrowed strings cannot be filled
+by a method. A view returned by a call that takes a temporary struct argument,
+as in `let v = find(in: t, key: Key(3))`, cannot be used after that statement.
 
 ### Missing definitions
 
-10. `Type.kind` cases, walking `.fields`, and whether private fields are listed (E14). Whatever is defined, access through `Type.fields` needs the visibility rule `derive` now has, or a reflective generic could rebuild a private type.
-11. `import` and name qualification; the package manifest (A8).
-12. `assert`, and that a failed one is a compile error (E11, E15).
-13. Dereferencing a pointer, other than the volatile intrinsics.
-14. Type mismatch and unknown member as errors; const-generic identity; a named
-    function used as a function value; whether an unknown attribute is an error (A5); whether `with Cap = value` borrows or moves the value (X1).
-15. Whether a function may end in a `with` block that returns (the model's `rd`).
+1. `import` and name qualification; the package manifest (A8).
+2. Dereferencing a pointer, other than the volatile intrinsics.
+3. Type mismatch and unknown member as errors; const-generic identity; type and
+   const argument inference; a named function used as a function value; whether
+   an unknown attribute is an error (A5).
+4. Whether a function may end in a `with` block that returns (the model's `rd`).
+5. Which closure parameters are "escaping"; what `for x in e` without `sink`
+   binds; whether postfix `!`, `??` and `?.` move or borrow a move-only value;
+   who owns a payload when a guard fails on `match sink`; uses of a `const` of a
+   `unique` type.
 
 ### Defects in the text
 
-16. §14 has no `const-expr` production, and cannot derive `()`, which §12.5 uses.
-    `asm` operands named `in:` or `inout:` collide with keywords.
-17. §3's newline rule 1 is garbled.
-18. §11 says "integer lanes never trap" and then lists a trap.
-19. §8.4 bans "any linkage attribute"; §12.3 exempts `@inline`.
-20. §7.1's `copyBytes` example writes through a `read` `MutSpan`.
-21. §5.5's "exactly three ways" to consume omits the `sink` loop and scrutinee forms.
+6. §11 says "integer lanes never trap" and then lists a trap.
+7. §8.4 bans "any linkage attribute"; §12.3 exempts `@inline`.
+8. §7.1's `copyBytes` example writes through a `read` `MutSpan`.
+9. §5.4 says a `nonescaping` type may not be `linear`, but a tuple or struct
+   holding one of each is both.
+10. `RawCell.ptr()` and `addr` need no capability, so `Mmio` alone can write a
+    cell, against §12.4 and §15.
+11. §4.2's equal-alignment rule rejects `[8]UInt8 as Record` (W10).
 
-## Flaws in the model, inherited from the donors
+## Flaws in the model
 
-`discover` accepts any address and `Nvme.ring` writes there; `reissue` mints a
-`GpuOff` for anyone; `BufferClean.fill` lets a cleaned buffer be dirtied. These
-are errors in the trusted code that no language rule catches.
+Inherited from the donors, and caught by no language rule: `discover` accepts any
+address and `Nvme.ring` writes there; `reissue` mints a `GpuOff` for anyone;
+`BufferClean.fill` lets a cleaned buffer be dirtied; `Dpu.power` can be called
+again while a lease is live; a `Loan` is not tied to its `Lease`, which can end
+with the loan outstanding; `Lock.release` works while a `LockGuard` is live, or
+with nothing acquired.
