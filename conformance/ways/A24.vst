@@ -1,0 +1,18 @@
+// A24: park a token capability in a static inside a wrapper
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+unique struct Token {
+    private let seal: UInt8
+}
+
+func needs() using Token {}
+
+struct Park {
+    let token: Token
+}
+
+static parked: Park = Park(token: Token(seal: 0)) // @bad
+
+public func caseBody(_ g: sink model.Grants) {}

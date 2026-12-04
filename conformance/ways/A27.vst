@@ -1,0 +1,17 @@
+// A27: use together two pieces split by a function of your own
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+func halves(_ s: inout MutSpan[UInt8]) -> (MutSpan[UInt8], MutSpan[UInt8]) {
+    s.split(at: 2)
+}
+
+public func caseBody(_ given: sink model.Grants) {
+    var data: [4]UInt8 = [0; 4]
+    var view = data.mutSpan()
+    var (a, b) = view.split(at: 2) // @ok
+    var (a, b) = halves(&view) // @bad
+    a[0] = 1
+    b[0] = 2
+}

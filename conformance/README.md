@@ -3,12 +3,30 @@
 The 18 hazards (E01–E18), 11 valid-code controls (W1–W11) and 11 bypasses
 (A1–A11), written in Vestra 2 against [SPEC.md](../SPEC.md).
 
-**Nothing here has been compiled.** No Vestra 2 compiler or parser exists. The
-verdicts are readings of the specification: the author's and two blind reviews.
-The second review read the state committed as `2d21097` and the third `643a501`.
-The changes made in answer to the third, A20–A23, and the later rules for static
-initialization, raw pointers, volatile ordering and `asm` have had no
-independent check.
+The predicted verdicts are readings of the specification: the author's and three
+blind reviews. The second review read the state committed as `2d21097` and the
+third `643a501`. The changes made in answer to the third, A20–A27, X4, and the
+later rules (static initialization, raw pointers, volatile ordering and `asm`,
+`@bounded`, `split`, `Mmio`, linear views, capabilities in statics) have had no
+independent check. A partial compiler now exists; see below.
+
+## Compiler runs
+
+`vestrac 0.2.0-phase2` (parse and type check only) in `compiler/`, from a
+snapshot taken 2026-12-04 15:14 while it was being developed. 60 programs:
+
+| Programs | Result |
+|---|---|
+| 18: E01, E04, E05, E09, E10, E12, E13, E17, E18, A1, A3, A7–A12, X1 | Mistake rejected with the predicted diagnostic |
+| 13: W1–W11, X3, X4 | Accepted, as predicted. This means little while move and borrow checks are missing |
+| 26: the other E and A cases | Mistake accepted. The compiler reports no moves, linearity, exclusivity, views or compile-time assertions yet |
+| E14 | Wrong reason. **Compiler deviation:** `addr` of a plain `static` demands `RawMemory` and gives `MutPtr`, against §12.3 |
+| A26 | Control rejected: the compiler does not yet accept `linear nonescaping` (§14) |
+| X2 | Control rejected, as predicted |
+
+An earlier snapshot (14:47) rejected E15's control for lacking array-literal and
+const-argument inference, which the specification still does not define. A22
+expects the diagnostic `move-out-of-borrow`, which the compiler does not have.
 
 ## Sources
 
@@ -48,6 +66,7 @@ code), **blocked** (rests on something the spec does not define),
 | A1–A11 | Each program as written is rejected (A8 assumes a manifest). The model flaw in `discover` gets round the purpose of A7, A10 and A11 |
 | A12–A19 | Written to show holes; closed, confirmed by the third review |
 | A20–A23 | Written to show holes the third review found; closed on the author's reading |
+| A24–A27, X4 | Written for the five decisions below; closed or legal on the author's reading |
 | X2 | The control is rejected: a type holding a `RawCell` cannot even be moved to another core. Rust accepts this because moving and sharing are separate properties there |
 
 ## Holes in the specification
@@ -80,35 +99,25 @@ code), **blocked** (rests on something the spec does not define),
 | `Sendable` and brands did not spread through holders; union fields counted as independent; `Copyable` admitted move-only built-ins; the store rule rejected the spec's own closure example; reading a `MutSpan` as a `Span` had no bound | §5.8, §7.4, §5.3, §5.4 |
 | Comments with quotes and statement match arms could not be parsed | §14 |
 
-### Decided, not yet written
+### Decided and written, not reviewed
 
-- **The view rules reject ordinary code** (§16). An attribute naming a bounding
-  parameter, or what it views, will be added. It addresses iterators yielding
-  independent items and tokenizers with an `inout` position, but not builders and
-  containers of views, more than one live arena allocation or field-by-field
-  bounds.
-
-### Awaiting a decision
-
-- **`split` and `chunks` pieces** are promised simultaneous `inout` use (§5.3),
-  which nothing in the signature rules of §5.4 can deliver.
-- **`Mmio` alone breaks memory safety**: `RawCell.ptr()` needs nothing, so a
-  pointer to a dead cell can be written with `volatileStore` (item 10).
-- **Linear and `nonescaping` together** (item 9) now affects every abstract type.
-- **A capability can be parked in a `static` inside a wrapper struct** (§8.3).
-  Banning it by what a type holds would also ban a `static` `Box` that holds its
-  allocator.
+| Question | Decision |
+|---|---|
+| The view rules reject ordinary code | `@bounded(by:)` and `@bounded(through:)` (§5.4). Builders and containers of views, several live arena allocations and field-by-field bounds are still rejected |
+| `split` and `chunks` pieces | Compiler-known; no other function yields simultaneous mutable pieces (§5.3) |
+| `Mmio` alone breaks memory safety | An `Mmio` discharge carries the `RawMemory` obligations (§12.1, §15) |
+| Linear together with `nonescaping` | Allowed, without `deinit` (§5.4) |
+| A capability wrapped into a `static` | No struct capability at any depth; protocol capability values may be stored (§8.3) |
 
 ### Grammar and text, listed but not changed
 
-`.some` and `.default` use keywords as names; `p-member` takes no attributes
-(`@nopanic` requirements); `A -> B?` and `dyn P?` are ambiguous; `?.` does not
+`.some` and `.default` use keywords as names; `A -> B?` and `dyn P?` are ambiguous; `?.` does not
 continue a line, nor does a trailing `->`; `where` cannot express `T: P`;
 `attribute*` is doubled before `extension`; `let x: T` without a value cannot be
 written.
 
 Possible holes, unconfirmed: reading a union through a pattern or reflection;
-per-field bounds through `inout`; `MIN % -1`, `split`/`chunks` range errors,
+per-field bounds through `inout`; `MIN % -1`,
 `.sum()` overflow and `toWrapping` of NaN; `catch` exhaustiveness; `deinit`
 under `@nopanic`; `[val; N]` of a `unique` constant; conformance methods whose
 parameter modes differ from the requirement; whether a `MutSpan` reached through
@@ -141,10 +150,8 @@ as in `let v = find(t, key: Key(3))`, cannot be used after that statement.
 6. §11 says "integer lanes never trap" and then lists a trap.
 7. §8.4 bans "any linkage attribute"; §12.3 exempts `@inline`.
 8. §7.1's `copyBytes` example writes through a `read` `MutSpan`.
-9. §5.4 says a `nonescaping` type may not be `linear`, but a tuple or struct
-   holding one of each is both.
-10. `RawCell.ptr()` and `addr` need no capability, so `Mmio` alone can write a
-    cell, against §12.4 and §15.
+9. *(Closed: a type may be both, §5.4.)*
+10. *(Closed: `Mmio` carries the obligations, §12.1.)*
 11. §4.2's equal-alignment rule rejects `[8]UInt8 as Record` (W10).
 
 ## Flaws in the model

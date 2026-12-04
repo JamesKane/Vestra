@@ -2,7 +2,7 @@
 
 This document maps **Vestra 2** ([SPEC.md](SPEC.md)) onto the 18-hazard benchmark established in `Vectra-OS` (`docs/kernel/03-language.md`, `experiments/enforce`) and extended with controls and bypasses in `VectraOS-C23` (`spikes/S-01/spike.md`).
 
-> **Status: by design, not yet measured. Three blind reviews have each found unsound rules; the latest fixes are unreviewed.** The other rows in the table below were scored by compiling each case: a row counts only if the control compiles, the bad variant does not, and the diagnostic is about the mistake. No Vestra 2 compiler exists yet, so its row states what the specification requires a conforming compiler to reject. The cases are now ported to source in [conformance/](conformance/README.md); they become a measurement when a compiler runs them. **Porting them showed that the specification does not yet deliver this table**: see §4.
+> **Status: by design, only partly measured. Three blind reviews have each found unsound rules; the latest rules are unreviewed.** A partial compiler (2026-12-04 snapshot) rejects 9 of the 18 hazards for the predicted reason; see [conformance/](conformance/README.md).  The other rows in the table below were scored by compiling each case: a row counts only if the control compiles, the bad variant does not, and the diagnostic is about the mistake. No complete Vestra 2 compiler exists yet, so its row states what the specification requires a conforming compiler to reject. The cases are now ported to source in [conformance/](conformance/README.md); they become a measurement when a compiler runs them. **Porting them showed that the specification does not yet deliver this table**: see §4.
 
 ## Summary Comparison (Compile-Time Rejection Without External Analyzers)
 

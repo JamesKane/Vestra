@@ -10,8 +10,9 @@
 ## Documents
 
 - [SPEC.md](SPEC.md) — The complete Vestra 2 language specification (core language, grammar, systems primitives, and formal soundness guarantees).
-- [ENFORCEMENT.md](ENFORCEMENT.md) — The rule in Vestra 2 that answers each of the 18 Sky1 hazards, 11 controls, and 11 bypasses. By design; not yet measured against a compiler.
+- [ENFORCEMENT.md](ENFORCEMENT.md) — The rule in Vestra 2 that answers each of the 18 Sky1 hazards, 11 controls, and 11 bypasses. By design; only partly measured against an early compiler.
 - [conformance/](conformance/README.md) — Those cases ported to Vestra 2 source, with a runner, and the specification holes the port found (several definitions are still missing, and the latest rules are unreviewed).
+- [SWIFT-GAPS.md](SWIFT-GAPS.md) — Which of Embedded Swift's gaps for systems work the specification covers.
 
 ## Key Changes from Vestra 1
 

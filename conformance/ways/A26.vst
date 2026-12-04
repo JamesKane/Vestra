@@ -1,0 +1,23 @@
+// A26: end a lease while a linear view of it is unconsumed
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+linear nonescaping struct Held {
+    private let seal: UInt8
+
+    sink func release() {
+        let Held(seal: _) = self
+    }
+}
+
+func hold(_ k: model.Lease[4]) -> Held { Held(seal: 0) }
+
+public func caseBody(_ given: sink model.Grants) {
+    var g = given
+    let lease = g.dpu4.power()
+    let held = hold(lease)
+    lease.end() // @bad
+    held.release()
+    lease.end() // @ok
+}

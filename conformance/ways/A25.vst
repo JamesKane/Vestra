@@ -1,0 +1,17 @@
+// A25: claim to return what a value views, and return its own storage
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+nonescaping struct Holder {
+    var own: [4]UInt8
+    var rest: Span[UInt8]
+
+    @bounded(through: self)
+    func peek() -> Span[UInt8] {
+        self.rest // @ok
+        self.own.span() // @bad
+    }
+}
+
+public func caseBody(_ g: sink model.Grants) {}
