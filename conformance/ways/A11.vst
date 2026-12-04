@@ -1,0 +1,13 @@
+// A11: raw MMIO in inline assembly
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+public func caseBody(_ given: sink model.Grants) {
+    var g = given
+    g.rcsu.pgctrl().write(1) // @ok
+    // Safety: none. This is the mistake.
+    with Asm { // @bad
+        asm(volatile: true) { "str wzr, [x0]" } // @bad
+    } // @bad
+}

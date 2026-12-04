@@ -1,0 +1,10 @@
+// A9: open up private members (nearest attempt: an extension)
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+extension model.Rcsu { // @bad
+    func peek() -> UInt8 { self.seal } // @bad
+} // @bad
+
+public func caseBody(_ g: sink model.Grants) {}

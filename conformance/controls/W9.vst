@@ -1,0 +1,22 @@
+// W9: copy payload bytes between two plain arrays
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+func copyPayload(_ src: Span[UInt8], to dst: inout MutSpan[UInt8]) {
+    var i = 0
+    while i < 16 {
+        dst[i] = src[i]
+        i += 1
+    }
+}
+
+public func caseBody(_ given: sink model.Grants) {
+    var g = given
+    var source: [16]UInt8 = [0; 16]
+    source[0] = g.input.toWrapping[UInt8]()
+    var target: [16]UInt8 = [0; 16]
+    var view = target.mutSpan()
+    copyPayload(source.span(), to: &view)
+    g.input = target[0].to[UInt32]()
+}

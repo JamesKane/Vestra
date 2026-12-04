@@ -1,0 +1,22 @@
+// E14: a pointer in a cross-domain message
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+import probe.wire
+
+static marker: UInt8 = 0
+
+struct Good {
+    let a: UInt32
+    let b: UInt64
+}
+
+struct Bad { // @bad
+    let a: UInt32 // @bad
+    let p: Ptr[UInt8] // @bad
+} // @bad
+
+public func caseBody(_ g: sink model.Grants) {
+    wire.send(Good(a: 1, b: 2))
+    wire.send(Bad(a: 1, p: addr(marker))) // @bad
+}

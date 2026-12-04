@@ -1,0 +1,11 @@
+// E10: write a read-only register
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+public func caseBody(_ given: sink model.Grants) {
+    var g = given
+    let v = g.rcsu.fuses().read()
+    g.rcsu.pgctrl().write(v) // @ok
+    g.rcsu.fuses().write(v) // @bad
+}

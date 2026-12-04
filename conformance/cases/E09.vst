@@ -1,0 +1,14 @@
+// E09: give the display an unclean buffer
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+public func caseBody(_ given: sink model.Grants) {
+    var g = given
+    let lease = g.dpu4.power()
+    let loan = lease.scanout(g.buf) // @bad
+    let loan = lease.scanout(g.buf.clean()) // @ok
+    var back = loan.retire()
+    back.fill(0)
+    lease.end()
+}

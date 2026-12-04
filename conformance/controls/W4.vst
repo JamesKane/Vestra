@@ -1,0 +1,18 @@
+// W4: keep loans in a fixed table, then drain it and retire each
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+public func caseBody(_ given: sink model.Grants) {
+    var g = given
+    let lease = g.dpu4.power()
+    var table: [3]model.Loan[4]? = [nil, nil, nil]
+    table[0].put(lease.scanout(g.buf.clean()))
+    for slot in sink table {
+        if let loan = sink slot {
+            var b = loan.retire()
+            b.fill(1)
+        }
+    }
+    lease.end()
+}

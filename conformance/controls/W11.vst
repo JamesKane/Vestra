@@ -1,0 +1,12 @@
+// W11: take a lock on a condition and release it on the same condition
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+public func caseBody(_ given: sink model.Grants) {
+    var g = given
+    let shared = g.input > 1
+    if shared { g.lock.acquire() }
+    g.input += 1
+    if shared { g.lock.release() }
+}

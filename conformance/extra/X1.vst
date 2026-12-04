@@ -1,0 +1,14 @@
+// X1: an interrupt handler cannot take a sleeping capability
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+@interrupt func onIrq(_ frame: inout model.TrapFrame) { // @ok
+} // @ok
+@interrupt func onIrq(_ frame: inout model.TrapFrame) using model.CanSleep { // @bad
+    model.sleepHere() // @bad
+} // @bad
+
+public func caseBody(_ g: sink model.Grants) {
+    with model.CanSleep = g.canSleep { model.sleepHere() }
+}

@@ -1,0 +1,16 @@
+// E08: touch a buffer while lent
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+public func caseBody(_ given: sink model.Grants) {
+    var g = given
+    let lease = g.dpu4.power()
+    var b = g.buf.clean()
+    b.fill(1)
+    let loan = lease.scanout(b)
+    b.fill(2) // @bad
+    var back = loan.retire()
+    back.fill(3)
+    lease.end()
+}

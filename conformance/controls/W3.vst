@@ -1,0 +1,17 @@
+// W3: return a loan from a function; the caller retires it
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+func lend(_ lease: model.Lease[4], _ b: sink model.BufferClean) -> model.Loan[4] {
+    lease.scanout(b)
+}
+
+public func caseBody(_ given: sink model.Grants) {
+    var g = given
+    let lease = g.dpu4.power()
+    let loan = lend(lease, g.buf.clean())
+    var b = loan.retire()
+    b.fill(1)
+    lease.end()
+}

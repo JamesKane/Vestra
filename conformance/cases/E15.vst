@@ -1,0 +1,14 @@
+// E15: overlapping windows in the machine
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+const WINDOWS = [
+    model.Win(base: 0x1401_0000, size: 0x2_0000), // DPU0
+    model.Win(base: 0x1408_0000, size: 0x2_0000), // DPU1
+    model.Win(base: 0x1409_0000, size: 0x2_0000), // @bad
+]
+
+comptime { assert(model.machineOk(WINDOWS), "two windows overlap") }
+
+public func caseBody(_ g: sink model.Grants) {}

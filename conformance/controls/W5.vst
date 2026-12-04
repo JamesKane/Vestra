@@ -1,0 +1,22 @@
+// W5: return early, after retiring
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+func once(_ dpu: inout model.Dpu[4], _ buf: sink model.BufferCached, _ input: UInt32) -> UInt32 {
+    let lease = dpu.power()
+    let loan = lease.scanout(buf.clean())
+    var b = loan.retire()
+    b.fill(1)
+    if input > 1 {
+        lease.end()
+        return 1
+    }
+    lease.end()
+    2
+}
+
+public func caseBody(_ given: sink model.Grants) {
+    var g = given
+    g.input = once(&g.dpu4, g.buf, g.input)
+}

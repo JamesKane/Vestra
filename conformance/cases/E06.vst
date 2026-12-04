@@ -1,0 +1,13 @@
+// E06: keep a register view past its lease
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+public func caseBody(_ given: sink model.Grants) {
+    var g = given
+    let lease = g.dpu4.power()
+    let regs = lease.regs()
+    lease.end() // @bad
+    g.input = regs.status()
+    lease.end() // @ok
+}

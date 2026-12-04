@@ -1,0 +1,13 @@
+// X3: W11 as a linear guard held in an Optional
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+public func caseBody(_ given: sink model.Grants) {
+    var g = given
+    let shared = g.input > 1
+    var held: model.LockGuard? = nil
+    if shared { held = g.lock.guarded() }
+    g.input += 1
+    if let h = held.take() { g.lock.unlock(h) }
+}

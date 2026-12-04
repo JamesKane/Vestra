@@ -1,0 +1,25 @@
+// W10: decode a received byte buffer into a plain record, then validate it
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+struct Record {
+    let kind: UInt32
+    let length: UInt32
+}
+
+func word(_ b: [8]UInt8, at i: Int) -> UInt32 {
+    b[i].to[UInt32]()
+        | (b[i + 1].to[UInt32]() << 8)
+        | (b[i + 2].to[UInt32]() << 16)
+        | (b[i + 3].to[UInt32]() << 24)
+}
+
+public func caseBody(_ given: sink model.Grants) {
+    var g = given
+    let bytes: [8]UInt8 = [1, 0, 0, 0, g.input.toWrapping[UInt8](), 0, 0, 0]
+    let r = Record(kind: word(bytes, at: 0), length: word(bytes, at: 4))
+    if r.kind == 1 && r.length < 64 {
+        g.input = r.length
+    }
+}

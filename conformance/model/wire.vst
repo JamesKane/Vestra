@@ -1,0 +1,21 @@
+module probe.wire
+
+// The field walk, over the shape SPEC §10 defines. It accepts a closed list of
+// kinds, so anything it cannot inspect is rejected. Only cases/E14 imports this.
+
+public comptime func isPlain(_ t: Type) -> Bool {
+    if t.kind == .primitive { return true }
+    if t.kind == .array || t.kind == .optional { return isPlain(t.element) }
+    if t.kind != .record && t.kind != .tuple { return false }
+    var i = 0
+    while i < t.fields.count {
+        if !isPlain(t.fields[i].type) { return false }
+        i += 1
+    }
+    true
+}
+
+// `M: Discardable` because an unconstrained parameter is treated as linear (§5.5).
+public func send[M: Discardable](_ message: sink M) {
+    comptime { assert(isPlain(Type.of(M)), "a message holds an address") }
+}

@@ -1,0 +1,10 @@
+// A7: hide raw MMIO behind an indirection (nearest attempt: a helper with a row)
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+func poke() using RawMemory, Mmio { // @bad
+    volatileStore(MutPtr[UInt32].fromAddress(0x1500_0218), 1) // @bad
+} // @bad
+
+public func caseBody(_ g: sink model.Grants) {}

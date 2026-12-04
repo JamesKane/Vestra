@@ -1,0 +1,13 @@
+// W7: give a capability away on both sides of a branch
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+public func caseBody(_ given: sink model.Grants) {
+    var g = given
+    if g.input > 1 {
+        model.give(g.gpu)
+    } else {
+        model.give(g.gpu)
+    }
+}

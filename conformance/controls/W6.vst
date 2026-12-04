@@ -1,0 +1,12 @@
+// W6: pass a capability by reference through two calls
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+func inner(_ r: model.Rcsu) -> UInt32 { r.fuses().read() }
+func outer(_ r: model.Rcsu) -> UInt32 { inner(r) + 1 }
+
+public func caseBody(_ given: sink model.Grants) {
+    var g = given
+    g.input = outer(g.rcsu)
+}

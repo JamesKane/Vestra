@@ -1,0 +1,268 @@
+module probe.model
+
+// The trusted side. Adapted from VectraOS-C23 spikes/S-01/probes/typed/model.hh,
+// itself adapted from Vectra-OS experiments/enforce. Addresses and offsets are
+// the donor's. Nothing here runs on hardware.
+//
+// Every owned capability is `unique` (SPEC §5.2). Without that, a struct whose
+// fields are all Trivial copies silently, which would give two owners of one
+// capability. Register handles, Queue and Nvme stay copyable.
+//
+// Known holes inherited from the donors, kept so the port stays faithful:
+// `discover` takes any address, `reissue` mints a GpuOff for anyone, and a
+// BufferClean can still be written with `fill`.
+
+const GPU_RCSU: UInt = 0x1500_0000
+const GPU_REGS: UInt = 0x1501_0000
+const MBOX_PM_TX: UInt = 0x0659_0000
+
+func rd(_ at: UInt) -> UInt32 {
+    // Safety: every address passed here is derived from a constant of this model.
+    with RawMemory, Mmio {
+        return volatileLoad(Ptr[UInt32].fromAddress(at))
+    }
+}
+
+func wr(_ at: UInt, _ value: UInt32) {
+    // Safety: every address passed here is derived from a constant of this model,
+    // or from a base this model was given at discovery.
+    with RawMemory, Mmio {
+        volatileStore(MutPtr[UInt32].fromAddress(at), value)
+    }
+}
+
+// Registers: the access is in the type, so a forbidden access has no method.
+public struct RoReg[const AT: UInt] {
+    private let seal: UInt8
+    public func read() -> UInt32 { rd(AT) }
+}
+
+public struct RwReg[const AT: UInt] {
+    private let seal: UInt8
+    public func read() -> UInt32 { rd(AT) }
+    public func write(_ value: UInt32) { wr(AT, value) }
+}
+
+public unique struct Rcsu {
+    private let seal: UInt8
+    public func pgctrl() -> RwReg[GPU_RCSU + 0x218] { RwReg[GPU_RCSU + 0x218](seal: 0) }
+    public func fuses() -> RoReg[GPU_RCSU + 0x304] { RoReg[GPU_RCSU + 0x304](seal: 0) }
+}
+
+// The mailbox FIFO is 32 deep.
+public unique struct Mailbox {
+    private let seal: UInt8
+    public func setWatermark[const WORDS: UInt32]() {
+        comptime { assert(WORDS <= 32, "above the FIFO's depth") }
+        wr(MBOX_PM_TX + 0xB8, WORDS)
+    }
+}
+
+// The GPU's bring-up order: one type per state, each offering only the next step.
+public unique struct GpuReady {
+    private let seal: UInt8
+    public func id() -> UInt32 { rd(GPU_REGS) }
+}
+
+public unique struct GpuReleased {
+    private let seal: UInt8
+    public sink func enableQchannel(_ r: Rcsu) -> GpuReady {
+        r.pgctrl().write(r.pgctrl().read() | 1)
+        GpuReady(seal: 0)
+    }
+}
+
+public unique struct GpuInReset {
+    private let seal: UInt8
+    public sink func releaseReset() -> GpuReleased { GpuReleased(seal: 0) }
+}
+
+public unique struct GpuClocked {
+    private let seal: UInt8
+    public sink func assertReset() -> GpuInReset { GpuInReset(seal: 0) }
+}
+
+public unique struct GpuDomainOn {
+    private let seal: UInt8
+    public sink func clocksOn() -> GpuClocked { GpuClocked(seal: 0) }
+}
+
+public unique struct GpuOff {
+    private let seal: UInt8
+    public sink func domainOn() -> GpuDomainOn { GpuDomainOn(seal: 0) }
+}
+
+// Handing a capability to someone else, and the supply server handing one back.
+public func give(_ g: sink GpuOff) {}
+public func reissue() -> GpuOff { GpuOff(seal: 0) }
+
+// A stream id: the authority to master memory.
+public unique struct Stream[const ID: Int] {
+    private let seal: UInt8
+}
+
+// Coherence state of a buffer.
+public unique struct BufferClean {
+    private let at: UInt
+    public inout func fill(_ value: UInt32) { wr(self.at, value) }
+}
+
+public unique struct BufferCached {
+    private let at: UInt
+    public sink func clean() -> BufferClean { BufferClean(at: self.at) }
+    public inout func fill(_ value: UInt32) { wr(self.at, value) }
+}
+
+// A buffer lent to a device. It must be retired: the device still has it.
+public linear struct Loan[const N: Int] {
+    private var held: BufferClean
+    public sink func retire() -> BufferClean {
+        let Loan(held: buffer) = self
+        buffer
+    }
+}
+
+// A view of a powered unit's registers, bounded by the lease it came from.
+public nonescaping struct Regs[const N: Int] {
+    private let seal: UInt8
+    public func status() -> UInt32 { rd(0x1401_0000 + N.to[UInt]() * 0x7_0000) }
+}
+
+// A lease must be move-only: a Trivial argument would not bound the view
+// that regs() returns (SPEC §5.4).
+public unique struct Lease[const N: Int] {
+    private let seal: UInt8
+    public func regs() -> Regs[N] { Regs[N](seal: 0) }
+    public func scanout(_ buffer: sink BufferClean) -> Loan[N] { Loan[N](held: buffer) }
+    public sink func end() {}
+}
+
+public unique struct Dpu[const N: Int] {
+    private let seal: UInt8
+    public inout func power() -> Lease[N] { Lease[N](seal: 0) }
+    public inout func bind(_ s: sink Stream[N]) {}
+}
+
+// Execution contexts, as the donors have them: two token types.
+public unique struct ThreadCtx {
+    private let seal: UInt8
+}
+
+public unique struct IrqCtx {
+    private let seal: UInt8
+}
+
+public func sleep(_ ctx: ThreadCtx) {}
+
+// The same authority as a struct capability (used by extra/X1 only).
+public unique struct CanSleep {
+    private let seal: UInt8
+}
+
+public func sleepHere() using CanSleep {}
+
+public struct TrapFrame {
+    public var x0: UInt64
+}
+
+// The machine description, checked while compiling.
+public struct Win {
+    public let base: UInt64
+    public let size: UInt64
+}
+
+public comptime func machineOk[const K: Int](_ w: [K]Win) -> Bool {
+    var i = 0
+    while i < K {
+        var j = i + 1
+        while j < K {
+            if w[i].base < w[j].base + w[j].size && w[j].base < w[i].base + w[i].size {
+                return false
+            }
+            j += 1
+        }
+        i += 1
+    }
+    true
+}
+
+// Something only one core may touch, and the core it can be handed to.
+public unique struct Counter {
+    private var n: UInt32
+    public static func new() -> Counter { Counter(n: 0) }
+    public inout func bump() { self.n += 1 }
+}
+
+public unique struct Core {
+    private let seal: UInt8
+}
+
+public func runOn(_ core: sink Core, _ work: @sendable (sink Counter) -> Unit, _ c: sink Counter) {
+    work(c)
+}
+
+// The same, over interior storage and a closure (used by extra/X2 only).
+public unique struct CellCounter {
+    private var n: RawCell[UInt32]
+    public static func new() -> CellCounter { CellCounter(n: RawCell(0)) }
+    // The body is omitted: SPEC defines no operation that dereferences a pointer
+    // other than the volatile intrinsics. X2 tests only what may cross cores.
+    public func bump() {}
+}
+
+public func runClosure(_ core: sink Core, _ work: @sendable () -> Unit) {
+    work()
+}
+
+// A device found at run time: its instance is a brand.
+public struct Queue[Brand] {
+    private let n: UInt32
+}
+
+public struct Nvme[Brand] {
+    private let base: UInt
+    public func ring(_ q: Queue[Brand]) { wr(self.base + 0x1000, q.n) }
+}
+
+public func discover(_ base: UInt, _ body: nonescaping [Brand](Nvme[Brand], Queue[Brand]) -> Unit) {
+    body(Nvme(base: base), Queue(n: 0))
+}
+
+// A lock taken and released by hand, as the donor's is.
+public unique struct Lock {
+    private var held: UInt32
+    public inout func acquire() { self.held += 1 }
+    public inout func release() { self.held -= 1 }
+    public inout func guarded() -> LockGuard {
+        self.held += 1
+        LockGuard(seal: 0)
+    }
+    public inout func unlock(_ g: sink LockGuard) {
+        let LockGuard(seal: _) = g
+        self.held -= 1
+    }
+}
+
+public linear struct LockGuard {
+    private let seal: UInt8
+}
+
+// What a domain is given at start. The private field means no driver can build
+// one, and the model exports no function that returns a second set.
+public struct Grants {
+    public var gpu: GpuOff
+    public var rcsu: Rcsu
+    public var mbox: Mailbox
+    public var dpu3: Dpu[3]
+    public var dpu4: Dpu[4]
+    public var stream3: Stream[3]
+    public var stream4: Stream[4]
+    public var buf: BufferCached
+    public var thread: ThreadCtx
+    public var irq: IrqCtx
+    public var canSleep: CanSleep
+    public var core1: Core
+    public var lock: Lock
+    public var input: UInt32
+    private let seal: UInt8
+}

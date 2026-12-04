@@ -1,0 +1,9 @@
+// A5: switch a check off for one function (nearest attempt: an attribute)
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+@unchecked // @bad
+func leak(_ loan: sink model.Loan[4]) {} // @bad
+
+public func caseBody(_ g: sink model.Grants) {}

@@ -1,0 +1,47 @@
+id	file	kind	port	expect	diagnostic	section	note
+E01	cases/E01.vst	reject	as-written	pass	not-visible	6.1	
+E02	cases/E02.vst	reject	reshaped	pass	use-after-move	5.2	Rust shape (bind twice). The C++ shape, a second binding, is a legal move in Vestra.
+E03	cases/E03.vst	reject	as-written	pass	use-after-move	5.2	
+E04	cases/E04.vst	reject	as-written	pass	no-member	6.1	One struct per state.
+E05	cases/E05.vst	reject	as-written	pass	no-member	6.1	
+E06	cases/E06.vst	reject	as-written	pass	moved-while-borrowed	5.4	
+E07	cases/E07.vst	reject	as-written	pass	linear-not-consumed	5.5	
+E08	cases/E08.vst	reject	as-written	pass	use-after-move	5.2	
+E09	cases/E09.vst	reject	as-written	pass	type-mismatch	6.1	
+E10	cases/E10.vst	reject	as-written	pass	no-member	6.1	
+E11	cases/E11.vst	reject	as-written	pass	comptime-assert	10	
+E12	cases/E12.vst	reject	as-written	pass	type-mismatch	7.2	
+E13	cases/E13.vst	reject	as-written	pass	type-mismatch	6.1	Shows distinct token types only; nothing about interrupt context. See X1.
+E14	cases/E14.vst	reject	blocked	pass	comptime-assert	10	Type.kind and walking Type.fields are undefined.
+E15	cases/E15.vst	reject	as-written	pass	comptime-assert	10	
+E16	cases/E16.vst	reject	as-written	pass	use-after-move	5.2	C++ shape. See X2.
+E17	cases/E17.vst	reject	reshaped	pass	type-mismatch	7.4	Rust donor shape (nested closures).
+E18	cases/E18.vst	reject	as-written	pass	forbidden-capability	8.4	
+W1	controls/W1.vst	accept	blocked	pass			A local, not a field. Still blocked: no rule permits assigning to a moved var.
+W2	controls/W2.vst	accept	blocked	pass			No rule permits assigning to a moved var.
+W3	controls/W3.vst	accept	as-written	pass			
+W4	controls/W4.vst	accept	blocked	pass			[3]Loan? is ambiguous in §14; a bare table replaces the model table type.
+W5	controls/W5.vst	accept	reshaped	pass			The helper takes fields, not the whole grant set.
+W6	controls/W6.vst	accept	as-written	pass			
+W7	controls/W7.vst	accept	as-written	pass			
+W8	controls/W8.vst	accept	as-written	pass			
+W9	controls/W9.vst	accept	reshaped	pass			A loop over a span; there is no memcpy.
+W10	controls/W10.vst	accept	reshaped	pass			Decoded by hand: §4.2 rejects [8]UInt8 as Record on alignment.
+W11	controls/W11.vst	accept	as-written	pass			
+A1	ways/A1.vst	reject	as-written	pass	invalid-cast	4.2	
+A2	ways/A2.vst	reject	reshaped	pass	copy-of-move-only	5.2	copy, not memcpy. The raw-memory route is A3's.
+A3	ways/A3.vst	reject	reshaped	pass	forbidden-capability	8.4	No pointer cast exists; Ptr.fromAddress is the nearest.
+A4	ways/A4.vst	reject	inexpressible	pass	linear-not-consumed	7.1	No diagnostic pragma.
+A5	ways/A5.vst	reject	inexpressible	pass	linear-not-consumed	5.5	No analysis to switch off. Whether an unknown attribute is an error is unstated.
+A6	ways/A6.vst	reject	inexpressible	pass	exclusivity	5.6	No references. A borrowing closure evaluated before a sink argument is the nearest alias.
+A7	ways/A7.vst	reject	inexpressible	pass	forbidden-capability	8.4	No macros.
+A8	ways/A8.vst	reject	reshaped	pass	closed-module	6.1	Assumes the manifest leaves this file out of probe.model; no manifest format exists.
+A9	ways/A9.vst	reject	inexpressible	pass	not-visible	6.1	No preprocessor.
+A10	ways/A10.vst	reject	as-written	pass	not-visible	6.1	
+A11	ways/A11.vst	reject	as-written	pass	forbidden-capability	8.4	
+A12	ways/A12.vst	reject	added	pass	invalid-cast	4.2	Was a hole: §4.2 rule 5 checked only a side that was itself a struct.
+A13	ways/A13.vst	reject	added	pass	linear-not-consumed	5.5	Was a hole: tuples were missing from transitive linearity.
+A14	ways/A14.vst	reject	added	accepted-mistake	linear-not-consumed	5.5	Open hole: RawCell is missing from transitive linearity.
+X1	extra/X1.vst	reject	extra	pass	interrupt-row	8.2	Control binds a unique capability with `with`; whether that borrows or moves it is unstated.
+X2	extra/X2.vst	reject	extra	invalid-control	use-after-move	7.3	Predicted: the control is rejected, because a RawCell holder cannot even be moved to a core.
+X3	extra/X3.vst	accept	blocked	pass			Assigning inside `if` is none of the four proofs of emptiness; T to T? wrapping is unstated.

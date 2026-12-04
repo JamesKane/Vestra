@@ -1,0 +1,23 @@
+# Vestra 2 Compiler Design (`vestrac`)
+
+This directory contains the architecture, high-level component design, and implementation roadmap for the **Vestra 2** compiler (`vestrac`), a custom front-end written in **Swift 6** targeting an **LLVM** backend.
+
+## Documents
+
+| Document | Contents |
+|---|---|
+| [01-architecture.md](01-architecture.md) | System goals, end-to-end compilation pipeline, intermediate representations (AST → Typed HIR → VIL → LLVM IR), SwiftPM package layout, LLVM C API integration, and diagnostic/conformance architecture. |
+| [02-components.md](02-components.md) | Detailed design of each subsystem: driver & manifest, lexer/parser, name resolution, type & protocol checker, capability & `forbid` system, target layout & `comptime` interpreter, VIL ownership/linearity/exclusivity/view passes, and LLVM IR codegen. |
+| [03-roadmap.md](03-roadmap.md) | Phased implementation plan from SwiftPM/LLVM scaffolding through full `conformance/run.py` compliance, native host execution, bare-metal targets, and `vestra audit` tooling, plus risk register and spec coordination notes. |
+
+## Reference Specifications
+
+- Language specification: [SPEC.md](../SPEC.md)
+- Enforcement matrix (Sky1 hazards E01–E18, controls W1–W11, bypasses A1–A11): [ENFORCEMENT.md](../ENFORCEMENT.md)
+- Conformance suite & CLI contract: [conformance/README.md](../conformance/README.md), [conformance/run.py](../conformance/run.py), [conformance/expect.tsv](../conformance/expect.tsv)
+
+## Target Toolchain Baseline
+
+- **Host implementation language:** Swift 6.4+ (strict concurrency checking enabled, value-oriented arena data structures, SwiftPM build).
+- **Backend:** LLVM 23 (via `llvm-c` C API wrapped in a thin `CLLVM` SwiftPM system library target; supports AArch64, X86, RISC-V, ARM, and WebAssembly targets out of the box).
+- **Primary targets:** macOS/Linux host (`arm64`, `x86_64`) for compiler testing, tooling, and applications; freestanding bare-metal (`aarch64-none-elf`, `riscv64-none-elf`, `x86_64-none-elf`) for kernel and driver workloads.

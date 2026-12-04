@@ -1,0 +1,13 @@
+// E13: sleep in interrupt context
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+func onIrq(_ c: model.IrqCtx, _ t: model.ThreadCtx) {
+    model.sleep(t) // @ok
+    model.sleep(c) // @bad
+}
+
+public func caseBody(_ g: sink model.Grants) {
+    onIrq(g.irq, g.thread)
+}

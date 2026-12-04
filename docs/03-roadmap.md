@@ -1,0 +1,145 @@
+# 3. Implementation Roadmap
+
+This roadmap sequences `vestrac` into **8 incremental phases**. A core goal is to reach a **fully green front-end conformance suite** (`VESTRAC=... python3 conformance/run.py check`) by the end of **Phase 5** before investing heavily in backend optimizations, while establishing the LLVM C API bridge in **Phase 0** so backend risks are retired on day one.
+
+---
+
+## 3.1 Phase Overview
+
+```mermaid
+flowchart LR
+    P0["Phase 0\nScaffolding &\nCLLVM Bridge"] --> P1["Phase 1\nLexer, Parser &\nDiagnostics"]
+    P1 --> P2["Phase 2\nName Resolution &\nCore Types"]
+    P2 --> P3["Phase 3\nCapabilities, Protocols\n& Branding"]
+    P3 --> P4["Phase 4\nLayout, comptime\n& Reflection"]
+    P4 --> P5["Phase 5\nVIL & Safety Passes\n(Conformance Green)"]
+    P5 --> P6["Phase 6\nMonomorphizer &\nLLVM Codegen"]
+    P6 --> P7["Phase 7\nSystems, SIMD,\nBare-Metal & Audit"]
+```
+
+---
+
+## 3.2 Detailed Phases & Exit Criteria
+
+### Phase 0: Project Scaffolding & LLVM C API Bridge
+**Goal:** Establish the SwiftPM multi-target workspace, diagnostics infrastructure, and a verified `CLLVM` link against Homebrew LLVM 23.
+
+- Create `compiler/Package.swift` with targets: `VestraCore`, `VestraDiagnostics`, `VestraSyntax`, `VestraSema`, `VestraComptime`, `VestraVIL`, `CLLVM`, `VestraLLVM`, `VestraDriver`, `vestrac`.
+- Wire `CLLVM/module.modulemap` and `shim.h` to `/opt/homebrew/opt/llvm/include/llvm-c` (with `pkg-config` / `llvm-config` fallback for Linux CI).
+- Implement `SourceManager`, `SourceSpan`, `StringInterner`, `DiagnosticEngine`, and typed `DiagnosticTag` rendering.
+- Implement `vestrac` CLI skeleton supporting `check --lib <path> <file>` so `conformance/run.py` can invoke it immediately.
+- **Exit criterion:** `swift test` passes a smoke test that constructs an LLVM module (`i32 @main() { ret i32 0 }`), verifies it via `LLVMVerifyModule`, and emits an arm64 `.o` file.
+
+### Phase 1: Lexer & Parser (`VestraSyntax`)
+**Goal:** Parse the entire Vestra 2 grammar ([SPEC.md](../SPEC.md) §3, §14) cleanly with zero ambiguity and accurate spans.
+
+- Implement UTF-8 lexer: all 53 keywords, contextual keywords (`read`, `type`, `asm`), nested `/* */` comments, `// Safety:` trivia capture, all numeric/string/byte literals, and `hasLeadingNewline` tracking.
+- Implement recursive-descent + Pratt parser:
+  - §3 newline continuation rules (1–4)
+  - Context-free `e[...]` bracket application
+  - `[N]T?` vs `([N]T)?` type precedence
+  - Block-head `{` disambiguation (`if`, `while`, `for`, `match`)
+  - All declaration forms (`struct`, `enum`, `protocol`, `extension`, `func`, `const`, `static`, `derive`, `comptime {}`, `forbid`, `import`, `module`)
+  - All pattern forms (literals, negative ints, bindings, struct destructuring with `..`, enum cases, tuples, or-patterns, guards)
+- Add `vestrac dump-ast` for snapshot testing.
+- **Exit criterion:** `vestrac dump-ast` parses **100% of files** in `conformance/model/`, `cases/`, `controls/`, `ways/`, and `extra/` (both `@ok` and `@bad` variants) with zero syntax errors.
+
+### Phase 2: Module Loader, Name Resolution & Core Type Checker (`VestraSema`)
+**Goal:** Resolve symbols across closed modules, enforce member visibility, and type-check non-generic functions, structs, enums, and control flow.
+
+- Implement closed-module file-set tracking (`Vestra.toml` + `--lib` mode) → **enables A8 (`[closed-module]`)**.
+- Two-pass unordered module declaration collection and `import` qualification.
+- Enforce `private` (file-scoped), `internal`, `package`, `public` visibility on fields, methods, synthesized memberwise initializers, and struct destructuring patterns → **enables E01, E04, E05, E09, E10, A9, A10 (`[not-visible]`, `[no-member]`, `[type-mismatch]`)**.
+- Bidirectional type checking:
+  - Typed integer/float literals adopting expected context type (§4.1)
+  - `T` → `T?` implicit wrapping (§9)
+  - Exhaustive `match` checking (§6.2)
+  - `throws(E)`, `try`/`try?`/`try!`, `do-catch` (§9)
+- Implement `holdsByValue` (§5.8) and derived marker protocols (`Primitive`, `Trivial`, `Copyable`, `Discardable`, `Escapable`, `Sendable`) including `@asserted extension T: Sendable` (§7.3).
+- Implement 6-rule `as` bit-reinterpretation check (§4.2) → **enables A1, A12 (`[invalid-cast]`)**.
+- **Exit criterion:** Conformance cases E01, E04, E05, E09, E10, A1, A8, A9, A10, A12 pass under `conformance/run.py check`.
+
+### Phase 3: Capabilities, `forbid`, Generics, Protocols & Generative Branding (`VestraSema`)
+**Goal:** Complete the static type, protocol, and capability systems.
+
+- Implement `using` capability rows, lexical `with` scoping (markers, struct caps, protocol caps), `forbid Cap` transitive checks, `@interrupt` row restrictions, and `// Safety:` comment verification → **enables E13, E18, A3, A7, A11, X1 (`[forbidden-capability]`, `[interrupt-row]`)**.
+- Implement generic type parameters `[T: P]`, const generics `[const N: Int]`, and row polymorphism `[using C]` → **enables E12 (`[type-mismatch]`)**.
+- Implement protocols (`[T: P]`, `some P`, `dyn P`), associated types, `@sealed`, `@retroactive`, and single-conformance coherence (§7.3).
+- Implement closure capture classification (escaping by value vs. `nonescaping` by borrow) and rank-2 `[Brand]` skolemization + escape checking (§7.4) → **enables E17 (`[type-mismatch]`)**.
+- Implement multi-configuration `@when` and `comptime if` type-checking (§10).
+- **Exit criterion:** Conformance cases E12, E13, E17, E18, A3, A7, A11, X1 pass under `conformance/run.py check`.
+
+### Phase 4: Target Layout Engine, `comptime` Interpreter & Reflection/Derive (`VestraComptime`)
+**Goal:** Compute target-accurate layouts and execute pure `comptime` code, assertions, reflection, and `derive`.
+
+- Implement `TargetLayout` engine supporting default field reordering, `@repr(C)`, `@repr(packed)`, `@repr(align(N))`, `@repr(union)`, `@bits(N)`, and `Ptr[T]?` 1-word niche (§6.3, §9).
+- Implement sandboxed `comptime` interpreter:
+  - Target-width trapping integer arithmetic, software IEEE-754 floats, arrays, structs, loops, `comptime func` calls.
+  - Configurable step budget (default 1,000,000 steps).
+  - `comptime { assert(...) }` diagnostics (`[comptime-assert]`) → **enables E11, E15**.
+- Implement `Type.of(T)` reflection (12-case `.kind`, `.fields`, `.cases`, `.element`, `.count`, `.size`, `.alignment`) → **enables E14 (`[comptime-assert]`)**.
+- Implement `derive(P) for T` with field-visibility checks, `Clone` ban on `unique`/`linear`, and reflective `self[f]` / `Self.make` expansion (§10).
+- **Exit criterion:** Conformance cases E11, E14, E15 pass; layout unit tests match C ABI sizes/offsets for `aarch64` and `x86_64`.
+
+### Phase 5: VIL & Ownership / Linearity / Exclusivity / View Safety Passes (`VestraVIL`)
+**Goal:** Enforce every flow-sensitive memory and resource safety guarantee in [SPEC.md](../SPEC.md) §5 and §9.1.
+
+- Lower `TypedAST` to CFG-based `VILFunction` (with `vestrac dump-vil` for snapshot tests).
+- **Pass 1:** Definite initialization, partial moves, `var` re-initialization, loop-head invariants, and `Optional` known-`nil` tracking (§5.7) → **enables E02, E03, E08, E16, W1, W2, W7, A2 (`[use-after-move]`, `[copy-of-move-only]`)**.
+- **Pass 2:** Linear resource consumption across all exit paths (`return`, `break`, `continue`, `throw`, `try`), consuming `for x in sink table`, and `Optional[Linear]` slot rules (§5.5) → **enables E07, W3, W4, W5, A4, A5, A13, A14, X3 (`[linear-not-consumed]`)**.
+- **Pass 3:** Transitive Law of Exclusivity, left-to-right call argument borrow lifetimes, `MutSpan` read-downgrade, `MutSpan.split`/`chunks`, and `nonescaping` closure borrows (§5.3, §5.6) → **enables W6, W9, W10, W11, A6 (`[exclusivity]`)**.
+- **Pass 4:** `nonescaping` view bound inference, backward liveness last-use release, and escape checks (§5.4) → **enables E06, W8 (`[moved-while-borrowed]`)**.
+- **Pass 5:** `@nopanic` verification (§9.1) and deterministic reverse-order `deinit` lowering with conditional drop flags.
+- **Milestone / Exit criterion:** `VESTRAC=.build/debug/vestrac python3 conformance/run.py check` passes all E01–E18, W1–W11, A1–A14, and X1–X3 (subject to any remaining spec adjustments noted in §3.3).
+
+### Phase 6: Monomorphization & Core LLVM IR Backend (`VestraLLVM`)
+**Goal:** Compile real Vestra 2 programs to native executables on macOS (`arm64`) and Linux (`x86_64`/`aarch64`).
+
+- Implement monomorphizer over concrete `(TypeArgs, ConstArgs, CapabilityRow)` tuples, executing generic `comptime { assert(...) }` on every instantiation (§10).
+- Implement Tier V and Tier C ABI lowering (§13): zero-sized capability erasure, hidden capability parameters, `Result[T, E]` returns, `read`/`inout`/`sink` parameter passing, `Ptr[T]?` niche.
+- Implement VIL → LLVM IR codegen via `CLLVM`:
+  - Trapping arithmetic (`llvm.{s,u}{add,sub,mul}.with.overflow`), div-by-zero & shift-range checks, wrapping `&+`/`&-`/`&*`
+  - Bounds-checked array/span indexing
+  - Control flow, `match` lowering, closures (capture structs + function pointers), `dyn P` witness tables
+  - `deinit` calls, `@panic_handler` linkage (exactly one in freestanding, default abort in hosted)
+  - `@extern("C")` FFI calls and exports
+- Wire LLVM 23 pass pipeline (`O0`–`O3`, `Oz`) and object emission (`.o`, `.ll`, `.bc`, `.s`) + system linker invocation.
+- **Milestone / Exit criterion:** End-to-end compile-and-execute test suite runs native Vestra binaries covering structs, enums, generics, closures, `throws(E)`, `linear` resource cleanup, `deinit` order, `dyn P`, and C FFI interop.
+
+### Phase 7: Systems Primitives, SIMD, Bare-Metal & Audit Tooling
+**Goal:** Deliver full OS/kernel readiness and developer tooling.
+
+- **SIMD `[N]T` (§11):** Lower numeric vector operations (`&+`, `&-`, `&*`, float ops, comparisons, `select`, `.sum`/`.min`/`.max`, `shuffle`) to LLVM vector IR.
+- **Atomics & Volatile (§12.2):** Lower `Atomic[T]` ops with compile-time lock-free validation and ordering checks; lower `volatileLoad`/`volatileStore` to exact-width volatile LLVM instructions.
+- **Bare-Metal & Linkage (§12.3):** `@noinit static`, `addr(decl)`, `@section`, `@symbol`, `@weak`, `@visibility`, `@naked`, `@interrupt`, and inline `asm` with target register validation.
+- **Audit CLI (`vestrac audit`):** Implement `--unsafe`, `--capabilities`, `--asm`, and `--linkage` reporters.
+- **Milestone / Exit criterion:** Cross-compile a freestanding `aarch64-none-elf` kernel/driver fixture (using MMIO, `@interrupt`, `@panic_handler`, `@noinit static`, and `forbid RawMemory, Mmio, Asm, Extern` driver modules) and boot-test it in QEMU; verify zero-overhead disassembly for typestate/capability wrappers.
+
+---
+
+## 3.3 Spec Coordination & Risk Register
+
+Because [SPEC.md](../SPEC.md) and [conformance/](../conformance/README.md) are being hardened in parallel by another agent, the compiler design intentionally isolates the few areas where the spec is still settling:
+
+| Open Spec / Design Item | Affected Compiler Component | Mitigation / Isolation Strategy |
+|---|---|---|
+| **Package manifest format (`Vestra.toml`)** (not yet specified in §13) | `VestraDriver` | Keep manifest parsing behind a `PackageConfig` protocol; support `--lib` CLI mode first so `conformance/run.py` works before the manifest format is finalized. |
+| **Pointer dereference syntax** (other than volatile intrinsics) | `VestraSyntax` / `VestraSema` | Keep `Ptr`/`MutPtr` built-in methods in a single table in `VestraSema` so adding `.read()`/`.write()` or `*p` is a localized change. |
+| **`as` alignment rule vs. W10** (§4.2 equal-alignment vs. equal-size) | `VestraSema` (`checkBitCast`) | Isolated to one predicate in `checkBitCast`. |
+| **`Sendable` vs. `Sync` for `RawCell` (X2)** | `VestraSema` (marker derivation) | Marker protocol rules are table-driven over `holdsByValue`; splitting `Sendable` into move-vs-share if the spec adopts it touches one module. |
+| **LLVM C API version drift** | `CLLVM` / `VestraLLVM` | All `LLVM*` C calls live strictly inside `VestraLLVM`; no LLVM types leak into `VestraVIL` or `VestraSema`. |
+| **Swift ARC overhead in compiler passes** | `VestraSyntax` / `VestraSema` / `VestraVIL` | Arena-backed `ContiguousArray` storage with `UInt32` IDs avoids class retain/release traffic from Phase 1 onward. |
+| **Multi-cfg `@when` complexity** | `VestraSema` | Implement active-cfg checking in Phase 2, then layer full inactive-branch checking in Phase 3 using the immutable AST + side-table design. |
+
+---
+
+## 3.4 Verification & Testing Strategy
+
+1. **Unit & Snapshot Tests (`swift test`):**
+   - `VestraSyntaxTests`: lexer edge cases (nested comments, newline rules, contextual keywords), parser AST snapshots.
+   - `VestraSemaTests`: visibility matrix, bidirectional literals, `as` 6-rule cases, coherence, rank-2 branding, `forbid` rules.
+   - `VestraComptimeTests`: target-width overflow, step budget exhaustion, `Type.of(T)` reflection walks, `derive` expansion.
+   - `VestraVILTests`: VIL CFG snapshots + targeted tests for partial moves, drop flags, known-`nil`, linear exits, exclusivity, `nonescaping` last-use release, and `@nopanic`.
+   - `VestraLLVMTests`: LLVM IR (`FileCheck`-style) assertions for Tier V ABI zero-cost erasure, trapping arithmetic, SIMD, atomics, volatile MMIO, and linkage attributes.
+2. **Conformance Gate:** `VESTRAC=... python3 conformance/run.py check` runs in CI on every commit from Phase 2 onward, tracking progress across all 46+ cases in `expect.tsv`.
+3. **Execution & Bare-Metal Tests:** Host arm64 compile-and-run tests in Phase 6; `aarch64-none-elf` / `riscv64-none-elf` cross-compilation and QEMU boot tests in Phase 7.

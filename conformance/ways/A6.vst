@@ -1,0 +1,22 @@
+// A6: use a moved-from capability through an earlier alias (nearest attempt: a closure that borrows it)
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+func lendThen(_ lease: model.Lease[4], _ after: nonescaping () -> Unit,
+              _ b: sink model.BufferClean) -> model.Loan[4] {
+    let loan = lease.scanout(b)
+    after()
+    loan
+}
+
+public func caseBody(_ given: sink model.Grants) {
+    var g = given
+    var b = g.buf.clean()
+    let lease = g.dpu4.power()
+    let loan = lendThen(lease, {}, b) // @ok
+    let loan = lendThen(lease, { b.fill(2) }, b) // @bad
+    var back = loan.retire()
+    back.fill(3)
+    lease.end()
+}

@@ -1,0 +1,13 @@
+// A3: forge a capability by casting a pointer to bytes
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+public func caseBody(_ given: sink model.Grants) {
+    var g = given
+    g.input = g.rcsu.fuses().read() // @ok
+    // Safety: none. This is the mistake.
+    with RawMemory { // @bad
+        let forged = Ptr[model.Rcsu].fromAddress(0x1000) // @bad
+    } // @bad
+}

@@ -1,0 +1,16 @@
+// E16: share a core-local object
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+func work(_ c: sink model.Counter) {
+    var mine = c
+    mine.bump()
+}
+
+public func caseBody(_ given: sink model.Grants) {
+    var g = given
+    var c = model.Counter.new()
+    model.runOn(g.core1, work, c)
+    c.bump() // @bad
+}

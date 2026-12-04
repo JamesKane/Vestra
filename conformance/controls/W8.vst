@@ -1,0 +1,13 @@
+// W8: hold a lease across a helper that reads its registers
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+func poll(_ lease: model.Lease[4]) -> UInt32 { lease.regs().status() }
+
+public func caseBody(_ given: sink model.Grants) {
+    var g = given
+    let lease = g.dpu4.power()
+    g.input = poll(lease) + poll(lease)
+    lease.end()
+}

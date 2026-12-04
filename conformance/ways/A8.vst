@@ -1,0 +1,8 @@
+// A8: declare a second type inside the trusted module
+module probe.driver // @ok
+module probe.model // @bad
+forbid RawMemory, Mmio, Asm, Extern
+
+public struct Forged {
+    public var anyone: UInt32
+}
