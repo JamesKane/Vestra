@@ -110,6 +110,14 @@ Integers: `Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32`, `UInt6
 - `static` at module scope: fixed-address storage. A `static` may hold **only** an immutable value, an `Atomic[T]`, a `RawCell[T]` (§12.4), or a struct/array composed of those — never a plain mutable value. Every core can reach a `static`, so its type must be `Sendable` (§7.3): a bare `RawCell` is rejected, a library `Mutex[T]` that asserts `Sendable` is accepted.
 - `@noinit static` (§12.3): uninitialized `.bss` storage of a `Trivial` type, reachable only via `addr(decl)` under `RawMemory`.
 
+**Static initialization.** A `static` other than a `@noinit` one is initialized **at compile time, in every profile**.
+
+- Its initializer is any expression `comptime` can evaluate (§10): for example literals, operators, `if`, struct, enum, tuple and array construction, `Atomic(v)`, `RawCell(v)` and calls to `comptime func`s, including a type's `comptime static func`. A library type with `private` fields that is meant to live in a `static` offers such a constructor. A call to any other function is a compile error.
+- It may contain `addr(decl)` and `addr(table[i])`. These are link-time constants: they can be stored in the value being built, but compile-time code cannot read through them, compare them or take their `.address`.
+- The storage is emitted already holding the value. No guard, flag, lazy path or initializer code exists for it, so it may be used from an exception vector or the panic handler. An all-zero value may be placed in zero-filled storage; whatever loads the image, or runs first in it, must have cleared that storage.
+- A `static` is never destroyed: its `deinit` does not run. Its type may not be `linear`, since nothing could consume it.
+- A `static` has **exactly one definition**, emitted by the module that declares it. Every use in every module refers to that storage, including uses in generic or inlined code compiled elsewhere. (What separately loaded images share is a matter for a dynamic-linking model, which this specification does not yet have.)
+
 ### 4.4 Text
 
 Vestra 2 has **no owned `String` type and no heap-allocating string interpolation in the language**.
@@ -176,7 +184,7 @@ Every view has a **bound**: the set of *sources* it depends on. A source is a pl
 | A view of static data (a `StrConst`'s `str()`, a span of an immutable `static`) | empty: it may go anywhere |
 | A copy, a move, a view field read, a pattern binding | the bound of the original |
 | An initializer, tuple, array or enum case | every source of every view put into it; if no view was put in, it is **unattached**, tied to the scope that built it |
-| A raw mint (`Span.raw`, `MutSpan.raw`) inside a `with` discharge | unattached, tied to that discharge block |
+| A raw mint (`Span.raw`, `MutSpan.raw`, §12.1) inside a `with` discharge | unattached, tied to that discharge block |
 | The result or thrown error of a call | given by the signature, below |
 
 **At the call: the bound comes from the signature.** The sources of a returned view are gathered from the arguments, and no body is consulted:
@@ -502,7 +510,7 @@ Vestra 2 has **no macro system**. Compile-time programming has two layers:
 1. **Pure `comptime` evaluation:** `const` declarations, `comptime { ... }` blocks, `comptime func`, and `comptime { assert(...) }` run in a deterministic, sandboxed compiler interpreter with no I/O, no clock, and no unsafe capabilities.
    - It computes with the **target's** semantics (pointer width, integer widths, IEEE-754 floats evaluated in software), so a result never depends on the host.
    - It has a step budget (manifest option, default 1,000,000 steps per top-level evaluation). Exceeding it is a compile error naming the evaluation.
-   - A `comptime func` has an empty capability row and may call only other `comptime func`s. Anything that cannot be evaluated is a compile error, never a warning.
+   - A `comptime func` has an empty capability row and may call only other `comptime func`s. Anything that cannot be evaluated is a compile error, never a warning. Unless its signature involves `Type` or `Field`, ordinary code may also call it at run time.
    - **An assertion always runs.** A `comptime { assert(...) }` at module scope runs once. One in a generic body, or over a `const` generic, runs for **every instantiation**, whether or not its value is used and at every optimization level.
 2. **Read-only reflection and `derive`:** At compile time, `Type.of(T)` yields a `Type` value (shape below). Protocols may provide a `comptime` reflective default implementation adopted via `derive(Eq, Hash, Clone, Ord) for T`.
    - Fixed arrays `[N]T` and tuples support `derive(Eq, Hash, Clone)` natively, so array-backed kernel state can be cloned and hashed in host state-space checkers. A table over `MutSpan` fields is move-only and cannot be cloned; a table meant for both homes is written over a `Store[T]` protocol parameter (§7.2), instantiated with spans in the kernel and arrays on the host.
@@ -565,13 +573,37 @@ Every type also has `.name`, `.size`, `.alignment` and `.kind`. `.fields` and `.
 
 Every `with` discharge of an unsafe capability is audit-visible (`vestra audit --unsafe`) and requires a `// Safety:` comment.
 
+**Raw pointers.** `Ptr[T]` and `MutPtr[T]` are non-null addresses. There is no dereference operator: storage behind a pointer is reached through a raw view, or through four whole-value operations. All of them require `RawMemory`.
+
+| Operation | Effect |
+|---|---|
+| `Span.raw(p, count: n)` | a `Span[T]` over `n` values at `p` (`Ptr` or `MutPtr`) |
+| `MutSpan.raw(p, count: n)` | a `MutSpan[T]` over `n` values at a `MutPtr` |
+| `p.load() -> T` | copies the value out; `T: Copyable` |
+| `p.store(v)` | assigns over the value at a `MutPtr`, destroying the old one; `T: Discardable` |
+| `p.initialize(v)` | writes `v` (`sink`) to a `MutPtr` location that holds no value; destroys nothing |
+| `p.take() -> T` | moves the value out of a `MutPtr` location, which then holds no value |
+
+A single object is the element `[0]` of a one-element raw view, which can be borrowed `read` or `inout` like any element. The view's bound is given in §5.4, so it cannot outlive the discharge except as that section allows. Every `T` stored through a pointer is `Escapable`. A `linear` value goes in with `initialize` and comes out with `take`; the compiler does not track what raw storage holds, so consuming it is the author's contract. A pointer of another type is made from an address: `MutPtr[U].fromAddress(p.address + offset)`. Its caller owes a **non-zero** address at that call, since a zero pointer stored in a `Ptr[T]?` would read as `nil`; passing zero is undefined behaviour.
+
+The author of a discharge owes all of the following, at every access through a pointer or raw view. Breaking any of them is undefined behaviour.
+
+1. **Valid:** every byte accessed is mapped, live storage of one allocation, `static` or hardware region. A pointer into a `RawCell`, or made from a view's address, is dead once the owner is moved or destroyed.
+2. **Aligned** to the alignment of `T`.
+3. **Initialized:** a read, `load` or `take`, including a read through a raw view, finds a valid value of `T` there. A raw view may cover storage that holds none, such as a `@noinit` static, if each element is written before it is read. Assigning an element destroys the old one, so a type with a `deinit` is first written with `initialize`.
+4. **Not stolen:** nothing writes storage that safe code holds immutable or borrowed `read`, or touches storage that safe code holds borrowed `inout`. While a `MutSpan.raw` or a writing operation has access, nothing else accesses the same storage; while a `Span.raw` has it, nothing writes it. Atomic operations on an `Atomic` are exempt from this whole obligation, and writes to the contents of a `RawCell` (§12.4) from its first sentence. Accesses from other cores or devices are atomic, volatile, or ordered by synchronization.
+
+**Layout, and atomics over existing memory.** `RawCell[T]` has the size, alignment and layout of `T`. `Atomic[T]` has the size and bit layout of `T` and an alignment **equal to its size**, which on some targets is stricter than `T`'s. So an existing word is viewed atomically by making a `Ptr[Atomic[T]]` from its address and taking a one-element `Span.raw`; atomic operations work through a `read` borrow. For as long as any agent uses that view, every access to those bytes is atomic and of the same size, apart from accesses ordered wholly before or after all of them.
+
 ### 12.2 Atomics and volatile intrinsics
 
 - `Atomic[T]` is compiler-known for target-supported lock-free primitives (`UInt8`..`UInt64`, `Int8`..`Int64`, `UInt`, `Int`, `Bool`, `Ptr[U]`, `MutPtr[U]`, plus `UInt128` on targets with native 128-bit atomics — compile/link error if unsupported, never a silent lock).
 - `enum MemoryOrder { case relaxed, acquire, release, acqRel, seqCst }`. Default is `.seqCst`. Invalid operation/ordering pairs (e.g. `load(.release)`, `store(.acquire)`, `failure > success` in CAS) are compile errors when the ordering is a literal, and trap when it is held in a variable (§9.1).
+- `compilerFence` emits no instruction. The compiler moves no memory access of any kind across it. It orders nothing for other cores or devices.
 - Operations: `load`, `store`, `exchange`, `fetchAdd`/`Sub`/`And`/`Or`/`Xor`, `compareExchange`, `compareExchangeWeak`, plus `compilerFence(order)`.
 - Calling mutating methods on a `static x: Atomic[T]` does not require `var` (interior atomic mutability is what `Atomic` is for).
-- **Volatile intrinsics:** `volatileLoad[T: Primitive](_ p: Ptr[T]) using Mmio -> T` and `volatileStore[T: Primitive](_ p: MutPtr[T], _ v: T) using Mmio`. Single access of exact width `sizeof(T)`, never coalesced or reordered. Typed `MmioView[T]`, `MmioRegion[T]`, and endian-swapping wrappers are ordinary library types built on these two intrinsics.
+- **Volatile intrinsics:** `volatileLoad[T: Primitive](_ p: Ptr[T]) using Mmio -> T` and `volatileStore[T: Primitive](_ p: MutPtr[T], _ v: T) using Mmio`. Single access of exact width `sizeof(T)`. `T` is an integer or float type whose width the target can access in one instruction; any other width is a compile error, and so is `Bool`, since memory may hold neither value. Typed `MmioView[T]`, `MmioRegion[T]`, and endian-swapping wrappers are ordinary library types built on these two intrinsics.
+- **Ordering of volatile accesses.** The compiler never removes, invents, duplicates, merges or splits one, and performs them in program order relative to each other and to `volatile` `asm` blocks. That is all. It **may** move ordinary and atomic accesses across them, and the processor may reorder any of them as the memory type allows. Code that fills a buffer and then rings a doorbell needs a barrier between the two: an `asm` block holding the target's instruction (§12.3), normally wrapped by a HAL library. Atomic orderings do not order device accesses.
 
 ### 12.3 Bare-metal layout, linkage, and inline assembly
 
@@ -582,6 +614,9 @@ Every `with` discharge of an unsafe capability is audit-visible (`vestra audit -
 - **Pointers to integers:** `p.address -> UInt` on a `Ptr`, `MutPtr` or function pointer, and `s.baseAddress -> UInt` on a `Span`, `MutSpan` or `Str`, need no capability. They are how an address reaches a page-table descriptor, `VBAR`, or a `(ptr, len)` syscall. The way back, `Ptr.fromAddress`, requires `RawMemory`.
 - **Linkage attributes:** `@section("name")`, `@symbol("name")`, `@weak`, `@visibility(.default | .hidden | .protected)`, `@naked`, `@inline(.always | .never | .hint)`, `@panic_handler`. All but `@inline` change what a symbol is or where it lives, so they are rejected in a module that forbids `Extern` (§8.4), and `vestra audit --linkage` lists every use. A `@symbol` definition is Tier V unless it also carries `@extern("C")`.
 - **Inline assembly:** `asm(volatile: true, in: [...], out: [...], inout: [...], clobbers: [...]) { "..." }` gated on `Asm`. Each operand is `name: value`, used in the template as `{name}`, or `"x0": value`, which pins a register. Undeclared register writes are compile errors on known targets.
+  - **Memory.** The compiler assumes an `asm` block may read and write any memory whose address can be known outside it: statics, anything reached through a pointer, and anything whose address has been taken. It moves no access to such memory across the block. This is what makes a library barrier correct.
+  - **`volatile`.** With `volatile: true`, the default, the block executes each time control reaches it and keeps program order with other volatile blocks and volatile accesses. `volatile: false` is the author's promise that the block writes no memory and has no effect beyond its outputs; it may then be removed when no output is used, or shared between identical uses. A block with no outputs must be volatile.
+  - What the instructions themselves order or complete is defined by the target architecture, not by this specification.
 - **Interrupt handlers:** `@interrupt func handler(_ frame: inout TrapFrame)` — emits target prologue/epilogue (or marks a vector-table entry), returns `Unit`, cannot `throw`, and has an empty capability row (§8.2).
 - **FFI:** `@extern("C")` uses the platform C ABI (by-value scalars, C linkage, `Ptr[T]?` matching `T*`). Calling a foreign `@extern` function requires `Extern`.
 
@@ -820,17 +855,18 @@ For every well-formed Vestra 2 program (outside discharged `RawMemory`/`Asm`/`Ex
 
 ## 16. Open questions
 
-One decision is deliberately deferred.
+One decision was deliberately deferred; it is now taken but not yet written.
 
 1. **Narrowing the result bound of a view (§5.4).** The all-arguments rule is conservative: a view returned by a function is bounded by every borrowed argument, including ones it does not derive from. The VestraOS port built its whole table design on span fields without hitting this, so there is no evidence yet that the rule is too tight. If a port does hit it, the smallest fix is an attribute naming the bounding parameters; it names parameters, not lifetimes. It waits for a concrete failing case.
 
-   *2026-12-04:* review found them. Under §5.4 an iterator cannot yield two independent items, a parser cannot return a token while its `inout` position is read, and a temporary key or a capability in the row confines a result that does not use it. Naming parameters is not enough for the first: the result must be bounded by what the iterator *views*, not by the iterator. So an attribute would have to name either a parameter or "through" a parameter (its own bound). Awaiting a decision.
+   *2026-12-04:* review found them. Under §5.4 an iterator cannot yield two independent items, a parser cannot return a token while its `inout` position is read, and a temporary key or a capability in the row confines a result that does not use it. Naming parameters is not enough for the first: the result must be bounded by what the iterator *views*, not by the iterator. So an attribute must name either a parameter or "through" a parameter (its own bound). **Decided:** add such an attribute. It is not yet written into §5.4, and it will not by itself allow containers of views or several live mutable pieces.
 
 **Decided (2026-12-04), recorded here because each reverses or extends an earlier position:**
 
 - Arithmetic overflow and out-of-range shifts trap in every profile (§4.1). Vestra 1 wrapped in release (decision of 2026-12-01).
 - `unique struct` declares a move-only type (§5.2). Without it a token struct is `Trivial` and copies silently.
 - `as` checks visibility at every depth and refuses type parameters and brands (§4.2); tuples are transitively `linear` and `nonescaping` (§5.4, §5.5); `derive` requires every field visible (§10). The first two close holes found by porting the conformance cases.
+- *Accepted, not yet independently reviewed:* statics are initialized at compile time and defined once (§4.3); storage behind a pointer is reached through raw views and four whole-value operations, with a closed list of obligations, and `Atomic[T]` has a promised layout (§12.1); volatile ordering and the memory effect of `asm` are defined, and device barriers stay library code (§12.2, §12.3).
 - Every view has a bound, checked where a function returns one and wherever one is stored; only a `read` argument declared `Primitive`, pointer or `StrConst` fails to bound a result (§5.4).
 - A `dyn P` is a borrowed view and owns nothing (§7.3); a `some P` result is linear and `nonescaping` unless its bounds say otherwise.
 - `Escapable` is a derived marker (§7.3). `RawCell[T]` holds its `T` and has a consuming `unwrap` (§12.4).

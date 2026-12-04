@@ -203,8 +203,8 @@ public func runOn(_ core: sink Core, _ work: @sendable (sink Counter) -> Unit, _
 public unique struct CellCounter {
     private var n: RawCell[UInt32]
     public static func new() -> CellCounter { CellCounter(n: RawCell(0)) }
-    // The body is omitted: SPEC defines no operation that dereferences a pointer
-    // other than the volatile intrinsics. X2 tests only what may cross cores.
+    // The body is left empty: X2 tests only what may cross cores. A real one
+    // would go through MutSpan.raw (SPEC §12.1), which no compiler has yet.
     public func bump() {}
 }
 

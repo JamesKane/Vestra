@@ -6,8 +6,9 @@ The 18 hazards (E01–E18), 11 valid-code controls (W1–W11) and 11 bypasses
 **Nothing here has been compiled.** No Vestra 2 compiler or parser exists. The
 verdicts are readings of the specification: the author's and two blind reviews.
 The second review read the state committed as `2d21097` and the third `643a501`.
-The changes made in answer to the third, and A20–A23, have had no independent
-check.
+The changes made in answer to the third, A20–A23, and the later rules for static
+initialization, raw pointers, volatile ordering and `asm` have had no
+independent check.
 
 ## Sources
 
@@ -79,11 +80,16 @@ code), **blocked** (rests on something the spec does not define),
 | `Sendable` and brands did not spread through holders; union fields counted as independent; `Copyable` admitted move-only built-ins; the store rule rejected the spec's own closure example; reading a `MutSpan` as a `Span` had no bound | §5.8, §7.4, §5.3, §5.4 |
 | Comments with quotes and statement match arms could not be parsed | §14 |
 
+### Decided, not yet written
+
+- **The view rules reject ordinary code** (§16). An attribute naming a bounding
+  parameter, or what it views, will be added. It addresses iterators yielding
+  independent items and tokenizers with an `inout` position, but not builders and
+  containers of views, more than one live arena allocation or field-by-field
+  bounds.
+
 ### Awaiting a decision
 
-- **The view rules reject ordinary code** (§16): iterators yielding independent
-  items, tokenizers with an `inout` position, builders and containers of views,
-  more than one live arena allocation, field-by-field bounds.
 - **`split` and `chunks` pieces** are promised simultaneous `inout` use (§5.3),
   which nothing in the signature rules of §5.4 can deliver.
 - **`Mmio` alone breaks memory safety**: `RawCell.ptr()` needs nothing, so a
@@ -120,7 +126,7 @@ as in `let v = find(t, key: Key(3))`, cannot be used after that statement.
 ### Missing definitions
 
 1. `import` and name qualification; the package manifest (A8).
-2. Dereferencing a pointer, other than the volatile intrinsics.
+2. *(Written 2026-12-04, unreviewed: raw views and pointer operations, §12.1.)*
 3. Type mismatch and unknown member as errors; const-generic identity; type and
    const argument inference; a named function used as a function value; whether
    an unknown attribute is an error (A5).
