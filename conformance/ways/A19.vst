@@ -15,4 +15,4 @@ func leak(_ k: model.Lease[4], _ mine: sink model.Lease[4]) -> Wrapper { // @bad
     Wrapper(regs: mine.regs()) // @bad
 } // @bad
 
-public func caseBody(_ g: sink model.Grants) {} // @ok
+public func caseBody(_ g: sink model.Grants) {}

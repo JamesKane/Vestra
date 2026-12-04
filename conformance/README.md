@@ -5,9 +5,9 @@ The 18 hazards (E01–E18), 11 valid-code controls (W1–W11) and 11 bypasses
 
 **Nothing here has been compiled.** No Vestra 2 compiler or parser exists. The
 verdicts are readings of the specification: the author's and two blind reviews.
-The second review read the state committed as `2d21097`. The rule changes made
-in answer to it, the view-bound rules, the grammar fixes and A15–A19 have had no
-independent check.
+The second review read the state committed as `2d21097` and the third `643a501`.
+The changes made in answer to the third, and A20–A23, have had no independent
+check.
 
 ## Sources
 
@@ -43,9 +43,10 @@ code), **blocked** (rests on something the spec does not define),
 | Set | Finding |
 |---|---|
 | E01–E18 | Each bad variant is rejected by a stated rule (E06 by rules added after the second review). E13 shows only that two token types differ. The model flaws defeat several intents |
-| W1–W11 | All are legal (W9 on the author's reading of the new view rules) |
+| W1–W11 | All are legal |
 | A1–A11 | Each program as written is rejected (A8 assumes a manifest). The model flaw in `discover` gets round the purpose of A7, A10 and A11 |
-| A12–A19 | Written to show holes, all now closed on the author's reading |
+| A12–A19 | Written to show holes; closed, confirmed by the third review |
+| A20–A23 | Written to show holes the third review found; closed on the author's reading |
 | X2 | The control is rejected: a type holding a `RawCell` cannot even be moved to another core. Rust accepts this because moving and sharing are separate properties there |
 
 ## Holes in the specification
@@ -59,13 +60,53 @@ code), **blocked** (rests on something the spec does not define),
 | `derive` on a foreign type was unconstrained | §10 | Yes, at `2d21097` |
 | A token struct copied silently | §5.2 `unique struct` | Yes, at `2d21097` |
 | No rules for moved variables, partial moves, known-`nil`, `[N]T?`, reflection, `assert`, `with` binding | §5.7, §8.2, §10, §14 | Yes, at `2d21097`; the defects found are the rows below |
-| A closure could hand out its capture twice (A15); an `inout` parameter could be left moved | §5.7, §5.8, §7.4 | No |
-| Known-`nil` survived a write through another path (A16) | §5.7 | No |
-| A refutable `if let ... = sink` dropped a linear value (A17); so could a bare case pattern, a patternless `catch`, or a `try` mid-expression | §5.5, §5.6 | No |
-| No sentence forbade consuming a source while its view lived (E06) | §5.4 | No |
-| §8.2 claimed nothing reachable from an interrupt handler could require a capability | §8.2, claim narrowed | No |
-| A view of a local could be returned, a wrapper could outlive its source, and a view could be planted through `inout` (A18, A19) | §5.4 rewritten around view bounds; §13 passes more `read` arguments by pointer | No |
-| §14 lacked `const-expr`, `()`, `-> Self`, type arguments in expressions and member separators; the newline rule, `asm` operands and brand lists were broken or ambiguous | §3, §12.3, §14 | No |
+| A closure could hand out its capture twice (A15); an `inout` parameter could be left moved | §5.7, §5.8, §7.4 | Yes, at `643a501` |
+| Known-`nil` survived a write through another path (A16) | §5.7 | Yes, at `643a501` |
+| A refutable `if let ... = sink` dropped a linear value (A17); so could a bare case pattern, a patternless `catch`, or a `try` mid-expression | §5.5, §5.6 | Yes, at `643a501` |
+| No sentence forbade consuming a source while its view lived (E06) | §5.4 | Yes, at `643a501` |
+| §8.2 claimed nothing reachable from an interrupt handler could require a capability | §8.2, claim narrowed | Yes, at `643a501` |
+| A view of a local could be returned, a wrapper could outlive its source, and a view could be planted through `inout` (A18, A19) | §5.4 rewritten around view bounds; §13 passes more `read` arguments by pointer | Yes, at `643a501`; defects found are below |
+| §14 lacked `const-expr`, `()`, `-> Self`, type arguments in expressions and member separators; the newline rule, `asm` operands and brand lists were broken or ambiguous | §3, §12.3, §14 | Yes, at `643a501`; defects found are below |
+
+### Found by the third review and fixed, not re-reviewed
+
+| Hole | Fix |
+|---|---|
+| A view could be planted through a `sink` or local `MutSpan` (A20), `put`, or a closure | §5.4: one store rule keyed on the destination |
+| The `read` exemption applied to instantiated generics, so a view of a local number escaped (A21) | §5.4, §13: judged on the declared type |
+| A guard could consume a payload a later arm received again (A22) | §6.2 |
+| Associated types escaped the linear default (A23) | §5.5 |
+| `Sendable` and brands did not spread through holders; union fields counted as independent; `Copyable` admitted move-only built-ins; the store rule rejected the spec's own closure example; reading a `MutSpan` as a `Span` had no bound | §5.8, §7.4, §5.3, §5.4 |
+| Comments with quotes and statement match arms could not be parsed | §14 |
+
+### Awaiting a decision
+
+- **The view rules reject ordinary code** (§16): iterators yielding independent
+  items, tokenizers with an `inout` position, builders and containers of views,
+  more than one live arena allocation, field-by-field bounds.
+- **`split` and `chunks` pieces** are promised simultaneous `inout` use (§5.3),
+  which nothing in the signature rules of §5.4 can deliver.
+- **`Mmio` alone breaks memory safety**: `RawCell.ptr()` needs nothing, so a
+  pointer to a dead cell can be written with `volatileStore` (item 10).
+- **Linear and `nonescaping` together** (item 9) now affects every abstract type.
+- **A capability can be parked in a `static` inside a wrapper struct** (§8.3).
+  Banning it by what a type holds would also ban a `static` `Box` that holds its
+  allocator.
+
+### Grammar and text, listed but not changed
+
+`.some` and `.default` use keywords as names; `p-member` takes no attributes
+(`@nopanic` requirements); `A -> B?` and `dyn P?` are ambiguous; `?.` does not
+continue a line, nor does a trailing `->`; `where` cannot express `T: P`;
+`attribute*` is doubled before `extension`; `let x: T` without a value cannot be
+written.
+
+Possible holes, unconfirmed: reading a union through a pattern or reflection;
+per-field bounds through `inout`; `MIN % -1`, `split`/`chunks` range errors,
+`.sum()` overflow and `toWrapping` of NaN; `catch` exhaustiveness; `deinit`
+under `@nopanic`; `[val; N]` of a `unique` constant; conformance methods whose
+parameter modes differ from the requirement; whether a `MutSpan` reached through
+an enum payload, array element or `Span` is downgraded to read-only.
 
 ### Costs of the view rules
 
@@ -74,7 +115,7 @@ whether or not it derives from it. A callee cannot store one argument's view int
 another, so a generic container reached through `inout` can take values only if
 its element is `Escapable`: a growable list of borrowed strings cannot be filled
 by a method. A view returned by a call that takes a temporary struct argument,
-as in `let v = find(in: t, key: Key(3))`, cannot be used after that statement.
+as in `let v = find(t, key: Key(3))`, cannot be used after that statement.
 
 ### Missing definitions
 
@@ -101,6 +142,11 @@ as in `let v = find(in: t, key: Key(3))`, cannot be used after that statement.
 11. §4.2's equal-alignment rule rejects `[8]UInt8 as Record` (W10).
 
 ## Flaws in the model
+
+From the third review: `wire.isPlain` accepts a record of numbers even when it is
+a `unique` capability, so one can be sent; a `LockGuard` is not tied to its lock
+and several can be issued; `RwReg` handles copy out of a borrowed `Rcsu` and
+outlive it.
 
 Inherited from the donors, and caught by no language rule: `discover` accepts any
 address and `Nvme.ring` writes there; `reissue` mints a `GpuOff` for anyone;

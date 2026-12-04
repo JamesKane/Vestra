@@ -2,7 +2,7 @@
 
 This document maps **Vestra 2** ([SPEC.md](SPEC.md)) onto the 18-hazard benchmark established in `Vectra-OS` (`docs/kernel/03-language.md`, `experiments/enforce`) and extended with controls and bypasses in `VectraOS-C23` (`spikes/S-01/spike.md`).
 
-> **Status: by design, not yet measured; the view-bound rules behind E06, W8 and W9 are unreviewed.** The other rows in the table below were scored by compiling each case: a row counts only if the control compiles, the bad variant does not, and the diagnostic is about the mistake. No Vestra 2 compiler exists yet, so its row states what the specification requires a conforming compiler to reject. The cases are now ported to source in [conformance/](conformance/README.md); they become a measurement when a compiler runs them. **Porting them showed that the specification does not yet deliver this table**: see §4.
+> **Status: by design, not yet measured. Three blind reviews have each found unsound rules; the latest fixes are unreviewed.** The other rows in the table below were scored by compiling each case: a row counts only if the control compiles, the bad variant does not, and the diagnostic is about the mistake. No Vestra 2 compiler exists yet, so its row states what the specification requires a conforming compiler to reject. The cases are now ported to source in [conformance/](conformance/README.md); they become a measurement when a compiler runs them. **Porting them showed that the specification does not yet deliver this table**: see §4.
 
 ## Summary Comparison (Compile-Time Rejection Without External Analyzers)
 
@@ -11,7 +11,7 @@ This document maps **Vestra 2** ([SPEC.md](SPEC.md)) onto the 18-hazard benchmar
 | **VectraOS-C23** (C++23 types only) | 10 / 18 | Reaches 14/18 only by adding `clang --analyze`, `clang-tidy`, and custom AST checker; misses E03, E06, E07, E17 at build time; 4 bypasses (A8–A11) get through |
 | **Embedded Swift 6.4** | 13 / 18 | Misses E07, E11, E15, E17, E18; E06 needs experimental `Lifetimes` (and blocks consuming the lease after) |
 | **Rust 1.99** | 18 / 18* | *E07 relied on a `Drop` `const { panic!() }` trick that broke table-draining (W4) and was dropped from the kernel design (`17/18` in practice) |
-| **Vestra 2** *(by design)* | **18 / 18** | Each mistake, as written in the ported case, is rejected on reading (E06 on rules not yet reviewed). Other routes defeat the purpose of some rows (§4). Unmeasured: see status above |
+| **Vestra 2** *(by design)* | **18 / 18** | Each mistake, as written in the ported case, is rejected on reading (confirmed by the third review for E06). Other routes defeat the purpose of some rows (§4). Unmeasured: see status above |
 
 ---
 
@@ -42,7 +42,7 @@ This document maps **Vestra 2** ([SPEC.md](SPEC.md)) onto the 18-hazard benchmar
 
 ## 2. Valid-Code Controls (W1–W11)
 
-In `VectraOS-C23/spikes/S-01`, Clang's `-Wthread-safety` was not adopted because the recorded run flagged valid patterns W3, W8, and W11. (A later hand trial showed W3 and W8 pass once driver helpers are annotated; only W11 is refused by the analysis itself.) All 11 are legal on reading (a blind reading at commit `2d21097`; W9 also depends on later view rules, §4):
+In `VectraOS-C23/spikes/S-01`, Clang's `-Wthread-safety` was not adopted because the recorded run flagged valid patterns W3, W8, and W11. (A later hand trial showed W3 and W8 pass once driver helpers are annotated; only W11 is refused by the analysis itself.) All 11 are legal on reading (blind reading at commit `643a501`):
 
 - **W1** (consume on one branch, re-init, use): a moved `var` or field may be assigned again, and a use needs it initialised on every path (§5.7).
 - **W2** (take and retire `linear` loan inside a runtime loop): Loop body starts and ends with the same linear state (§5.5).
@@ -88,4 +88,4 @@ Details and proposed fixes are in [conformance/README.md](conformance/README.md)
 | E13 | The donor case shows only distinct token types. The interrupt rule (`extra/X1`) covers only capabilities a called function cannot mint |
 | E16 | Passes in the C++ shape. In the Rust shape, one `Sendable` marker cannot say "may be moved but not shared", so the control is rejected (`extra/X2`) |
 
-Closed since the port: `as` forging through an array or wrapper, loans dropped inside a tuple or `RawCell`, `derive` on a foreign type, token structs that copied silently, and the missing rules for moved variables and reflection (reviewed at commit `2d21097`). Closed after that review and **not re-reviewed**: capability duplication through a closure (`ways/A15`), two ways to drop a linear value (`ways/A16`, `A17`), and the missing rule behind E06. Also closed and not re-reviewed: unsound view bounds (`ways/A18`, `A19`), which E06 and W9 rest on.
+Closed since the port: `as` forging through an array or wrapper, loans dropped inside a tuple or `RawCell`, `derive` on a foreign type, token structs that copied silently, and the missing rules for moved variables and reflection (reviewed at commit `2d21097`). Closed after that review and **not re-reviewed**: capability duplication through a closure (`ways/A15`), two ways to drop a linear value (`ways/A16`, `A17`), and the missing rule behind E06. Also closed and not re-reviewed: unsound view bounds (`ways/A18`, `A19`), which E06 and W9 rest on. The third review (at `643a501`) confirmed those, and found further holes (`ways/A20`–`A23`) that are now closed but not re-reviewed. It also found that the view rules reject ordinary code such as iterators and tokenizers (SPEC.md §16).

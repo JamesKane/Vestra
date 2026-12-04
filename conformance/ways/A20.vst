@@ -1,0 +1,11 @@
+// A20: plant a view of a local through a sunk mutable span
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+func plant(_ dst: sink MutSpan[Span[UInt8]], _ v: Span[UInt8]) {
+    var d = dst
+    d[0] = v // @bad
+}
+
+public func caseBody(_ g: sink model.Grants) {}

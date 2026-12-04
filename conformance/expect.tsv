@@ -47,6 +47,10 @@ A16	ways/A16.vst	reject	added	pass	slot-not-empty	5.7	Was a hole.
 A17	ways/A17.vst	reject	added	pass	linear-not-consumed	5.6	Was a hole.
 A18	ways/A18.vst	reject	added	pass	view-escapes	5.4	Was a hole: view bounds.
 A19	ways/A19.vst	reject	added	pass	view-escapes	5.4	Was a hole: view bounds.
+A20	ways/A20.vst	reject	added	pass	view-escapes	5.4	Was a hole.
+A21	ways/A21.vst	reject	added	pass	view-escapes	5.4	Was a hole.
+A22	ways/A22.vst	reject	added	pass	move-out-of-borrow	6.2	Was a hole.
+A23	ways/A23.vst	reject	added	pass	linear-not-consumed	5.5	Was a hole.
 X1	extra/X1.vst	reject	extra	pass	interrupt-row	8.2	
 X2	extra/X2.vst	reject	extra	invalid-control	use-after-move	7.3	A RawCell holder is not Sendable, so both variants are rejected.
 X3	extra/X3.vst	accept	extra	pass			

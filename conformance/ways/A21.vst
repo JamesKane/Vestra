@@ -1,0 +1,21 @@
+// A21: erase a local number into a view that outlives it
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+protocol Peek {
+    func get() -> UInt8
+}
+
+extension UInt8: Peek {
+    func get() -> UInt8 { self }
+}
+
+func erase[T: Peek](_ x: T) -> dyn Peek { x }
+
+func dangle() -> dyn Peek { // @bad
+    let n: UInt8 = 7 // @bad
+    erase(n) // @bad
+} // @bad
+
+public func caseBody(_ g: sink model.Grants) {}

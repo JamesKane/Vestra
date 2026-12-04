@@ -157,7 +157,7 @@ For any storage location `L` at any program point:
 1. Any number of `read` accesses to `L` may overlap, **or**
 2. Exactly one `inout` access to `L` may be live — never both.
 3. **Transitivity through views:** Reaching a `MutSpan[T]` field through a `read` parameter or `let` binding downgrades it to read-only (`Span[T]`). Writing through `t.slots[0] = v` inside `func inspect(_ t: DomainTable)` is a compile error.
-4. **Disjointness:** Distinct struct fields are independent locations. Elements of a fixed array with distinct constant indices are independent; dynamic indices conflict with any other element of the same array. Conflicts are judged by **path**, not by name: `h.hits += 1` does not conflict with a borrow of `h.m`.
+4. **Disjointness:** Distinct struct fields are independent locations. Elements of a fixed array with distinct constant indices are independent; dynamic indices conflict with any other element of the same array. The fields of a `@repr(union)` struct overlap: together they are one location. Conflicts are judged by **path**, not by name: `h.hits += 1` does not conflict with a borrow of `h.m`.
 5. **Disjoint partitions:** `MutSpan.split(at:)` and `MutSpan.chunks(n)` (and functions composed strictly from them) produce provably disjoint `MutSpan` pieces that may be accessed `inout` simultaneously.
 6. **Interior cells:** The contents of an `Atomic[T]` or `RawCell[T]` are outside this law; only their own operations reach them.
 
@@ -171,7 +171,8 @@ Every view has a **bound**: the set of *sources* it depends on. A source is a pl
 
 | How the view arises | Its bound |
 |---|---|
-| `a.span()`, `a.mutSpan()`, forming a `dyn P` | the place `a` |
+| `a.span()`, `a.mutSpan()`, forming a `dyn P` | the place `a`, and, if `a` is `nonescaping`, `a`'s own bound |
+| Reading a `MutSpan` as a `Span` | the `MutSpan`'s bound, and the `MutSpan` itself when it is a named place, which it borrows `read` |
 | A view of static data (a `StrConst`'s `str()`, a span of an immutable `static`) | empty: it may go anywhere |
 | A copy, a move, a view field read, a pattern binding | the bound of the original |
 | An initializer, tuple, array or enum case | every source of every view put into it; if no view was put in, it is **unattached**, tied to the scope that built it |
@@ -180,7 +181,8 @@ Every view has a **bound**: the set of *sources* it depends on. A source is a pl
 
 **At the call: the bound comes from the signature.** The sources of a returned view are gathered from the arguments, and no body is consulted:
 
-- Every `read` and `inout` argument, the receiver and each capability in the row is a source, **except a `read` argument that is a primitive, a `Ptr`/`MutPtr` or a `StrConst`.**
+- Every `read` and `inout` argument, the receiver and each capability in the row is a source, **except a `read` argument or receiver whose declared type is `Primitive` (§7.3: an integer, float or `Bool`), a `Ptr`/`MutPtr` or a `StrConst`.**
+- The two rules here that look at a type look at the **declared** parameter type. A parameter declared with a type parameter, an associated type or `some P` is always a source by its place, whatever it is instantiated with.
 - A `Span`, `Str` or `dyn P` argument passes on its own bound, so `first(a.span())` is bounded by `a`, not by the temporary span. Passed `inout`, the place holding it is a source too. A `MutSpan` passes on its own bound and, when it is a named place, that place as well, so a result reborrows it.
 - Any other argument contributes its place, and, if it is itself `nonescaping`, its own bound as well.
 - A `nonescaping` argument passed `sink` contributes its own bound. Other `sink` arguments contribute nothing.
@@ -188,14 +190,14 @@ Every view has a **bound**: the set of *sources* it depends on. A source is a pl
 - A source reached through an `inout` argument is held exclusively while the result is live.
 - An unattached view keeps its scope through a call: a result that takes its bound from one is confined to that scope too.
 
-This is deliberately conservative: `find(in: table, key: k) -> Span[T]` is bounded by `k` too if `k` is a `Str` or a struct, though not if it is an `Int`. There is no annotation to narrow it.
+This is deliberately conservative: `find(table, key: k) -> Span[T]` is bounded by `k` too if `k` is a `Str` or a struct, though not if it is an `Int`. There is no annotation to narrow it.
 
 **In the body: what a returned view may be made from.** Every source of a returned or thrown view must be one of those the signature gives the caller, static data, or unattached. A view of a local, of a temporary, of storage owned by a `sink` parameter, or of anything else the caller cannot see is rejected. An unattached view may be returned only by a function whose signature gives it at least one source, and it then takes the signature's bound: so `RegisterView(base: lease.base)`, or a span minted from raw memory, returned from `regs(of lease:)` is tied to `lease`. Otherwise an unattached view stays in the scope that built it, and a raw mint inside its discharge block. A closure body is held to the same rule with its own parameters; its captures are not sources it may return.
 
-**Storing a view.**
+**Storing a view.** One rule covers every store of a `nonescaping` value (storing anything else is not restricted here), and it is keyed on where the view lands. Assigning a place, writing an element or field reached through a view, `put`, `replace`, and a closure's assignment to a capture are all stores. A store through a view is a store into that view's sources.
 
-- A view may be put in a place only if every source stays in scope for as long as that place is used afterwards. The place then holds those sources; where paths join it holds all of them. No place may hold a view of itself.
-- Through an `inout` parameter, only static data or a view derived from that parameter's current bound may be stored, never one of its own inline storage. So a cursor may advance itself, but a callee cannot plant one argument's view in another. A closure likewise may not store anything derived from its parameters in a captured place.
+- Every source of the stored view must stay in scope for as long as every destination is used afterwards. The destination then holds those sources; where paths join it holds all of them. No place may hold a view of itself.
+- Some destinations are visible to a caller: anything reached through a `read` or `inout` parameter, through a view received as a parameter in any mode (however it is then moved or copied), or through a closure capture. Into such a destination a view may be stored only if it is static data or derived from that destination's own current bound, and never one of its own inline storage. So a cursor may advance itself, but a callee cannot plant one argument's view in another.
 - A view goes in a `static` only if it is static data, and is never captured by an escaping closure. No view is written to heap storage or through a pointer: that requires the stored type to be `Escapable`, so a container such as `Box[T, A]` that keeps its elements behind a pointer requires `T: Escapable`.
 
 - Any type that holds a `nonescaping` value (§5.8) is itself `nonescaping`.
@@ -241,7 +243,7 @@ A `struct` or `enum` may be declared `linear`:
   - Moving out uses `if let x = slot.take()` (leaves `slot` as `nil`, yields owned `x`).
   - Writing `slot = v` or `slot = nil` is accepted only where `slot` is **known to be `nil`** (§5.7).
   - Otherwise use `slot.put(v)`, which **traps** if the slot is occupied, or `slot.replace(v) -> T?`, which returns the displaced value for the caller to consume.
-- **Generics.** Inside a generic body, a value of an unconstrained type parameter `T` is treated as both linear and `nonescaping`: it must be moved on every path, may not be copied or left to fall out of scope, and may not be stored in a `static` or captured by an escaping closure. A body that needs to discard values declares `T: Discardable`; one that needs to copy declares `T: Copyable`; one that needs to keep a value beyond its arguments declares `T: Escapable` (§7.3). So every generic container says in its signature what it can hold.
+- **Generics.** An abstract type (a type parameter, an associated type or a `some P` result) is assumed to have no property its bounds do not state. Unless known `Discardable` it is treated as linear: it must be moved on every path and may not be left to fall out of scope. Unless known `Escapable` it is treated as `nonescaping`: it may not be stored in a `static` or captured by an escaping closure. Unless known `Copyable` it may not be copied. The markers `Primitive` and `Trivial` imply all three. A bound on any other protocol grants none of them unless that protocol refines a marker that does. So every generic container says in its signature what it can hold.
 - **Closures.** A closure may not capture a `linear` value: a closure can run zero or many times. Pass it as a `sink` argument instead.
 - **Destruction:** Ordinary affine types with `deinit` are destroyed deterministically in **reverse declaration order at scope exit** (never shortened to last-use), on every exit path. A `deinit` has an empty capability row; it reaches authority only through the value's own fields (§8.3). `panic` is terminal and runs no `deinit`s.
 
@@ -268,7 +270,7 @@ The compiler tracks, at every point of a function, whether each **place** — a 
 
 A type **holds by value** the types of: its struct fields and enum payloads, the wrapped type of `Optional`, both sides of `Result`, the elements of a fixed array or tuple, and the contents of a `RawCell`, at any depth. A closure value likewise holds its captures. `Ptr`, `MutPtr`, `Span`, `MutSpan`, `Str` and `dyn P` refer to a value and do not hold it.
 
-Every property that spreads from a part to a whole spreads along exactly this relation: linearity (§5.5), non-escapability (§5.4), being move-only (§5.2), and the visibility `as` demands (§4.2). A type is `Discardable` if it holds nothing linear, and `Escapable` if it holds nothing `nonescaping`.
+Every property that spreads from a part to a whole spreads along exactly this relation: linearity (§5.5), non-escapability (§5.4), being move-only (§5.2), the visibility `as` demands (§4.2), not being `Sendable` (§7.3, unless an `@asserted` conformance stops it) and mentioning a brand (§7.4). A type is `Discardable` if it holds nothing linear, and `Escapable` if it holds nothing `nonescaping`.
 
 ---
 
@@ -319,7 +321,7 @@ public enum Request {
 - Patterns support literals (including negative integers `case -1:`), wildcards `_`, bindings `let x`, or-patterns `case .a | .b:`, guards `where expr`, and nested patterns.
 - **Struct patterns** `Point(x: let a, y: _)` destructure a struct whose fields are all visible at that point. Every field must be named or covered by a trailing `..`; a `linear` struct may not use `..`.
 - **Bare identifiers.** In a `case` pattern, a bare identifier must name a `const` or a payload-free enum case and is compared with `==`; `let x` binds. In a `let`, `var` or `for` pattern, a bare identifier binds.
-- **Or-patterns** must bind the same names at the same types in every alternative. A guard that fails moves on to the next arm.
+- **Or-patterns** must bind the same names at the same types in every alternative. A guard sees its arm's bindings as read-only borrows and cannot move them; ownership passes only when the arm is taken. A guard that fails moves on to the next arm.
 
 ### 6.3 Layout attributes
 
@@ -369,12 +371,12 @@ Protocols may declare associated types (`type Element`), pinned by name in brack
 |---|---|
 | `Primitive` | the type is an integer, float or `Bool` |
 | `Trivial` | §5.2 |
-| `Copyable` | no `deinit`, not `unique`, not `linear`, no non-copyable field |
+| `Copyable` | not move-only (§5.2) |
 | `Discardable` | holds nothing `linear` (§5.8) |
 | `Escapable` | holds nothing `nonescaping` (§5.8) |
 | `Sendable` | every field is `Sendable`. Primitives, `Atomic[T]`, `StrConst`, `Ptr`/`MutPtr` (an address; dereferencing needs `RawMemory`) and function pointers are. `Span[T]`/`MutSpan[T]` are when `T` is. **`RawCell[T]` is not.** |
 
-`Sendable` means a value may be moved to, or read from, another thread or core. It is the property a library `spawn`, channel or per-core hand-off demands of what crosses (`func spawn[T: Sendable](_ value: sink T, ...)`).
+`Sendable` means a value may be moved to, or read from, another thread or core. It is the property a library `spawn`, channel or per-core hand-off demands of what crosses (`func spawn[T: Sendable & Escapable](_ value: sink T, ...)`).
 
 - **`Sendable` is the one marker that may be asserted.** A type that holds a `RawCell` and guards it (a `Mutex`, an `Arc`) declares `@asserted extension Mutex: Sendable {}` in its defining package. The assertion is listed by `vestra audit --unsafe`, requires a `// Safety:` comment, and is a compile error in a module that forbids `RawMemory`.
 - A closure value is `Sendable` when every capture is. A function-typed or `dyn` parameter demands it in its type: `@sendable (T) -> U`, `dyn P & Sendable`.
@@ -404,7 +406,7 @@ withDevice(raw, { [Brand] dev =>
 })
 ```
 
-Inside `body`, `Device[Brand]` and any `Queue[Brand]` created from it share the same `Brand`. A queue from a second `withDevice` call has a distinct `Brand2` and **cannot** be passed to the first device (catching runtime-discovered instance mix-ups like E17 at compile time, with zero runtime cost and zero lifetime annotations). A value whose type mentions `Brand` cannot leave `body`: it cannot be returned, stored in a `dyn P`, or written to a place declared outside the closure.
+Inside `body`, `Device[Brand]` and any `Queue[Brand]` created from it share the same `Brand`. A queue from a second `withDevice` call has a distinct `Brand2` and **cannot** be passed to the first device (catching runtime-discovered instance mix-ups like E17 at compile time, with zero runtime cost and zero lifetime annotations). A value whose type mentions `Brand`, or that holds one (§5.8), cannot leave `body`: it cannot be returned, stored in a `dyn P`, or written to a place declared outside the closure.
 
 ---
 
@@ -609,7 +611,7 @@ Three checks that were language features in Vestra 1 are library patterns here. 
 - **ABI:** **Tier C** for `@extern("C")` and `@repr(C)` items. **Tier V** for native Vestra items:
   - marker capabilities and zero-sized struct capabilities are erased; other capabilities pass as hidden parameters (§8.1);
   - `throws(E)` returns `Result[T, E]`;
-  - `inout` passes by pointer; `read` passes a primitive, pointer, `StrConst`, `Span`, `MutSpan`, `Str` or `dyn P` by value, and any other implicitly copyable value of at most two machine words by value unless the function's result or error type may be `nonescaping` (a returned view must not point at the callee's copy, §5.4); everything else passes by pointer, with compile-time-only lifetimes.
+  - `inout` passes by pointer; `read` passes by value a parameter whose declared type is `Primitive`, a pointer, `StrConst`, `Span`, `MutSpan`, `Str` or `dyn P`, and any other implicitly copyable value of at most two machine words by value unless the function's result or error type may be `nonescaping` (a returned view must not point at the callee's copy, §5.4); everything else passes by pointer, with compile-time-only lifetimes.
 
   So a typestate or capability layer over raw register access adds no instructions.
 - **Tooling (`vestra`):** `build`, `check`, `test`, `fmt`, `audit`. `audit --capabilities` lists each function's row; `--unsafe` lists every discharge with its `// Safety:` comment; `--asm` lists every `asm` block with its template, so system-register writes stay reviewable now that `Sysreg` is a library; `--linkage` lists every linkage attribute.
@@ -639,7 +641,9 @@ ESCAPE      ::= '\' ('n' | 'r' | 't' | '0' | '\' | '"' | "'" | 'x' HEX HEX | 'u{
 STRING      ::= '"'  ( CHAR | ESCAPE )* '"'
 BYTESTRING  ::= 'b"' ( BYTE | ESCAPE )* '"'
 BYTECHAR    ::= "b'" ( BYTE | ESCAPE ) "'"
-COMMENT     ::= '//' CHAR* NEWLINE | '/*' (CHAR | COMMENT)* '*/'   (* nests *)
+COMMENT     ::= '//' (* any scalars up to the line end *)
+              | '/*' (* any scalars, with nested comments *) '*/'
+              (* trivia: removed before parsing; a line end after or inside one still counts *)
 
 (* Keywords (53) *)
 (* module import forbid func struct enum protocol extension deinit
@@ -777,8 +781,8 @@ unop        ::= '-' | '!' | '~'
 binop       ::= '*' | '/' | '%' | '&*' | '+' | '-' | '&+' | '&-' | '<<' | '>>'
               | '&' | '^' | '|' | '..' | '..<'
               | '==' | '!=' | '<' | '<=' | '>' | '>=' | '&&' | '||' | '??'
-arm         ::= 'case' pattern ('|' pattern)* ('where' expr)? ':' (expr | block)
-              | 'default' ':' (expr | block)
+arm         ::= 'case' pattern ('|' pattern)* ('where' expr)? ':' (statement | block)
+              | 'default' ':' (statement | block)
 
 (* Patterns *)
 pattern     ::= '_' | '-'? INT | FLOAT | STRING | BYTECHAR | 'true' | 'false' | 'nil'
@@ -820,12 +824,14 @@ One decision is deliberately deferred.
 
 1. **Narrowing the result bound of a view (§5.4).** The all-arguments rule is conservative: a view returned by a function is bounded by every borrowed argument, including ones it does not derive from. The VestraOS port built its whole table design on span fields without hitting this, so there is no evidence yet that the rule is too tight. If a port does hit it, the smallest fix is an attribute naming the bounding parameters; it names parameters, not lifetimes. It waits for a concrete failing case.
 
+   *2026-12-04:* review found them. Under §5.4 an iterator cannot yield two independent items, a parser cannot return a token while its `inout` position is read, and a temporary key or a capability in the row confines a result that does not use it. Naming parameters is not enough for the first: the result must be bounded by what the iterator *views*, not by the iterator. So an attribute would have to name either a parameter or "through" a parameter (its own bound). Awaiting a decision.
+
 **Decided (2026-12-04), recorded here because each reverses or extends an earlier position:**
 
 - Arithmetic overflow and out-of-range shifts trap in every profile (§4.1). Vestra 1 wrapped in release (decision of 2026-12-01).
 - `unique struct` declares a move-only type (§5.2). Without it a token struct is `Trivial` and copies silently.
 - `as` checks visibility at every depth and refuses type parameters and brands (§4.2); tuples are transitively `linear` and `nonescaping` (§5.4, §5.5); `derive` requires every field visible (§10). The first two close holes found by porting the conformance cases.
-- Every view has a bound, checked where a function returns one and wherever one is stored; only a `read` primitive, pointer or `StrConst` fails to bound a result (§5.4).
+- Every view has a bound, checked where a function returns one and wherever one is stored; only a `read` argument declared `Primitive`, pointer or `StrConst` fails to bound a result (§5.4).
 - A `dyn P` is a borrowed view and owns nothing (§7.3); a `some P` result is linear and `nonescaping` unless its bounds say otherwise.
 - `Escapable` is a derived marker (§7.3). `RawCell[T]` holds its `T` and has a consuming `unwrap` (§12.4).
 - Initialization state, partial moves and known-`nil` are flow-sensitive rules (§5.7).

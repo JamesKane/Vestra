@@ -18,4 +18,4 @@ func dangle(_ k: model.Lease[4]) -> MutSpan[UInt8] { // @bad
     view(k, &a) // @bad
 } // @bad
 
-public func caseBody(_ g: sink model.Grants) {} // @ok
+public func caseBody(_ g: sink model.Grants) {}

@@ -1,0 +1,17 @@
+// A23: lose a linear value through an associated type
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+protocol Giver {
+    type Item
+    sink func give() -> Item
+}
+
+func pass[S: Giver](_ s: sink S) -> S.Item { s.give() } // @ok
+
+func lose[S: Giver](_ s: sink S) { // @bad
+    let item = s.give() // @bad
+} // @bad
+
+public func caseBody(_ g: sink model.Grants) {}
