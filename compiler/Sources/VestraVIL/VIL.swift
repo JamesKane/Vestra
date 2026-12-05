@@ -1,0 +1,479 @@
+import VestraCore
+import VestraSema
+import VestraSyntax
+
+/// Compact basic block identifier within a `VILFunction`.
+public struct BlockID: Hashable, Sendable, Comparable, CustomStringConvertible {
+    public let rawValue: Int
+    public init(_ rawValue: Int) { self.rawValue = rawValue }
+    public static func < (lhs: BlockID, rhs: BlockID) -> Bool { lhs.rawValue < rhs.rawValue }
+    public var description: String { "bb\(rawValue)" }
+}
+
+/// Compact local/parameter/temporary identifier within a `VILFunction`.
+public struct LocalID: Hashable, Sendable, Comparable, CustomStringConvertible {
+    public let rawValue: Int
+    public init(_ rawValue: Int) { self.rawValue = rawValue }
+    public static func < (lhs: LocalID, rhs: LocalID) -> Bool { lhs.rawValue < rhs.rawValue }
+    public var description: String { "%\(rawValue)" }
+}
+
+/// Compact borrow token identifier within a `VILFunction`.
+public struct BorrowID: Hashable, Sendable, Comparable, CustomStringConvertible {
+    public let rawValue: Int
+    public init(_ rawValue: Int) { self.rawValue = rawValue }
+    public static func < (lhs: BorrowID, rhs: BorrowID) -> Bool { lhs.rawValue < rhs.rawValue }
+    public var description: String { "b#\(rawValue)" }
+}
+
+public enum BorrowMode: String, Equatable, Hashable, Sendable {
+    case read
+    case inoutMut = "inout"
+}
+
+public enum PlaceProjection: Equatable, Hashable, Sendable, CustomStringConvertible {
+    case field(name: String, index: Int)
+    case constIndex(Int)
+    case dynIndex
+    case deref
+
+    public var description: String {
+        switch self {
+        case .field(let name, _): return ".\(name)"
+        case .constIndex(let i): return "[\(i)]"
+        case .dynIndex: return "[*]"
+        case .deref: return ".*"
+        }
+    }
+}
+
+/// A memory location rooted at a local/parameter plus a projection chain (§5.3, §5.7).
+public struct Place: Equatable, Hashable, Sendable, CustomStringConvertible {
+    public let root: LocalID
+    public let projections: [PlaceProjection]
+
+    public init(root: LocalID, projections: [PlaceProjection] = []) {
+        self.root = root
+        self.projections = projections
+    }
+
+    public func appending(_ proj: PlaceProjection) -> Place {
+        Place(root: root, projections: projections + [proj])
+    }
+
+    public var parent: Place? {
+        guard !projections.isEmpty else { return nil }
+        return Place(root: root, projections: Array(projections.dropLast()))
+    }
+
+    public func isPrefix(of other: Place) -> Bool {
+        guard root == other.root, projections.count <= other.projections.count else { return false }
+        for i in 0..<projections.count {
+            if projections[i] != other.projections[i] { return false }
+        }
+        return true
+    }
+
+    /// §5.3 Rule 4: Two places overlap if they share a root and agree up to the shorter length
+    /// (treating `.dynIndex` as overlapping any index into the same array, and `@repr(union)` fields as overlapping).
+    public func overlaps(_ other: Place, isUnionAt: ((Place) -> Bool)? = nil) -> Bool {
+        guard root == other.root else { return false }
+        let minLen = min(projections.count, other.projections.count)
+        for i in 0..<minLen {
+            let a = projections[i]
+            let b = other.projections[i]
+            if a == b { continue }
+            switch (a, b) {
+            case (.dynIndex, .constIndex), (.constIndex, .dynIndex), (.dynIndex, .dynIndex):
+                continue
+            case (.field, .field):
+                if let isUnionAt, isUnionAt(Place(root: root, projections: Array(projections.prefix(i)))) {
+                    return true
+                }
+                return false
+            default:
+                return false
+            }
+        }
+        return true
+    }
+
+    public var description: String {
+        "\(root)" + projections.map(\.description).joined()
+    }
+}
+
+/// Source dependency of a `nonescaping` view (§5.4).
+public enum ViewSource: Equatable, Hashable, Sendable, CustomStringConvertible {
+    /// Borrowed from a named place (local or parameter).
+    case place(Place, mode: BorrowMode)
+    /// Derived from the *own bound* (what it views, not its inline storage) of a parameter or local (`through: p`).
+    case paramBound(LocalID)
+    /// Unattached view tied to a lexical scope depth (or `with` discharge block).
+    case scope(Int)
+    /// Static/global data: unbounded, may escape anywhere.
+    case staticData
+
+    public var description: String {
+        switch self {
+        case .place(let p, let m): return "\(m.rawValue)(\(p))"
+        case .paramBound(let l): return "bound(\(l))"
+        case .scope(let d): return "scope(\(d))"
+        case .staticData: return "static"
+        }
+    }
+}
+
+/// Parsed `@bounded(by: p)` or `@bounded(through: p)` entry on a function signature (§5.4).
+public struct BoundedEntry: Equatable, Hashable, Sendable {
+    public enum Kind: String, Equatable, Hashable, Sendable {
+        case by
+        case through
+    }
+    public let kind: Kind
+    public let paramName: String
+    public let span: SourceSpan
+
+    public init(kind: Kind, paramName: String, span: SourceSpan) {
+        self.kind = kind
+        self.paramName = paramName
+        self.span = span
+    }
+}
+
+public enum LocalKind: Equatable, Sendable {
+    case param(mode: ParamMode)
+    case local
+    case temp
+    case borrowedPattern(source: Place?)
+    case closureCapture(outerName: String, isMutable: Bool, outerType: TypeID)
+    case dropFlag
+}
+
+public struct LocalInfo: Sendable {
+    public let id: LocalID
+    public let name: String
+    public let type: TypeID
+    public let isMutable: Bool
+    public let kind: LocalKind
+    public let scopeDepth: Int
+    public let declSpan: SourceSpan
+    public let isLinear: Bool
+    public let isNonescaping: Bool
+    public let isWritableView: Bool
+    public let isImplicitlyCopyable: Bool
+    public let isCopyable: Bool
+    public let hasDeinit: Bool
+    public var dropFlagLocal: LocalID?
+
+    public init(
+        id: LocalID,
+        name: String,
+        type: TypeID,
+        isMutable: Bool,
+        kind: LocalKind,
+        scopeDepth: Int,
+        declSpan: SourceSpan,
+        isLinear: Bool,
+        isNonescaping: Bool,
+        isWritableView: Bool,
+        isImplicitlyCopyable: Bool,
+        isCopyable: Bool,
+        hasDeinit: Bool,
+        dropFlagLocal: LocalID? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.type = type
+        self.isMutable = isMutable
+        self.kind = kind
+        self.scopeDepth = scopeDepth
+        self.declSpan = declSpan
+        self.isLinear = isLinear
+        self.isNonescaping = isNonescaping
+        self.isWritableView = isWritableView
+        self.isImplicitlyCopyable = isImplicitlyCopyable
+        self.isCopyable = isCopyable
+        self.hasDeinit = hasDeinit
+        self.dropFlagLocal = dropFlagLocal
+    }
+}
+
+public enum VILOperand: Equatable, Sendable, CustomStringConvertible {
+    case place(Place)
+    case local(LocalID)
+    case constant(String)
+    case nilConst
+    case unit
+
+    public var description: String {
+        switch self {
+        case .place(let p): return p.description
+        case .local(let l): return l.description
+        case .constant(let s): return s
+        case .nilConst: return "nil"
+        case .unit: return "()"
+        }
+    }
+}
+
+public struct VILCallArg: Equatable, Sendable {
+    public let mode: ParamMode
+    public let operand: VILOperand
+    public let borrowID: BorrowID?
+    public let span: SourceSpan
+
+    public init(mode: ParamMode, operand: VILOperand, borrowID: BorrowID? = nil, span: SourceSpan) {
+        self.mode = mode
+        self.operand = operand
+        self.borrowID = borrowID
+        self.span = span
+    }
+}
+
+/// VIL SSA/place-based instruction inside a `BasicBlock`.
+public enum VILInstruction: Sendable {
+    // Storage & initialization
+    case initPlace(Place, value: VILOperand, isNilInit: Bool, span: SourceSpan)
+    case assignPlace(Place, value: VILOperand, isNilAssign: Bool, span: SourceSpan)
+    case readPlace(Place, span: SourceSpan)
+    case movePlace(Place, dest: LocalID?, span: SourceSpan)
+    case copyPlace(Place, explicit: Bool, dest: LocalID?, span: SourceSpan)
+    case destructure(Place, span: SourceSpan)
+    case discardValue(LocalID, type: TypeID, span: SourceSpan)
+    case arrayInitElement(Place, isNil: Bool, span: SourceSpan)
+
+    // Optional slot state
+    case optTake(Place, dest: LocalID?, span: SourceSpan)
+    case optPut(Place, value: VILOperand, span: SourceSpan)
+    case optReplace(Place, value: VILOperand, dest: LocalID?, span: SourceSpan)
+    case assumeKnownNil(Place, span: SourceSpan)
+    case clearKnownNil(Place, span: SourceSpan)
+
+    // Borrows & views
+    case beginBorrow(BorrowID, Place, mode: BorrowMode, span: SourceSpan)
+    case endBorrow(BorrowID, span: SourceSpan)
+    case mintView(dest: LocalID, sources: [ViewSource], isWritable: Bool, isSplitPiece: Bool, splitGroupID: Int?, span: SourceSpan)
+    case storeView(destPlace: Place, valueLocal: LocalID, isThroughView: Bool, span: SourceSpan)
+
+    // Calls & operations
+    case call(
+        calleeSym: SymbolID?,
+        calleeName: String,
+        isNoPanic: Bool,
+        isIndirect: Bool,
+        args: [VILCallArg],
+        dest: LocalID?,
+        span: SourceSpan
+    )
+    case checkedArith(op: BinaryOp, span: SourceSpan)
+    case checkedUnaryNeg(span: SourceSpan)
+    case wrappingArith(op: BinaryOp, span: SourceSpan)
+    case checkedCast(span: SourceSpan)
+    case boundsCheck(span: SourceSpan)
+    case forceUnwrap(span: SourceSpan)
+    case tryForce(span: SourceSpan)
+    case splitOrChunks(span: SourceSpan)
+    case atomicOp(isDynamicOrder: Bool, span: SourceSpan)
+    case panicCall(span: SourceSpan)
+
+    // Scope, loop, and deinit markers
+    case scopeExit(locals: [LocalID], span: SourceSpan)
+    case loopHead(id: Int, span: SourceSpan)
+    case consumingLoopBegin(place: Place, span: SourceSpan)
+    case consumingLoopEnd(span: SourceSpan)
+    case deinitCall(local: LocalID, guardedByFlag: LocalID?, span: SourceSpan)
+}
+
+public enum VILTerminator: Equatable, Sendable {
+    case br(BlockID)
+    case condBr(thenBlock: BlockID, elseBlock: BlockID)
+    case switchEnum(targets: [BlockID])
+    case returnValue(VILOperand?, span: SourceSpan)
+    case throwErr(VILOperand?, span: SourceSpan)
+    case panic(span: SourceSpan)
+    case unreachable
+}
+
+public final class BasicBlock {
+    public let id: BlockID
+    public let label: String
+    public var instructions: [VILInstruction] = []
+    public var terminator: VILTerminator = .unreachable
+    public var predecessors: [BlockID] = []
+
+    public init(id: BlockID, label: String) {
+        self.id = id
+        self.label = label
+    }
+
+    public var successors: [BlockID] {
+        switch terminator {
+        case .br(let t): return [t]
+        case .condBr(let t, let e): return [t, e]
+        case .switchEnum(let ts): return ts
+        case .returnValue, .throwErr, .panic, .unreachable: return []
+        }
+    }
+}
+
+/// Complete CFG representation of a Vestra 2 function, method, or closure.
+public final class VILFunction {
+    public let name: String
+    public let symbol: SymbolID?
+    public let fileID: FileID
+    public let moduleID: ModuleID
+    public let isClosure: Bool
+    public let isNoPanic: Bool
+    public let isPanicHandler: Bool
+    public let isInterrupt: Bool
+    public let returnType: TypeID
+    public let throwsType: TypeID?
+    public let boundedEntries: [BoundedEntry]
+    public let span: SourceSpan
+
+    public var locals: [LocalInfo] = []
+    public var blocks: [BasicBlock] = []
+    public var nestedClosures: [VILFunction] = []
+
+    /// Records outer places borrowed by this closure (if `isClosure == true`) so caller can emit borrows!
+    public var capturedOuterAccesses: [(outerName: String, mode: BorrowMode, isMoved: Bool, span: SourceSpan)] = []
+
+    public var entryBlock: BlockID { BlockID(0) }
+
+    public init(
+        name: String,
+        symbol: SymbolID?,
+        fileID: FileID,
+        moduleID: ModuleID,
+        isClosure: Bool = false,
+        isNoPanic: Bool = false,
+        isPanicHandler: Bool = false,
+        isInterrupt: Bool = false,
+        returnType: TypeID,
+        throwsType: TypeID?,
+        boundedEntries: [BoundedEntry] = [],
+        span: SourceSpan
+    ) {
+        self.name = name
+        self.symbol = symbol
+        self.fileID = fileID
+        self.moduleID = moduleID
+        self.isClosure = isClosure
+        self.isNoPanic = isNoPanic
+        self.isPanicHandler = isPanicHandler
+        self.isInterrupt = isInterrupt
+        self.returnType = returnType
+        self.throwsType = throwsType
+        self.boundedEntries = boundedEntries
+        self.span = span
+    }
+
+    @discardableResult
+    public func addLocal(_ info: LocalInfo) -> LocalID {
+        locals.append(info)
+        return info.id
+    }
+
+    @discardableResult
+    public func addBlock(label: String) -> BlockID {
+        let id = BlockID(blocks.count)
+        blocks.append(BasicBlock(id: id, label: label))
+        return id
+    }
+
+    public func computePredecessors() {
+        for b in blocks { b.predecessors.removeAll() }
+        for b in blocks {
+            for succ in b.successors {
+                if !blocks[succ.rawValue].predecessors.contains(b.id) {
+                    blocks[succ.rawValue].predecessors.append(b.id)
+                }
+            }
+        }
+    }
+}
+
+/// Deterministic textual printer for `vestrac dump-vil` and snapshot tests.
+public enum VILPrinter {
+    public static func printFunction(_ fn: VILFunction, types: TypeTable, symbols: SymbolTable) -> String {
+        var out = ""
+        let nopanicStr = fn.isNoPanic ? "@nopanic " : ""
+        out += "\(nopanicStr)vil func \(fn.name) -> \(types.format(fn.returnType, symbols: symbols)) {\n"
+        for l in fn.locals {
+            let flags = [
+                l.isMutable ? "var" : "let",
+                l.isLinear ? "linear" : nil,
+                l.isNonescaping ? "nonescaping" : nil,
+                l.hasDeinit ? "deinit" : nil,
+            ].compactMap { $0 }.joined(separator: " ")
+            out += "  local \(l.id) (\(l.name)): \(types.format(l.type, symbols: symbols)) [\(flags)]\n"
+        }
+        for bb in fn.blocks {
+            out += " \(bb.id) (\(bb.label)):\n"
+            for inst in bb.instructions {
+                out += "    \(formatInst(inst))\n"
+            }
+            out += "    \(formatTerm(bb.terminator))\n"
+        }
+        out += "}\n"
+        for c in fn.nestedClosures {
+            out += printFunction(c, types: types, symbols: symbols)
+        }
+        return out
+    }
+
+    private static func formatInst(_ inst: VILInstruction) -> String {
+        switch inst {
+        case .initPlace(let p, let v, let isNil, _): return "init \(p) = \(v)\(isNil ? " [nil]" : "")"
+        case .assignPlace(let p, let v, let isNil, _): return "assign \(p) = \(v)\(isNil ? " [nil]" : "")"
+        case .readPlace(let p, _): return "read \(p)"
+        case .movePlace(let p, let d, _): return "move \(p)\(d.map { " -> \($0)" } ?? "")"
+        case .copyPlace(let p, let exp, let d, _): return "\(exp ? "copy" : "implicit_copy") \(p)\(d.map { " -> \($0)" } ?? "")"
+        case .destructure(let p, _): return "destructure \(p)"
+        case .discardValue(let l, _, _): return "discard \(l)"
+        case .arrayInitElement(let p, let isNil, _): return "array_init \(p)\(isNil ? " [nil]" : "")"
+        case .optTake(let p, let d, _): return "opt_take \(p)\(d.map { " -> \($0)" } ?? "")"
+        case .optPut(let p, let v, _): return "opt_put \(p), \(v)"
+        case .optReplace(let p, let v, let d, _): return "opt_replace \(p), \(v)\(d.map { " -> \($0)" } ?? "")"
+        case .assumeKnownNil(let p, _): return "assume_nil \(p)"
+        case .clearKnownNil(let p, _): return "clear_nil \(p)"
+        case .beginBorrow(let b, let p, let m, _): return "begin_borrow \(b) \(m.rawValue) \(p)"
+        case .endBorrow(let b, _): return "end_borrow \(b)"
+        case .mintView(let d, let srcs, let w, let sp, _, _):
+            let sStr = srcs.map(\.description).joined(separator: ", ")
+            return "mint_view \(d) [\(sStr)]\(w ? " writable" : "")\(sp ? " split" : "")"
+        case .storeView(let dst, let v, let thr, _): return "store_view \(dst) <- \(v)\(thr ? " [through]" : "")"
+        case .call(_, let name, _, _, let args, let d, _):
+            let aStr = args.map { "\($0.mode.rawValue) \($0.operand)" }.joined(separator: ", ")
+            return "\(d.map { "\($0) = " } ?? "")call \(name)(\(aStr))"
+        case .checkedArith(let op, _): return "checked_arith \(op.rawValue)"
+        case .checkedUnaryNeg: return "checked_neg"
+        case .wrappingArith(let op, _): return "wrapping_arith \(op.rawValue)"
+        case .checkedCast: return "checked_cast"
+        case .boundsCheck: return "bounds_check"
+        case .forceUnwrap: return "force_unwrap"
+        case .tryForce: return "try_force"
+        case .splitOrChunks: return "split_or_chunks"
+        case .atomicOp(let dyn, _): return "atomic_op\(dyn ? " [dynamic_order]" : "")"
+        case .panicCall: return "panic_call"
+        case .scopeExit(let ls, _): return "scope_exit [\(ls.map(\.description).joined(separator: ", "))]"
+        case .loopHead(let id, _): return "loop_head #\(id)"
+        case .consumingLoopBegin(let p, _): return "consuming_loop_begin \(p)"
+        case .consumingLoopEnd: return "consuming_loop_end"
+        case .deinitCall(let l, let flag, _): return "deinit \(l)\(flag.map { " if \($0)" } ?? "")"
+        }
+    }
+
+    private static func formatTerm(_ term: VILTerminator) -> String {
+        switch term {
+        case .br(let b): return "br \(b)"
+        case .condBr(let t, let e): return "cond_br \(t), \(e)"
+        case .switchEnum(let ts): return "switch_enum [\(ts.map(\.description).joined(separator: ", "))]"
+        case .returnValue(let v, _): return "return\(v.map { " \($0)" } ?? "")"
+        case .throwErr(let v, _): return "throw\(v.map { " \($0)" } ?? "")"
+        case .panic: return "panic"
+        case .unreachable: return "unreachable"
+        }
+    }
+}

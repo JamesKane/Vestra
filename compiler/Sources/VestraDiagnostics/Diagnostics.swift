@@ -1,0 +1,147 @@
+import VestraCore
+
+public enum DiagnosticSeverity: String, Sendable {
+    case error
+    case warning
+    case note
+}
+
+/// Stable diagnostic tags matching `conformance/expect.tsv` and SPEC.md rules.
+public enum DiagnosticTag: String, Sendable, CaseIterable {
+    case syntax = "syntax"
+    case ioError = "io-error"
+    case closedModule = "closed-module"
+    case notVisible = "not-visible"
+    case noMember = "no-member"
+    case typeMismatch = "type-mismatch"
+    case invalidCast = "invalid-cast"
+    case useAfterMove = "use-after-move"
+    case copyOfMoveOnly = "copy-of-move-only"
+    case movedWhileBorrowed = "moved-while-borrowed"
+    case linearNotConsumed = "linear-not-consumed"
+    case exclusivity = "exclusivity"
+    case forbiddenCapability = "forbidden-capability"
+    case interruptRow = "interrupt-row"
+    case comptimeAssert = "comptime-assert"
+    case noPanicViolation = "nopanic-violation"
+    case moveOutOfCapture = "move-out-of-capture"
+    case moveOutOfBorrow = "move-out-of-borrow"
+    case slotNotEmpty = "slot-not-empty"
+    case viewEscapes = "view-escapes"
+    case unimplemented = "unimplemented"
+}
+
+public struct DiagnosticLabel: Sendable, Hashable {
+    public let span: SourceSpan
+    public let message: String
+    public let isPrimary: Bool
+
+    public init(span: SourceSpan, message: String, isPrimary: Bool = false) {
+        self.span = span
+        self.message = message
+        self.isPrimary = isPrimary
+    }
+}
+
+public struct Diagnostic: Sendable, Hashable {
+    public let severity: DiagnosticSeverity
+    public let tag: DiagnosticTag
+    public let message: String
+    public let primarySpan: SourceSpan?
+    public let labels: [DiagnosticLabel]
+
+    public init(
+        severity: DiagnosticSeverity,
+        tag: DiagnosticTag,
+        message: String,
+        primarySpan: SourceSpan? = nil,
+        labels: [DiagnosticLabel] = []
+    ) {
+        self.severity = severity
+        self.tag = tag
+        self.message = message
+        self.primarySpan = primarySpan
+        self.labels = labels
+    }
+}
+
+/// Collects and renders structured diagnostics with stable `[<tag>]` codes.
+public final class DiagnosticEngine {
+    public private(set) var diagnostics: [Diagnostic] = []
+
+    public init() {}
+
+    public func emit(_ diagnostic: Diagnostic) {
+        diagnostics.append(diagnostic)
+    }
+
+    public func error(
+        _ tag: DiagnosticTag,
+        _ message: String,
+        at span: SourceSpan? = nil,
+        labels: [DiagnosticLabel] = []
+    ) {
+        emit(Diagnostic(
+            severity: .error,
+            tag: tag,
+            message: message,
+            primarySpan: span,
+            labels: labels
+        ))
+    }
+
+    public func warning(
+        _ tag: DiagnosticTag,
+        _ message: String,
+        at span: SourceSpan? = nil,
+        labels: [DiagnosticLabel] = []
+    ) {
+        emit(Diagnostic(
+            severity: .warning,
+            tag: tag,
+            message: message,
+            primarySpan: span,
+            labels: labels
+        ))
+    }
+
+    public var hasErrors: Bool {
+        diagnostics.contains { $0.severity == .error }
+    }
+
+    /// Truncates recorded diagnostics back to `count` (used for speculative parsing rollback).
+    public func truncate(to count: Int) {
+        if count < diagnostics.count {
+            diagnostics.removeSubrange(count..<diagnostics.count)
+        }
+    }
+
+    public func renderAll(using sources: SourceManager) -> String {
+        diagnostics.map { render($0, using: sources) }.joined(separator: "\n")
+    }
+
+    public func render(_ diag: Diagnostic, using sources: SourceManager) -> String {
+        var out = "\(diag.severity.rawValue)[\(diag.tag.rawValue)]: \(diag.message)"
+        if let span = diag.primarySpan {
+            let file = sources.file(for: span.fileID)
+            let loc = file.lineColumn(for: span.start)
+            let lineStr = file.lineText(line: loc.line)
+            let lineNum = String(loc.line)
+            let pad = String(repeating: " ", count: lineNum.count)
+            let maxLineCarets = max(1, lineStr.utf8.count - max(0, loc.column - 1))
+            let caretCount = max(1, min(Int(span.byteCount), maxLineCarets))
+            let caretPad = String(repeating: " ", count: max(0, loc.column - 1))
+            let carets = String(repeating: "^", count: caretCount)
+            out += "\n\(pad) --> \(file.path):\(loc.line):\(loc.column)"
+            out += "\n\(pad) |"
+            out += "\n\(lineNum) | \(lineStr)"
+            out += "\n\(pad) | \(caretPad)\(carets)"
+        }
+        for label in diag.labels {
+            let file = sources.file(for: label.span.fileID)
+            let loc = file.lineColumn(for: label.span.start)
+            out += "\n  note: \(label.message) (\(file.path):\(loc.line):\(loc.column))"
+        }
+        return out
+    }
+}

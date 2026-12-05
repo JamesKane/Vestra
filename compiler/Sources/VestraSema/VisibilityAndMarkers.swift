@@ -1,0 +1,784 @@
+import VestraCore
+import VestraDiagnostics
+import VestraSyntax
+
+/// Visibility, `holdsByValue` (§5.8), derived marker protocols (§7.3),
+/// and 6-rule `as` bit-cast validation (§4.2).
+public struct SemaRules {
+    public let types: TypeTable
+    public let symbols: SymbolTable
+    public let target: TargetConfig
+
+    public init(types: TypeTable, symbols: SymbolTable, target: TargetConfig = .macOSArm64) {
+        self.types = types
+        self.symbols = symbols
+        self.target = target
+    }
+
+    // MARK: - Visibility (§6.1)
+
+    public func isAccessible(
+        visibility: Visibility,
+        declFileID: FileID,
+        declModuleID: ModuleID,
+        fromFile: FileID,
+        fromModule: ModuleID
+    ) -> Bool {
+        switch visibility {
+        case .public, .package:
+            return true
+        case .internal:
+            return declModuleID == fromModule
+        case .private:
+            return declFileID == fromFile
+        }
+    }
+
+    /// Returns the synthesized memberwise initializer visibility of a struct:
+    /// the minimum visibility of all its fields (or the struct's own visibility if it has no fields).
+    public func memberwiseInitVisibility(of s: StructSymbol) -> (Visibility, FileID, ModuleID) {
+        var minVis = s.visibility
+        var originFile = s.declFileID
+        var originMod = s.declModuleID
+        for field in s.fields {
+            if visibilityRank(field.visibility) < visibilityRank(minVis) {
+                minVis = field.visibility
+                originFile = field.declFileID
+                originMod = field.declModuleID
+            }
+        }
+        return (minVis, originFile, originMod)
+    }
+
+    private func visibilityRank(_ v: Visibility) -> Int {
+        switch v {
+        case .private: return 0
+        case .internal: return 1
+        case .package: return 2
+        case .public: return 3
+        }
+    }
+
+    // MARK: - holdsByValue (§5.8)
+
+    /// Direct child types held by value inside `type` (with generic parameters substituted).
+    public func directHeldTypes(of typeID: TypeID) -> [TypeID] {
+        switch types[typeID] {
+        case .error, .primitive, .intLiteral, .floatLiteral, .metatype, .module, .typeParam, .assocType, .someBound, .dynBound, .function:
+            return []
+        case .array(let elem, _):
+            return [elem]
+        case .optional(let inner):
+            return [inner]
+        case .tuple(let elems):
+            return elems
+        case .nominal(let sym, let args):
+            if sym == symbols.ptrSym || sym == symbols.mutPtrSym || sym == symbols.spanSym || sym == symbols.mutSpanSym {
+                // Pointers and spans point to T; they do not hold T by value.
+                return []
+            }
+            if sym == symbols.rawCellSym || sym == symbols.atomicSym || sym == symbols.optionalSym {
+                // RawCell[T], Atomic[T], Optional[T] hold T by value (§5.8, §12.4).
+                return args.compactMap { if case .type(let t) = $0 { return t } else { return nil } }
+            }
+            if sym == symbols.resultSym {
+                return args.compactMap { if case .type(let t) = $0 { return t } else { return nil } }
+            }
+            switch symbols[sym] {
+            case .struct(let s):
+                let subst = buildSubstitution(params: s.genericParams, args: args)
+                return s.fields.map { substitute($0.type, with: subst) }
+            case .enum(let e):
+                let subst = buildSubstitution(params: e.genericParams, args: args)
+                return e.cases.flatMap { c in c.payloads.map { substitute($0.type, with: subst) } }
+            default:
+                return []
+            }
+        }
+    }
+
+    // MARK: - Generic Substitution
+
+    public func buildSubstitution(params: [GenericParamInfo], args: [TypeArg]) -> [SymbolID: TypeArg] {
+        var map: [SymbolID: TypeArg] = [:]
+        for (p, a) in zip(params, args) {
+            map[p.symbol] = a
+        }
+        return map
+    }
+
+    public func substitute(_ typeID: TypeID, with subst: [SymbolID: TypeArg]) -> TypeID {
+        if subst.isEmpty { return typeID }
+        switch types[typeID] {
+        case .typeParam(let sym):
+            if case .type(let replacement) = subst[sym] {
+                return replacement
+            }
+            return typeID
+        case .assocType(let base, let protoSym, let name):
+            let newBase = substitute(base, with: subst)
+            if let resolved = resolveAssocType(on: newBase, protocolSym: protoSym, name: name) {
+                return resolved
+            }
+            return types.intern(.assocType(base: newBase, protocolSym: protoSym, name: name))
+        case .nominal(let sym, let args):
+            let newArgs = args.map { arg -> TypeArg in
+                switch arg {
+                case .type(let t): return .type(substitute(t, with: subst))
+                case .const(let c):
+                    if case .param(let pSym) = c, case .const(let rep) = subst[pSym] {
+                        return .const(rep)
+                    }
+                    return .const(c)
+                }
+            }
+            return types.intern(.nominal(sym, newArgs))
+        case .array(let elem, let count):
+            let newCount: ConstArgValue
+            if case .param(let pSym) = count, case .const(let rep) = subst[pSym] {
+                newCount = rep
+            } else {
+                newCount = count
+            }
+            return types.array(element: substitute(elem, with: subst), count: newCount)
+        case .optional(let inner):
+            return types.optional(substitute(inner, with: subst))
+        case .tuple(let elems):
+            return types.intern(.tuple(elems.map { substitute($0, with: subst) }))
+        case .function(let s, let np, let ne, let br, let ps, let caps, let th, let ret):
+            return types.intern(.function(
+                isSendable: s,
+                isNoPanic: np,
+                isNonescaping: ne,
+                brands: br,
+                params: ps.map { FnParamType(mode: $0.mode, type: substitute($0.type, with: subst)) },
+                capabilities: caps.map { substitute($0, with: subst) },
+                throwsType: th.map { substitute($0, with: subst) },
+                returnType: substitute(ret, with: subst)
+            ))
+        default:
+            return typeID
+        }
+    }
+
+    // MARK: - Protocol Conformance & Associated Type Projection (§7.3)
+
+    public func resolveAssocType(on base: TypeID, protocolSym: SymbolID, name: String) -> TypeID? {
+        let target: ConformanceTarget?
+        switch types[base] {
+        case .nominal(let sym, _): target = .nominal(sym)
+        case .primitive(let p): target = .primitive(p)
+        default: target = nil
+        }
+        if let target, let info = symbols.conformances[ConformanceKey(target: target, protocolSym: protocolSym)],
+           let boundTy = info.assocBindings[name] {
+            return boundTy
+        }
+        return nil
+    }
+
+    public func conforms(
+        _ typeID: TypeID,
+        to protoSym: SymbolID,
+        typeParamBounds: [SymbolID: [TypeID]] = [:]
+    ) -> Bool {
+        if typeID == types.errorType { return true }
+
+        // Check explicit bounds on a generic type parameter FIRST (so `[M: Discardable]` or `[T: Trivial]` works!).
+        if case .typeParam(let tpSym) = types[typeID], let bounds = typeParamBounds[tpSym] {
+            let isMarker = (protoSym == symbols.discardableProtoSym || protoSym == symbols.escapableProtoSym
+                || protoSym == symbols.copyableProtoSym || protoSym == symbols.sendableProtoSym)
+            if bounds.contains(where: { boundTy in
+                if case .nominal(let bSym, _) = types[boundTy] {
+                    if bSym == protoSym || protocolInherits(bSym, from: protoSym) { return true }
+                    if isMarker && (bSym == symbols.primitiveProtoSym || bSym == symbols.trivialProtoSym) { return true }
+                }
+                return false
+            }) {
+                return true
+            }
+        }
+
+        // Derived marker protocols (§7.3)
+        if protoSym == symbols.primitiveProtoSym { return isPrimitive(typeID) }
+        if protoSym == symbols.trivialProtoSym { return isTrivial(typeID) }
+        if protoSym == symbols.copyableProtoSym { return isCopyable(typeID) }
+        if protoSym == symbols.discardableProtoSym { return isDiscardable(typeID) }
+        if protoSym == symbols.escapableProtoSym { return isEscapable(typeID) }
+        if protoSym == symbols.sendableProtoSym { return isSendable(typeID) }
+
+        // Standard derivable protocols (§10)
+        if protoSym == symbols.eqProtoSym || protoSym == symbols.hashProtoSym
+            || protoSym == symbols.cloneProtoSym || protoSym == symbols.ordProtoSym
+        {
+            if conformsToStandardDerivable(typeID, protoSym: protoSym, typeParamBounds: typeParamBounds) {
+                return true
+            }
+        }
+
+        switch types[typeID] {
+        case .nominal(let sym, _):
+            return hasExplicitConformance(target: .nominal(sym), protoSym: protoSym)
+        case .primitive(let p):
+            return hasExplicitConformance(target: .primitive(p), protoSym: protoSym)
+        case .typeParam(let tpSym):
+            guard let bounds = typeParamBounds[tpSym] else { return false }
+            return bounds.contains { boundTy in
+                if case .nominal(let bSym, _) = types[boundTy] {
+                    return bSym == protoSym || protocolInherits(bSym, from: protoSym)
+                }
+                return false
+            }
+        case .someBound(let bs), .dynBound(let bs):
+            return bs.contains { b in
+                if case .nominal(let bSym, _) = types[b] {
+                    return bSym == protoSym || protocolInherits(bSym, from: protoSym)
+                }
+                return false
+            }
+        default:
+            return false
+        }
+    }
+
+    private func conformsToStandardDerivable(
+        _ typeID: TypeID,
+        protoSym: SymbolID,
+        typeParamBounds: [SymbolID: [TypeID]]
+    ) -> Bool {
+        switch types[typeID] {
+        case .primitive(let p):
+            if p == .never { return false }
+            if protoSym == symbols.eqProtoSym || protoSym == symbols.cloneProtoSym {
+                return true
+            }
+            // Hash and Ord on integers, Bool, StrConst, Str, Unit (not floats)
+            return !p.isFloat
+        case .intLiteral, .floatLiteral:
+            return true
+        case .array(let elem, _):
+            return conforms(elem, to: protoSym, typeParamBounds: typeParamBounds)
+        case .tuple(let elems):
+            return elems.allSatisfy { conforms($0, to: protoSym, typeParamBounds: typeParamBounds) }
+        case .optional(let inner):
+            return conforms(inner, to: protoSym, typeParamBounds: typeParamBounds)
+        case .nominal(let sym, _):
+            if sym == symbols.ptrSym || sym == symbols.mutPtrSym {
+                return true
+            }
+            if sym == symbols.spanSym {
+                return protoSym == symbols.cloneProtoSym
+            }
+            // MutSpan is move-only and cannot be cloned (§10)
+            return false
+        default:
+            return false
+        }
+    }
+
+    private func hasExplicitConformance(target: ConformanceTarget, protoSym: SymbolID) -> Bool {
+        if symbols.conformances[ConformanceKey(target: target, protocolSym: protoSym)] != nil {
+            return true
+        }
+        // Check if target conforms to any sub-protocol of protoSym.
+        for (key, _) in symbols.conformances where key.target == target {
+            if protocolInherits(key.protocolSym, from: protoSym) {
+                return true
+            }
+        }
+        return false
+    }
+
+    public func protocolInherits(_ subSym: SymbolID, from superSym: SymbolID, visited: Set<SymbolID> = []) -> Bool {
+        if subSym == superSym { return true }
+        if visited.contains(subSym) { return false }
+        var next = visited
+        next.insert(subSym)
+        guard case .protocol(let p) = symbols[subSym] else { return false }
+        for sup in p.superProtocols {
+            if case .nominal(let sSym, _) = types[sup], protocolInherits(sSym, from: superSym, visited: next) {
+                return true
+            }
+        }
+        return false
+    }
+
+    // MARK: - Derived Marker Protocols (§7.3)
+
+    public func isPrimitive(_ typeID: TypeID) -> Bool {
+        switch types[typeID] {
+        case .primitive(let p):
+            return p != .str
+        case .nominal(let sym, _):
+            return sym == symbols.ptrSym || sym == symbols.mutPtrSym
+        default:
+            return false
+        }
+    }
+
+    public func isTrivial(_ typeID: TypeID, visited: Set<TypeID> = []) -> Bool {
+        if visited.contains(typeID) { return true }
+        var nextVisited = visited
+        nextVisited.insert(typeID)
+        switch types[typeID] {
+        case .error: return true
+        case .primitive(let p): return p != .str
+        case .intLiteral, .floatLiteral: return true
+        case .array(let elem, _): return isTrivial(elem, visited: nextVisited)
+        case .optional(let inner): return isTrivial(inner, visited: nextVisited)
+        case .tuple(let elems): return elems.allSatisfy { isTrivial($0, visited: nextVisited) }
+        case .nominal(let sym, _):
+            if sym == symbols.ptrSym || sym == symbols.mutPtrSym { return true }
+            if sym == symbols.spanSym || sym == symbols.mutSpanSym || sym == symbols.rawCellSym || sym == symbols.atomicSym {
+                return false
+            }
+            switch symbols[sym] {
+            case .struct(let s):
+                if s.hasDeinit || !s.modifiers.isEmpty { return false }
+                return directHeldTypes(of: typeID).allSatisfy { isTrivial($0, visited: nextVisited) }
+            case .enum(let e):
+                if !e.modifiers.isEmpty { return false }
+                return directHeldTypes(of: typeID).allSatisfy { isTrivial($0, visited: nextVisited) }
+            default:
+                return false
+            }
+        default:
+            return false
+        }
+    }
+
+    public func isCopyable(_ typeID: TypeID, visited: Set<TypeID> = []) -> Bool {
+        if isTrivial(typeID, visited: visited) { return true }
+        switch types[typeID] {
+        case .primitive(.str): return true
+        case .nominal(let sym, _):
+            return sym == symbols.spanSym
+        default:
+            return false
+        }
+    }
+
+    public func isDiscardable(_ typeID: TypeID, visited: Set<TypeID> = []) -> Bool {
+        if visited.contains(typeID) { return true }
+        var nextVisited = visited
+        nextVisited.insert(typeID)
+        switch types[typeID] {
+        case .error, .primitive, .intLiteral, .floatLiteral, .metatype, .module:
+            return true
+        case .typeParam:
+            // Unconstrained type parameter is treated as linear unless bounded by Discardable (§5.5).
+            return false
+        case .assocType(_, let protoSym, let name):
+            if case .protocol(let p) = symbols[protoSym], let bounds = p.assocTypes[name] {
+                return bounds.contains { boundImpliesMarker($0, marker: symbols.discardableProtoSym) }
+            }
+            return false
+        case .someBound(let bounds):
+            return bounds.contains { boundImpliesMarker($0, marker: symbols.discardableProtoSym) }
+        case .nominal(let sym, _):
+            switch symbols[sym] {
+            case .struct(let s):
+                if s.modifiers.contains(.linear) { return false }
+            case .enum(let e):
+                if e.modifiers.contains(.linear) { return false }
+            default:
+                break
+            }
+            return directHeldTypes(of: typeID).allSatisfy { isDiscardable($0, visited: nextVisited) }
+        default:
+            return directHeldTypes(of: typeID).allSatisfy { isDiscardable($0, visited: nextVisited) }
+        }
+    }
+
+    public func isEscapable(_ typeID: TypeID, visited: Set<TypeID> = []) -> Bool {
+        if visited.contains(typeID) { return true }
+        var nextVisited = visited
+        nextVisited.insert(typeID)
+        switch types[typeID] {
+        case .error, .intLiteral, .floatLiteral, .metatype, .module:
+            return true
+        case .primitive(let p):
+            return p != .str
+        case .function(_, _, let isNonEsc, _, _, _, _, _):
+            return !isNonEsc
+        case .dynBound:
+            return false
+        case .someBound(let bounds):
+            return bounds.contains { boundImpliesMarker($0, marker: symbols.escapableProtoSym) }
+        case .assocType(_, let protoSym, let name):
+            if case .protocol(let p) = symbols[protoSym], let bounds = p.assocTypes[name] {
+                return bounds.contains { boundImpliesMarker($0, marker: symbols.escapableProtoSym) }
+            }
+            return false
+        case .nominal(let sym, _):
+            if sym == symbols.spanSym || sym == symbols.mutSpanSym { return false }
+            switch symbols[sym] {
+            case .struct(let s):
+                if s.modifiers.contains(.nonescaping) { return false }
+            case .enum(let e):
+                if e.modifiers.contains(.nonescaping) { return false }
+            default:
+                break
+            }
+            return directHeldTypes(of: typeID).allSatisfy { isEscapable($0, visited: nextVisited) }
+        default:
+            return directHeldTypes(of: typeID).allSatisfy { isEscapable($0, visited: nextVisited) }
+        }
+    }
+
+    private func boundImpliesMarker(_ boundTy: TypeID, marker: SymbolID) -> Bool {
+        guard case .nominal(let bSym, _) = types[boundTy] else { return false }
+        if bSym == marker || bSym == symbols.primitiveProtoSym || bSym == symbols.trivialProtoSym {
+            return true
+        }
+        return protocolInherits(bSym, from: marker)
+    }
+
+    public func isSendable(_ typeID: TypeID, visited: Set<TypeID> = []) -> Bool {
+        if !isEscapable(typeID) { return false }
+        if visited.contains(typeID) { return true }
+        var nextVisited = visited
+        nextVisited.insert(typeID)
+        switch types[typeID] {
+        case .error, .primitive, .intLiteral, .floatLiteral, .metatype, .module:
+            return true
+        case .function(let sendable, _, _, _, _, _, _, _):
+            return sendable
+        case .nominal(let sym, _):
+            if sym == symbols.rawCellSym { return false }
+            if sym == symbols.ptrSym || sym == symbols.mutPtrSym { return true }
+            switch symbols[sym] {
+            case .struct(let s):
+                if s.isAssertedSendable { return true }
+            case .enum(let e):
+                if e.isAssertedSendable { return true }
+            default:
+                break
+            }
+            return directHeldTypes(of: typeID).allSatisfy { isSendable($0, visited: nextVisited) }
+        default:
+            return directHeldTypes(of: typeID).allSatisfy { isSendable($0, visited: nextVisited) }
+        }
+    }
+
+    // MARK: - Basic Layout (Phase 2; extended with @repr/@bits in Phase 4)
+
+    public struct TypeLayout: Equatable, Sendable {
+        public let size: Int
+        public let align: Int
+        public let hasPadding: Bool
+    }
+
+    public func layout(of typeID: TypeID) -> TypeLayout? {
+        switch types[typeID] {
+        case .primitive(let p):
+            return TypeLayout(
+                size: p.byteSize(pointerBytes: target.pointerBytes),
+                align: p.alignment(pointerBytes: target.pointerBytes),
+                hasPadding: false
+            )
+        case .array(let elem, let count):
+            guard let n = count.asInt, n >= 0, let elemLayout = layout(of: elem) else { return nil }
+            let stride = alignUp(elemLayout.size, to: elemLayout.align)
+            let pad = elemLayout.hasPadding || (n > 0 && stride != elemLayout.size)
+            return TypeLayout(size: stride * n, align: elemLayout.align, hasPadding: pad)
+        case .tuple(let elems):
+            return aggregateLayout(of: elems, reorder: false)
+        case .optional(let inner):
+            if case .nominal(let sym, _) = types[inner], sym == symbols.ptrSym || sym == symbols.mutPtrSym {
+                // Ptr[T]? / MutPtr[T]? use null niche optimization (§9)
+                return TypeLayout(size: target.pointerBytes, align: target.pointerBytes, hasPadding: false)
+            }
+            guard let innerL = layout(of: inner) else { return nil }
+            let payloadOffset = alignUp(1, to: innerL.align)
+            let size = alignUp(payloadOffset + innerL.size, to: innerL.align)
+            let hasPad = innerL.hasPadding || payloadOffset > 1 || (size > payloadOffset + innerL.size)
+            return TypeLayout(size: size, align: innerL.align, hasPadding: hasPad)
+        case .nominal(let sym, let args):
+            if sym == symbols.ptrSym || sym == symbols.mutPtrSym {
+                return TypeLayout(size: target.pointerBytes, align: target.pointerBytes, hasPadding: false)
+            }
+            if sym == symbols.spanSym || sym == symbols.mutSpanSym {
+                return TypeLayout(size: target.pointerBytes * 2, align: target.pointerBytes, hasPadding: false)
+            }
+            if sym == symbols.rawCellSym, case .type(let inner) = args.first {
+                // SPEC §12.1: RawCell[T] has the size, alignment, and layout of T.
+                return layout(of: inner)
+            }
+            if sym == symbols.atomicSym, case .type(let inner) = args.first, let innerL = layout(of: inner) {
+                // SPEC §12.1: Atomic[T] has the size of T and alignment equal to its size.
+                return TypeLayout(size: innerL.size, align: max(1, innerL.size), hasPadding: innerL.hasPadding)
+            }
+            if case .struct(let s) = symbols[sym] {
+                let subst = buildSubstitution(params: s.genericParams, args: args)
+                let fieldTypes = s.fields.map { substitute($0.type, with: subst) }
+                let isC = s.attributes.contains { $0.name == "repr" }
+                return aggregateLayout(of: fieldTypes, reorder: !isC)
+            }
+            if case .enum(let e) = symbols[sym] {
+                if let rawTy = e.rawType, e.cases.allSatisfy({ $0.payloads.isEmpty }) {
+                    return layout(of: rawTy)
+                }
+                let tagSize = e.cases.count <= 256 ? 1 : (e.cases.count <= 65536 ? 2 : 4)
+                if e.cases.allSatisfy({ $0.payloads.isEmpty }) {
+                    return TypeLayout(size: tagSize, align: tagSize, hasPadding: false)
+                }
+                let subst = buildSubstitution(params: e.genericParams, args: args)
+                var maxPayloadSize = 0
+                var maxAlign = tagSize
+                var hasPad = false
+                for c in e.cases {
+                    let pTypes = c.payloads.map { substitute($0.type, with: subst) }
+                    guard let pl = aggregateLayout(of: pTypes, reorder: true) else { return nil }
+                    if pl.hasPadding { hasPad = true }
+                    maxPayloadSize = max(maxPayloadSize, pl.size)
+                    maxAlign = max(maxAlign, pl.align)
+                }
+                let payloadOff = alignUp(tagSize, to: maxAlign)
+                let total = alignUp(payloadOff + maxPayloadSize, to: maxAlign)
+                if payloadOff > tagSize || total > payloadOff + maxPayloadSize { hasPad = true }
+                // Multiple variants of differing sizes introduce padding in shorter variants.
+                if e.cases.count > 1 && maxPayloadSize > 0 { hasPad = true }
+                return TypeLayout(size: total, align: maxAlign, hasPadding: hasPad)
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    private func aggregateLayout(of memberTypes: [TypeID], reorder: Bool) -> TypeLayout? {
+        var layouts: [TypeLayout] = []
+        for ty in memberTypes {
+            guard let l = layout(of: ty) else { return nil }
+            layouts.append(l)
+        }
+        if reorder {
+            layouts.sort { $0.align > $1.align }
+        }
+        var offset = 0
+        var maxAlign = 1
+        var hasPad = false
+        for l in layouts {
+            let aligned = alignUp(offset, to: l.align)
+            if aligned != offset || l.hasPadding { hasPad = true }
+            offset = aligned + l.size
+            maxAlign = max(maxAlign, l.align)
+        }
+        let finalSize = alignUp(offset, to: maxAlign)
+        if finalSize != offset { hasPad = true }
+        return TypeLayout(size: finalSize, align: maxAlign, hasPadding: hasPad)
+    }
+
+    private func alignUp(_ value: Int, to alignment: Int) -> Int {
+        guard alignment > 1 else { return value }
+        return (value + alignment - 1) & ~(alignment - 1)
+    }
+
+    /// Returns the name of the first struct capability held by value at any depth (§8.3), or `nil`.
+    public func firstHeldStructCapability(in typeID: TypeID, visited: Set<TypeID> = []) -> String? {
+        if visited.contains(typeID) { return nil }
+        var next = visited
+        next.insert(typeID)
+        if case .nominal(let sym, let args) = types[typeID] {
+            if symbols.structCapabilities.contains(sym) {
+                return symbols.name(of: sym)
+            }
+            // §5.8 / §8.3: For struct capabilities, a generic type also holds its type arguments
+            // (and Ptr[T]/MutPtr[T] hold T), whether or not any field contains them by value.
+            for arg in args {
+                if case .type(let argTy) = arg,
+                   let found = firstHeldStructCapability(in: argTy, visited: next)
+                {
+                    return found
+                }
+            }
+        }
+        for child in directHeldTypes(of: typeID) {
+            if let found = firstHeldStructCapability(in: child, visited: next) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    // MARK: - 6-Rule `as` Bit-Reinterpretation Validation (SPEC §4.2)
+
+    public func checkBitCast(
+        source: TypeID,
+        target targetTy: TypeID,
+        fromFile: FileID,
+        fromModule: ModuleID,
+        at span: SourceSpan,
+        diagnostics: DiagnosticEngine
+    ) {
+        if source == types.errorType || targetTy == types.errorType { return }
+
+        // Rule 6: Neither type mentions a type parameter or a brand.
+        if mentionsTypeParamOrBrand(source) || mentionsTypeParamOrBrand(targetTy) {
+            diagnostics.error(
+                .invalidCast,
+                "`as` bit-cast cannot involve a type parameter or brand (\(types.format(source, symbols: symbols)) as \(types.format(targetTy, symbols: symbols)))",
+                at: span
+            )
+            return
+        }
+
+        // Rule 1: Both source and target types are Trivial.
+        if !isTrivial(source) {
+            diagnostics.error(
+                .invalidCast,
+                "source type `\(types.format(source, symbols: symbols))` is not `Trivial`",
+                at: span
+            )
+            return
+        }
+        if !isTrivial(targetTy) {
+            diagnostics.error(
+                .invalidCast,
+                "target type `\(types.format(targetTy, symbols: symbols))` is not `Trivial`",
+                at: span
+            )
+            return
+        }
+
+        // Rule 5: Every struct held by value in source or target at any depth must have all fields accessible here.
+        if let hidden = firstInaccessibleStructField(in: source, fromFile: fromFile, fromModule: fromModule) {
+            diagnostics.error(
+                .invalidCast,
+                "cannot bit-cast `\(types.format(source, symbols: symbols))`: field `\(hidden.field)` of `\(hidden.structName)` is not visible here",
+                at: span
+            )
+            return
+        }
+        if let hidden = firstInaccessibleStructField(in: targetTy, fromFile: fromFile, fromModule: fromModule) {
+            diagnostics.error(
+                .invalidCast,
+                "cannot bit-cast to `\(types.format(targetTy, symbols: symbols))`: field `\(hidden.field)` of `\(hidden.structName)` is not visible here",
+                at: span
+            )
+            return
+        }
+
+        // Rule 3: Target may not be or contain Bool, enum, Optional, Ptr/MutPtr, or StrConst.
+        if let invalidTarget = firstInvalidBitPatternType(in: targetTy) {
+            diagnostics.error(
+                .invalidCast,
+                "target type `\(types.format(targetTy, symbols: symbols))` contains `\(invalidTarget)` which does not accept arbitrary bit patterns",
+                at: span
+            )
+            return
+        }
+
+        // Rules 2 & 4: Identical compile-time size & alignment, and source has no padding bytes.
+        guard let srcLayout = layout(of: source), let dstLayout = layout(of: targetTy) else {
+            diagnostics.error(
+                .invalidCast,
+                "cannot bit-cast `\(types.format(source, symbols: symbols))` to `\(types.format(targetTy, symbols: symbols))`: compile-time layout is unknown",
+                at: span
+            )
+            return
+        }
+        if srcLayout.size != dstLayout.size || srcLayout.align != dstLayout.align {
+            diagnostics.error(
+                .invalidCast,
+                "cannot bit-cast `\(types.format(source, symbols: symbols))` (size \(srcLayout.size), align \(srcLayout.align)) to `\(types.format(targetTy, symbols: symbols))` (size \(dstLayout.size), align \(dstLayout.align))",
+                at: span
+            )
+            return
+        }
+        if srcLayout.hasPadding {
+            diagnostics.error(
+                .invalidCast,
+                "cannot bit-cast from `\(types.format(source, symbols: symbols))`: source type contains padding bytes",
+                at: span
+            )
+            return
+        }
+    }
+
+    private func mentionsTypeParamOrBrand(_ typeID: TypeID) -> Bool {
+        switch types[typeID] {
+        case .typeParam:
+            return true
+        case .nominal(_, let args):
+            return args.contains { arg in
+                switch arg {
+                case .type(let t): return mentionsTypeParamOrBrand(t)
+                case .const(.param): return true
+                case .const: return false
+                }
+            }
+        case .array(let elem, let count):
+            if case .param = count { return true }
+            return mentionsTypeParamOrBrand(elem)
+        case .optional(let inner):
+            return mentionsTypeParamOrBrand(inner)
+        case .tuple(let elems):
+            return elems.contains { mentionsTypeParamOrBrand($0) }
+        case .function(_, _, _, let brands, let params, let caps, let th, let ret):
+            if !brands.isEmpty { return true }
+            return params.contains { mentionsTypeParamOrBrand($0.type) }
+                || caps.contains { mentionsTypeParamOrBrand($0) }
+                || (th.map { mentionsTypeParamOrBrand($0) } ?? false)
+                || mentionsTypeParamOrBrand(ret)
+        default:
+            return false
+        }
+    }
+
+    private func firstInvalidBitPatternType(in typeID: TypeID, visited: Set<TypeID> = []) -> String? {
+        if visited.contains(typeID) { return nil }
+        var next = visited
+        next.insert(typeID)
+        switch types[typeID] {
+        case .primitive(.bool): return "Bool"
+        case .primitive(.strConst): return "StrConst"
+        case .optional: return "Optional"
+        case .nominal(let sym, _):
+            if sym == symbols.ptrSym { return "Ptr" }
+            if sym == symbols.mutPtrSym { return "MutPtr" }
+            if case .enum(let e) = symbols[sym] { return "enum \(e.name)" }
+            for child in directHeldTypes(of: typeID) {
+                if let bad = firstInvalidBitPatternType(in: child, visited: next) { return bad }
+            }
+            return nil
+        default:
+            for child in directHeldTypes(of: typeID) {
+                if let bad = firstInvalidBitPatternType(in: child, visited: next) { return bad }
+            }
+            return nil
+        }
+    }
+
+    private func firstInaccessibleStructField(
+        in typeID: TypeID,
+        fromFile: FileID,
+        fromModule: ModuleID,
+        visited: Set<TypeID> = []
+    ) -> (structName: String, field: String)? {
+        if visited.contains(typeID) { return nil }
+        var next = visited
+        next.insert(typeID)
+
+        if case .nominal(let sym, _) = types[typeID], case .struct(let s) = symbols[sym] {
+            for field in s.fields {
+                if !isAccessible(
+                    visibility: field.visibility,
+                    declFileID: field.declFileID,
+                    declModuleID: field.declModuleID,
+                    fromFile: fromFile,
+                    fromModule: fromModule
+                ) {
+                    return (s.name, field.name)
+                }
+            }
+        }
+        for child in directHeldTypes(of: typeID) {
+            if let hidden = firstInaccessibleStructField(in: child, fromFile: fromFile, fromModule: fromModule, visited: next) {
+                return hidden
+            }
+        }
+        return nil
+    }
+}

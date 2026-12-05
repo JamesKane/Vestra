@@ -1,0 +1,149 @@
+// swift-tools-version: 6.0
+import Foundation
+import PackageDescription
+
+let llvmPrefix: String = {
+    if let env = ProcessInfo.processInfo.environment["LLVM_PREFIX"], !env.isEmpty {
+        return env
+    }
+    #if os(macOS)
+    for candidate in ["/opt/homebrew/opt/llvm", "/usr/local/opt/llvm"] {
+        if FileManager.default.fileExists(atPath: candidate + "/include/llvm-c/Core.h") {
+            return candidate
+        }
+    }
+    #else
+    // Linux CI fallback: probe versioned LLVM installations (e.g. /usr/lib/llvm-20, /usr/lib/llvm-19)
+    // and standard prefixes.
+    if let entries = try? FileManager.default.contentsOfDirectory(atPath: "/usr/lib") {
+        let llvmDirs = entries
+            .filter { $0.hasPrefix("llvm-") }
+            .sorted(by: >)
+            .map { "/usr/lib/\($0)" }
+        for candidate in llvmDirs {
+            if FileManager.default.fileExists(atPath: candidate + "/include/llvm-c/Core.h") {
+                return candidate
+            }
+        }
+    }
+    for candidate in ["/usr/local", "/usr"] {
+        if FileManager.default.fileExists(atPath: candidate + "/include/llvm-c/Core.h") {
+            return candidate
+        }
+    }
+    #endif
+    return "/usr"
+}()
+
+let llvmInclude = llvmPrefix + "/include"
+let llvmLib = llvmPrefix + "/lib"
+
+let llvmCSettings: [CSetting] = [
+    .unsafeFlags(["-I\(llvmInclude)"])
+]
+
+let llvmSwiftSettings: [SwiftSetting] = [
+    .unsafeFlags(["-Xcc", "-I\(llvmInclude)"])
+]
+
+let llvmLinkerSettings: [LinkerSetting] = [
+    .unsafeFlags(["-L\(llvmLib)", "-Xlinker", "-rpath", "-Xlinker", llvmLib]),
+    .linkedLibrary("LLVM"),
+]
+
+let package = Package(
+    name: "VestraCompiler",
+    platforms: [
+        .macOS(.v14)
+    ],
+    products: [
+        .executable(name: "vestrac", targets: ["vestrac"]),
+        .library(name: "VestraCore", targets: ["VestraCore"]),
+        .library(name: "VestraDiagnostics", targets: ["VestraDiagnostics"]),
+        .library(name: "VestraSyntax", targets: ["VestraSyntax"]),
+        .library(name: "VestraSema", targets: ["VestraSema"]),
+        .library(name: "VestraComptime", targets: ["VestraComptime"]),
+        .library(name: "VestraVIL", targets: ["VestraVIL"]),
+        .library(name: "VestraLLVM", targets: ["VestraLLVM"]),
+        .library(name: "VestraDriver", targets: ["VestraDriver"]),
+    ],
+    targets: [
+        .systemLibrary(
+            name: "CLLVM",
+            path: "Sources/CLLVM"
+        ),
+        .target(
+            name: "VestraCore"
+        ),
+        .target(
+            name: "VestraDiagnostics",
+            dependencies: ["VestraCore"]
+        ),
+        .target(
+            name: "VestraSyntax",
+            dependencies: ["VestraCore", "VestraDiagnostics"]
+        ),
+        .target(
+            name: "VestraSema",
+            dependencies: ["VestraCore", "VestraDiagnostics", "VestraSyntax"]
+        ),
+        .target(
+            name: "VestraComptime",
+            dependencies: ["VestraCore", "VestraDiagnostics", "VestraSyntax", "VestraSema"]
+        ),
+        .target(
+            name: "VestraVIL",
+            dependencies: ["VestraCore", "VestraDiagnostics", "VestraSyntax", "VestraSema", "VestraComptime"]
+        ),
+        .target(
+            name: "VestraLLVM",
+            dependencies: ["CLLVM", "VestraCore", "VestraDiagnostics", "VestraVIL"],
+            cSettings: llvmCSettings,
+            swiftSettings: llvmSwiftSettings,
+            linkerSettings: llvmLinkerSettings
+        ),
+        .target(
+            name: "VestraDriver",
+            dependencies: [
+                "VestraCore",
+                "VestraDiagnostics",
+                "VestraSyntax",
+                "VestraSema",
+                "VestraComptime",
+                "VestraVIL",
+                "VestraLLVM",
+            ],
+            swiftSettings: llvmSwiftSettings
+        ),
+        .executableTarget(
+            name: "vestrac",
+            dependencies: ["VestraCore", "VestraDiagnostics", "VestraDriver"],
+            swiftSettings: llvmSwiftSettings
+        ),
+        .testTarget(
+            name: "VestraCoreTests",
+            dependencies: ["VestraCore", "VestraDiagnostics"]
+        ),
+        .testTarget(
+            name: "VestraSyntaxTests",
+            dependencies: ["VestraCore", "VestraDiagnostics", "VestraSyntax"]
+        ),
+        .testTarget(
+            name: "VestraSemaTests",
+            dependencies: ["VestraCore", "VestraDiagnostics", "VestraSyntax", "VestraSema"]
+        ),
+        .testTarget(
+            name: "VestraComptimeTests",
+            dependencies: ["VestraCore", "VestraDiagnostics", "VestraSyntax", "VestraSema", "VestraComptime"]
+        ),
+        .testTarget(
+            name: "VestraVILTests",
+            dependencies: ["VestraCore", "VestraDiagnostics", "VestraSyntax", "VestraSema", "VestraComptime", "VestraVIL"]
+        ),
+        .testTarget(
+            name: "VestraLLVMTests",
+            dependencies: ["VestraCore", "VestraLLVM"],
+            swiftSettings: llvmSwiftSettings
+        ),
+    ]
+)

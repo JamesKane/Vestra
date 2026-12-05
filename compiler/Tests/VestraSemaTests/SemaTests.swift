@@ -1,0 +1,474 @@
+import Testing
+import VestraCore
+import VestraDiagnostics
+import VestraSema
+import VestraSyntax
+
+private func checkSources(libs: [(String, String)] = [], files: [(String, String)]) -> (TypedProgram, DiagnosticEngine, SourceManager) {
+    let sm = SourceManager()
+    let diag = DiagnosticEngine()
+    let libASTs = libs.map { path, src -> SourceFileAST in
+        let id = sm.addFile(path: path, content: src)
+        return Parser.parse(file: sm.file(for: id), diagnostics: diag)
+    }
+    let fileASTs = files.map { path, src -> SourceFileAST in
+        let id = sm.addFile(path: path, content: src)
+        return Parser.parse(file: sm.file(for: id), diagnostics: diag)
+    }
+    let checker = TypeChecker(diagnostics: diag)
+    let program = checker.check(libFiles: libASTs, sourceFiles: fileASTs)
+    return (program, diag, sm)
+}
+
+@Test func closedModuleRejectsExternalDeclaration() {
+    let (_, diag, _) = checkSources(
+        libs: [("model.vst", "module probe.model\npublic struct S { public let x: Int }\n")],
+        files: [("driver.vst", "module probe.model\npublic struct Forged { public let y: Int }\n")]
+    )
+    #expect(diag.diagnostics.contains { $0.tag == .closedModule })
+}
+
+@Test func visibilityMatrixPrivateFieldAndInternalFunc() {
+    let lib = """
+    module lib.secret
+    func helper() -> Int { 1 }
+    public struct Token {
+        private let seal: UInt8
+        public static func make() -> Token { Token(seal: 0) }
+    }
+    """
+    let client = """
+    module app
+    import lib.secret
+    func badInit() -> secret.Token { secret.Token(seal: 0) }
+    func badHelper() -> Int { secret.helper() }
+    func badDestruct(_ t: secret.Token) -> UInt8 {
+        let secret.Token(seal: s) = t
+        s
+    }
+    """
+    let (_, diag, _) = checkSources(libs: [("secret.vst", lib)], files: [("app.vst", client)])
+    let notVisCount = diag.diagnostics.filter { $0.tag == .notVisible }.count
+    #expect(notVisCount >= 3)
+}
+
+@Test func bidirectionalLiteralsAndOptionalWrapping() {
+    let (_, diag, sm) = checkSources(files: [("main.vst", """
+    module main
+    func f() -> UInt64? {
+        let k: UInt64 = 1 << 32
+        let opt: UInt64? = k
+        let _ = opt
+        k
+    }
+    """)])
+    #expect(!diag.hasErrors, "\(diag.renderAll(using: sm))")
+}
+
+@Test func exhaustiveMatchRejectsMissingEnumCase() {
+    let (_, diag, _) = checkSources(files: [("main.vst", """
+    module main
+    enum Color { case red, green, blue }
+    func code(_ c: Color) -> Int {
+        match c {
+            case .red: 1
+            case .green: 2
+        }
+    }
+    """)])
+    #expect(diag.diagnostics.contains { $0.tag == .typeMismatch && $0.message.contains(".blue") })
+}
+
+@Test func bitCastSixRulesValidation() {
+    let lib = """
+    module lib.priv
+    public struct Hidden {
+        private let seal: UInt8
+    }
+    public unique struct UniqueByte {
+        public let b: UInt8
+    }
+    public struct VisibleByte {
+        public let b: UInt8
+    }
+    """
+    let client = """
+    module app
+    import lib.priv
+
+    func okCast() -> priv.VisibleByte {
+        UInt8(7) as priv.VisibleByte
+    }
+    func badUnique() -> priv.UniqueByte {
+        UInt8(0) as priv.UniqueByte
+    }
+    func badHiddenWrapped() -> [1]priv.Hidden {
+        [UInt8(0)] as [1]priv.Hidden
+    }
+    func badBoolTarget() -> Bool {
+        UInt8(1) as Bool
+    }
+    func badSizeMismatch() -> UInt32 {
+        UInt8(1) as UInt32
+    }
+    func badGeneric[T](_ x: UInt8) -> T {
+        x as T
+    }
+    """
+    let (_, diag, _) = checkSources(libs: [("priv.vst", lib)], files: [("app.vst", client)])
+    let invalidCasts = diag.diagnostics.filter { $0.tag == .invalidCast }
+    #expect(invalidCasts.count == 5)
+}
+
+@Test func derivedMarkersAndAssertedSendable() {
+    let (program, diag, sm) = checkSources(files: [("main.vst", """
+    module main
+    public struct Plain { public let x: UInt32 }
+    public unique struct Owned { public let x: UInt32 }
+    public linear struct MustUse { public let x: UInt32 }
+    public struct CellWrap { public var c: RawCell[UInt32] }
+    public struct SafeMutex { public var c: RawCell[UInt32] }
+    @asserted extension SafeMutex: Sendable {}
+    """)])
+    #expect(!diag.hasErrors, "\(diag.renderAll(using: sm))")
+
+    let modID = program.symbols.findModule(fullName: "main")!
+    func ty(_ name: String) -> TypeID {
+        let sym = program.symbols[modID].members[name]!
+        return program.types.intern(.nominal(sym, []))
+    }
+
+    #expect(program.rules.isTrivial(ty("Plain")) == true)
+    #expect(program.rules.isTrivial(ty("Owned")) == false)
+    #expect(program.rules.isDiscardable(ty("Owned")) == true)
+    #expect(program.rules.isDiscardable(ty("MustUse")) == false)
+    #expect(program.rules.isSendable(ty("CellWrap")) == false)
+    #expect(program.rules.isSendable(ty("SafeMutex")) == true)
+}
+
+@Test func throwsTryAndDoCatchValidation() {
+    let (_, okDiag, okSm) = checkSources(files: [("ok.vst", """
+    module ok
+    enum Err { case io, eof }
+    func readByte() throws(Err) -> UInt8 { throw .eof }
+    func caller() throws(Err) -> UInt8 { try readByte() }
+    func handler() -> UInt8 {
+        do {
+            try readByte()
+        } catch .io {
+            UInt8(1)
+        } catch .eof {
+            UInt8(2)
+        }
+    }
+    """)])
+    #expect(!okDiag.hasErrors, "\(okDiag.renderAll(using: okSm))")
+
+    let (_, badMissingTry, _) = checkSources(files: [("b1.vst", """
+    module b1
+    enum Err { case io }
+    func f() throws(Err) -> Int { 1 }
+    func g() throws(Err) -> Int { f() }
+    """)])
+    #expect(badMissingTry.hasErrors)
+
+    let (_, badPropagate, _) = checkSources(files: [("b2.vst", """
+    module b2
+    enum Err { case io }
+    func f() throws(Err) -> Int { 1 }
+    func g() -> Int { try f() }
+    """)])
+    #expect(badPropagate.hasErrors)
+}
+
+@Test func callArityLabelsInoutAndStructInitCompleteness() {
+    let (_, diag, _) = checkSources(files: [("main.vst", """
+    module main
+    struct Pt { public var x: Int; public var y: Int }
+    func add(to dst: inout Int, by delta: Int = 1) { dst += delta }
+    func test() {
+        var v = 0
+        add(to: &v, by: 2)
+        add(to: &v)
+        add(to: v)
+        add(wrong: &v)
+        add(to: &v, by: 1, 2)
+        let _ = Pt(x: 1)
+        let _ = Pt(x: 1, x: 2)
+    }
+    """)])
+    // Expected errors: missing `&`, wrong label, too many args, missing `y`, duplicate `x` (plus missing `y` on dup).
+    #expect(diag.diagnostics.count >= 5)
+}
+
+@Test func mutabilityStaticSelfAndLoopBreakValidation() {
+    let (_, diag, _) = checkSources(files: [("main.vst", """
+    module main
+    struct S {
+        public let imm: Int
+        public static func bad() -> Int { self.imm }
+    }
+    func test() {
+        let x = 1
+        x = 2
+        var s = S(imm: 1)
+        s.imm = 3
+        break
+    }
+    """)])
+    #expect(diag.diagnostics.count >= 4)
+}
+
+@Test func matchOptionalAndIntExhaustivenessAndPatternTypes() {
+    let (_, diag, _) = checkSources(files: [("main.vst", """
+    module main
+    func badOpt(_ o: Int?) -> Int {
+        match o {
+            case nil: 0
+        }
+    }
+    func badInt(_ n: Int) -> Int {
+        match n {
+            case "wrong": 1
+        }
+    }
+    """)])
+    // Missing non-nil arm on Optional, wrong literal pattern type on Int, non-exhaustive Int match.
+    #expect(diag.diagnostics.count >= 3)
+}
+
+@Test func addrResolutionAndDecodedByteStringLength() {
+    let (_, diag, sm) = checkSources(files: [("main.vst", """
+    module main
+    @noinit static BUF: [4]UInt32
+    func f() -> MutPtr[UInt32] {
+        let bytes: [2]UInt8 = b"\\x00\\n"
+        let _ = bytes
+        // Safety: BUF is a valid static buffer.
+        with RawMemory {
+            addr(BUF[0])
+        }
+    }
+    """)])
+    #expect(!diag.hasErrors, "\(diag.renderAll(using: sm))")
+}
+
+@Test func staticSendableDuplicateDeclAndOperatorValidation() {
+    let (_, diag, _) = checkSources(files: [("main.vst", """
+    module main
+    static BAD_CELL: RawCell[UInt32] = RawCell(0)
+    func dup() {}
+    func dup() {}
+    func badOps() {
+        let _ = true + false
+        let _ = 1 == "hello"
+        let _ = UInt8(1.5)
+        let _: dup = 0
+    }
+    """)])
+    #expect(diag.diagnostics.count >= 6)
+}
+
+@Test func capabilitiesForbidSafetyCommentAndInterruptRow() {
+    let (_, forbidDiag, _) = checkSources(files: [("driver.vst", """
+    module driver
+    forbid RawMemory, Mmio, Asm, Extern
+    func badRow() using RawMemory {}
+    func badWith() {
+        // Safety: forbidden anyway
+        with Asm {
+            asm(volatile: true) { "nop" }
+        }
+    }
+    @extern("C") func badExtern()
+    """)])
+    #expect(forbidDiag.diagnostics.filter { $0.tag == .forbiddenCapability }.count >= 3)
+
+    let (_, missingSafety, _) = checkSources(files: [("unsafe.vst", """
+    module unsafe_mod
+    func noComment() {
+        with RawMemory {}
+    }
+    """)])
+    #expect(missingSafety.diagnostics.contains { $0.tag == .forbiddenCapability })
+
+    let (_, irqDiag, _) = checkSources(files: [("irq.vst", """
+    module irq
+    public unique struct CanSleep { private let s: UInt8 }
+    @interrupt func okIrq() {
+        // Safety: register access inside IRQ
+        with RawMemory, Mmio, Asm {}
+    }
+    @interrupt func badIrqRow() using RawMemory {}
+    @interrupt func badIrqWith(_ s: CanSleep) {
+        with CanSleep = s {}
+    }
+    """)])
+    #expect(irqDiag.diagnostics.filter { $0.tag == .interruptRow }.count == 2)
+}
+
+@Test func rank2BrandSkolemizationRejectsCrossBrandUse() {
+    let (_, diag, _) = checkSources(files: [("brand.vst", """
+    module brand
+    struct Key[B] { public let id: Int }
+    struct Lock[B] {
+        public let id: Int
+        public func open(_ k: Key[B]) {}
+    }
+    func withLock(_ body: nonescaping [B](Lock[B], Key[B]) -> Unit) {
+        body(Lock(id: 0), Key(id: 0))
+    }
+    func test() {
+        withLock({ [A] la, ka =>
+            withLock({ [B] lb, kb =>
+                la.open(ka)
+                lb.open(kb)
+                la.open(kb)
+            })
+        })
+    }
+    """)])
+    #expect(diag.diagnostics.filter { $0.tag == .typeMismatch }.count == 1)
+}
+
+@Test func protocolConformancesSealedCoherenceAndAssocTypes() {
+    let lib = """
+    module lib.proto
+    @sealed public protocol Sealed {
+        func f() -> Int
+    }
+    public protocol Giver {
+        type Item
+        func give() -> Item
+    }
+    public struct Num { public let v: Int }
+    """
+    let client = """
+    module app
+    import lib.proto
+
+    extension proto.Num: proto.Sealed {
+        func f() -> Int { 1 }
+    }
+    extension proto.Num: proto.Giver {
+        type Item = Int
+        func give() -> Int { self.v }
+    }
+    @retroactive extension proto.Num: proto.Giver {
+        type Item = Int
+        func give() -> Int { self.v }
+    }
+    func forward[S: proto.Giver](_ s: S) -> S.Item { s.give() }
+    """
+    let (_, diag, _) = checkSources(libs: [("proto.vst", lib)], files: [("app.vst", client)])
+    // Sealed violation + missing @retroactive on first Giver + duplicate conformance on second Giver.
+    #expect(diag.diagnostics.filter { $0.tag == .typeMismatch }.count >= 3)
+}
+
+@Test func sendableClosureRejectsNonSendableCapture() {
+    let (_, diag, _) = checkSources(files: [("send.vst", """
+    module send
+    struct CellHolder { public var c: RawCell[UInt32] }
+    func spawn(_ f: @sendable () -> Unit) { f() }
+    func test() {
+        let ok = 42
+        spawn({ let _ = ok })
+        let bad = CellHolder(c: RawCell(0))
+        spawn({ let _ = bad })
+    }
+    """)])
+    #expect(diag.diagnostics.filter { $0.tag == .typeMismatch }.count == 1)
+}
+
+@Test func latestSpecStoredAuthorityMatchStmtsAndMutSpanDowngrade() {
+    let (_, okDiag, okSm) = checkSources(files: [("ok.vst", """
+    module ok
+    @noinit static BUF: [4]UInt32
+    static READ_ONLY: UInt32 = 7
+    func readOnly(_ s: Span[UInt8]) -> UInt { s.baseAddress }
+    func test(_ b: Bool) -> Int {
+        let p: Ptr[UInt32] = addr(READ_ONLY)
+        let _ = p.address
+        let mp: MutPtr[UInt32] = addr(BUF[0])
+        let _ = mp.address
+        var arr: [4]UInt8 = [0; 4]
+        let _ = readOnly(arr.mutSpan())
+        match b {
+            case true: return 1
+            case false: return 2
+        }
+    }
+    """)])
+    #expect(!okDiag.hasErrors, "\(okDiag.renderAll(using: okSm))")
+
+    let (_, badCapDiag, _) = checkSources(files: [("bad_cap.vst", """
+    module bad_cap
+    unique struct Token { private let seal: UInt8 }
+    func needs() using Token {}
+    struct Wrap { let t: Token }
+    static parked: Wrap = Wrap(t: Token(seal: 0))
+    """)])
+    #expect(badCapDiag.diagnostics.contains { $0.tag == .forbiddenCapability })
+}
+
+@Test func phase3AuditFixesWhenCfgGenericExtBoundsRowPolyAndBrandDyn() {
+    let (_, okDiag, okSm) = checkSources(files: [("ok.vst", """
+    module ok
+    @when(cfg.arch == .aarch64)
+    func barrier() {}
+    @when(cfg.arch == .riscv64)
+    func barrier() {}
+
+    struct Box[T] { public let value: T }
+    extension Box[T] {
+        public func get() -> T { self.value }
+    }
+
+    unique struct MyCap {
+        private let s: UInt8
+        public func ping() -> Int { 1 }
+    }
+    func useCap() using MyCap -> Int {
+        MyCap.ping()
+    }
+    """)])
+    #expect(!okDiag.hasErrors, "\(okDiag.renderAll(using: okSm))")
+
+    let (_, badDiag, _) = checkSources(files: [("bad.vst", """
+    module bad
+    forbid RawMemory
+
+    @when(123)
+    func badWhen() {}
+
+    func badFnType(_ f: () using RawMemory -> Unit) {}
+
+    func badRowPoly[using C](_ p: Ptr[UInt32]) using C -> UInt32 {
+        volatileLoad(p)
+    }
+
+    unique struct Owned { public let x: Int }
+    struct CopyBox[T: Copyable] { public let v: T }
+    func badExplicitGeneric(_ x: CopyBox[Owned]) {}
+
+    protocol Base { func a() -> Int }
+    protocol Sub: Base { func b() -> Int }
+    struct S { public let x: Int }
+    extension S: Sub {
+        func b() -> Bool { true }
+    }
+
+    protocol Tag { func id() -> Int }
+    struct Key[B] { public let n: Int }
+    extension Key[B]: Tag { func id() -> Int { self.n } }
+    func withKey(_ f: nonescaping [B](Key[B]) -> Unit) { f(Key(n: 0)) }
+    func badBrandDyn() {
+        withKey({ [A] k =>
+            let _: dyn Tag = k
+        })
+    }
+    """)])
+    // Expected: bad @when predicate, forbid RawMemory on fn type, row-poly missing Mmio,
+    // CopyBox[Owned] bound failure, Sub missing Base + wrong return type on b(), and brand -> dyn Tag.
+    #expect(badDiag.diagnostics.count >= 7)
+}

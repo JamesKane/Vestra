@@ -1,0 +1,150 @@
+import CLLVM
+import Foundation
+import VestraCore
+
+public enum LLVMBackendError: Error, CustomStringConvertible {
+    case verificationFailed(String)
+    case targetLookupFailed(String)
+    case targetMachineCreationFailed(String)
+    case emissionFailed(String)
+
+    public var description: String {
+        switch self {
+        case .verificationFailed(let msg): return "LLVM verification failed: \(msg)"
+        case .targetLookupFailed(let msg): return "LLVM target lookup failed: \(msg)"
+        case .targetMachineCreationFailed(let msg): return "LLVM target machine creation failed: \(msg)"
+        case .emissionFailed(let msg): return "LLVM emission failed: \(msg)"
+        }
+    }
+}
+
+/// Thread-safe one-time LLVM target registration.
+public enum LLVMTargets {
+    private static let initialized: Void = {
+        LLVMInitializeAllTargetInfos()
+        LLVMInitializeAllTargets()
+        LLVMInitializeAllTargetMCs()
+        LLVMInitializeAllAsmParsers()
+        LLVMInitializeAllAsmPrinters()
+    }()
+
+    public static func initializeAll() {
+        _ = initialized
+    }
+
+    public static var defaultTriple: String {
+        let raw = LLVMGetDefaultTargetTriple()
+        defer { LLVMDisposeMessage(raw) }
+        return raw.map { String(cString: $0) } ?? TargetConfig.macOSArm64.triple
+    }
+}
+
+/// Thin RAII wrapper over `LLVMContextRef`, `LLVMModuleRef`, and `LLVMBuilderRef`.
+public final class LLVMModuleContext {
+    public let context: LLVMContextRef
+    public let module: LLVMModuleRef
+    public let builder: LLVMBuilderRef
+
+    public init(name: String, targetTriple: String? = nil) {
+        LLVMTargets.initializeAll()
+        self.context = LLVMContextCreate()
+        self.module = LLVMModuleCreateWithNameInContext(name, self.context)
+        self.builder = LLVMCreateBuilderInContext(self.context)
+        let triple = targetTriple ?? LLVMTargets.defaultTriple
+        LLVMSetTarget(self.module, triple)
+    }
+
+    deinit {
+        LLVMDisposeBuilder(builder)
+        LLVMDisposeModule(module)
+        LLVMContextDispose(context)
+    }
+
+    /// Verifies module IR integrity using `LLVMVerifyModule`.
+    public func verify() throws {
+        var errorMsg: UnsafeMutablePointer<CChar>? = nil
+        let failed = LLVMVerifyModule(module, LLVMReturnStatusAction, &errorMsg)
+        if failed != 0 {
+            let message = errorMsg.map { String(cString: $0) } ?? "unknown LLVM verification error"
+            if let errorMsg { LLVMDisposeMessage(errorMsg) }
+            throw LLVMBackendError.verificationFailed(message)
+        }
+        if let errorMsg { LLVMDisposeMessage(errorMsg) }
+    }
+
+    /// Returns textual LLVM IR (`.ll`) for debugging and snapshot testing.
+    public func printIR() -> String {
+        let raw = LLVMPrintModuleToString(module)
+        defer { LLVMDisposeMessage(raw) }
+        return raw.map { String(cString: $0) } ?? ""
+    }
+
+    /// Emits a native object file (`.o`) for the given target triple.
+    public func emitObject(
+        to outputPath: String,
+        targetTriple: String? = nil,
+        cpu: String = "generic",
+        features: String = "",
+        optLevel: LLVMCodeGenOptLevel = LLVMCodeGenLevelDefault
+    ) throws {
+        LLVMTargets.initializeAll()
+        let triple = targetTriple ?? LLVMTargets.defaultTriple
+        LLVMSetTarget(module, triple)
+
+        var target: LLVMTargetRef? = nil
+        var errorMsg: UnsafeMutablePointer<CChar>? = nil
+        if LLVMGetTargetFromTriple(triple, &target, &errorMsg) != 0 {
+            let msg = errorMsg.map { String(cString: $0) } ?? "unknown target error for \(triple)"
+            if let errorMsg { LLVMDisposeMessage(errorMsg) }
+            throw LLVMBackendError.targetLookupFailed(msg)
+        }
+        guard let target else {
+            throw LLVMBackendError.targetLookupFailed("null target for \(triple)")
+        }
+
+        guard let machine = LLVMCreateTargetMachine(
+            target,
+            triple,
+            cpu,
+            features,
+            optLevel,
+            LLVMRelocPIC,
+            LLVMCodeModelDefault
+        ) else {
+            throw LLVMBackendError.targetMachineCreationFailed(triple)
+        }
+        defer { LLVMDisposeTargetMachine(machine) }
+
+        let dataLayout = LLVMCreateTargetDataLayout(machine)
+        defer { LLVMDisposeTargetData(dataLayout) }
+        LLVMSetModuleDataLayout(module, dataLayout)
+
+        var emitError: UnsafeMutablePointer<CChar>? = nil
+        let status = outputPath.withCString { cPath in
+            LLVMTargetMachineEmitToFile(
+                machine,
+                module,
+                UnsafeMutablePointer(mutating: cPath),
+                LLVMObjectFile,
+                &emitError
+            )
+        }
+        if status != 0 {
+            let msg = emitError.map { String(cString: $0) } ?? "failed to emit \(outputPath)"
+            if let emitError { LLVMDisposeMessage(emitError) }
+            throw LLVMBackendError.emissionFailed(msg)
+        }
+        if let emitError { LLVMDisposeMessage(emitError) }
+    }
+
+    /// Helper for Phase 0 smoke testing: constructs `define i32 @main() { entry: ret i32 0 }`.
+    public func buildTrivialMain(returnCode: Int32 = 0) {
+        let i32 = LLVMInt32TypeInContext(context)
+        let fnType = LLVMFunctionType(i32, nil, 0, 0)
+        let fn = LLVMAddFunction(module, "main", fnType)
+        let entry = LLVMAppendBasicBlockInContext(context, fn, "entry")
+        LLVMPositionBuilderAtEnd(builder, entry)
+        let retVal = LLVMConstInt(i32, UInt64(bitPattern: Int64(returnCode)), 1)
+        LLVMBuildRet(builder, retVal)
+    }
+}

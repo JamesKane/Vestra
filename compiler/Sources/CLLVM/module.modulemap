@@ -1,0 +1,5 @@
+module CLLVM [system] {
+    header "shim.h"
+    link "LLVM"
+    export *
+}

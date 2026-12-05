@@ -1,0 +1,316 @@
+import VestraCore
+import VestraSyntax
+
+/// Interned type handle into `TypeTable`.
+public struct TypeID: Hashable, Sendable, Comparable, CustomStringConvertible {
+    public let rawValue: UInt32
+    public init(_ rawValue: UInt32) { self.rawValue = rawValue }
+    public static func < (lhs: TypeID, rhs: TypeID) -> Bool { lhs.rawValue < rhs.rawValue }
+    public var description: String { "ty#\(rawValue)" }
+}
+
+/// Built-in primitive types (SPEC §2, §4.1, §4.4).
+public enum PrimitiveKind: String, Hashable, Sendable, CaseIterable {
+    case int8 = "Int8"
+    case int16 = "Int16"
+    case int32 = "Int32"
+    case int64 = "Int64"
+    case int128 = "Int128"
+    case int = "Int"
+    case uint8 = "UInt8"
+    case uint16 = "UInt16"
+    case uint32 = "UInt32"
+    case uint64 = "UInt64"
+    case uint128 = "UInt128"
+    case uint = "UInt"
+    case float32 = "Float32"
+    case float64 = "Float64"
+    case bool = "Bool"
+    case unit = "Unit"
+    case never = "Never"
+    case strConst = "StrConst"
+    case str = "Str"
+
+    public var isInteger: Bool {
+        switch self {
+        case .int8, .int16, .int32, .int64, .int128, .int,
+             .uint8, .uint16, .uint32, .uint64, .uint128, .uint:
+            return true
+        default:
+            return false
+        }
+    }
+
+    public var isSignedInteger: Bool {
+        switch self {
+        case .int8, .int16, .int32, .int64, .int128, .int: return true
+        default: return false
+        }
+    }
+
+    public var isFloat: Bool {
+        self == .float32 || self == .float64
+    }
+
+    public var isNumeric: Bool {
+        isInteger || isFloat
+    }
+
+    public func byteSize(pointerBytes: Int) -> Int {
+        switch self {
+        case .int8, .uint8, .bool: return 1
+        case .int16, .uint16: return 2
+        case .int32, .uint32, .float32: return 4
+        case .int64, .uint64, .float64: return 8
+        case .int128, .uint128: return 16
+        case .int, .uint: return pointerBytes
+        case .unit, .never: return 0
+        case .strConst, .str: return pointerBytes * 2
+        }
+    }
+
+    public func alignment(pointerBytes: Int) -> Int {
+        switch self {
+        case .unit, .never: return 1
+        case .strConst, .str: return pointerBytes
+        default: return byteSize(pointerBytes: pointerBytes)
+        }
+    }
+}
+
+/// Compile-time constant value used in const-generic arguments and array lengths.
+public enum ConstArgValue: Hashable, Sendable, CustomStringConvertible {
+    case int(Int64)
+    case uint(UInt64)
+    case bool(Bool)
+    case param(SymbolID)
+    case unevaluated(String)
+
+    public var asInt: Int? {
+        switch self {
+        case .int(let v): return Int(v)
+        case .uint(let v): return v <= UInt64(Int.max) ? Int(v) : nil
+        default: return nil
+        }
+    }
+
+    public var description: String {
+        switch self {
+        case .int(let v): return "\(v)"
+        case .uint(let v): return "\(v)"
+        case .bool(let b): return b ? "true" : "false"
+        case .param(let sym): return "const#\(sym.rawValue)"
+        case .unevaluated(let s): return s
+        }
+    }
+}
+
+/// Argument to a generic nominal type (`TypeID` or `ConstArgValue`).
+public enum TypeArg: Hashable, Sendable {
+    case type(TypeID)
+    case const(ConstArgValue)
+}
+
+public struct FnParamType: Hashable, Sendable {
+    public let mode: ParamMode
+    public let type: TypeID
+
+    public init(mode: ParamMode, type: TypeID) {
+        self.mode = mode
+        self.type = type
+    }
+}
+
+public enum TypeKind: Hashable, Sendable {
+    case error
+    case primitive(PrimitiveKind)
+    case nominal(SymbolID, [TypeArg])
+    case array(element: TypeID, count: ConstArgValue)
+    case optional(TypeID)
+    case tuple([TypeID])
+    case function(
+        isSendable: Bool,
+        isNoPanic: Bool,
+        isNonescaping: Bool,
+        brands: [String],
+        params: [FnParamType],
+        capabilities: [TypeID],
+        throwsType: TypeID?,
+        returnType: TypeID
+    )
+    case typeParam(SymbolID)
+    case assocType(base: TypeID, protocolSym: SymbolID, name: String)
+    case someBound([TypeID])
+    case dynBound([TypeID])
+    case intLiteral
+    case floatLiteral
+    case metatype(TypeID)
+    case module(ModuleID)
+}
+
+/// Interns all canonical types into dense `TypeID` handles.
+public final class TypeTable {
+    private var kinds: ContiguousArray<TypeKind> = []
+    private var table: [TypeKind: TypeID] = [:]
+
+    // Pre-interned common types
+    public let errorType: TypeID
+    public let unitType: TypeID
+    public let neverType: TypeID
+    public let boolType: TypeID
+    public let intType: TypeID
+    public let uintType: TypeID
+    public let int8Type: TypeID
+    public let int16Type: TypeID
+    public let int32Type: TypeID
+    public let int64Type: TypeID
+    public let uint8Type: TypeID
+    public let uint16Type: TypeID
+    public let uint32Type: TypeID
+    public let uint64Type: TypeID
+    public let float32Type: TypeID
+    public let float64Type: TypeID
+    public let strConstType: TypeID
+    public let strType: TypeID
+    public let intLiteralType: TypeID
+    public let floatLiteralType: TypeID
+
+    public init() {
+        func pre(_ kind: TypeKind, _ kinds: inout ContiguousArray<TypeKind>, _ table: inout [TypeKind: TypeID]) -> TypeID {
+            let id = TypeID(UInt32(kinds.count))
+            kinds.append(kind)
+            table[kind] = id
+            return id
+        }
+        var k: ContiguousArray<TypeKind> = []
+        var t: [TypeKind: TypeID] = [:]
+        self.errorType = pre(.error, &k, &t)
+        self.unitType = pre(.primitive(.unit), &k, &t)
+        self.neverType = pre(.primitive(.never), &k, &t)
+        self.boolType = pre(.primitive(.bool), &k, &t)
+        self.intType = pre(.primitive(.int), &k, &t)
+        self.uintType = pre(.primitive(.uint), &k, &t)
+        self.int8Type = pre(.primitive(.int8), &k, &t)
+        self.int16Type = pre(.primitive(.int16), &k, &t)
+        self.int32Type = pre(.primitive(.int32), &k, &t)
+        self.int64Type = pre(.primitive(.int64), &k, &t)
+        self.uint8Type = pre(.primitive(.uint8), &k, &t)
+        self.uint16Type = pre(.primitive(.uint16), &k, &t)
+        self.uint32Type = pre(.primitive(.uint32), &k, &t)
+        self.uint64Type = pre(.primitive(.uint64), &k, &t)
+        self.float32Type = pre(.primitive(.float32), &k, &t)
+        self.float64Type = pre(.primitive(.float64), &k, &t)
+        self.strConstType = pre(.primitive(.strConst), &k, &t)
+        self.strType = pre(.primitive(.str), &k, &t)
+        self.intLiteralType = pre(.intLiteral, &k, &t)
+        self.floatLiteralType = pre(.floatLiteral, &k, &t)
+        self.kinds = k
+        self.table = t
+    }
+
+    public func intern(_ kind: TypeKind) -> TypeID {
+        if let existing = table[kind] {
+            return existing
+        }
+        let id = TypeID(UInt32(kinds.count))
+        kinds.append(kind)
+        table[kind] = id
+        return id
+    }
+
+    public subscript(_ id: TypeID) -> TypeKind {
+        kinds[Int(id.rawValue)]
+    }
+
+    public func primitive(_ kind: PrimitiveKind) -> TypeID {
+        intern(.primitive(kind))
+    }
+
+    public func optional(_ inner: TypeID) -> TypeID {
+        intern(.optional(inner))
+    }
+
+    public func array(element: TypeID, count: ConstArgValue) -> TypeID {
+        intern(.array(element: element, count: count))
+    }
+
+    public func metatype(_ inner: TypeID) -> TypeID {
+        intern(.metatype(inner))
+    }
+
+    public func isInteger(_ id: TypeID) -> Bool {
+        switch self[id] {
+        case .primitive(let p): return p.isInteger
+        case .intLiteral: return true
+        default: return false
+        }
+    }
+
+    public func isFloat(_ id: TypeID) -> Bool {
+        switch self[id] {
+        case .primitive(let p): return p.isFloat
+        case .floatLiteral: return true
+        default: return false
+        }
+    }
+
+    public func isNumeric(_ id: TypeID) -> Bool {
+        isInteger(id) || isFloat(id)
+    }
+
+    /// Resolves untyped literal types (`intLiteral` -> `Int`, `floatLiteral` -> `Float64`).
+    public func defaultLiteralType(_ id: TypeID) -> TypeID {
+        switch self[id] {
+        case .intLiteral: return intType
+        case .floatLiteral: return float64Type
+        default: return id
+        }
+    }
+
+    public func format(_ id: TypeID, symbols: SymbolTable) -> String {
+        switch self[id] {
+        case .error: return "<error>"
+        case .primitive(let p): return p.rawValue
+        case .nominal(let sym, let args):
+            let name = symbols.name(of: sym)
+            if args.isEmpty { return name }
+            let formatted = args.map { arg -> String in
+                switch arg {
+                case .type(let t): return format(t, symbols: symbols)
+                case .const(let c): return c.description
+                }
+            }.joined(separator: ", ")
+            return "\(name)[\(formatted)]"
+        case .array(let elem, let count):
+            return "[\(count)]\(format(elem, symbols: symbols))"
+        case .optional(let inner):
+            return "\(format(inner, symbols: symbols))?"
+        case .tuple(let elems):
+            return "(\(elems.map { format($0, symbols: symbols) }.joined(separator: ", ")))"
+        case .function(let sendable, let nopanic, let nonesc, let brands, let params, _, let throwsTy, let ret):
+            var prefix = ""
+            if sendable { prefix += "@sendable " }
+            if nopanic { prefix += "@nopanic " }
+            if nonesc { prefix += "nonescaping " }
+            if !brands.isEmpty { prefix += "[\(brands.joined(separator: ", "))]" }
+            let ps = params.map { p -> String in
+                let m = p.mode == .read ? "" : "\(p.mode.rawValue) "
+                return "\(m)\(format(p.type, symbols: symbols))"
+            }.joined(separator: ", ")
+            let th = throwsTy.map { " throws(\(format($0, symbols: symbols)))" } ?? ""
+            return "\(prefix)(\(ps))\(th) -> \(format(ret, symbols: symbols))"
+        case .typeParam(let sym):
+            return symbols.name(of: sym)
+        case .assocType(let base, _, let name):
+            return "\(format(base, symbols: symbols)).\(name)"
+        case .someBound(let bs):
+            return "some \(bs.map { format($0, symbols: symbols) }.joined(separator: " & "))"
+        case .dynBound(let bs):
+            return "dyn \(bs.map { format($0, symbols: symbols) }.joined(separator: " & "))"
+        case .intLiteral: return "{integer}"
+        case .floatLiteral: return "{float}"
+        case .metatype(let inner): return "Type<\(format(inner, symbols: symbols))>"
+        case .module(let mod): return "module#\(mod.rawValue)"
+        }
+    }
+}
