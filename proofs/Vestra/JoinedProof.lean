@@ -8,19 +8,25 @@ open Vestra (Mode conflict conflict_comm conflict_w)
 
 /-! ## Results of the machine -/
 
-def Safe (Q : St → Prop) : Res St → Prop
+def Safe {α} (Q : α → Prop) : Res α → Prop
   | .ok s => Q s
   | .trap => True
   | .stuck => False
 
-theorem Safe.bind {Q Q' : St → Prop} {r : Res St} {f : St → Res St} (h : Safe Q r)
+theorem Safe.bind {α β} {Q : α → Prop} {Q' : β → Prop} {r : Res α} {f : α → Res β} (h : Safe Q r)
     (k : ∀ s, r = .ok s → Q s → Safe Q' (f s)) : Safe Q' (r.bind f) := by
   cases r with
   | ok s => exact k s rfl h
   | trap => trivial
   | stuck => exact h.elim
 
-theorem Safe.imp {Q Q' : St → Prop} {r : Res St} (h : Safe Q r) (k : ∀ s, Q s → Q' s) : Safe Q' r := by
+theorem Good.safe {c : Env} {r : Res St} (h : Good c r) : Safe (fun s => Inv c s) r := by
+  cases r with
+  | ok s => exact h
+  | trap => trivial
+  | stuck => exact h.elim
+
+theorem Safe.imp {α} {Q Q' : α → Prop} {r : Res α} (h : Safe Q r) (k : ∀ s, Q s → Q' s) : Safe Q' r := by
   cases r with
   | ok s => exact k s h
   | trap => trivial
@@ -216,7 +222,7 @@ theorem raw_ok (I : Inv G s) (S : Sim d σ G0 T s.next c G) {x k c'}
   have h2 : Stores.check (set G (0, s.next) (some { ty := .int, bound := [] })) (.borrow (d, x) k (0, s.next) []) = some G' := by
     simp only [Stores.check, place, set_self, Ty.at_, Option.bind_eq_bind]
     simpa [Ty.throughSpan, Ty.views] using k1
-  have i1' : Safe (fun s1 => Inv _ s1) (step s (.int (0, s.next))) := i1
+  have i1' : Safe (fun s1 => Inv _ s1) (step s (.int (0, s.next))) := Good.safe i1
   refine i1'.bind fun s1 r1 i1 => ?_
   have hs1 : s1.next = s.next := bind_next r1
   have := step_sound i1 h2
@@ -279,7 +285,7 @@ theorem enter_ok : ∀ (ys : List Nat) {c G s i c1 es}, Inv G s → Sim d σ G0 
     have hc : Stores.check G (.move (d + 1, i) (d, y)) = some (set G1 (d + 1, i) (some g)) := by
       simp [Stores.check, k1, fresh, hu]
     have hs := step_sound I hc
-    have hs' : Safe (fun s1 => Inv _ s1) (step s (.move (d + 1, i) (d, y))) := hs
+    have hs' : Safe (fun s1 => Inv _ s1) (step s (.move (d + 1, i) (d, y))) := Good.safe hs
     simp only [enter]
     refine hs'.bind fun s1 r1 I1 => ?_
     have n1 := step_next r1
@@ -656,32 +662,139 @@ theorem adds_join {ns c d j} (h : join ns c d = some j) : Adds c j [] := by
 theorem Adds.weak {c c' : Env} {L M} (h : Adds c c' L) (k : ∀ y ∈ L, y ∈ M) : Adds c c' M :=
   fun y hy => (h y hy).imp id (k y)
 
-theorem adds_settle {ns f} : ∀ {k c c'}, settle ns f k c = some c' → Adds c c' [] := by
+theorem Adds.refl {c : Env} {L} : Adds c c L := fun _ hy => .inl hy
+
+/-- Every way out of a statement has only what there was, and what the statement sets. -/
+def AddsL (c : Env) (L : Outs) (S : List Nat) : Prop := ∀ k c', At' L k c' → Adds c c' S
+
+theorem adds_one {c c' : Env} {S} (h : Adds c c' S) : AddsL c [some c'] S := by
+  intro k d hd
+  cases k with
+  | zero => exact hd.head ▸ h
+  | succ k => exact (at_nil (at_succ.1 hd)).elim
+
+theorem adds_join? {ns c d j} (h : join? ns c d = some j) {i} (hi : j = some i) :
+    (∃ e, c = some e ∧ Adds e i []) ∨ ∃ e, d = some e ∧ Adds e i [] := by
+  subst hi
+  cases c with
+  | none => simp only [join?, Option.some.injEq] at h; exact .inr ⟨i, h, .refl⟩
+  | some c =>
+    cases d with
+    | none => simp only [join?, Option.some.injEq] at h; exact .inl ⟨i, by rw [h], .refl⟩
+    | some d =>
+      simp only [join?, Option.map_eq_some_iff, Option.some.injEq] at h
+      obtain ⟨_, h, rfl⟩ := h
+      exact .inl ⟨c, rfl, adds_join h⟩
+
+theorem adds_joins {ns c S} : ∀ {L M J}, joins ns L M = some J → AddsL c L S → AddsL c M S → AddsL c J S := by
+  intro L
+  induction L with
+  | nil => intro M J h _ hM; simp only [joins, Option.some.injEq] at h; exact h ▸ hM
+  | cons x L ih =>
+    intro M J h hL hM
+    cases M with
+    | nil => simp only [joins, Option.some.injEq] at h; exact h ▸ hL
+    | cons z M =>
+      simp only [joins, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.some.injEq] at h
+      obtain ⟨e, h1, r, h2, rfl⟩ := h
+      intro k d hd
+      cases k with
+      | zero =>
+        rcases adds_join? h1 (i := d) (by simpa [At'] using hd) with ⟨u, hu, a⟩ | ⟨u, hu, a⟩
+        · exact ((hL 0 u (by simp [At', hu])).trans a).weak (by simp)
+        · exact ((hM 0 u (by simp [At', hu])).trans a).weak (by simp)
+      | succ k => exact ih h2 (fun k e h => hL (k + 1) e (at_succ.2 h)) (fun k e h => hM (k + 1) e (at_succ.2 h)) k d (at_succ.1 hd)
+
+theorem adds_scope {ns c S L M} (h : (match L with | d :: e :: r => (join? ns d e).map (· :: r) | r => some r) = some M)
+    (hL : AddsL c L S) : AddsL c M S := by
+  split at h
+  · simp only [Option.map_eq_some_iff] at h
+    obtain ⟨j, h, rfl⟩ := h
+    intro k d hd
+    cases k with
+    | zero =>
+      rcases adds_join? h (i := d) (by simpa [At'] using hd) with ⟨u, hu, a⟩ | ⟨u, hu, a⟩
+      · exact ((hL 0 u (by simp [At', hu])).trans a).weak (by simp)
+      · exact ((hL 1 u (by simp [At', hu])).trans a).weak (by simp)
+    | succ k => exact hL (k + 2) d (by simpa [At'] using hd)
+  · simp only [Option.some.injEq] at h; exact h ▸ hL
+
+theorem adds_settle {ns f S} (hf : ∀ c L, f c = some L → AddsL c L S) : ∀ {k c L}, settle ns f k c = some L → AddsL c L S := by
+  have done : ∀ {c : Env} {r}, AddsL c r S → AddsL c (some c :: r.tail) S := by
+    intro c r h k d hd
+    cases k with
+    | zero => exact hd.head ▸ .refl
+    | succ k => exact h (k + 1) d (at_tail.1 (at_succ.1 hd))
   intro k
   induction k with
   | zero => intro c c' h; cases h
   | succ k ih =>
-    intro c c' h
+    intro c L h
     simp only [settle, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
-    obtain ⟨d, _, h2⟩ := h
+    obtain ⟨r, h1, h2⟩ := h
     split at h2
-    · simp only [Option.some.injEq] at h2; subst h2; exact fun y hy => .inl hy
-    · obtain ⟨j, h3, h4⟩ := Option.bind_eq_some_iff.1 h2
-      exact (adds_join h3).trans (ih h4)
+    · split at h2
+      · simp only [Option.some.injEq] at h2; subst h2; exact done (hf _ _ h1)
+      · obtain ⟨j, h3, h4⟩ := Option.bind_eq_some_iff.1 h2
+        exact fun k d hd => (adds_join h3).trans (ih h4 k d hd)
+    · simp only [Option.some.injEq] at h2; subst h2; exact done (hf _ _ h1)
 
-theorem adds_check {P : Prog} {ns q} : ∀ {c c'}, check P ns c q = some c' → Adds c c' (sets q) := by
+theorem check_scope {P : Prog} {ns c a M} (h : check P ns c (.scope a) = some M) : ∃ L, check P ns c a = some L ∧
+    (match L with | d :: e :: r => (join? ns d e).map (· :: r) | r => some r) = some M := by
+  simp only [check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+  obtain ⟨L, h1, h2⟩ := h
+  refine ⟨L, h1, ?_⟩
+  rcases L with _ | ⟨d, _ | ⟨e, r⟩⟩
+  · exact h2
+  · exact h2
+  · simp only [Option.map_eq_bind]; exact h2
+
+/-- Either `b` runs after `a`, or the end of `a` cannot be reached. -/
+theorem check_seq {P : Prog} {ns c a b M} (h : check P ns c (.seq a b) = some M) : ∃ L, check P ns c a = some L ∧
+    ((∃ d r N, L = some d :: r ∧ check P ns d b = some N ∧ joins ns (none :: r) N = some M) ∨ (L = M ∧ ∀ d, ¬ At' L 0 d)) := by
+  simp only [check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+  obtain ⟨L, h1, h2⟩ := h
+  refine ⟨L, h1, ?_⟩
+  split at h2
+  · obtain ⟨N, h3, h4⟩ := Option.bind_eq_some_iff.1 h2
+    exact .inl ⟨_, _, N, rfl, h3, h4⟩
+  · rename_i hn
+    simp only [Option.some.injEq] at h2
+    refine .inr ⟨h2, fun d hd => ?_⟩
+    cases L with
+    | nil => exact at_nil hd
+    | cons x L =>
+      obtain rfl : x = some d := by simpa [At'] using hd
+      exact hn d L rfl
+
+theorem adds_check {P : Prog} {ns q} : ∀ {c L}, check P ns c q = some L → AddsL c L (sets q) := by
   induction q with
-  | skip => intro c c' h; simp only [check, Option.some.injEq] at h; subst h; exact fun y hy => .inl hy
+  | skip => intro c L h; simp only [check, Option.some.injEq] at h; subst h; exact adds_one .refl
+  | exit k =>
+    intro c L h j d hd
+    simp only [check, Option.some.injEq] at h; subst h
+    simp only [At', List.getElem?_append, List.length_replicate, List.getElem?_replicate] at hd
+    split at hd
+    · simp at hd
+    · cases hj : j - (k + 1) with
+      | zero => simp [hj] at hd; exact hd ▸ .refl
+      | succ => simp [hj] at hd
+  | scope a iha => intro c L h; obtain ⟨M, h1, h2⟩ := check_scope h; exact adds_scope h2 (iha h1)
   | seq a b iha ihb =>
-    intro c c' h
-    simp only [check] at h
-    obtain ⟨c1, h1, h2⟩ := Option.bind_eq_some_iff.1 h
-    exact (iha h1).trans (ihb h2)
+    intro c L h
+    obtain ⟨M, h1, ⟨d, r, N, rfl, h2, h3⟩ | ⟨rfl, _⟩⟩ := check_seq h
+    · have ha := iha h1
+      refine adds_joins h3 (fun k e he => ?_) (fun k e he => (ha 0 d rfl).trans (ihb h2 k e he))
+      cases k with
+      | zero => exact (at_none he).elim
+      | succ k => exact (ha (k + 1) e he).weak fun y hy => List.mem_append_left _ hy
+    · exact fun k e he => (iha h1 k e he).weak fun y hy => List.mem_append_left _ hy
   | ite a b iha ihb =>
     intro c c' h
     simp only [check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
-    obtain ⟨d, h1, e, _, h3⟩ := h
-    exact ((iha h1).trans (adds_join h3)).weak fun y hy => by simp at hy; simp [sets, hy]
+    obtain ⟨d, h1, e, h2, h3⟩ := h
+    exact adds_joins h3 (fun k e he => (iha h1 k e he).weak fun y hy => List.mem_append_left _ hy)
+      (fun k e he => (ihb h2 k e he).weak fun y hy => List.mem_append_right _ hy)
   | ifNil y p a b iha ihb =>
     intro c c' h
     simp only [check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
@@ -690,22 +803,26 @@ theorem adds_check {P : Prog} {ns q} : ∀ {c c'}, check P ns c q = some c' → 
     split at h
     case h_2 => cases h
     simp only [Option.bind_eq_some_iff] at h
-    obtain ⟨d, h1, e, _, h3⟩ := h
-    exact ((adds_access.trans adds_nils).trans ((iha h1).trans (adds_join h3))).weak fun y hy => by simp at hy; simp [sets, hy]
-  | loop a _ => intro c c' h; simp only [check] at h; exact (adds_settle h).weak (by simp)
-  | base q => intro c c' h; simp only [check] at h; split at h <;> try simp at h
-              exact adds_step h
-  | raw x k => intro c c' h; simp only [check] at h; exact adds_fresh h
+    obtain ⟨d, h1, e, h2, h3⟩ := h
+    exact adds_joins h3 (fun k e he => ((adds_access.trans adds_nils).trans (iha h1 k e he)).weak fun y hy => List.mem_append_left _ (by simpa using hy))
+      (fun k e he => (adds_access.trans (ihb h2 k e he)).weak fun y hy => List.mem_append_right _ (by simpa using hy))
+  | loop a iha => intro c c' h; simp only [check] at h; exact adds_settle (fun _ _ h => iha h) h
+  | base q =>
+    intro c c' h; simp only [check] at h; split at h <;> try simp at h
+    obtain ⟨_, h, rfl⟩ := h; exact adds_one (adds_step h)
+  | raw x k =>
+    intro c c' h; simp only [check, Option.map_eq_some_iff] at h
+    obtain ⟨_, h, rfl⟩ := h; exact adds_one (adds_fresh h)
   | call x f ys =>
     intro c c' h
     simp only [check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
     obtain ⟨F, _, ⟨_, _⟩, h1, h2⟩ := h
     simp only at h2
     split at h2 <;> try simp at h2
-    exact (adds_args h1).trans (adds_fresh h2)
+    obtain ⟨_, h2, rfl⟩ := h2; exact adds_one ((adds_args h1).trans (adds_fresh h2))
 
-theorem within_check {P : Prog} {ns c c' q} (W : Within ns c) (hq : ∀ y ∈ sets q, y ∈ ns) (h : check P ns c q = some c') :
-    Within ns c' := fun y hy => (adds_check h y hy).elim (W y) (hq y)
+theorem within_check {P : Prog} {ns c L q} (W : Within ns c) (hq : ∀ y ∈ sets q, y ∈ ns) (h : check P ns c q = some L) :
+    WithinL ns L := fun k c' hk y hy => (adds_check h k c' hk y hy).elim (W y) (hq y)
 
 theorem within_start {F : Fn} : Within F.names F.start := by
   intro y h
@@ -713,8 +830,8 @@ theorem within_start {F : Fn} : Within F.names F.start := by
   refine List.mem_append_left _ (List.mem_range.2 ?_)
   exact (List.getElem?_eq_some_iff.1 (Option.isSome_iff_exists.1 h).choose_spec).1
 
-theorem names_all {P : Prog} {F : Fn} {c'} (h : check P F.names F.start F.body = some c') : Within F.names c' :=
-  within_check within_start (fun _ => List.mem_append_right _) h
+theorem names_all {P : Prog} {F : Fn} {c'} (h : check P F.names F.start F.body = some [some c']) : Within F.names c' :=
+  within_check within_start (fun _ => List.mem_append_right _) h 0 c' rfl
 
 /-! ## Calls -/
 
@@ -726,7 +843,7 @@ theorem access_nils {c : Env} {x p k y f} (h : access c x p k y = some f) (hy : 
 
 /-- The end of a function that its checker accepted. -/
 theorem finish_ok {P : Prog} {F : Fn} {c1 es n G1 s1 c2 G2 s2 x} (E : Entered d σ G0 c1 es n G1 s1)
-    (hn : s1.next ≤ s2.next) (hF : F.core P = true) (h2 : check P F.names F.start F.body = some c2)
+    (hn : s1.next ≤ s2.next) (hF : F.core P = true) (h2 : check P F.names F.start F.body = some [some c2])
     (I2 : Inv G2 s2) (S2 : Sim (d + 1) (came G1 d) G1 (fun _ => True) s2.next c2 G2) (hx : c1 (1, x) = none) :
     Safe (fun s' => ∃ G', Leaving d x F G1 s1.next [] G' s')
       ((step s2 (.move (d, x) (d + 1, F.result))).bind (leave (d + 1) · F.names)) := by
@@ -748,7 +865,7 @@ theorem finish_ok {P : Prog} {F : Fn} {c1 es n G1 s1 c2 G2 s2 x} (E : Entered d 
     | some => rw [h] at this; simp only [Grown] at this; omega
   have hc : Stores.check G2 (.move (d, x) (d + 1, F.result)) = some (set G3 (d, x) (some g)) := by
     simp [Stores.check, k1, fresh, hx3]
-  have hm : Safe (fun s => Inv (set G3 (d, x) (some g)) s) (step s2 (.move (d, x) (d + 1, F.result))) := step_sound I2 hc
+  have hm : Safe (fun s => Inv (set G3 (d, x) (some g)) s) (step s2 (.move (d, x) (d + 1, F.result))) := Good.safe (step_sound I2 hc)
   refine hm.bind fun s3 r3 I3 => ?_
   have n3 := step_next r3
   refine leave_ok F.names (G := set G3 (d, x) (some g)) ⟨I3, by omega, ?_, ?_, ?_, ⟨g, by simp, ?_⟩, ?_, ?_, ?_⟩
@@ -904,10 +1021,30 @@ def CallOk (P : Prog) (cf : Callee) : Prop :=
     Safe (Post d σ G0 (fun _ => True) s1.next
       (set c1 (1, x) (some { ty := F.ret, bound := inner F.ret (gather F es) }))) (cf (d + 1) s1 f (d, x))
 
-/-- A round keeps what is known, so any number of rounds does. -/
-theorem rounds_ok {c' : Env} {f : St → Res St} (H : ∀ {G s}, Inv G s → Sim d σ G0 (fun _ => True) s.next c' G →
-    Safe (Post d σ G0 (fun _ => True) s.next c') (f s)) : ∀ {n G s}, Inv G s → Sim d σ G0 (fun _ => True) s.next c' G →
-    Safe (Post d σ G0 (fun _ => True) s.next c') (rounds f n s) := by
+/-- A statement ended in one of the ways its checker foresaw. -/
+def Posts (d : Nat) (σ : Nat → List (Src × Mode)) (G0 : Env) (n : Nat) (L : Outs) (r : Nat × St) : Prop :=
+  ∃ c', At' L r.1 c' ∧ Post d σ G0 (fun _ => True) n c' r.2
+
+theorem Post.forget {n s'} {c c' : Env} (h : ∀ y, LeO (c (1, y)) (c' (1, y))) :
+    Post d σ G0 T n c s' → Post d σ G0 T n c' s'
+  | ⟨G', I', S', n'⟩ => ⟨G', I', S'.forget h, n'⟩
+
+theorem Posts.le {n L M r} (h : LeL L M) : Posts d σ G0 n L r → Posts d σ G0 n M r
+  | ⟨c, a, b⟩ => let ⟨c', a', l⟩ := h r.1 c a; ⟨c', a', b.forget l⟩
+
+theorem Posts.later {n m L r} (h : n ≤ m) : Posts d σ G0 m L r → Posts d σ G0 n L r
+  | ⟨c, a, G, I, S, l⟩ => ⟨c, a, G, I, S, Nat.le_trans h l⟩
+
+/-- A simple statement ends at its end. -/
+theorem Safe.simple {n c'} {r : Res St} (h : Safe (Post d σ G0 (fun _ => True) n c') r) :
+    Safe (Posts d σ G0 n [some c']) (r.bind fun s => .ok (0, s)) :=
+  h.bind fun _ _ h => ⟨c', rfl, h⟩
+
+/-- A round keeps what is known, or leaves, so any number of rounds does. -/
+theorem rounds_ok {c' : Env} {L : Outs} {f : St → Res (Nat × St)} (H : ∀ {G s}, Inv G s → Sim d σ G0 (fun _ => True) s.next c' G →
+    Safe (Posts d σ G0 s.next L) (f s)) (hL : ∀ d, At' L 0 d → ∀ y, LeO (d (1, y)) (c' (1, y))) :
+    ∀ {n G s}, Inv G s → Sim d σ G0 (fun _ => True) s.next c' G →
+    Safe (Posts d σ G0 s.next (some c' :: L.tail)) (rounds f n s) := by
   intro n
   induction n with
   | zero => intros; exact True.intro
@@ -917,43 +1054,63 @@ theorem rounds_ok {c' : Env} {f : St → Res St} (H : ∀ {G s}, Inv G s → Sim
     simp only [rounds]
     split
     · refine (H I1 S).bind ?_
-      rintro s1 _ ⟨G1, I1, S1, n1⟩
-      refine (ih I1 S1).imp ?_
-      rintro s' ⟨G', I', S', n2⟩
-      exact ⟨G', I', S', Nat.le_trans n1 n2⟩
-    · exact ⟨G, I1, S, Nat.le_refl _⟩
+      rintro ⟨k, s1⟩ _ ⟨e, he, G1, I1, S1, n1⟩
+      cases k with
+      | zero => exact (ih I1 (S1.forget (hL e he))).imp fun _ => Posts.later n1
+      | succ k => exact ⟨e, at_succ.2 (at_tail.2 he), G1, I1, S1, n1⟩
+    · exact ⟨c', rfl, G, I1, S, Nat.le_refl _⟩
 
-theorem Post.forget {n s'} {c c' : Env} (h : ∀ y, LeO (c (1, y)) (c' (1, y))) :
-    Post d σ G0 T n c s' → Post d σ G0 T n c' s'
-  | ⟨G', I', S', n'⟩ => ⟨G', I', S'.forget h, n'⟩
-
-theorem exec_ok {P : Prog} {cf : Callee} (H : CallOk P cf) {ns n q} : ∀ {c G s c'}, (∀ y ∈ sets q, y ∈ ns) → Within ns c →
-    Inv G s → Sim d σ G0 (fun _ => True) s.next c G → check P ns c q = some c' →
-    Safe (Post d σ G0 (fun _ => True) s.next c') (exec cf n d s q) := by
+theorem exec_ok {P : Prog} {cf : Callee} (H : CallOk P cf) {ns n q} : ∀ {c G s L}, (∀ y ∈ sets q, y ∈ ns) → Within ns c →
+    Inv G s → Sim d σ G0 (fun _ => True) s.next c G → check P ns c q = some L →
+    Safe (Posts d σ G0 s.next L) (exec cf n d s q) := by
   induction q with
-  | skip => intro c G s c' _ _ I S h; simp only [check, Option.some.injEq] at h; subst h; exact ⟨G, I, S, Nat.le_refl _⟩
+  | skip => intro c G s c' _ _ I S h; simp only [check, Option.some.injEq] at h; subst h; exact ⟨c, rfl, G, I, S, Nat.le_refl _⟩
+  | exit k =>
+    intro c G s c' _ _ I S h
+    simp only [check, Option.some.injEq] at h; subst h
+    exact ⟨c, by simp [At'], G, I, S, Nat.le_refl _⟩
+  | scope a iha =>
+    intro c G s M hq W I S h
+    obtain ⟨L, h1, h2⟩ := check_scope h
+    refine (iha hq W I S h1).bind ?_
+    rintro ⟨k, s1⟩ _ ⟨e, he, p⟩
+    obtain ⟨c', a, l⟩ := scope_ok h2 (within_check (q := a) W hq h1) he
+    exact ⟨c', a, p.forget l⟩
   | seq a b iha ihb =>
-    intro c G s c' hq W I S h
-    simp only [check] at h
-    obtain ⟨c1, h1, h2⟩ := Option.bind_eq_some_iff.1 h
+    intro c G s M hq W I S h
     have ha : ∀ y ∈ sets a, y ∈ ns := fun y hy => hq y (List.mem_append_left _ hy)
+    have hb : ∀ y ∈ sets b, y ∈ ns := fun y hy => hq y (List.mem_append_right _ hy)
+    obtain ⟨L, h1, h2⟩ := check_seq h
+    have WL := within_check W ha h1
     refine (iha ha W I S h1).bind ?_
-    rintro s1 _ ⟨G1, I1, S1, n1⟩
-    refine (ihb (fun y hy => hq y (List.mem_append_right _ hy)) (within_check W ha h1) I1 S1 h2).imp ?_
-    rintro s' ⟨G', I', S', n2⟩
-    exact ⟨G', I', S', Nat.le_trans n1 n2⟩
+    rintro ⟨k, s1⟩ _ ⟨e, he, p⟩
+    rcases h2 with ⟨d, r, N, rfl, h2, h3⟩ | ⟨rfl, hn⟩
+    · have Wd := WL 0 d rfl
+      have J := joins_ok (L := none :: r) (fun k e h => by
+        cases k with
+        | zero => exact (at_none h).elim
+        | succ k => exact WL (k + 1) e h) (within_check Wd hb h2) h3
+      cases k with
+      | zero =>
+        obtain rfl := he.head
+        obtain ⟨G1, I1, S1, n1⟩ := p
+        exact (ihb hb Wd I1 S1 h2).imp fun _ h => (h.later n1).le J.2
+      | succ k => exact Posts.le J.1 ⟨e, he, p⟩
+    · cases k with
+      | zero => exact (hn e he).elim
+      | succ k => exact ⟨e, he, p⟩
   | ite a b iha ihb =>
     intro c G s c' hq W I S h
     simp only [check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
     obtain ⟨c1, h1, c2, h2, h3⟩ := h
     have ha : ∀ y ∈ sets a, y ∈ ns := fun y hy => hq y (List.mem_append_left _ hy)
     have hb : ∀ y ∈ sets b, y ∈ ns := fun y hy => hq y (List.mem_append_right _ hy)
-    have J := join_ok (within_check W ha h1) (within_check W hb h2) h3
+    have J := joins_ok (within_check W ha h1) (within_check W hb h2) h3
     have I1 : Inv G (pick s).2 := inv_picks I _
     simp only [exec]
     split
-    · exact (iha ha W I1 S h1).imp fun s' => Post.forget fun y => (J y).1
-    · exact (ihb hb W I1 S h2).imp fun s' => Post.forget fun y => (J y).2
+    · exact (iha ha W I1 S h1).imp fun _ => Posts.le J.1
+    · exact (ihb hb W I1 S h2).imp fun _ => Posts.le J.2
   | ifNil y p a b iha ihb =>
     intro c G s c' hq W I S h
     simp only [check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
@@ -968,27 +1125,32 @@ theorem exec_ok {P : Prog} {cf : Callee} (H : CallOk P cf) {ns n q} : ∀ {c G s
     have hb : ∀ y ∈ sets b, y ∈ ns := fun y hy => hq y (List.mem_append_right _ hy)
     have W1 : Within ns (access c (1, y) p .r) := fun z hz => (adds_access z hz).elim (W z) (by simp)
     have W2 : Within ns (addNils (access c (1, y) p .r) (1, y) [p]) := fun z hz => (adds_nils z hz).elim (W1 z) (by simp)
-    have J := join_ok (within_check W2 ha h1) (within_check W1 hb h2) h3
+    have J := joins_ok (within_check W2 ha h1) (within_check W1 hb h2) h3
     obtain ⟨g, k0, _⟩ := S.place h0
     obtain ⟨s1, l, t, v, r1, n1, I1, hv⟩ := ask_ok I k0
     have S1 := S.access y p .r
     simp only [exec, r1, Res.bind]
     rw [← n1] at S1 ⊢
     rcases hv with ⟨rfl, I2⟩ | ⟨w, rfl⟩
-    · exact (iha ha W2 I2 (S1.addNils y [p] (fun _ h => h)) h1).imp fun s' => Post.forget fun y => (J y).1
-    · exact (ihb hb W1 I1 S1 h2).imp fun s' => Post.forget fun y => (J y).2
+    · exact (iha ha W2 I2 (S1.addNils y [p] (fun _ h => h)) h1).imp fun _ => Posts.le J.1
+    · exact (ihb hb W1 I1 S1 h2).imp fun _ => Posts.le J.2
   | loop a iha =>
-    intro c G s c' hq W I S h
+    intro c G s L hq W I S h
     simp only [check] at h
-    obtain ⟨W', b, d1, h1, h2⟩ := settle_ok (fun _ _ W h => within_check (q := a) W hq h) W h
-    exact rounds_ok (fun I S => (iha hq W' I S h1).imp fun s' => Post.forget h2) I (S.forget b)
+    obtain ⟨c', r, W', b, h1, rfl, h2⟩ := settle_ok (fun _ _ W h => within_check (q := a) W hq h) W h
+    exact rounds_ok (fun I S => iha hq W' I S h1) h2 I (S.forget b)
   | base q =>
     intro c G s c' _ _ I S h
     simp only [check] at h
     split at h <;> try simp at h
     rename_i k
-    exact base_ok I S k h
-  | raw x k => intro c G s c' _ _ I S h; simp only [check] at h; exact raw_ok I S h
+    obtain ⟨_, h, rfl⟩ := h
+    exact (base_ok I S k h).simple
+  | raw x k =>
+    intro c G s c' _ _ I S h
+    simp only [check, Option.map_eq_some_iff] at h
+    obtain ⟨_, h, rfl⟩ := h
+    exact (raw_ok I S h).simple
   | call x f ys =>
     intro c G s c' _ _ I S h
     simp only [check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
@@ -996,7 +1158,9 @@ theorem exec_ok {P : Prog} {cf : Callee} (H : CallOk P cf) {ns n q} : ∀ {c G s
     simp only at h2
     split at h2 <;> try simp at h2
     rename_i ht
+    obtain ⟨_, h2, rfl⟩ := h2
     obtain ⟨hx, rfl⟩ := fresh_inv h2
+    refine Safe.simple ?_
     refine (enter_ok ys (i := 0) I (S.weak (fun _ _ => trivial) (Nat.le_refl _)) h1).bind ?_
     rintro s1 _ ⟨G1, I1, n1, S1, a1, _, a3, _⟩
     refine (H hF ⟨I1, S1, by simpa using a1, a3⟩ ht hx).imp ?_
@@ -1011,15 +1175,20 @@ theorem callFn_ok {P : Prog} (H : ∀ f F, P f = some F → F.core P = true) : �
     intro d σ G0 c1 es m G1 s1 F f x hF E ht hx
     simp only [callFn, hF]
     have hc := H f F hF
-    obtain ⟨c2, h2⟩ : ∃ c2, check P F.names F.start F.body = some c2 := by
-      cases h : check P F.names F.start F.body with
-      | some c2 => exact ⟨c2, rfl⟩
-      | none => simp [Fn.core, h] at hc
+    obtain ⟨c2, h2⟩ : ∃ c2, check P F.names F.start F.body = some [some c2] := by
+      unfold Fn.core at hc
+      split at hc
+      · rename_i c2 h; exact ⟨c2, h⟩
+      · cases hc
     refine (exec_ok ih (fun _ => List.mem_append_right _) within_start E.inv (start_ok E ht) h2).bind ?_
-    rintro s2 _ ⟨G2, I2, S2, n2⟩
-    refine (finish_ok E n2 hc h2 I2 S2 hx).imp ?_
-    rintro s' ⟨G', L⟩
-    exact ⟨G', L.inv, back_ok E L, L.next⟩
+    rintro ⟨k, s2⟩ _ ⟨c', hk, G2, I2, S2, n2⟩
+    cases k with
+    | succ k => exact (at_nil (at_succ.1 hk)).elim
+    | zero =>
+      obtain rfl := hk.head
+      refine (finish_ok E n2 hc h2 I2 S2 hx).imp ?_
+      rintro s' ⟨G', L⟩
+      exact ⟨G', L.inv, back_ok E L, L.next⟩
 
 /-! ## The theorem -/
 
@@ -1031,16 +1200,16 @@ theorem core_sound (P : Prog) (H : ∀ f F, P f = some F → F.core P = true) {f
   have S : Sim 1 (fun _ => []) .empty (fun _ => True) St.empty.next .empty .empty :=
     ⟨Nat.le_refl _, by simp, fun _ => trivial, fun _ _ => trivial, fun _ _ _ h => by simp [Env.empty] at h,
       fun _ _ h => by simp [Env.empty] at h, fun _ _ _ => rfl⟩
-  have h : check P [0] .empty (.call 0 f []) = some (set Env.empty (1, 0) (some { ty := F.ret, bound := inner F.ret (gather F []) })) := by
+  have h : check P [0] .empty (.call 0 f []) = some [some (set Env.empty (1, 0) (some { ty := F.ret, bound := inner F.ret (gather F []) }))] := by
     simp [check, hF, args, hp, fresh, Env.empty]
-  have := exec_ok (callFn_ok H n) (n := n) (by simp [sets]) (by intro y h; simp [Env.empty] at h) (inv_picks inv_empty picks) S h
+  have := (exec_ok (callFn_ok H n) (n := n) (by simp [sets]) (by intro y h; simp [Env.empty] at h) (inv_picks inv_empty picks) S h).bind (Q' := fun _ => True) (f := fun r => .ok r.2) fun _ _ _ => trivial
   intro hs
   rw [run] at hs
   rw [hs] at this; exact this
 
 /-- **If every function is accepted by itself, a function that takes no arguments never gets stuck**, with
-structs, optionals, stores through views, branches and loops: whichever ways it takes, however often it
-goes round, and however deep its calls go. -/
+structs, optionals, stores through views, branches and loops, and early exits from them: whichever ways
+it takes, however often it goes round, and however deep its calls go. -/
 theorem sound (P : Prog) (H : Accepted P) {f F} (hF : P f = some F) (hp : F.params = []) (n : Nat)
     (picks : List Bool) : run P n picks f ≠ .stuck :=
   core_sound P (fun f F h => by have := H f F h; simp only [Fn.ok, Bool.and_eq_true] at this; exact this.2) hF hp n picks

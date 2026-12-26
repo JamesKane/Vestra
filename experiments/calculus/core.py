@@ -63,7 +63,7 @@ def copyable(t, funs=False):
 #        ("callv",p,[arg])                                          calls a function value
 # arg:   ("read",p) ("inout",p) ("sink",expr) ("fn",type,[x],body)    a closure literal
 # stmt:  ("let",x,expr) ("assign",p,expr) ("put",p,expr) ("eval",expr)
-#        ("destructure",[x],p) ("if",cond,A,B) ("while",A) ("return",expr)
+#        ("destructure",[x],p) ("if",cond,A,B) ("while",A) ("return",expr) ("break",) ("continue",)
 #        cond: None (either way) or ("isnil",p)
 
 class Fn:
@@ -152,6 +152,7 @@ class Checker:
     def check(self, fn, partial=False):
         self.fn, self.n = fn, itertools.count()
         self.vars, self.older, self.scopes, self.dead = {}, set(), [[]], False
+        self.loops, self.partial = [], partial
         self.check_signature(fn)
         self.came = {x: t for x, _, t in fn.params}
         for x, mode, t in fn.params:
@@ -330,7 +331,7 @@ class Checker:
         if want not in (None, ft): raise Reject("type", "closure")
         gone = {x for x in self.vars if x in (m := moves(body)) or ("called", x) in m and linear(self.vars[x].t)}
         moved = sorted(gone) if ft[3] == "linear" else []
-        c = type(self)({}, self.rules)
+        c = type(self)({}, self.rules); c.loops, c.partial = [], self.partial
         c.fns, c.n, c.types, c.older, c.dead = self.fns, self.n, self.types, set(), False
         c.fn = Fn("closure", [(x, m, t) for x, (m, t) in zip(names, ft[1])], ft[2], body)
         c.came = {**self.came, **{x: t for x, _, t in c.fn.params}}
@@ -474,9 +475,22 @@ class Checker:
             self.join(a)
         elif k == "while":
             for _ in range(20):
-                before = self.save(); self.block(s[1]); self.join(before)
+                before = self.save(); self.loops.append({"depth": len(self.scopes)})
+                self.block(s[1]); out = self.loops.pop()
+                if "continue" in out: self.join(out["continue"])
+                self.join(before)
                 if self.same(before): break
             else: raise Reject("no-fixpoint")
+            if "break" in out: self.join(out["break"])
+        elif k in ("break", "continue"):
+            if self.loops and k not in self.rules.off:
+                loop = self.loops[-1]
+                for sc in reversed(self.scopes[loop["depth"]:]):
+                    for x in reversed(sc): self.drop(x)
+                if k in loop: self.join(loop[k])
+                loop[k] = self.save()
+            elif not self.loops and not self.partial: raise Reject("type", f"{k} outside a loop")
+            self.dead = True
         elif k == "return":
             t = self.expr(s[1])
             if self.vars[t].t != self.fn.ret: raise Reject("type", "return")
@@ -639,6 +653,8 @@ def check_program(prog, rules=REPAIRED):
 # ---- the interpreter --------------------------------------------------------------
 class Stuck(Exception): pass
 class Trap(Exception): pass
+class Break(Exception): pass
+class Continue(Exception): pass
 class Ret(Exception):
     def __init__(self, v): self.v = v
 
@@ -909,7 +925,7 @@ class Run:
             for x in reversed(mine): self.kill(env, x)
         try:
             for s in body: self.stmt(env, s, bind)
-        except Ret: close(); raise
+        except (Ret, Break, Continue): close(); raise
         close()
 
     def stmt(self, env, s, bind):
@@ -932,7 +948,12 @@ class Run:
             else: c = self.rng.random() < .5
             self.block(env, s[2] if c else s[3])
         elif k == "while":
-            for _ in range(self.rng.randrange(3)): self.block(env, s[1])
+            for _ in range(self.rng.randrange(4)):
+                try: self.block(env, s[1])
+                except Break: break
+                except Continue: pass
+        elif k == "break": raise Break()
+        elif k == "continue": raise Continue()
         elif k == "return": raise Ret(self.expr(env, s[1]))
 
 def default(t):
@@ -999,6 +1020,7 @@ def show_s(s, d=1):
     if k == "assign": return f"{i}{show_p(s[1])} = {show_e(s[2])}\n"
     if k == "put": return f"{i}{show_p(s[1])}.put({show_e(s[2])})\n"
     if k == "destructure": return f"{i}var ({', '.join(s[1])}) = {show_p(s[2])}      // destructured\n"
+    if k in ("break", "continue"): return f"{i}{k}\n"
     if k == "return": return f"{i}return {show_e(s[1])}\n"
     if k == "while": return f"{i}while maybe() {{\n" + "".join(show_s(x, d + 1) for x in s[1]) + i + "}\n"
     c = f"{show_p(s[1][1])} == nil" if s[1] else "maybe()"

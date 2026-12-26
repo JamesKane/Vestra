@@ -45,7 +45,7 @@ CLOSURE_WORLDS = [[F0, INT, W], [F0, FH, INT], [F0, St("K"), INT], [FH, F0, St("
 CLOSURE_WORLDS += [[F0] + LINEAR, [F0, Opt(St("L"))], [FH, St("J")], [FH, F0, St("J"), W], [F0, St("K"), W]]        # function values in structs: seldom built otherwise
 
 class Gen:
-    def __init__(self, rng, rules, closures=False): self.rng, self.rules, self.n, self.prog, self.nest, self.closures = rng, rules, 0, [], 0, closures
+    def __init__(self, rng, rules, closures=False): self.rng, self.rules, self.n, self.prog, self.nest, self.closures, self.loops, self.ret, self.exits = rng, rules, 0, [], 0, closures, 0, INT, True
     def name(self): self.n += 1; return f"v{self.n}"
 
     def paths(self, want=None, steps=4):
@@ -100,7 +100,7 @@ class Gen:
     def closure(self, t):
         """Grown in place inside a throwaway call, so that each step can be checked."""
         if self.nest > 1: return None
-        self.nest += 1
+        self.nest += 1; around = self.loops, self.ret; self.loops, self.ret = 0, t[2]
         names, body, keep, outer = [self.name() for _ in t[1]], [], list(self.env), self.sink
         a = ("fn", t, names, body)
         outer.append(("eval", ("call", "touch", [a])))
@@ -133,7 +133,7 @@ class Gen:
                 if self.ok(): break
                 body.pop()
         good = self.ok()
-        outer.pop(); self.sink, self.env = outer, keep; self.nest -= 1
+        outer.pop(); self.sink, self.env = outer, keep; self.nest -= 1; self.loops, self.ret = around
         return a if good else None
 
     def stmt(self, d):
@@ -182,8 +182,11 @@ class Gen:
             ps = [p for p in self.paths() if self.type(p)[0] == "opt"]
             if k < .97:
                 c = ("isnil", r.choice(ps)) if ps and r.random() < .4 else None
-                return ("if", c, self.block(d + 1, 4), self.block(d + 1, 3) if r.random() < .6 else []), None
-            return ("while", self.block(d + 1, 5)), None
+                a = self.block(d + 1, 4)
+                if r.random() >= .6: return ("if", c, a, []), None
+                return ("if", c, a, self.block(d + 1, 3, not leaves(a))), None
+            self.loops += 1; a = self.block(d + 1, 5); self.loops -= 1
+            return ("while", a), None
         return None, None
     def type(self, p): return type_at(dict(self.env)[p[0]], p[1:])[0]
 
@@ -191,15 +194,30 @@ class Gen:
         try: Checker({f.name: f for f in self.prog}, self.rules).check(self.fn, partial); return True
         except Reject: return False
 
-    def block(self, d, n):
+    def block(self, d, n, leave=True):
         """Generated with its own environment; checked only when placed in the function."""
         keep, body = list(self.env), []
         outer = self.sink; self.sink = body
         outer.append(("if", None, body, []))                       # a place to check it in
         for _ in range(self.rng.randrange(1, n + 1)): self.step(body, d)
         self.finish(body, keep)
+        if leave and self.exits and self.rng.random() < .35: self.leave(body)
         outer.pop(); self.sink = outer; self.env = keep
         return body
+
+    def leave(self, body):
+        """End a branch or a round early."""
+        n = len(body); how = self.rng.choice(["return"] + ["break", "break", "continue"] * (self.loops > 0))
+        if how == "return":
+            for x, t in self.env:                                   # what is linear may not be left behind
+                if linear(t) and self.rng.random() < .9: self.consume(body, x, t)
+        for _ in range(4 if how == "return" else 1):
+            e = self.expr(self.ret) if how == "return" else None
+            if how == "return" and not e: continue
+            body.append((how, e) if e else (how,))
+            if self.ok(): return
+            body.pop()
+        del body[n:]
 
     def step(self, body, d):
         for _ in range(4):
@@ -227,15 +245,18 @@ class Gen:
             if not self.ok(): self.fn.body.pop()
 
     def finish(self, body, keep):
-        for x, t in self.env[len(keep):]:                          # consume what is linear
-            if linear(t):
-                e = ("call", "touch", [("sink", ("move", (x,)))])
-                if t[0] == "cell": e = ("call", "uncell", [("sink", ("move", (x,)))]); y = self.name(); body += [("let", y, e), ("eval", ("call", "touch", [("sink", ("move", (y,)))]))]
-                else: body.append(("eval", e))
-                if not self.ok(): del body[-1:]
+        for x, t in self.env[len(keep):]:
+            if linear(t): self.consume(body, x, t)
+
+    def consume(self, body, x, t):
+        n = len(body); e = ("call", "touch", [("sink", ("move", (x,)))])
+        if t[0] == "cell": e = ("call", "uncell", [("sink", ("move", (x,)))]); y = self.name(); body += [("let", y, e), ("eval", ("call", "touch", [("sink", ("move", (y,)))]))]
+        else: body.append(("eval", e))
+        if not self.ok(): del body[n:]
 
     def function(self, name, params, ret, size, bounded=None, disjoint=False):
         self.env = [(x, t) for x, _, t in params]
+        self.loops, self.ret = 0, ret
         self.fn = Fn(name, params, ret, [], bounded, disjoint); self.sink = self.fn.body
         if bad_attribute(self.fn): return None
         for _ in range(size): self.step(self.fn.body, 0)
@@ -279,6 +300,7 @@ class Gen:
         m = self.function("main", [], INT, r.choice([3, 6, 10, 16]))
         return self.prog + [m] if m else None
 
+def leaves(b): return bool(b) and b[-1][0] in ("return", "break", "continue")
 def size(b): return sum(1 + (size(s[2]) + size(s[3]) if s[0] == "if" else size(s[1]) if s[0] == "while" else 0) for s in b)
 
 def literals(s, at=()):
@@ -335,7 +357,8 @@ def fuzz(rules, count, strict, start=0, stop=1, closures=False):
 
 MUTANTS = {"use of a disturbed view is allowed": "poison", "any view may be stored where the caller sees it": "store",
            "a place may hold a view of itself": "self",
-           "linear values may be dropped": "linear", "any view may be returned": "return"}
+           "linear values may be dropped": "linear", "any view may be returned": "return",
+           "what is known at a break is forgotten": "break", "what is known at a continue is forgotten": "continue"}
 
 CLOSURE_MUTANTS = {"using a function value is only a read": "exclusive", "a view may be stored in a capture": "capture",
                    "a closure may return a view of a capture": "returned"}

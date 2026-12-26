@@ -105,4 +105,36 @@ def deep : Fn := {
 def deeply : List Stmt := [.base (.int 0), .base (.borrow 1 .w 0 []), .call 2 0 [1], .base (.use .r 0 [])]
 example : accepted [deep, main deeply] && runs [deep, main deeply] [true, true, false, true] := by decide
 
+/-! ## Leaving early -/
+
+/-- `if x != nil { return }`: after it, `x` is known to be nil, and needs no more care. -/
+def early (out : List Stmt) : Fn := {
+  params := [⟨.opt .lin, false⟩], ret := .int, result := 3,
+  body := .scope (block [.ifNil 0 [] .skip (block ([.base (.unwrap 1 0), .base (.consume 1), .base (.int 3)] ++ out)),
+    .base (.drop 0), .base (.int 3)]) }
+def tries (v : List Stmt) : List Stmt := v ++ [.call 2 0 [0]]
+example : let p := [early [.exit 0], main (tries [.base (.nil 0 .lin)])]; accepted p && runs p := by decide
+/-- Without the `return`, both ways go on, and `x` may still hold something. -/
+example : (early []).ok (prog []) = false := by decide
+
+/-- `break` with a view that the next round would have ended. -/
+def breaks (k : Nat) : List Stmt := [.base (.int 0), .base (.int 1), .base (.borrow 2 .r 0 []),
+  while_ (block [.base (.use .w 1 []), .base (.use .r 2 [.star]), .base (.borrow 3 .r 1 []), .base (.store 2 [] 3), .exit k]),
+  .base (.use .r 2 [.star])]
+example : accepted [main (breaks 1)] && runs [main (breaks 1)] [true, true] := by decide
+/-- With `continue` there is a next round. -/
+example : !accepted [main (breaks 0)] && gets_stuck [main (breaks 0)] [true, true] := by decide
+/-- What `break` leaves behind counts after the loop. -/
+def left (z : Nat) : List Stmt := breaks 1 ++ [.base (.use .w z []), .base (.use .r 2 [.star])]
+example : !accepted [main (left 1)] && gets_stuck [main (left 1)] [true] && runs [main (left 1)] := by decide
+example : !accepted [main (left 0)] && runs [main (left 0)] [true] && gets_stuck [main (left 0)] := by decide
+
+/-- A `return` may not leave a linear value behind. -/
+def leaves (more : List Stmt) : Fn := {
+  params := [⟨.lin, false⟩], ret := .int, result := 1,
+  body := .scope (block [.ite (block (more ++ [.base (.int 1), .exit 0])) .skip, .base (.consume 0), .base (.int 1)]) }
+example : (leaves [.base (.consume 0)]).ok (prog []) && !(leaves []).ok (prog []) := by decide
+/-- An exit that nothing catches. -/
+example : !accepted [main [.exit 0]] && gets_stuck [main [.exit 0]] := by decide
+
 end Vestra.Stores.Joined

@@ -21,7 +21,7 @@ linear value.
 Covered: integers, linear values, `Span` and `MutSpan` of any variable (itself a view or
 not), borrowing again through a view, reading and changing in place, move, copy, drop.
 
-Calls are step 2, structs, optionals and stores step 3, branches and loops step 5. Nothing yet
+Calls are step 2, structs, optionals and stores step 3, branches and loops step 5, early exits step 6. Nothing yet
 covers closures.
 
 The invariant has two parts:
@@ -155,13 +155,33 @@ Different from SPEC.md:
 - A loop must settle within 20 rounds of checking, or it is refused. `core.py` does the same.
 - A loop that goes on longer than the machine's limit counts as a defined stop, as with calls.
 
+## Step 6, early exits: proved
+
+In the same files again. There is one new pair of statements: a scope, and `exit k`, which leaves
+the `k`-th scope around it. `continue` leaves a scope around the body of a loop, `break` one
+around the loop, and `return` one around the body of the function, after it has put the result in
+its variable (`while_` in `Vestra/Joined.lean`, and the examples).
+
+The checker gives what is known at **each way out** of a statement, and joins them where they
+meet. So the rule that `x` is known to be nil after `if x != nil { return }` needs nothing of its own: only
+the other way goes on. The proof says that a statement ends in one of the ways its checker
+foresaw, with what it knew there (`Posts`). Steps 1 to 5 needed no change, and no rule
+of SPEC.md turned out to be wrong.
+
+Code that cannot be reached is not looked at; `core.py` refuses it, and SPEC.md does not say.
+Drops are written out before each exit. `defer` is not in the language here; §5.5 defines it as writing its
+block at each exit, which the proof covers. Labels are not compared with `core.py`, which has none.
+
 ## Do these prove the rules we test?
 
 `compare_joined.py` compares, for each function of a random program, the statement at which
 each checker first refuses it, and runs the accepted programs on the Lean machine, four times each
-with other choices. On 40,000 programs, 120,106 functions, 17,369 of them refused and 38,771
-accepted with branches or loops, there was no difference, and none of the 25,483 programs
-accepted as a whole got stuck. It sets `core.py` to the first of the stricter
+with other choices. On 40,000 programs, 120,106 functions, 16,311 of them refused, 36,224
+accepted with branches or loops and 13,111 with early exits, there was one difference, and none of
+the 26,184 programs accepted as a whole got stuck. In the one, a function claims to make a
+`MutSpan[MutSpan[Int]]` from an `inout Int`, and its caller stores a view through that. Lean refuses, as it
+takes the parameter for a view. `core.py` knows that an `Int` holds no views, as §5.4 says. For a function
+with an early `return` only the verdict is compared, not the statement. It sets `core.py` to the first of the stricter
 rules above, and does not generate programs for the second. It found three faults in `core.py`, all too strict: a linear value
 could not be returned, a struct built from a part known to be `nil` forgot it, and some correct
 loops were refused, because the list of which view is older kept views that were gone.
@@ -189,7 +209,7 @@ checkers are compared, not the two machines.
 ## What it does not show
 
 - Anything about closures.
-- Leaving early: `return`, `break`, `continue` and `throw` inside a branch or a loop.
+- `throw` and `try`: a function here has one kind of result.
 - Stores of views through a parameter, which §5.4 allows in part (see step 4).
 - That the model says what SPEC.md says. A person has to judge that.
 - That real `RawMemory` code keeps its promises. Step 2 says what two kinds of it owe

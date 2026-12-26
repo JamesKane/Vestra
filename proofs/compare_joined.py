@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Compare Vestra/Joined.lean with experiments/calculus/core.py on random programs with calls,
-structs, optionals, stores through views, branches and loops.
+structs, optionals, stores through views, branches, loops and early exits.
 
     python3 compare_joined.py [programs] [first seed]
 
@@ -13,6 +13,10 @@ call in Python. A pair is a struct with fields `f0` and `f1`.
 Lean has drops written out. So the end of a branch or a round drops its own variables, as Python
 does by itself, and a variable that only one way uses up is dropped on the other way too. Not
 compared: Python lets it be, as "maybe moved", as long as nothing uses it later.
+
+`return` puts the result in one variable, drops the rest and leaves the scope around the body;
+`break` and `continue` drop what the round has of its own. A function with an early `return` is
+compared as a whole, since Lean looks at the results where all the returns meet.
 
 Left out: borrowing through a `Span` that a `read` or `inout` parameter holds. Lean refuses more
 there, since the parameter is itself a view and is named as a source."""
@@ -50,6 +54,11 @@ def some_type(r, d=0):
     return Pair(some_type(r, d + 1), some_type(r, d + 1))
 
 def function(r, i, earlier, pool):
+    while True:
+        f = attempt(r, i, earlier, pool)
+        if f: return f
+
+def attempt(r, i, earlier, pool):
     main = i is None
     ps = []
     for j in range(0 if main else r.choice([1, 1, 2, 2, 3])):
@@ -57,7 +66,9 @@ def function(r, i, earlier, pool):
         if m == "read" and t[:2] == ("view", "r"): m = "sink"       # its place is no source: no such thing in Lean
         ps.append((f"v{j}", m, t))
     vs = {j: (t, "lent" if m != "sink" else "var", m) for j, (_, m, t) in enumerate(ps)}
-    lean, py, where = [], [], []; count = [len(ps)]; gone = set(); depth = [0]
+    lean, py, where = [], [], []; count = [len(ps)]; gone = set(); depth = [0]; loops = []
+    early = r.choice([INT, INT] + pool) if r.random() < .5 else None; returned = [False]
+    if early: R = count[0]; count[0] += 1; vs[R] = (early, "temp", "")
     def new(t, kind="var"): x = count[0]; count[0] += 1; vs[x] = (t, kind, ""); return x
     def emit(q): lean.append(q); where.append(len(py))
     def lp(p):
@@ -91,6 +102,32 @@ def function(r, i, earlier, pool):
         t, kind, _ = vs[int(p[0][1:])]
         return kind == "lent" and "*" in p and type_at(t, p[1:p.index("*")])[0][1] == "r"
     def lend(k, p, t): x = new(View(k, t), "temp"); emit(f".base (.borrow {x} .{k} {lp(p)})"); return x
+    def own(first): return [y for y in vs if y >= first and vs[y][1] == "var" and y not in gone]
+    def leave():
+        """End a branch or a round early. False if that cannot be."""
+        n, m, keep, was, c = len(lean), len(py), dict(vs), set(gone), count[0]
+        how = r.choice((["return"] * 2 if early else []) + ["break", "break", "continue"] * bool(loops) or [None])
+        if how == "return":
+            for y in own(0):
+                if vs[y][0] == L and r.random() < .95 and not (early == L and r.random() < .5): emit(f".base (.consume {y})"); py.append(("eval", ("call", "touch", [("sink", ("move", (f"v{y}",)))]))); drop(y); gone.add(y)
+            y = None if early == INT else var(lambda t: t == early)
+            if y is None and early == INT: emit(f".base (.int {R})"); py.append(("return", ("int",)))
+            elif y is None: how = None
+            else: emit(f".base (.move {R} {y})"); gone.add(y); py.append(("return", ("move", (f"v{y}",))))
+            if how:
+                for y in reversed(own(0)): emit(f".base (.drop {y})")
+                emit(f".exit {2 * len(loops)}")
+        elif how:
+            first, was_ = loops[-1]
+            if {y for y in gone if y < first} - was_: how = None
+            else:
+                mine = own(first)
+                for y in sorted(was_ - gone): x = new(vs[y][0]); let(x, ("move", (f"v{y}",)), f".base (.move {x} {y})"); mine.append(x); gone.add(y)
+                for y in reversed(mine): emit(f".base (.drop {y})")
+                emit(".exit 1" if how == "break" else ".exit 0"); py.append((how,))
+        if how and (r.random() < .04 or ok_so_far()): returned[0] |= how == "return"; return True
+        del lean[n:], where[n:], py[m:]; vs.clear(); vs.update(keep); gone.clear(); gone.update(was); count[0] = c
+        return False
     def statement(op=None):
         op = op or r.choice(["int", "lin", "nil", "arena"] + ["borrow"] * 5 + ["copy", "copy", "move", "pair", "pair", "unpack", "take", "unwrap"] + ["store"] * 4 + ["put"] * 2 + ["use"] * 4 + ["consume"] + ["call"] * 16 + (["if", "if", "ifnil", "ifnil", "while", "while"] if depth[0] < 2 else []))
         if op == "int": x = new(INT); let(x, ("int",), f".base (.int {x})")
@@ -158,12 +195,16 @@ def function(r, i, earlier, pool):
             for way in range(1 if op == "while" else 2):
                 vs.clear(); vs.update(before); gone.clear(); gone.update(was); first = count[0]
                 if cond and not way: py.append(("know", p))
+                if op == "while": loops.append((first, set(was)))
                 depth[0] += 1; several(r.randrange(0 if way else 1, 5)); depth[0] -= 1
-                ways.append([first, count[0], dict(vs), set(gone), lean[n:], py[m + (cond is not None and not way):]])
+                ended = not (way and ways[0][6]) and r.random() < .35 and leave()
+                if op == "while": loops.pop()
+                ways.append([first, count[0], dict(vs), set(gone), lean[n:], py[m + (cond is not None and not way):], ended])
                 del lean[n:], where[n:], py[m:]
             old = lambda w: {y for y in w[3] if y in before}
-            after = was if op == "while" else old(ways[0]) | old(ways[1])
+            after = was if op == "while" else set().union(*(old(w) for w in ways if not w[6]))
             for w in ways:
+                if w[6]: continue
                 if old(w) - after: vs.clear(); vs.update(before); gone.clear(); gone.update(was); return     # used up in a round
                 vs.clear(); vs.update(w[2]); mine = [y for y in range(w[0], w[1]) if y in vs and (y not in w[3]) and vs[y][1] == "var"]
                 lean[n:], py[m:] = w[4], w[5]; where[n:] = [m] * len(w[4])
@@ -176,10 +217,10 @@ def function(r, i, earlier, pool):
             for y in after - was: vs[y] = (vs[y][0], "temp", "")
             for y in was - after: vs[y] = (vs[y][0], "var", "")
             b = [f"(block [{', '.join(w[4])}])" for w in ways]
-            emit({"if": ".ite ", "ifnil": f".ifNil {asked} " if cond else "", "while": ".loop "}[op] + " ".join(b))
+            emit({"if": ".ite ", "ifnil": f".ifNil {asked} " if cond else "", "while": ".scope (.loop (.scope "}[op] + " ".join(b) + ("))" if op == "while" else ""))
             py.append(("while", ways[0][5]) if op == "while" else ("if", cond, ways[0][5], ways[1][5]))
     def ok_so_far():
-        try: Within(FNS, RULES).check(Fn("f", ps, INT, py), True); return True
+        try: Within(FNS, RULES).check(Fn("f", ps, early or INT, py), True); return True
         except Reject: return False
     FNS = {f["name"]: f["fn"] for f in earlier[1:]}
     def several(n):
@@ -193,9 +234,15 @@ def function(r, i, earlier, pool):
     several(r.randrange(4, 18) if main else r.randrange(1, 8))
     for y in [y for y, (t, kind, _) in vs.items() if kind == "var" and t == L and r.random() < .9]:
         emit(f".base (.consume {y})"); py.append(("eval", ("call", "touch", [("sink", ("move", (f"v{y}",)))]))); vs[y] = (L, "temp", "")
-    y = None if main or r.random() < .2 else var(lambda t: t != INT and not linear(t) or r.random() < .2)
+    if returned[0] and early != INT:
+        y = var(lambda t: t == early)
+        if y is None: return None
+    else: y = None if main or returned[0] or r.random() < .2 else var(lambda t: t != INT and not linear(t) or r.random() < .2)
     if y is None or vs[y][0] == INT: y = new(INT); let(y, ("int",), f".base (.int {y})")
     ret = vs[y][0]
+    if returned[0]:
+        emit(f".base (.move {R} {y})"); gone.add(y)
+        for z in reversed(own(0)): emit(f".base (.drop {z})")
     py.append(("return", ("move", (f"v{y}",))) if ret != INT else ("eval", ("call", "touch", [("read", (f"v{y}",))])))
     can = [j for j, (_, m, t) in enumerate(ps) if not (m == "read" and t == INT or m == "sink" and not nonescaping(t))]
     by, dis = None, False
@@ -205,9 +252,9 @@ def function(r, i, earlier, pool):
     fn = Fn("main" if main else f"f{i}", ps, ret, py, None if by is None else [("by", f"v{j}") for j in by], dis)
     b = lambda x: "true" if x else "false"
     params = ", ".join(f"⟨{lty(t if m == 'sink' else View('r' if m == 'read' else 'w', t))}, {b(m != 'sink')}⟩" for _, m, t in ps)
-    text = f"⟨[{params}], {lty(ret)}, {use if nonescaping(ret) else []}, {b(dis)}, block body, {y}⟩"
+    text = f"⟨[{params}], {lty(ret)}, {use if nonescaping(ret) else []}, {b(dis)}, {'.scope (block body)' if returned[0] else 'block body'}, {R if returned[0] else y}⟩"
     text = f"(let body : List Stmt := [{', '.join(lean)}]; ({text}, body))"
-    return {"fn": fn, "lean": text, "where": where, "params": [(m, t) for _, m, t in ps], "ret": ret, "name": fn.name, "index": i}
+    return {"fn": fn, "lean": text, "where": where, "params": [(m, t) for _, m, t in ps], "ret": ret, "name": fn.name, "index": i, "early": returned[0]}
 
 def program(r):
     pool = [some_type(r) for _ in range(r.choice([1, 2, 2, 3]))] + r.choice([[], [R1], [W1], [W1, View("w", W1)], [View("w", R1), R1], [Opt(L), View("w", Opt(L))]])
@@ -234,7 +281,7 @@ namespace Vestra.Stores.Joined
 open Vestra (Mode)
 def at_ (P : Prog) (ns : List Nat) (c : Env) (i : Nat) : List Stmt → Nat
   | [] => 0
-  | q :: p => match check P ns c q with | some d => at_ P ns d (i + 1) p | none => i
+  | q :: p => match check P ns c q with | some (some d :: _) => at_ P ns d (i + 1) p | some _ => 0 | none => i
 def one (P : Prog) (F : Fn × List Stmt) : String := s!"{F.1.ok P} {F.1.writable} {at_ P F.1.names F.1.start 1 F.2}"
 def outcome (P : Prog) (f : Nat) (picks : List Bool) : String :=
   match run P 9 picks f with | .stuck => "stuck" | .trap => "trap" | .ok _ => "ok"
@@ -259,7 +306,7 @@ def main():
             if p.returncode: sys.exit(p.stdout[:3000] + p.stderr[:2000])
             out += [l[l.index(" ; ") + 3:] for l in p.stdout.splitlines() if "#" in l and ";" in l]
     assert len(out) == count, (len(out), count)
-    functions = accepted = differ = stuck = whole = calls = flow = trap = unsound = 0
+    functions = accepted = differ = stuck = whole = calls = flow = exits = trap = unsound = 0
     for p, line in zip(progs, out):
         line, ran = line.rsplit(" # ", 1); fns = {**BUILTIN, **{g["name"]: g["fn"] for g in p}}; every = True
         for g, got in zip(p, line.split(" ; ")):
@@ -268,12 +315,13 @@ def main():
             b, why = refused_at(fns, g["fn"])
             functions += 1; accepted += a == 0; every &= a == 0
             calls += a == 0 and ".call" in g["lean"]; flow += a == 0 and "(block [" in g["lean"]
-            if a != b:
+            exits += a == 0 and (".exit" in g["lean"])
+            if (bool(a) != bool(b)) if g["early"] else a != b:
                 differ += 1
                 if differ <= 4: print(f"lean {a}, python {b} ({why}) of {n}: {g['lean']}\n{show([g['fn']])}")
         whole += every; stuck += not every and "stuck" in ran; trap += every and "trap" in ran
         if every and "stuck" in ran: unsound += 1; print("ACCEPTED AND STUCK\n" + show([g["fn"] for g in p]))
-    print(f"{count} programs, {functions} functions: {accepted} accepted ({calls} with calls, {flow} with branches or loops), {functions - accepted} refused; the checkers differ on {differ}")
+    print(f"{count} programs, {functions} functions: {accepted} accepted ({calls} with calls, {flow} with branches or loops, {exits} with early exits), {functions - accepted} refused; the checkers differ on {differ}")
     print(f"{whole} whole programs accepted ({trap} of them trap), {unsound} of them stuck; {stuck} of the others get stuck")
     return bool(differ or unsound)
 
