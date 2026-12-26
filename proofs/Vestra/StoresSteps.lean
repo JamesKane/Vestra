@@ -4,7 +4,7 @@ Step 3, third part: the statements that do not write through a place. Making, mo
 copying, borrowing, pairing and taking apart.
 -/
 namespace Vestra.Stores
-open Vestra (Mode Var conflict set set_self set_ne conflict_comm conflict_w)
+open Vestra (Mode conflict conflict_comm conflict_w)
 variable {c : Env} {s : St}
 
 /-- The two halves of the invariant for a step: a trap is a defined stop. -/

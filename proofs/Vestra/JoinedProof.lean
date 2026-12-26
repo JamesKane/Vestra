@@ -1,0 +1,942 @@
+import Vestra.JoinedLeave
+/-
+The proof for `Vestra/Joined.lean`, last part: entering a function, running it, leaving it,
+and the theorem `sound`.
+-/
+namespace Vestra.Stores.Joined
+open Vestra (Mode conflict conflict_comm conflict_w)
+
+/-! ## Results of the machine -/
+
+def Safe (Q : St → Prop) : Res St → Prop
+  | .ok s => Q s
+  | .trap => True
+  | .stuck => False
+
+theorem Safe.bind {Q Q' : St → Prop} {r : Res St} {f : St → Res St} (h : Safe Q r)
+    (k : ∀ s, r = .ok s → Q s → Safe Q' (f s)) : Safe Q' (r.bind f) := by
+  cases r with
+  | ok s => exact k s rfl h
+  | trap => trivial
+  | stuck => exact h.elim
+
+theorem Safe.imp {Q Q' : St → Prop} {r : Res St} (h : Safe Q r) (k : ∀ s, Q s → Q' s) : Safe Q' r := by
+  cases r with
+  | ok s => exact k s h
+  | trap => trivial
+  | stuck => exact h.elim
+
+theorem ok_bind {α β} {r : Res α} {f : α → Res β} {b} (h : r.bind f = .ok b) : ∃ a, r = .ok a ∧ f a = .ok b := by
+  cases r with
+  | ok a => exact ⟨a, rfl, h⟩
+  | trap => cases h
+  | stuck => cases h
+
+theorem at_next {s : St} {y p k r} (h : at_ s y p k = .ok r) : r.1.next = s.next := by
+  simp only [at_] at h
+  split at h <;> try simp at h
+  split at h <;> try simp at h
+  split at h <;> simp at h
+  rw [← h]
+
+theorem take_next {s : St} {y r} (h : takeOut s y = .ok r) : r.1.next = s.next := by
+  obtain ⟨a, h1, h2⟩ := ok_bind h
+  simp only [pure, Res.ok.injEq] at h2
+  rw [← h2]; exact at_next h1
+
+theorem bind_next {s s' : St} {x v} (h : bind_ s x v = .ok s') : s'.next = s.next := by
+  simp only [bind_] at h
+  split at h <;> simp at h
+  rw [← h]
+
+/-- Tags are numbered upwards. -/
+theorem step_next {s s' : St} {q} (h : step s q = .ok s') : s.next ≤ s'.next := by
+  cases q with
+  | int | lin | nil => exact Nat.le_of_eq (bind_next h).symm
+  | borrow x k y p =>
+    obtain ⟨a, h1, h2⟩ := ok_bind h
+    have := at_next h1; have := bind_next h2; (try simp only at *); omega
+  | copy x y p =>
+    obtain ⟨a, h1, h2⟩ := ok_bind h
+    have := at_next h1; have := bind_next h2; (try simp only at *); omega
+  | move x y =>
+    obtain ⟨a, h1, h2⟩ := ok_bind h
+    have := take_next h1; have := bind_next h2; (try simp only at *); omega
+  | pair x y z =>
+    obtain ⟨a, h1, h2⟩ := ok_bind h
+    obtain ⟨b, h3, h4⟩ := ok_bind h2
+    have := take_next h1; have := take_next h3; have := bind_next h4; (try simp only at *); omega
+  | unpack x y z =>
+    obtain ⟨a, h1, h2⟩ := ok_bind h
+    try simp only at h2
+    split at h2 <;> try simp at h2
+    obtain ⟨b, h3, h4⟩ := ok_bind h2
+    have := take_next h1; have := bind_next h3; have := bind_next h4; (try simp only at *); omega
+  | take x y p =>
+    obtain ⟨a, h1, h2⟩ := ok_bind h
+    try simp only at h2
+    split at h2 <;> try simp at h2
+    all_goals have := at_next h1; have := bind_next h2; (try simp only [St.put] at *); omega
+  | unwrap x y =>
+    obtain ⟨a, h1, h2⟩ := ok_bind h
+    try simp only at h2
+    split at h2 <;> try simp at h2
+    have := take_next h1; have := bind_next h2; (try simp only at *); omega
+  | store y p z =>
+    obtain ⟨a, h1, h2⟩ := ok_bind h
+    try simp only at h2
+    have := take_next h1
+    split at h2
+    · have := bind_next h2; (try simp only at *); omega
+    · obtain ⟨b, h3, h4⟩ := ok_bind h2
+      split at h4 <;> simp at h4
+      have := at_next h3; rw [← h4]; (try simp only [St.put] at *); omega
+  | put y p z =>
+    obtain ⟨a, h1, h2⟩ := ok_bind h
+    obtain ⟨b, h3, h4⟩ := ok_bind h2
+    try simp only at h4
+    split at h4 <;> simp at h4
+    have := take_next h1; have := at_next h3; rw [← h4]; (try simp only [St.put] at *); omega
+  | use k y p =>
+    obtain ⟨a, h1, h2⟩ := ok_bind h
+    try simp only at h2
+    split at h2 <;> simp at h2
+    have := at_next h1; rw [← h2]; omega
+  | drop x =>
+    obtain ⟨a, h1, h2⟩ := ok_bind h
+    try simp only at h2
+    split at h2 <;> simp at h2
+    have := take_next h1; rw [← h2]; omega
+  | consume x =>
+    obtain ⟨a, h1, h2⟩ := ok_bind h
+    try simp only at h2
+    split at h2 <;> simp at h2
+    have := take_next h1; rw [← h2]; omega
+
+theorem borrow_next {s s' : St} {x k y p} (h : step s (.borrow x k y p) = .ok s') : s'.next = s.next + 1 := by
+  obtain ⟨a, h1, h2⟩ := ok_bind h
+  have := at_next h1; have := bind_next h2; (try simp only at *); omega
+
+/-! ## A statement of the running function -/
+
+variable {d : Nat} {σ : Nat → List (Src × Mode)} {G0 c G : Env} {T : Var → Prop} {N : Nat} {s : St}
+
+/-- The state after a statement that the function's checker takes from `c` to `c'`. -/
+def Post (d : Nat) (σ : Nat → List (Src × Mode)) (G0 : Env) (T : Var → Prop) (n : Nat) (c' : Env) (s' : St) : Prop := ∃ G', Inv G' s' ∧ Sim d σ G0 T s'.next c' G' ∧ n ≤ s'.next
+
+theorem Sim.weak {T' : Var → Prop} {N'} (S : Sim d σ G0 T N c G) (h : ∀ z, T' z → T z) (hn : N ≤ N') :
+    Sim d σ G0 T' N' c G :=
+  ⟨S.pos, S.below, S.loc, S.out, S.low, fun n g h => ⟨(S.ghost n g h).1, Nat.lt_of_lt_of_le (S.ghost n g h).2.1 hn, (S.ghost n g h).2.2⟩,
+    fun z hz ht => S.up z hz (h z ht)⟩
+
+theorem base_ok (I : Inv G s) (S : Sim d σ G0 T s.next c G) {q c'} (k : keeps c q = true)
+    (h : Stores.check c (inFrame 1 q) = some c') : Safe (Post d σ G0 T s.next c') (step s (inFrame d q)) := by
+  obtain ⟨G', h1, S'⟩ := step_sim S k h
+  have := step_sound I h1
+  cases hr : step s (inFrame d q) with
+  | ok s' => rw [hr] at this; exact ⟨G', this, S'.weak (fun _ h => h) (step_next hr), step_next hr⟩
+  | trap => trivial
+  | stuck => rw [hr] at this; exact this
+
+/-- New storage from raw code, and a view of it that names nothing the checker knows. -/
+theorem raw_ok (I : Inv G s) (S : Sim d σ G0 T s.next c G) {x k c'}
+    (h : fresh c (1, x) { ty := .view k .int, bound := [] } = some c') :
+    Safe (Post d σ G0 T s.next c')
+      ((step s (.int (0, s.next))).bind fun s' => step s' (.borrow (d, x) k (0, s.next) [])) := by
+  have p := S.pos
+  have hn : G (0, s.next) = none := by
+    cases hg : G (0, s.next) with
+    | none => rfl
+    | some g => have := (S.ghost _ g hg).2.1; omega
+  have h1 : Stores.check G (.int (0, s.next)) = some (set G (0, s.next) (some { ty := .int, bound := [] })) := by
+    simp [Stores.check, fresh, hn]
+  have i1 := int_sound I h1
+  -- nothing that may be used names the new storage
+  have quiet : ∀ z g, G z = some g → g.spoiled = false → hit g (0, s.next) [] k = false := by
+    intro z g hg hs
+    refine not_hit_low fun b hb h => ?_
+    have := (I.src z g b hg hs hb).2
+    rw [h, hn] at this; cases this
+  have same : ∀ z g, G z = some g → ∃ g', access (set G (0, s.next) (some { ty := .int, bound := [] })) (0, s.next) [] k z = some g' ∧
+      g'.ty = g.ty ∧ g'.nils = g.nils ∧ g'.bound = g.bound ∧ (g.spoiled = false ↔ g'.spoiled = false) := by
+    intro z g hg
+    have hz : z ≠ (0, s.next) := by intro h; rw [h, hn] at hg; cases hg
+    refine ⟨{ g with spoiled := g.spoiled || hit g (0, s.next) [] k }, ?_, rfl, rfl, rfl, ?_⟩
+    · simp only [access, set_ne _ _ hz, hg, Option.map_some, hz, false_and, ite_false]
+    · simp only [Bool.or_eq_false_iff]; exact ⟨fun hs => ⟨hs, quiet z g hg hs⟩, fun h => h.1⟩
+  have back : ∀ z, z ≠ (0, s.next) → G z = none →
+      access (set G (0, s.next) (some { ty := .int, bound := [] })) (0, s.next) [] k z = none := by
+    intro z hz hg; simp [access, set_ne _ _ hz, hg]
+  have S1 : Sim d σ G0 T (s.next + 1) c (access (set G (0, s.next) (some { ty := .int, bound := [] })) (0, s.next) [] k) := by
+    refine ⟨S.pos, S.below, ?_, ?_, ?_, ?_, ?_⟩
+    · intro y
+      have hl := S.loc y
+      cases hg : G (d, y) with
+      | none =>
+        rw [back _ (by simp; omega) hg]; rw [hg] at hl; exact hl
+      | some g =>
+        obtain ⟨g', a, b1, b2, b3, b4⟩ := same _ g hg
+        rw [hg] at hl
+        obtain ⟨e, he, R⟩ := hl.right
+        rw [a, he]
+        exact ⟨b1.trans R.ty, by rw [b2]; exact R.nils, fun h => b4.1 (R.fine h), by rw [b3]; exact R.img⟩
+    · intro z hz
+      have hl := S.out z hz
+      cases hg : G z with
+      | none =>
+        rw [hg] at hl
+        cases h0 : G0 z with
+        | some e => rw [h0] at hl; exact hl.elim
+        | none =>
+          by_cases hzn : z = (0, s.next)
+          · subst hzn; simp [access, Grown]
+          · rw [back _ hzn hg]; trivial
+      | some g =>
+        obtain ⟨g', a, b1, b2, b3, b4⟩ := same _ g hg
+        rw [hg] at hl; rw [a]
+        cases h0 : G0 z with
+        | none => rw [h0] at hl; exact hl
+        | some e =>
+          rw [h0] at hl
+          exact ⟨b1.trans hl.1, by rw [b2]; exact hl.2.1, hl.2.2.1.trans b4, by rw [b3]; exact hl.2.2.2⟩
+    · intro z g' hz hg' hs b hb
+      obtain ⟨g, a, _, b3, b4, _⟩ := access_inv hg'
+      by_cases hzn : z = (0, s.next)
+      · subst hzn; simp at a; rw [b3, ← a] at hb; cases hb
+      · rw [set_ne _ _ hzn] at a; rw [b3] at hb; exact S.low z g hz a (b4 hs).1 b hb
+    · intro n g' hg'
+      obtain ⟨g, a, b1, b1', _⟩ := access_inv hg'
+      by_cases hzn : n = s.next
+      · subst hzn; simp at a; rw [b1, b1', ← a]; exact ⟨rfl, Nat.lt_succ_self _, rfl⟩
+      · rw [set_ne _ _ (by simpa using hzn)] at a; rw [b1, b1']; have := S.ghost n g a; exact ⟨this.1, by omega, this.2.2⟩
+    · intro z hz ht
+      exact back z (by intro h; rw [h] at hz; simp at hz) (S.up z hz ht)
+  obtain ⟨G', k1, S2⟩ := S1.fresh h (g := { ty := .view k .int, bound := [(((0, s.next), []), k)] })
+    (.new (fun _ h => h) (by intro b hb; simp at hb; subst hb; exact .inl rfl))
+  have h2 : Stores.check (set G (0, s.next) (some { ty := .int, bound := [] })) (.borrow (d, x) k (0, s.next) []) = some G' := by
+    simp only [Stores.check, place, set_self, Ty.at_, Option.bind_eq_bind]
+    simpa [Ty.throughSpan, Ty.views] using k1
+  have i1' : Safe (fun s1 => Inv _ s1) (step s (.int (0, s.next))) := i1
+  refine i1'.bind fun s1 r1 i1 => ?_
+  have hs1 : s1.next = s.next := bind_next r1
+  have := step_sound i1 h2
+  cases hr : step s1 (.borrow (d, x) k (0, s.next) []) with
+  | ok s' =>
+    rw [hr] at this
+    have hs' := borrow_next hr
+    exact ⟨G', this, S2.weak (fun _ h => h) (by omega), by omega⟩
+  | trap => trivial
+  | stuck => rw [hr] at this; exact this
+
+/-! ## Into a function -/
+
+/-- Of the frame above `d`, only variables before `i` exist. -/
+def Upto (d i : Nat) (z : Var) : Prop := z.1 = d + 1 → i ≤ z.2
+
+theorem Sim.setUp {i} (S : Sim d σ G0 (Upto d i) N c G) (g) : Sim d σ G0 (Upto d (i + 1)) N c (Stores.set G (d + 1, i) g) := by
+  have p := S.pos
+  refine ⟨S.pos, S.below, ?_, ?_, ?_, ?_, ?_⟩
+  · intro y; rw [set_ne _ _ (by simp)]; exact S.loc y
+  · intro z hz; rw [set_ne _ _ (by intro h; rw [h] at hz; simp at hz; omega)]; exact S.out z hz
+  · intro z g hz; rw [set_ne _ _ (by intro h; rw [h] at hz; simp at hz; omega)]; exact S.low z g hz
+  · intro n g; rw [set_ne _ _ (by simp)]; exact S.ghost n g
+  · intro z hz ht
+    have : z ≠ (d + 1, i) := by intro h; subst h; have := ht rfl; simp at this; omega
+    rw [set_ne _ _ this]; exact S.up z hz fun h => Nat.le_of_succ_le (ht h)
+
+/-- The arguments, in the new frame. -/
+structure Entered (d : Nat) (σ : Nat → List (Src × Mode)) (G0 c1 : Env) (es : List Ent) (n : Nat) (G1 : Env) (s1 : St) : Prop where
+  inv : Inv G1 s1
+  sim : Sim d σ G0 (Upto d n) s1.next c1 G1
+  arg : ∀ k, RelO d σ es[k]? (G1 (d + 1, k))
+  fine : ∀ e ∈ es, e.spoiled = false ∧ (e.ty.views = false → e.bound = [])
+
+theorem enter_ok : ∀ (ys : List Nat) {c G s i c1 es}, Inv G s → Sim d σ G0 (Upto d i) s.next c G →
+    args c ys = some (c1, es) →
+    Safe (fun s' => ∃ G', Inv G' s' ∧ s.next ≤ s'.next ∧ Sim d σ G0 (Upto d (i + ys.length)) s'.next c1 G' ∧
+      (∀ k, RelO d σ es[k]? (G' (d + 1, i + k))) ∧ es.length = ys.length ∧
+      (∀ e ∈ es, e.spoiled = false ∧ (e.ty.views = false → e.bound = [])) ∧
+      ∀ j < i, ∀ g, G (d + 1, j) = some g → g.spoiled = false → (∀ y ∈ ys, hit g (d, y) [] .w = false) →
+        G' (d + 1, j) = some g) (enter d s i ys) := by
+  intro ys
+  induction ys with
+  | nil =>
+    intro c G s i c1 es I S h
+    simp only [args, Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    refine ⟨G, I, Nat.le_refl _, S, ?_, rfl, by simp, fun j _ g h _ _ => h⟩
+    intro k; rw [S.up (d + 1, i + k) (by simp) (fun _ => by simp)]; simp [RelO]
+  | cons y ys ih =>
+    intro c G s i c1 es I S h
+    simp only [args, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨⟨c2, e⟩, h1, ⟨c3, es'⟩, h2, h3⟩ := h
+    simp only at h2 h3
+    split at h3 <;> simp at h3
+    rename_i hn
+    obtain ⟨rfl, rfl⟩ := h3
+    obtain ⟨G1, g, k1, R, S1, fs⟩ := S.moveOut h1
+    have hu : G1 (d + 1, i) = none := S1.up _ (by simp) (fun _ => by simp)
+    have hc : Stores.check G (.move (d + 1, i) (d, y)) = some (set G1 (d + 1, i) (some g)) := by
+      simp [Stores.check, k1, fresh, hu]
+    have hs := step_sound I hc
+    have hs' : Safe (fun s1 => Inv _ s1) (step s (.move (d + 1, i) (d, y))) := hs
+    simp only [enter]
+    refine hs'.bind fun s1 r1 I1 => ?_
+    have n1 := step_next r1
+    refine (ih I1 ((S1.setUp (some g)).weak (fun _ h => h) n1) h2).imp ?_
+    rintro s' ⟨G', I', n2, S', a1, a2, a3, a4⟩
+    obtain ⟨e0, h0, _, he, _⟩ := moveOut_inv h1
+    have hlen : i + 1 + ys.length = i + (y :: ys).length := by simp; omega
+    refine ⟨G', I', Nat.le_trans n1 n2, hlen ▸ S', ?_, by simp [a2], ?_, ?_⟩
+    · intro k
+      cases k with
+      | zero =>
+        show RelO d σ (some e) (G' (d + 1, i))
+        rw [a4 i (Nat.lt_succ_self _) g (by simp) (R.fine fs) ?_]
+        · exact R
+        · intro z hz
+          simp only [Bool.not_eq_true, List.any_eq_false] at hn
+          exact S.hit R (by simpa using hn z hz)
+      | succ k =>
+        have := a1 k
+        rw [show i + (k + 1) = i + 1 + k by omega]; exact this
+    · intro e' he'
+      rcases List.mem_cons.1 he' with rfl | h
+      · refine ⟨fs, fun hv => ?_⟩
+        rw [he] at hv ⊢; simp only at hv; simp [inner, hv]
+      · exact a3 e' h
+    · intro j hj g' hg' hs hh
+      refine a4 j (Nat.lt_succ_of_lt hj) g' ?_ hs fun z hz => hh z (List.mem_cons_of_mem _ hz)
+      obtain ⟨g0, _, _, _, hG1⟩ := moveOut_inv k1
+      rw [set_ne _ _ (by simp; omega), hG1, set_ne _ _ (by simp)]
+      have := hh y (by simp)
+      simp [access, hg', this]
+
+/-- What each parameter came with. -/
+def came (G1 : Env) (d k : Nat) : List (Src × Mode) := match G1 (d + 1, k) with
+  | some g => g.bound
+  | none => []
+
+theorem start_ok {c1 es n G1 s1} {F : Fn} (E : Entered d σ G0 c1 es n G1 s1)
+    (ht : es.map (·.ty) = F.params.map (·.ty)) :
+    Sim (d + 1) (came G1 d) G1 (fun _ => True) s1.next F.start G1 := by
+  have S := E.sim
+  have p := S.pos
+  have reach : ∀ {b s}, Img d σ b s → s.1.1.1 < d + 1 := by
+    rintro b s (h | ⟨y, h, _⟩ | ⟨a, _, _, h⟩)
+    · omega
+    · rw [h]; exact Nat.lt_succ_self _
+    · exact Nat.lt_succ_of_lt (S.below _ s h)
+  refine ⟨by omega, ?_, ?_, ?_, ?_, S.ghost, ?_⟩
+  · intro k b hb
+    simp only [came] at hb
+    split at hb <;> try simp at hb
+    rename_i g hg
+    have := E.arg k; rw [hg] at this
+    obtain ⟨e, _, R⟩ := this.right
+    exact reach (R.img b hb)
+  · intro k
+    have ha := E.arg k
+    have hk : (es[k]?).map (·.ty) = (F.params[k]?).map (·.ty) := by
+      rw [← List.getElem?_map, ht, List.getElem?_map]
+    simp only [Fn.start, ite_true]
+    cases he : es[k]? with
+    | none =>
+      rw [he] at ha hk
+      have : F.params[k]? = none := by cases h : F.params[k]? <;> simp_all
+      rw [ha.none_, this]; trivial
+    | some e =>
+      rw [he] at ha hk
+      obtain ⟨g, hg, R⟩ := ha.left
+      obtain ⟨q, hq, hqt⟩ : ∃ q, F.params[k]? = some q ∧ q.ty = e.ty := by
+        cases h : F.params[k]? with
+        | none => rw [h] at hk; simp at hk
+        | some q => rw [h] at hk; simp at hk; exact ⟨q, rfl, hk.symm⟩
+      have fe := E.fine e (List.mem_of_getElem? he)
+      rw [hq, hg]
+      refine ⟨R.ty.trans hqt.symm, by simp, fun _ => R.fine fe.1, fun b hb => ?_⟩
+      by_cases hv : q.ty.views = true
+      · refine .inr (.inr ⟨(((0, k), []), .w), by simp [inner, hv], rfl, ?_⟩)
+        simp only [came, hg]; exact hb
+      · have := R.img b hb
+        rw [fe.2 (by rw [← hqt]; simpa using hv)] at this
+        rcases this with h | ⟨_, _, h⟩ | ⟨_, h, _⟩
+        · exact .inl h
+        · cases h
+        · cases h
+  · intro z _
+    cases G1 z with
+    | none => trivial
+    | some g => exact ⟨rfl, fun _ h => h, Iff.rfl, fun _ h => .inl h⟩
+  · intro z g hz hg hs b hb
+    by_cases hzd : z.1 < d
+    · exact Nat.lt_succ_of_lt (S.low z g hzd hg hs b hb)
+    · have : z = (d, z.2) := Prod.ext (by simp; omega) rfl
+      rw [this] at hg
+      have := S.loc z.2; rw [hg] at this
+      obtain ⟨e, _, R⟩ := this.right
+      exact reach (R.img b hb)
+  · intro z hz _
+    exact S.up z (by omega) fun h => by omega
+
+/-! ## Out of a function -/
+
+theorem strip_some {c : Env} {y z : Var} {f'} (h : strip c y z = some f') : z ≠ y ∧ ∃ f, c z = some f ∧ f'.ty = f.ty ∧
+    f'.nils = f.nils ∧ (f'.spoiled = false → f.spoiled = false) ∧ (∀ b ∈ f'.bound, b ∈ f.bound ∧ via y b = false) ∧
+    (f.spoiled = false → (∀ b ∈ f.bound, b.1.1 = y → b.1.2.contains .star = true) → f'.spoiled = false) := by
+  by_cases hz : z = y
+  · subst hz; simp [strip] at h
+  refine ⟨hz, ?_⟩
+  rw [strip, set_ne _ _ hz] at h
+  simp only [access, unname, hz, ite_false, false_and, Option.map_map, Option.map_eq_some_iff] at h
+  obtain ⟨f, h1, rfl⟩ := h
+  refine ⟨f, h1, rfl, rfl, fun h => (Bool.or_eq_false_iff.1 h).1, ?_, ?_⟩
+  · intro b hb
+    have := List.mem_filter.1 hb
+    exact ⟨this.1, by simpa using this.2⟩
+  · intro hs hb
+    refine Bool.or_eq_false_iff.2 ⟨hs, not_hit_low fun b h k => ?_⟩
+    have := List.mem_filter.1 h
+    have := this.2
+    simp only [via, k, beq_self_eq_true, hb b (List.mem_filter.1 h).1 k] at this
+    simp at this
+
+theorem strip_none {c : Env} {y z : Var} (hz : z ≠ y) (h : strip c y z = none) : c z = none := by
+  rw [strip, set_ne _ _ hz] at h
+  simpa [access, unname] using h
+
+theorem strip_of_none {c : Env} {y z : Var} (h : c z = none) : strip c y z = none := by
+  by_cases hz : z = y
+  · subst hz; simp [strip]
+  · rw [strip, set_ne _ _ hz]; simp [access, unname, h]
+
+/-- While the frame `d + 1` is let go: `ys` are the variables of it that may be left. -/
+structure Leaving (d : Nat) (x : Nat) (F : Fn) (G1 : Env) (n : Nat) (ys : List Nat) (G : Env) (s : St) : Prop where
+  inv : Inv G s
+  next : n ≤ s.next
+  old : ∀ i, ∀ b ∈ came G1 d i, b.1.1.1 ≤ d
+  out : ∀ z : Var, z.1 ≤ d → z ≠ (d, x) → Grown z (G1 z) (G z)
+  low : ∀ (z : Var) g, z.1 ≤ d → z ≠ (d, x) → G z = some g → g.spoiled = false → ∀ b ∈ g.bound, b.1.1.1 ≤ d
+  res : ∃ g, G (d, x) = some g ∧ g.ty = F.ret ∧ g.spoiled = false ∧ (F.ret.views = false → g.bound = []) ∧
+    ∀ b ∈ g.bound, b.1.1.1 = 0 ∨ (∃ i ∈ F.by_, b ∈ came G1 d i) ∨ (b.1.1.1 = d + 1 ∧ b.1.2.contains .star = true)
+  here : ∀ y g, G (d + 1, y) = some g → y ∈ ys ∧ consumed g.nils [] g.ty = true
+  up : ∀ z : Var, z.1 > d + 1 → G z = none
+  ghost : ∀ m g, G (0, m) = some g → g.ty = .int ∧ m < s.next ∧ g.bound = []
+
+theorem leave_ok {x F G1 n} : ∀ ys {G s}, Leaving d x F G1 n ys G s →
+    Safe (fun s' => ∃ G', Leaving d x F G1 n [] G' s') (leave (d + 1) s ys) := by
+  intro ys
+  induction ys with
+  | nil => intro G s L; exact ⟨G, L⟩
+  | cons y ys ih =>
+    intro G s L
+    simp only [leave]
+    have hdom := L.inv.dom (d + 1, y)
+    cases hg : G (d + 1, y) with
+    | none =>
+      rw [hg] at hdom
+      have hs : s.store (d + 1, y) = none := by simpa using hdom.symm
+      simp only [hs, Option.isNone_none, ite_true]
+      refine ih ⟨L.inv, L.next, L.old, L.out, L.low, L.res, ?_, L.up, L.ghost⟩
+      intro z g h
+      obtain ⟨a, b⟩ := L.here z g h
+      rcases List.mem_cons.1 a with rfl | a
+      · rw [hg] at h; cases h
+      · exact ⟨a, b⟩
+    | some g =>
+      rw [hg] at hdom
+      have hs : (s.store (d + 1, y)).isNone = false := by
+        cases h : s.store (d + 1, y) with
+        | none => rw [h] at hdom; simp at hdom
+        | some => rfl
+      simp only [hs, Bool.false_eq_true, ite_false, release_step L.inv hg (L.here y g hg).2, Res.bind]
+      refine ih (G := strip G (d + 1, y)) ⟨release_inv L.inv hg, L.next, L.old, ?_, ?_, ?_, ?_, ?_, ?_⟩
+      · intro z hz hx
+        have h := L.out z hz hx
+        have ne : z ≠ (d + 1, y) := by intro h; rw [h] at hz; simp at hz; omega
+        cases h1 : strip G (d + 1, y) z with
+        | none => rw [strip_none ne h1] at h; exact h
+        | some f' =>
+          obtain ⟨_, f, a, b1, b2, b3, b4, b5⟩ := strip_some h1
+          rw [a] at h
+          cases h0 : G1 z with
+          | none => rw [h0] at h; exact h
+          | some e =>
+            rw [h0] at h
+            refine ⟨b1.trans h.1, by rw [b2]; exact h.2.1, ⟨fun hs => b5 (h.2.2.1.1 hs) fun b hb hy => ?_,
+              fun hs => h.2.2.1.2 (b3 hs)⟩, fun b hb => h.2.2.2 b (b4 b hb).1⟩
+            have := L.low z f hz hx a (h.2.2.1.1 hs) b hb
+            rw [hy] at this; simp at this; omega
+      · intro z g' hz hx h1 h2 b hb
+        obtain ⟨_, f, a, _, _, b3, b4, _⟩ := strip_some h1
+        exact L.low z f hz hx a (b3 h2) b (b4 b hb).1
+      · obtain ⟨g0, a, b1, b2, b3, b4⟩ := L.res
+        cases h1 : strip G (d + 1, y) (d, x) with
+        | none => rw [strip_none (by simp) h1] at a; cases a
+        | some f' =>
+          obtain ⟨_, f, a', c1, c2, _, c4, c5⟩ := strip_some h1
+          rw [a] at a'; cases a'
+          refine ⟨f', rfl, c1.trans b1, c5 b2 fun b hb hy => ?_, fun hv => ?_, fun b hb => b4 b (c4 b hb).1⟩
+          · rcases b4 b hb with h | ⟨i, _, h⟩ | ⟨_, h⟩
+            · rw [hy] at h; simp at h
+            · -- what a parameter came with is older than the frame
+              have := L.old i b h
+              rw [hy] at this; simp at this; omega
+            · exact h
+          · have := b3 hv
+            cases hl : f'.bound with
+            | nil => rfl
+            | cons b l => have := (c4 b (by rw [hl]; simp)).1; rw [b3 hv] at this; cases this
+      · intro z g' h1
+        obtain ⟨ne, f, a, b1, b2, _⟩ := strip_some h1
+        obtain ⟨k1, k2⟩ := L.here z f a
+        refine ⟨(List.mem_cons.1 k1).resolve_left fun h => ne (by rw [h]), by rw [b1, b2]; exact k2⟩
+      · intro z hz; exact strip_of_none (L.up z hz)
+      · intro m g' h1
+        obtain ⟨_, f, a, b1, _, _, b4, _⟩ := strip_some h1
+        have := L.ghost m f a
+        refine ⟨b1.trans this.1, this.2.1, List.eq_nil_iff_forall_not_mem.2 fun b hb => ?_⟩
+        have hb := (b4 b hb).1
+        rw [this.2.2] at hb; cases hb
+
+/-! ## The names of a function -/
+
+/-- Only the variables in `L` are new. -/
+def Adds (c c' : Env) (L : List Nat) : Prop := ∀ y, (c' (1, y)).isSome → (c (1, y)).isSome ∨ y ∈ L
+
+theorem Adds.trans {a b c : Env} {L M} (h : Adds a b L) (k : Adds b c M) : Adds a c (L ++ M) := by
+  intro y hy
+  rcases k y hy with h1 | h1
+  · exact (h y h1).imp id fun h => List.mem_append_left _ h
+  · exact .inr (List.mem_append_right _ h1)
+
+theorem adds_access {c : Env} {x p k} : Adds c (access c x p k) [] := by
+  intro y; simp only [access, Option.isSome_map]; exact .inl
+theorem adds_out {c c' : Env} {x e} (h : moveOut c x = some (c', e)) : Adds c c' [] := by
+  obtain ⟨_, _, _, _, rfl⟩ := moveOut_inv h
+  intro y hy
+  by_cases hx : ((1, y) : Var) = x
+  · rw [hx] at hy; simp at hy
+  · rw [set_ne _ _ hx] at hy; exact adds_access y hy
+theorem adds_fresh {c c' : Env} {x e} (h : fresh c (1, x) e = some c') : Adds c c' [x] := by
+  obtain ⟨_, rfl⟩ := fresh_inv h
+  intro y hy
+  by_cases hx : y = x
+  · exact .inr (by simp [hx])
+  · rw [set_ne _ _ (by simpa using hx)] at hy; exact .inl hy
+theorem adds_nils {c : Env} {x ns} : Adds c (addNils c x ns) [] := by
+  intro y; simp only [addNils, Option.isSome_map]; exact .inl
+theorem adds_spread {c c' : Env} {e y p b} (h : spread c e y p b = some c') : Adds c c' [] := by
+  simp only [spread] at h
+  split at h <;> simp at h
+  subst h
+  intro y; simp only [Option.isSome_map]; exact .inl
+
+theorem adds_step {c c' : Env} {q} (h : Stores.check c (inFrame 1 q) = some c') : Adds c c' (sets (.base q)) := by
+  cases q with
+  | int | lin | nil => exact adds_fresh h
+  | borrow x k y p =>
+    simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨_, _, h⟩ := h
+    exact adds_access.trans (adds_fresh h)
+  | copy x y p =>
+    simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨_, _, h⟩ := h
+    split at h <;> try simp at h
+    exact adds_access.trans (adds_fresh h)
+  | move x y =>
+    simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨⟨_, _⟩, h1, h⟩ := h
+    simp only at h
+    split at h <;> try simp at h
+    exact (adds_out h1).trans (adds_fresh h)
+  | pair x y z =>
+    simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨⟨_, _⟩, h1, ⟨_, _⟩, h2, h⟩ := h
+    simp only at h
+    split at h <;> try simp at h
+    exact ((adds_out h1).trans (adds_out h2)).trans (adds_fresh h)
+  | unpack x y z =>
+    simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨⟨_, _⟩, h1, h⟩ := h
+    simp only at h
+    split at h <;> try simp at h
+    obtain ⟨_, h⟩ := h
+    obtain ⟨_, h2, h3⟩ := Option.bind_eq_some_iff.1 h
+    exact ((adds_out h1).trans (adds_fresh h2)).trans (adds_fresh h3)
+  | take x y p =>
+    simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨_, _, h⟩ := h
+    split at h <;> try simp at h
+    exact (adds_access.trans adds_nils).trans (adds_fresh h)
+  | unwrap x y =>
+    simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨⟨_, _⟩, h1, h⟩ := h
+    simp only at h
+    split at h <;> try simp at h
+    exact (adds_out h1).trans (adds_fresh h.2)
+  | store y p z =>
+    simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨⟨c1, f⟩, h1, h⟩ := h
+    have put : ∀ {a : Env} {e : Ent}, Adds a (set a (1, y) (some e)) [y] := by
+      intro a e w hw
+      by_cases hx : w = y
+      · exact .inr (by simp [hx])
+      · rw [set_ne _ _ (by simpa using hx)] at hw; exact .inl hw
+    simp only at h
+    split at h
+    · split at h
+      · split at h <;> simp at h
+        subst h; exact (adds_out h1).trans put
+      · split at h <;> simp at h
+        subst h; exact ((adds_out h1).trans adds_access).trans put
+    · obtain ⟨_, _, h⟩ := Option.bind_eq_some_iff.1 h
+      split at h <;> try simp at h
+      have w : ∀ {a b : Env}, Adds a b [] → Adds a b [y] := fun h y hy => (h y hy).imp id (by simp)
+      split at h
+      · obtain ⟨_, h2, h⟩ := Option.bind_eq_some_iff.1 h
+        simp only [Option.some.injEq] at h; subst h
+        exact w ((((adds_out h1).trans adds_access).trans (adds_spread h2)).trans adds_nils)
+      · simp only [Option.some.injEq] at h; subst h
+        exact w (((adds_out h1).trans adds_access).trans adds_nils)
+  | put y p z =>
+    simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨⟨c1, f⟩, h1, _, _, h⟩ := h
+    simp only at h
+    split at h <;> try simp at h
+    have w : ∀ {a b : Env}, Adds a b [] → Adds a b [y] := fun h y hy => (h y hy).imp id (by simp)
+    split at h
+    · exact w (((adds_out h1).trans adds_access).trans (adds_spread h))
+    · simp only [Option.some.injEq] at h; subst h
+      exact w ((adds_out h1).trans adds_access)
+  | use k y p =>
+    simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨_, _, h⟩ := h
+    split at h <;> simp at h
+    subst h; exact adds_access
+  | drop x =>
+    simp only [inFrame, Stores.check] at h
+    split at h <;> try simp at h
+    obtain ⟨_, rfl⟩ := h
+    intro y hy
+    by_cases hx : y = x
+    · subst hx; simp at hy
+    · rw [set_ne _ _ (by simpa using hx)] at hy; exact adds_access y hy
+  | consume x =>
+    simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨⟨_, _⟩, h1, h⟩ := h
+    simp only at h
+    split at h <;> simp at h
+    subst h; exact adds_out h1
+
+theorem adds_args : ∀ {ys c c' es}, args c ys = some (c', es) → Adds c c' [] := by
+  intro ys
+  induction ys with
+  | nil => intro c c' es h; simp [args] at h; rw [h.1]; exact fun y h => .inl h
+  | cons y ys ih =>
+    intro c c' es h
+    simp only [args, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨⟨_, _⟩, h1, ⟨_, _⟩, h2, h3⟩ := h
+    simp only at h3
+    split at h3 <;> simp at h3
+    obtain ⟨rfl, _⟩ := h3
+    exact (adds_out h1).trans (ih h2)
+
+theorem adds_check {P : Prog} {c c' q} (h : check P c q = some c') : Adds c c' (sets q) := by
+  cases q with
+  | base q => simp only [check] at h; split at h <;> try simp at h
+              exact adds_step h
+  | raw x k => exact adds_fresh h
+  | call x f ys =>
+    simp only [check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨F, _, ⟨_, _⟩, h1, h2⟩ := h
+    simp only at h2
+    split at h2 <;> try simp at h2
+    exact (adds_args h1).trans (adds_fresh h2)
+
+theorem adds_all {P : Prog} : ∀ {p c c'}, checkAll P c p = some c' → Adds c c' (p.flatMap sets) := by
+  intro p
+  induction p with
+  | nil => intro c c' h; simp [checkAll] at h; rw [h]; exact fun y h => .inl h
+  | cons q p ih =>
+    intro c c' h
+    obtain ⟨c1, h1, h2⟩ := Option.bind_eq_some_iff.1 h
+    exact (adds_check h1).trans (ih h2)
+
+theorem names_all {P : Prog} {F : Fn} {c'} (h : checkAll P F.start F.body = some c') {y} (hy : (c' (1, y)).isSome) :
+    y ∈ F.names := by
+  rcases adds_all h y hy with h | h
+  · simp only [Fn.start, ite_true, Option.isSome_map] at h
+    refine List.mem_append_left _ (List.mem_range.2 ?_)
+    exact (List.getElem?_eq_some_iff.1 (Option.isSome_iff_exists.1 h).choose_spec).1
+  · exact List.mem_append_right _ h
+
+/-! ## Calls -/
+
+theorem access_nils {c : Env} {x p k y f} (h : access c x p k y = some f) (hy : y ≠ x) :
+    ∃ e, c y = some e ∧ f.nils = e.nils ∧ f.ty = e.ty := by
+  simp only [access, Option.map_eq_some_iff] at h
+  obtain ⟨e, h1, rfl⟩ := h
+  exact ⟨e, h1, by simp [hy], rfl⟩
+
+/-- The end of a function that its checker accepted. -/
+theorem finish_ok {P : Prog} {F : Fn} {c1 es n G1 s1 c2 G2 s2 x} (E : Entered d σ G0 c1 es n G1 s1)
+    (hn : s1.next ≤ s2.next) (hF : F.core P = true) (h2 : checkAll P F.start F.body = some c2)
+    (I2 : Inv G2 s2) (S2 : Sim (d + 1) (came G1 d) G1 (fun _ => True) s2.next c2 G2) (hx : c1 (1, x) = none) :
+    Safe (fun s' => ∃ G', Leaving d x F G1 s1.next [] G' s')
+      ((step s2 (.move (d, x) (d + 1, F.result))).bind (leave (d + 1) · F.names)) := by
+  have p := E.sim.pos
+  simp only [Fn.core, h2, Bool.and_eq_true] at hF
+  obtain ⟨hr, ha⟩ := hF
+  split at hr <;> try simp at hr
+  rename_i e he
+  obtain ⟨⟨hty, hs⟩, hg⟩ := hr
+  have hout : moveOut c2 (1, F.result) = some (set (access c2 (1, F.result) [] .w) (1, F.result) none,
+      { e with bound := inner e.ty e.bound }) := by simp [moveOut, he, hs]
+  obtain ⟨G3, g, k1, R, S3, _⟩ := S2.moveOut hout
+  have hx1 : G1 (d, x) = none := by have := E.sim.loc x; rw [hx] at this; exact this.none_
+  have hx3 : G3 (d, x) = none := by
+    have := S3.out (d, x) (Nat.lt_succ_self _)
+    rw [hx1] at this
+    cases h : G3 (d, x) with
+    | none => rfl
+    | some => rw [h] at this; simp only [Grown] at this; omega
+  have hc : Stores.check G2 (.move (d, x) (d + 1, F.result)) = some (set G3 (d, x) (some g)) := by
+    simp [Stores.check, k1, fresh, hx3]
+  have hm : Safe (fun s => Inv (set G3 (d, x) (some g)) s) (step s2 (.move (d, x) (d + 1, F.result))) := step_sound I2 hc
+  refine hm.bind fun s3 r3 I3 => ?_
+  have n3 := step_next r3
+  refine leave_ok F.names (G := set G3 (d, x) (some g)) ⟨I3, by omega, ?_, ?_, ?_, ⟨g, by simp, ?_⟩, ?_, ?_, ?_⟩
+  · intro i b hb; exact Nat.le_of_lt_succ (S3.below i b hb)
+  · intro z hz hzx; rw [set_ne _ _ hzx]; exact S3.out z (Nat.lt_succ_of_le hz)
+  · intro z g' hz hzx h h1 b hb
+    rw [set_ne _ _ hzx] at h
+    exact Nat.le_of_lt_succ (S3.low z g' (Nat.lt_succ_of_le hz) h h1 b hb)
+  · refine ⟨R.ty.trans hty, R.fine hs, ?_, ?_⟩
+    · intro hv
+      obtain ⟨g0, _, _, hg0, _⟩ := moveOut_inv k1
+      have : g.ty = F.ret := R.ty.trans hty
+      rw [hg0] at this ⊢
+      simp only at this
+      simp [inner, this, hv]
+    · intro b hb
+      rcases R.img b hb with h | ⟨y, h, h'⟩ | ⟨a, h, h0, h'⟩
+      · exact .inl h
+      · refine .inr (.inr ⟨by rw [h], ?_⟩)
+        have := hg _ _ _ _ h'
+        simp only [Fn.gives, Bool.and_eq_true] at this
+        exact this.2
+      · refine .inr (.inl ⟨a.1.1.2, ?_, h'⟩)
+        have := hg _ _ _ _ h
+        simp only [Fn.gives, h0] at this
+        simpa using this
+  · intro y g' h
+    rw [set_ne _ _ (by simp)] at h
+    have hl := S3.loc y
+    rw [h] at hl
+    obtain ⟨e', he', R'⟩ := hl.right
+    have hy : y ≠ F.result := by intro h; subst h; simp at he'
+    rw [set_ne _ _ (by simpa using hy)] at he'
+    obtain ⟨e0, k0, k2, k3⟩ := access_nils he' (by simpa using hy)
+    have hmem := names_all h2 (y := y) (by simp [k0])
+    refine ⟨hmem, ?_⟩
+    have := List.all_eq_true.1 ha y hmem
+    simp only [Bool.or_eq_true, beq_iff_eq, hy, false_or, k0, Option.all_some] at this
+    rw [R'.ty, k3]
+    exact consumed_mono (by rw [← k2]; exact R'.nils) this
+  · intro z hz
+    rw [set_ne _ _ (by intro h; rw [h] at hz; simp at hz; omega)]; exact S3.up z hz trivial
+  · intro m g' h
+    rw [set_ne _ _ (by simp; omega)] at h
+    have := S3.ghost m g' h
+    exact ⟨this.1, by omega, this.2.2⟩
+
+/-- What the caller's checker says of a call is right once the function has returned. -/
+theorem back_ok {F : Fn} {c1 es n G1 s1 x G' s'} (E : Entered d σ G0 c1 es n G1 s1) (L : Leaving d x F G1 s1.next [] G' s') :
+    Sim d σ G0 (fun _ => True) s'.next
+      (set c1 (1, x) (some { ty := F.ret, bound := inner F.ret (gather F es) })) G' := by
+  have S := E.sim
+  have p := S.pos
+  have gone : ∀ y, G' (d + 1, y) = none := by
+    intro y
+    cases h : G' (d + 1, y) with
+    | none => rfl
+    | some g => have := (L.here y g h).1; cases this
+  refine ⟨S.pos, S.below, ?_, ?_, ?_, L.ghost, ?_⟩
+  · intro y
+    by_cases hy : y = x
+    · subst hy
+      obtain ⟨g, a, b1, b2, b3, b4⟩ := L.res
+      rw [set_self, a]
+      refine ⟨b1, by simp, fun _ => b2, fun b hb => ?_⟩
+      have hv : F.ret.views = true := by
+        cases h : F.ret.views with
+        | true => rfl
+        | false => rw [b3 h] at hb; cases hb
+      simp only [inner, hv, ite_true]
+      rcases b4 b hb with h | ⟨i, hi, h⟩ | ⟨h, _⟩
+      · exact .inl h
+      · simp only [came] at h
+        split at h
+        · rename_i ga hga
+          have := E.arg i; rw [hga] at this
+          obtain ⟨e, he, R⟩ := this.right
+          refine (R.img b h).mono fun a ha => List.mem_flatMap.2 ⟨i, hi, ?_⟩
+          simp only [he]; exact ha
+        · cases h
+      · have := (L.inv.src _ g b a b2 hb).2
+        rw [show b.1.1 = (d + 1, b.1.1.2) from Prod.ext h rfl, gone] at this
+        cases this
+    · rw [set_ne _ _ (by simpa using hy)]
+      have h1 := S.loc y
+      have h2 := L.out (d, y) (Nat.le_refl _) (by simpa using hy)
+      cases hc : c1 (1, y) with
+      | none =>
+        rw [hc] at h1; rw [h1.none_] at h2
+        cases h : G' (d, y) with
+        | none => trivial
+        | some g => rw [h] at h2; simp only [Grown] at h2; omega
+      | some e =>
+        rw [hc] at h1
+        obtain ⟨g1, k1, R⟩ := h1.left
+        rw [k1] at h2
+        cases h : G' (d, y) with
+        | none => rw [h] at h2; exact h2.elim
+        | some g =>
+          rw [h] at h2
+          obtain ⟨a, b, f, i⟩ := h2
+          exact ⟨a.trans R.ty, fun n hn => b n (R.nils n hn), fun h => f.1 (R.fine h), fun b hb =>
+            (i b hb).elim (R.img b) .inl⟩
+  · intro z hz
+    have h1 := S.out z hz
+    have h2 := L.out z (Nat.le_of_lt hz) (by intro h; rw [h] at hz; simp at hz)
+    cases h0 : G0 z with
+    | none =>
+      rw [h0] at h1
+      cases hg : G1 z with
+      | none => rw [hg] at h2; cases h : G' z with
+        | none => trivial
+        | some => rw [h] at h2; exact h2
+      | some => rw [hg] at h1; cases h : G' z with
+        | none => trivial
+        | some => exact h1
+    | some e =>
+      rw [h0] at h1
+      cases hg : G1 z with
+      | none => rw [hg] at h1; exact h1.elim
+      | some g1 =>
+        rw [hg] at h1 h2
+        cases h : G' z with
+        | none => rw [h] at h2; exact h2.elim
+        | some g =>
+          rw [h] at h2
+          obtain ⟨a1, b1, f1, i1⟩ := h1
+          obtain ⟨a2, b2, f2, i2⟩ := h2
+          exact ⟨a2.trans a1, fun n hn => b2 n (b1 n hn), f1.trans f2, fun b hb => (i2 b hb).elim (i1 b) .inr⟩
+  · intro z g hz hg hs b hb
+    have h2 := L.out z (Nat.le_of_lt hz) (by intro h; rw [h] at hz; simp at hz)
+    -- its sources are those it had when the call began, and storage from raw code
+    rw [hg] at h2
+    cases h1 : G1 z with
+    | none =>
+      rw [h1] at h2; simp only [Grown] at h2
+      have := (L.ghost z.2 g (by rw [← hg, ← h2])).2.2
+      rw [this] at hb; cases hb
+    | some g1 =>
+      rw [h1] at h2
+      rcases h2.2.2.2 b hb with h | h
+      · exact S.low z g1 hz h1 (h2.2.2.1.2 hs) b h
+      · omega
+  · intro z hz _
+    by_cases h : z.1 = d + 1
+    · rw [show z = (d + 1, z.2) from Prod.ext h rfl]; exact gone _
+    · exact L.up z (by omega)
+
+/-- A callee runs any accepted function, and gives back what its signature says. -/
+def CallOk (P : Prog) (cf : Callee) : Prop :=
+  ∀ {d σ G0 c1 es n G1 s1 F f x}, P f = some F → Entered d σ G0 c1 es n G1 s1 →
+    es.map (·.ty) = F.params.map (·.ty) → c1 (1, x) = none →
+    Safe (Post d σ G0 (fun _ => True) s1.next
+      (set c1 (1, x) (some { ty := F.ret, bound := inner F.ret (gather F es) }))) (cf (d + 1) s1 f (d, x))
+
+theorem exec_ok {P : Prog} {cf : Callee} (H : CallOk P cf) (I : Inv G s) (S : Sim d σ G0 (fun _ => True) s.next c G) {q c'}
+    (h : check P c q = some c') : Safe (Post d σ G0 (fun _ => True) s.next c') (exec cf d s q) := by
+  cases q with
+  | base q =>
+    simp only [check] at h
+    split at h <;> try simp at h
+    rename_i k
+    exact base_ok I S k h
+  | raw x k => exact raw_ok I S h
+  | call x f ys =>
+    simp only [check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨F, hF, ⟨c1, es⟩, h1, h2⟩ := h
+    simp only at h2
+    split at h2 <;> try simp at h2
+    rename_i ht
+    obtain ⟨hx, rfl⟩ := fresh_inv h2
+    refine (enter_ok ys (i := 0) I (S.weak (fun _ _ => trivial) (Nat.le_refl _)) h1).bind ?_
+    rintro s1 _ ⟨G1, I1, n1, S1, a1, _, a3, _⟩
+    refine (H hF ⟨I1, S1, by simpa using a1, a3⟩ ht hx).imp ?_
+    rintro s' ⟨G', I', S', n2⟩
+    exact ⟨G', I', S', Nat.le_trans n1 n2⟩
+
+theorem execAll_ok {P : Prog} {cf : Callee} (H : CallOk P cf) : ∀ {p : List Stmt} {c G s c'}, Inv G s →
+    Sim d σ G0 (fun _ => True) s.next c G → checkAll P c p = some c' →
+    Safe (Post d σ G0 (fun _ => True) s.next c') (execAll cf d s p) := by
+  intro p
+  induction p with
+  | nil => intro c G s c' I S h; simp [checkAll] at h; subst h; exact ⟨G, I, S, Nat.le_refl _⟩
+  | cons q p ih =>
+    intro c G s c' I S h
+    obtain ⟨c1, h1, h2⟩ := Option.bind_eq_some_iff.1 h
+    refine (exec_ok H I S h1).bind ?_
+    rintro s1 _ ⟨G1, I1, S1, n1⟩
+    refine (ih I1 S1 h2).imp ?_
+    rintro s' ⟨G', I', S', n2⟩
+    exact ⟨G', I', S', Nat.le_trans n1 n2⟩
+
+theorem callFn_ok {P : Prog} (H : ∀ f F, P f = some F → F.core P = true) : ∀ n, CallOk P (callFn P n) := by
+  intro n
+  induction n with
+  | zero => intro d σ G0 c1 es m G1 s1 F f x _ _ _ _; exact True.intro
+  | succ n ih =>
+    intro d σ G0 c1 es m G1 s1 F f x hF E ht hx
+    simp only [callFn, hF]
+    have hc := H f F hF
+    obtain ⟨c2, h2⟩ : ∃ c2, checkAll P F.start F.body = some c2 := by
+      cases h : checkAll P F.start F.body with
+      | some c2 => exact ⟨c2, rfl⟩
+      | none => simp [Fn.core, h] at hc
+    refine (execAll_ok ih E.inv (start_ok E ht) h2).bind ?_
+    rintro s2 _ ⟨G2, I2, S2, n2⟩
+    refine (finish_ok E n2 hc h2 I2 S2 hx).imp ?_
+    rintro s' ⟨G', L⟩
+    exact ⟨G', L.inv, back_ok E L, L.next⟩
+
+/-! ## The theorem -/
+
+def Accepted (P : Prog) : Prop := ∀ f F, P f = some F → F.ok P = true
+
+/-- The rule for results that can write is not needed for this: see `proofs/README.md`. -/
+theorem core_sound (P : Prog) (H : ∀ f F, P f = some F → F.core P = true) {f F} (hF : P f = some F)
+    (hp : F.params = []) (n : Nat) : run P n f ≠ .stuck := by
+  have S : Sim 1 (fun _ => []) .empty (fun _ => True) St.empty.next .empty .empty :=
+    ⟨Nat.le_refl _, by simp, fun _ => trivial, fun _ _ => trivial, fun _ _ _ h => by simp [Env.empty] at h,
+      fun _ _ h => by simp [Env.empty] at h, fun _ _ _ => rfl⟩
+  have h : check P .empty (.call 0 f []) = some (set Env.empty (1, 0) (some { ty := F.ret, bound := inner F.ret (gather F []) })) := by
+    simp [check, hF, args, hp, fresh, Env.empty]
+  have := exec_ok (callFn_ok H n) inv_empty S h
+  intro hs
+  rw [run] at hs
+  rw [hs] at this; exact this
+
+/-- **If every function is accepted by itself, a function that takes no arguments never gets stuck**, with
+structs, optionals and stores through views, however deep its calls go. -/
+theorem sound (P : Prog) (H : Accepted P) {f F} (hF : P f = some F) (hp : F.params = []) (n : Nat) :
+    run P n f ≠ .stuck :=
+  core_sound P (fun f F h => by have := H f F h; simp only [Fn.ok, Bool.and_eq_true] at this; exact this.2) hF hp n
+
+#print axioms sound
+
+end Vestra.Stores.Joined

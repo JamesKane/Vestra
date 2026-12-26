@@ -3,8 +3,8 @@
 Started 2026-12-26. This covers SPEC.md §5.3-§5.5, the part of §5.7 they need, and
 `nonescaping` closures (§7.4). It is a small language with exact rules, written as a program
 (`experiments/calculus/`), so the rules can be tested and not only read.
-**Straight-line code is proved, once with calls and signatures and once with structs,
-optionals and stores through views** ([proofs/](../proofs/README.md)); the rest is tested. The changes it proposed were made in SPEC.md the same day
+**Straight-line code is proved, with calls, signatures, structs, optionals and stores
+through views** ([proofs/](../proofs/README.md)); the rest is tested. The changes it proposed were made in SPEC.md the same day
 (§8, §9). "Rule 6" below is the rule of that name as it stood before.
 
 ## 1. Result
@@ -118,6 +118,9 @@ by itself. `inout` parameters are whole and unspoiled.
 - A local destination adds the new sources to its `B`. Assigning a whole local
   replaces `B` and clears `spoiled`.
 - No destination may be a source of what is stored in it.
+- An `own(x)` accepts its own sources only if the type of `x` holds one view and nothing else
+  nonescaping, and what that view reaches holds no `MutSpan` of views. Otherwise it accepts
+  nothing but static data (H8, §10).
 
 **Linear values.** When a variable goes out of scope, or is assigned over, every
 linear part is in `moved`, or is an optional in `nil`.
@@ -218,9 +221,9 @@ The first two are now in §5.4. The others went with rule 6.
 - Escaping closures, captured rows, brands and suspending closures (§7.4), `dyn P`, generics, capabilities in rows, fibers,
   `defer`, arrays with indices, `match inout`, `@repr(union)`, nonescaping types
   that hold no view.
-- **A full proof.** Two parts are proved in Lean: calls and signatures; and structs, optionals
-  and stores through views within one function. The two are not joined, and branches, loops
-  and closures are not proved ([proofs/](../proofs/README.md)). The statement to prove for the rest is: *if every function is accepted, `main`
+- **A full proof.** Straight-line code with calls, signatures, structs, optionals and stores through
+  views is proved in Lean. Branches, loops, closures, and a callee that rearranges the views behind
+  its parameter are not ([proofs/](../proofs/README.md)). The statement to prove for the rest is: *if every function is accepted, `main`
   never gets stuck.* The invariant is that every unspoiled view's tag is alive, and
   that each tag's storage lies under a place in its bound.
 
@@ -338,3 +341,65 @@ next lost H7. Two changes mattered most:
 ```sh
 JOBS=8 python3 run.py closures 12000      # JOBS limits the processes; default, all cores
 ```
+
+## 10. H8, found while joining the proofs
+
+The proof of calls has no stores through views, and the proof of stores has no calls. Putting
+the two together showed what neither could:
+
+```vestra
+func f(_ p: sink X) { p.m[0] = copy p.r }     // X holds r: Span[Int], m: MutSpan[Span[Int]]
+
+var slot = Span.of(j)
+f(X(r: Span.of(i), m: MutSpan.of(&slot)))     // slot now views i, and the caller thinks j
+i = 1
+use(slot)                                     // its borrow has ended
+```
+
+§5.4 let a store use the destination's own bound. In the body, all that `p` came with is one
+source, `own(p)`, so `p.r` counted as derived from what `p.m` views. The searches of §5 and §9
+missed it, because no struct had both a view and a slot that the view fits.
+
+The correction in §5.4, made on 2026-12-26, is the last line of "Stores" in §3 here. An array of
+views counts as several views, and so do the elements behind a `MutSpan[MutSpan[Str]]`, since
+each may lead to another slot. `conformance/` has A55.
+
+| Run | Result |
+|---|---|
+| Aimed search (`planted.py`), before the correction | 979 went wrong among 40,728 |
+| Aimed search, after | 0 among 40,358 (0.9 million statements) |
+| General search and one over fewer types, before | 3 went wrong among 104,261 |
+| The same, after | 0 among 104,253 |
+| Closures, after | 0 among 2,335 |
+
+## 11. H9, a `@disjoint` result that reaches a `MutSpan`
+
+Found the same day, in the same work. §5.4 said that the sources of a `@disjoint` result
+"are all held `read`". That was too little when the result reaches a
+`MutSpan` that came with an argument:
+
+```vestra
+@disjoint func peek(_ w: read MutSpan[Int]) -> Span[MutSpan[Int]] { return Span.of(w) }
+
+var w = MutSpan.of(&x)
+let p = peek(w)
+use(x)                // was allowed: `p` holds `x` only `read`
+use(p[0][0])          // but reading `x` ended `w`, which `p` goes through
+```
+
+Anchors hid this. They had left SPEC.md (§8), but `core.py` still kept them unless told otherwise, and with
+them a `@disjoint` function returns nothing but what another one gave
+it. The large search of §5 ran without anchors and did not find it either, because no program
+in it returned such a view.
+
+**The correction**, made in §5.4 on 2026-12-26, leaves the special case out, and `core.py` no longer has
+anchors in its repaired rules. `conformance/` has A56. A `@disjoint` result holds its sources as the arguments did: the
+place of a `read` argument `read`, and what the argument views as the argument held it. Several
+allocations from one arena may still be used together. It also makes an arena's results
+hold the buffer under the arena for writing, as they should: by the former words, code
+could read the buffer while an allocation in it was being written.
+
+| Aimed search | Result |
+|---|---|
+| Before the correction | 3,434 went wrong among 25,287 |
+| After (`disjoint_as_held` in `core.py`) | 0 among 25,287 |

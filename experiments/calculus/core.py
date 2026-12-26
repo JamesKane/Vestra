@@ -30,6 +30,7 @@ STRUCTS = {                                         # name: (fields, flags)
     "G": ({"w": W}, "linear"),                      # a guard: linear and nonescaping
     "H": ({"own": INT, "rest": R}, ""),
     "K": ({"f": Fun([], INT)}, ""),                  # structs that store a function value
+    "X": ({"r": R, "m": View("w", R)}, ""),          # a view, and a slot it could be put in
     "J": ({"g": Fun([("read", Fun([], INT))], INT)}, ""),
 }
 
@@ -40,6 +41,15 @@ def parts(t):
 def holds(t, f): return f(t) or any(holds(p, f) for p in parts(t))
 def nonescaping(t): return holds(t, lambda u: u[0] in ("view", "fun"))
 def can_write(t): return holds(t, lambda u: u[0] == "view" and u[1] == "w")
+def outer_views(t):
+    """The views and function values a value holds itself, not those behind a view."""
+    return [t] if t[0] in ("view", "fun") else [u for p in parts(t) for u in outer_views(p)]
+def plants(t):
+    """Something that holds a view can be stored through it."""
+    return any(u[0] == "view" and (u[1] == "w" and nonescaping(u[2]) or plants(u[2])) for u in outer_views(t))
+def one_route(t):
+    """All that can be stored through it is one place, so a view found in there may go back in there."""
+    return len(outer_views(t)) == 1 and not any(u[0] == "view" and plants(u[2]) for u in outer_views(t))
 def linear(t): return holds(t, lambda u: u[0] == "st" and STRUCTS[u[1]][1] == "linear" or u[0] == "fun" and u[3] == "linear")
 def copyable(t, funs=False):
     return not holds(t, lambda u: u[0] in ("arena", "cell") or u[0] == "view" and u[1] == "w"
@@ -84,14 +94,20 @@ class Rules:
         self.fun_copy = False           # a nonescaping function value may be copied
         self.fun_through_read = False   # one stored in a struct may be called through `read`
         self.nil_in_capture = False     # a closure body starts with what was known to be nil outside
+        self.one_route = True           # H8: no part of an argument is stored behind another part
+        self.own_stores = True          # False: nothing with a source is stored where the caller sees it, as in proofs/
+        self.disjoint_as_held = True    # H9: a @disjoint result holds its sources as the arguments did, not all `read`
+        self.anchors = False            # a @disjoint body returns only what another @disjoint call gave
         self.off = frozenset()          # mutations: rules deliberately broken, to test the search
         self.__dict__.update(kw)
 
 AS_WRITTEN = Rules(turns=True, any_access_is_use=False, merge_check=False, nil_by_alias=False, args_take_turns=False,
-                   writable_needs_right=False)
-PATCHED = Rules(turns=True, writable_needs_right=False, args_take_turns=False)    # rule 6 kept, its wording tightened
-CLOSURES_AS_WRITTEN = Rules(fun_copy=True, fun_through_read=True, nil_in_capture=True)
+                   writable_needs_right=False, one_route=False, disjoint_as_held=False, anchors=True)
+PATCHED = Rules(turns=True, writable_needs_right=False, args_take_turns=False, one_route=False,
+                disjoint_as_held=False, anchors=True)    # rule 6 kept, its wording tightened
+CLOSURES_AS_WRITTEN = Rules(fun_copy=True, fun_through_read=True, nil_in_capture=True, one_route=False, disjoint_as_held=False)
 REPAIRED = Rules()
+BEFORE_H8, BEFORE_H9 = Rules(one_route=False), Rules(disjoint_as_held=False)
 
 class Reject(Exception):
     def __init__(self, tag, msg=""):
@@ -131,11 +147,13 @@ class Checker:
     def __init__(self, fns, rules=REPAIRED):
         self.fns, self.rules = {**BUILTIN, **fns}, rules
         self.types, self.outer, self.log = {}, (), {}
+        self.came = {}                                    # parameters by name, those of enclosing functions too
 
     def check(self, fn, partial=False):
         self.fn, self.n = fn, itertools.count()
         self.vars, self.older, self.scopes, self.dead = {}, set(), [[]], False
         self.check_signature(fn)
+        self.came = {x: t for x, _, t in fn.params}
         for x, mode, t in fn.params:
             b = {("own", x, "w" if can_write(t) else "r", False)} if nonescaping(t) else set()
             self.vars[x] = Var(t, mode, frozenset(b))
@@ -270,7 +288,9 @@ class Checker:
             if [self.vars[x].t for x in xs] != want: raise Reject("type", "make")
             self.together(xs)
             t = self.temp(St(e[1]), frozenset().union(*(self.vars[x].bound for x in xs)))
-            for x in xs: self.inherit(t, x); del self.vars[x]
+            for f, x in zip(STRUCTS[e[1]][0], xs):                       # a part known to be nil still is
+                self.vars[t].nil |= {(t, f) + n[1:] for n in self.vars[x].nil}
+                self.inherit(t, x); del self.vars[x]
             return t
         if k == "take":
             p = e[1]; v = self.need(p[0]); t, _ = type_at(v.t, p[1:])
@@ -313,6 +333,7 @@ class Checker:
         c = type(self)({}, self.rules)
         c.fns, c.n, c.types, c.older, c.dead = self.fns, self.n, self.types, set(), False
         c.fn = Fn("closure", [(x, m, t) for x, (m, t) in zip(names, ft[1])], ft[2], body)
+        c.came = {**self.came, **{x: t for x, _, t in c.fn.params}}
         c.vars = {x: copy.deepcopy(v) for x, v in self.vars.items() if x[0] != "%"}
         for x, v in c.vars.items():
             if x not in moved:
@@ -404,7 +425,7 @@ class Checker:
                 bound |= own
                 if by and mode != "sink" and not (mode == "read" and t[:2] == ("view", "r")): bound |= place
             if f.disjoint:
-                bound = {(k, q, "r", True) for k, q, _, _ in bound} | {("fresh", id(e), "w", False)}
+                bound = {(k, q, m if self.rules.disjoint_as_held else "r", True) for k, q, m, _ in bound} | {("fresh", id(e), "w", False)}
         for y in temps: del self.vars[y]
         r = self.temp(f.ret, bound)
         if bound: self.born(r)
@@ -459,6 +480,7 @@ class Checker:
             t = self.expr(s[1])
             if self.vars[t].t != self.fn.ret: raise Reject("type", "return")
             self.leave(t); self.dead = True
+            del self.vars[t]                            # it goes to the caller, a linear one too
         else: raise ValueError(s)
 
     def store(self, p, e, put):
@@ -509,11 +531,12 @@ class Checker:
 
     def may_store(self, d, b):
         if "store" in self.rules.off: return
-        if isinstance(d, tuple): ok = {("own", d[1])}
+        if isinstance(d, tuple): ok = {("own", d[1])} if self.rules.own_stores and (not self.rules.one_route or one_route(self.came[d[1]])) else set()
         elif self.vars[d].cap:
             if "capture" in self.rules.off: return
             ok = {s[:2] for s in self.vars[d].bound if not (s[0] == "place" and s[1][0] == d)}
         elif self.vars[d].mode in ("local", "temp", "sink"): return
+        elif not self.rules.own_stores: ok = set()
         else: ok = {("own", d)}
         for s in b:
             if s[:2] not in ok: raise Reject("view-escapes", f"stored where the caller sees it: {s}")
@@ -558,7 +581,7 @@ class Checker:
         for kind, q, _, anchor in self.vars[ret].bound:
             if "return" in self.rules.off: break
             if kind == "fresh": fine = some
-            elif self.fn.disjoint and not anchor and "anchor" not in self.rules.off: fine = False
+            elif self.rules.anchors and self.fn.disjoint and not anchor: fine = False
             else: fine = (kind, q[0] if kind == "place" else q) in ok
             if "returned" in self.rules.off and kind == "place" and q[0] in self.outer: fine = True
             if not fine: raise Reject("view-escapes", f"returned {kind} {q}")

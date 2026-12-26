@@ -3,7 +3,7 @@ import Vestra.StoresSteps
 Step 3, fourth part: copying, borrowing and dropping.
 -/
 namespace Vestra.Stores
-open Vestra (Mode Var conflict set set_self set_ne conflict_comm conflict_w)
+open Vestra (Mode conflict conflict_comm conflict_w)
 variable {c : Env} {s : St}
 
 theorem mode_le {a g : Mode} (h : Mode.min a g = .w) : a = .w := by cases a <;> simp_all [Mode.min]

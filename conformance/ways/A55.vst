@@ -1,0 +1,24 @@
+// A55: store one view of an argument behind another view of the same argument
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+nonescaping struct Route {
+    var from: Span[UInt8]
+    var to: MutSpan[Span[UInt8]]
+}
+
+// Legal: all that can be stored through `s` is what was behind it.
+func swapEnds(_ s: inout MutSpan[Span[UInt8]]) {
+    let first = s[0]
+    s[0] = s[s.count - 1]
+    s[s.count - 1] = first
+}
+
+func plant(_ r: sink Route) {
+    var route = r
+    route.to[0] = route.from // @bad
+    route.from = route.to[0] // @ok
+}
+
+public func caseBody(_ g: sink model.Grants) {}

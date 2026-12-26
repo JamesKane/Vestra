@@ -3,7 +3,7 @@ import Vestra.StoresCopy
 Step 3, fifth part: dropping and borrowing.
 -/
 namespace Vestra.Stores
-open Vestra (Mode Var conflict set set_self set_ne conflict_comm conflict_w)
+open Vestra (Mode conflict conflict_comm conflict_w)
 variable {c : Env} {s : St}
 
 /-- What a variable holds can be lost when the checker says so. -/

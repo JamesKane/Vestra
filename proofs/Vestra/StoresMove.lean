@@ -5,7 +5,7 @@ not yet put anywhere is `Held`. This file proves that taking out gives a `Held` 
 that a `Held` value may be given to a new variable.
 -/
 namespace Vestra.Stores
-open Vestra (Mode Var conflict set set_self set_ne conflict_comm conflict_w)
+open Vestra (Mode conflict conflict_comm conflict_w)
 
 /-! ## Following a path from two starts -/
 

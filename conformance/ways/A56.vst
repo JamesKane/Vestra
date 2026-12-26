@@ -1,0 +1,19 @@
+// A56: read what a MutSpan views, while a @disjoint result still reaches that MutSpan
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+@bounded(by: w)
+@disjoint
+func peek(_ w: read MutSpan[UInt8]) -> Span[MutSpan[UInt8]] {
+    Span.of(w)
+}
+
+public func caseBody(_ g: sink model.Grants) {
+    var x: UInt8 = 1
+    let w = MutSpan.of(&x)
+    let p = peek(w)
+    let before = p[0][0]
+    let seen = x // @bad
+    let after = p[0][0]
+}

@@ -3,7 +3,7 @@ import Vestra.StoresBorrow
 Step 3, sixth part: writing a held value into a place, which other variables may reach too.
 -/
 namespace Vestra.Stores
-open Vestra (Mode Var conflict set set_self set_ne conflict_comm conflict_w)
+open Vestra (Mode conflict conflict_comm conflict_w)
 variable {c : Env} {s : St}
 
 /-! ## Storage after a write -/

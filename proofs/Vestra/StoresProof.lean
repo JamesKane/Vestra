@@ -6,7 +6,7 @@ statements that do not write), StoresCopy, StoresBorrow, StoresPut (a write thro
 place) and StoresSound (`take`, `put`, `store`, and the theorem `sound`).
 -/
 namespace Vestra.Stores
-open Vestra (Mode Var conflict)
+open Vestra (Mode conflict)
 
 /-! ## Points: what a variable reaches -/
 

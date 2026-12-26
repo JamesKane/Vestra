@@ -67,6 +67,8 @@ CONFORMANCE = [
     ("self-view: a field that views its neighbour", False, [main(let("d", I), let("c", make("C", br("r", "d"), I)), ("assign", v("c.rest"), br("r", "c.n")))]),
     ("swap of two slots, rejected although harmless", False, [Fn("swap", [("a", "inout", R), ("b", "inout", R)], INT, [let("t", cp("a")), ("assign", v("a"), cp("b")), ("assign", v("b"), mv("t"))]), main()]),
     ("two readers beside a paused writer", True, [main(let("n", I), let("w", br("w", "n")), let("r", br("r", "w.*")), use(rd("w"), rd("r")), use(io("w")))]),
+    ("A55 ok: rearrange what is behind a MutSpan", True, [func("turn", [("s", "inout", View("w", R))], let("t", cp("s.*")), ("assign", v("s.*"), mv("t"))), main(let("i", I), let("a", br("r", "i")), let("m", br("w", "a")), do("turn", io("m")), use(rd("a")))]),
+    ("A55 ok: a part of an argument takes what is behind another", True, [func("f", [("p", "inout", St("X"))], let("t", cp("p.m.*")), ("assign", v("p.r"), mv("t"))), main()]),
     ("X4 ok: a cursor narrowed with through", True, [nxt, main(let("d", I), let("c", make("C", br("r", "d"), I)), let("a", call("next", io("c"))), let("b", call("next", io("c"))), use(rd("a"), rd("b")), ("assign", v("d"), I))]),
 ]
 
@@ -94,6 +96,9 @@ CLOSURES = [
 ]
 
 CLOSURE_HOLES = [
+    ("H9 what a MutSpan views is read, and a @disjoint result reaches the MutSpan", [
+        func("peek", [("w", "read", W)], ("return", br("r", "w")), ret=View("r", W), bounded=[("by", "w")], disjoint=True),
+        main(let("x", I), let("w", br("w", "x")), let("p", call("peek", rd("w"))), use(rd("x")), use(rd("p")))]),
     ("H5 a function value is copied, and called inside itself", [
         func("again", [("f", "read", FH)], let("g", cp("f")), run("f", fn(F0, "", run("g", fn(F0, ""))))),
         main(let("n", I), do("again", fn(FH, "h", let("w", br("w", "n")), run("h"), add("w.*"))))]),
@@ -122,5 +127,8 @@ HOLES = [
     ("H4 an old view used through a newer view of its holder", [
         main(arena, let("n", I), let("slot", call("whole", rd("k"))), let("b", call("whole", rd("k"))), let("v", br("w", "slot")),
              ("assign", v("v.*.*"), I), use(io("b")))]),
+    ("H8 one part of an argument stored behind another part", [
+        func("f", [("p", "sink", St("X"))], ("assign", v("p.m.*"), cp("p.r"))),
+        main(let("i", I), let("j", I), let("slot", br("r", "j")), do("f", sk(make("X", br("r", "i"), br("w", "slot")))), ("assign", v("i"), I), use(rd("slot")))]),
 ]
 

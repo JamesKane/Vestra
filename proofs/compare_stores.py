@@ -86,7 +86,7 @@ def program(r):
             if y is not None: lean.append(f".consume {y}"); py.append(("eval", ("call", "touch", [("sink", ("move", (f"v{y}",)))])))
     return lean, py
 
-RULES = Rules(off={"anchor"})
+RULES = Rules()
 def refused_at(py):
     for i in range(1, len(py) + 1):
         try: Checker({}, RULES).check(Fn("main", [], INT, py[:i]), True)

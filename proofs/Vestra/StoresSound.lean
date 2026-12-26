@@ -3,7 +3,7 @@ import Vestra.StoresPut
 Step 3, last part: `take`, `put` and `store`, and the theorem.
 -/
 namespace Vestra.Stores
-open Vestra (Mode Var conflict set set_self set_ne conflict_comm conflict_w)
+open Vestra (Mode conflict conflict_comm conflict_w)
 variable {c : Env} {s : St}
 
 /-! ## An access while a value is held -/

@@ -12,7 +12,7 @@ sys.path.insert(0, str(HERE.parent / "experiments" / "calculus"))
 from core import *
 from cases import L1
 
-RULES = Rules(off={"anchor"})                     # SPEC.md §5.4 has no anchors any more
+RULES = Rules(disjoint_as_held=False)             # step 2 has the rule from before H9
 R1, W1, L = View("r", INT), View("w", INT), St("L")
 ALLOC = "⟨[⟨.view .r, true⟩], .view .w, [0], true, .fresh .w⟩"
 

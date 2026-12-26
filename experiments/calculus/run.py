@@ -161,7 +161,13 @@ class Gen:
         if k < .80:
             ps = self.paths()
             if not ps: return None, None
-            p = r.choice(ps); e = self.expr(self.type(p)); return e and ("assign", p, e), None
+            p = r.choice(ps); t = self.type(p)
+            if r.random() < .3:                                     # one part of a value put behind another
+                deep = [q for q in ps if "*" in q and nonescaping(self.type(q))]
+                if deep: p = r.choice(deep); t = self.type(p)
+                same = [q for q in self.paths(t) if q[0] == p[0] and q != p]
+                if same and copyable(t): return ("assign", p, ("copy", r.choice(same))), None
+            e = self.expr(t); return e and ("assign", p, e), None
         if k < .84:
             ps = [p for p in self.paths() if self.type(p)[0] == "opt"]
             if not ps: return None, None
@@ -211,6 +217,10 @@ class Gen:
         for _ in range(n):
             ps = [(x,) for x, t in self.env if nonescaping(t)]
             if not ps: return
+            ns = [(x,) for x, t in self.env if t == INT]
+            if ns and self.rng.random() < .3:                       # change what one of them may view
+                self.fn.body.append(("assign", self.rng.choice(ns), ("int",)))
+                if not self.ok(): self.fn.body.pop()
             a = [(self.rng.choice(["read", "inout", "inout"]), self.rng.choice(ps))]
             if self.closures and self.rng.random() < .4: a = [("read", a[0][1])] * 2       # two borrows of one place
             self.fn.body.append(("eval", ("call", "touch", a)))
@@ -246,7 +256,7 @@ class Gen:
     def program(self):
         """Each program draws on a few types only, so that its parts have something to do with each other."""
         r = self.rng
-        self.types = r.choice(CLOSURE_WORLDS) + [INT] if self.closures else r.choice([r.sample(TYPES, r.choice([1, 2, 3, 6])) + [INT, W], [ARENA, W], [R, W, INT], [St("C"), INT, R], [St("G"), ARENA, W], [View("w", St("S")), St("S"), St("P"), St("P")], [Opt(St("L")), View("w", Opt(St("L"))), St("L"), W], [Opt(W), View("w", Opt(W)), W, INT], [R, View("w", R), INT],
+        self.types = r.choice(CLOSURE_WORLDS) + [INT] if self.closures else r.choice([r.sample(TYPES, r.choice([1, 2, 3, 6])) + [INT, W], [ARENA, W], [R, W, INT], [St("C"), INT, R], [St("G"), ARENA, W], [View("w", St("S")), St("S"), St("P"), St("P")], [Opt(St("L")), View("w", Opt(St("L"))), St("L"), W], [Opt(W), View("w", Opt(W)), W, INT], [R, View("w", R), INT], [St("X"), R, View("w", R), INT], [St("X"), St("X"), R, INT],
                                [W, St("P"), INT], [Cell(Opt(St("L"))), View("w", Opt(St("L"))), St("L")]])
         self.calls = r.choice([.3, .5, .7] if self.closures else [.1, .3, .5])
         funs = [t for t in self.types if t[0] == "fun"] + r.sample(FUNS, 1)
@@ -352,9 +362,9 @@ if __name__ == "__main__":
             for seed, prog, why in found: print(f"-- seed {seed}: {why[0]}\n{show(prog)}")
             fail |= bool(found) and rules is REPAIRED
         sys.exit(fail)
-    if what == "long":                                        # the repaired rules, without anchors
-        found, n, m = fuzz(Rules(off={"anchor"}), count, True, start, 3)
-        print(f"repaired, no anchors: {n} accepted programs, {m} statements, {len(found)} went wrong")
+    if what == "long":                                        # the repaired rules, many programs
+        found, n, m = fuzz(REPAIRED, count, True, start, 3)
+        print(f"repaired: {n} accepted programs, {m} statements, {len(found)} went wrong")
         for seed, prog, why in found: print(f"-- seed {seed}: {why[0]}\n{show(prog)}")
         sys.exit(bool(found))
     if what == "mutants":

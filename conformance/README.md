@@ -72,7 +72,7 @@ while its pieces are live. A34 and A35 now fail at the declaration (`needs-disjo
 and A48-A51 stand for the four holes. A52-A54 stand for the three it found in the
 closure rules. Outside `effects/`, 64 of 91 programs now behave as predicted; the build
 cannot compile the controls of A52-A54, so it says nothing about them. A27 is the new failure: the build still
-refuses to use the two pieces together.
+refuses to use the two pieces together. A55 and A56 stand for H8 and H9, found later; the build has not been run on them.
 
 This does not show that the rules are enforced. On new programs the compiler had
 not seen, it accepted 23 of 78 mistakes and rejected 4 of 34 legal programs. See
@@ -119,7 +119,7 @@ code), **blocked** (rests on something the spec does not define),
 | A24–A27, X4 | Written for the five decisions below |
 | A28–A32, X5 | Written for the fourth review's findings; closed or legal on the author's reading |
 | A33–A44, X6–X8 | Written for the rules added on 2026-12-23; the author's reading only |
-| A45–A54 | Written for later corrections; the author's reading only. The core calculus models the holes behind A48–A54 |
+| A45–A56 | Written for later corrections; the author's reading only. The core calculus models the holes behind A48–A56 |
 | X2 | The control is rejected: a type holding a `RawCell` cannot even be moved to another core. Rust accepts this because moving and sharing are separate properties there |
 
 ## Holes in the specification

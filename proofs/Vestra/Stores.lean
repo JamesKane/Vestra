@@ -8,7 +8,17 @@ A pair stands for any struct: a struct with more fields is a pair of pairs. A pl
 variable and a path; the step `star` goes through a view.
 -/
 namespace Vestra.Stores
-open Vestra (Mode Var conflict)
+open Vestra (Mode conflict)
+
+/-- A frame, and a variable of it. The examples here have one frame, 0, and write `n` for
+`(0, n)`; `Vestra/Joined.lean` uses the others. -/
+abbrev Var := Nat × Nat
+instance (n : Nat) : OfNat Var n := ⟨(0, n)⟩
+
+def set {α} (f : Var → Option α) (x : Var) (v : Option α) : Var → Option α :=
+  fun y => if y = x then v else f y
+@[simp] theorem set_self {α} (f : Var → Option α) (x v) : set f x v x = v := by simp [set]
+theorem set_ne {α} (f : Var → Option α) {x y : Var} (v) (h : y ≠ x) : set f x v y = f y := by simp [set, h]
 
 inductive Ty | int | lin | view (m : Mode) (t : Ty) | pair (a b : Ty) | opt (t : Ty)
   deriving DecidableEq, Repr
@@ -17,20 +27,22 @@ inductive Step | fst | snd | star
   deriving DecidableEq, Repr
 abbrev Path := List Step
 
-inductive Stmt
-  | int (x : Var) | lin (x : Var) | nil (x : Var) (t : Ty)
-  | borrow (x : Var) (k : Mode) (y : Var) (p : Path)
-  | copy (x : Var) (y : Var) (p : Path)
-  | move (x y : Var)
-  | pair (x y z : Var)                       -- var x = P(y, z), both moved
-  | unpack (x y z : Var)                     -- var (y, z) = x
-  | take (x : Var) (y : Var) (p : Path)      -- var x = y.p.take()
-  | unwrap (x y : Var)                       -- var x = y!
-  | store (y : Var) (p : Path) (z : Var)     -- y.p = z, moved
-  | put (y : Var) (p : Path) (z : Var)       -- y.p.put(z)
-  | use (k : Mode) (y : Var) (p : Path)      -- read or change an integer
-  | drop (x : Var) | consume (x : Var)
+/-- Over any names `V`, so that a function's own code need not name its frame. -/
+inductive StmtOf (V : Type)
+  | int (x : V) | lin (x : V) | nil (x : V) (t : Ty)
+  | borrow (x : V) (k : Mode) (y : V) (p : Path)
+  | copy (x : V) (y : V) (p : Path)
+  | move (x y : V)
+  | pair (x y z : V)                       -- var x = P(y, z), both moved
+  | unpack (x y z : V)                     -- var (y, z) = x
+  | take (x : V) (y : V) (p : Path)      -- var x = y.p.take()
+  | unwrap (x y : V)                       -- var x = y!
+  | store (y : V) (p : Path) (z : V)     -- y.p = z, moved
+  | put (y : V) (p : Path) (z : V)       -- y.p.put(z)
+  | use (k : Mode) (y : V) (p : Path)      -- read or change an integer
+  | drop (x : V) | consume (x : V)
   deriving Repr
+abbrev Stmt := StmtOf Var
 
 /-! ## Types -/
 

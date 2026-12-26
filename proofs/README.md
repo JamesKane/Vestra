@@ -8,6 +8,7 @@ lake build                       # checks the proofs, and prints the axioms they
 python3 compare.py 100000        # compares the Lean checkers with
 python3 compare_calls.py 30000   # experiments/calculus/core.py
 python3 compare_stores.py 60000
+python3 compare_joined.py 30000
 ```
 
 ## Step 1, straight-line code: proved
@@ -74,8 +75,7 @@ Covered: pairs (a struct with more fields is a pair of pairs), optionals, known 
 places such as `v.a[0].b`, views inside values and behind views, borrow, copy, `take`,
 `put`, assignment to a variable or to any place, building and taking apart.
 
-**This is one function without calls. It is not yet joined with step 2**, so the two
-theorems do not add up to one about programs that have both.
+This is one function without calls. Step 4 adds them.
 
 The invariant is about ways and not variables: where each path from a variable leads. Its
 main parts:
@@ -97,7 +97,49 @@ rules broken on purpose.
 Simplified: only a whole variable is moved out, or a pair taken apart; a field is not
 moved out by itself. `@shareable` types are left out.
 
+## Step 4, steps 2 and 3 joined: proved
+
+`Vestra/Joined.lean` (rules and machine), `Vestra/JoinedSim.lean`, `Vestra/JoinedLeave.lean`
+and `Vestra/JoinedProof.lean` (theorem `sound`), `Vestra/JoinedExamples.lean`. **If every
+function is accepted by itself, a function that takes no arguments never gets stuck**, with
+everything step 3 covers in every function, and calls between them as in step 2.
+
+Step 3 is used as it stands. Its variables now carry the number of their frame, so one
+environment describes all frames at once. The proof shows that what a function's checker
+accepts, seeing only signatures, the checker of step 3 accepts there. Three more facts are needed:
+
+1. A bound that a function's checker holds allows for every source that is really there, once
+   "whatever parameter `i` came with" is replaced by what the caller passed.
+2. A call changes nothing that the caller knows of its own variables.
+3. A result borrowed through a parameter may forget that parameter when the frame ends.
+
+What it showed about the rules. **Two were wrong**, and both are in
+docs/05-core-calculus.md:
+
+- **H8** (§10 there): a callee could store one part of an argument behind another part.
+  Corrected in §5.4.
+- **H9** (§11 there): a `@disjoint` result held everything `read`, even what it reaches
+  through a `MutSpan`. Corrected in §5.4 as well.
+
+Stricter than SPEC.md:
+
+- A callee stores nothing that has a source where the caller sees it (`keeps`). §5.4 lets a
+  parameter that holds one view rearrange what is behind it, as in sorting a
+  `MutSpan[Str]`, or a cursor passed `inout` that advances itself. That is tested, not proved.
+- Borrowing through a `Span` that a `read` or `inout` parameter holds also names the parameter.
+
+As in step 2, a `read` or `inout` parameter is a view made just before the call, and
+`through:` and an arena's `reset` are left out. Raw code is one statement, which hands out new
+storage. Running out of call depth counts as a defined stop.
+
 ## Do these prove the rules we test?
+
+`compare_joined.py` compares, for each function of a random program, the statement at which
+each checker first refuses it, and runs the accepted programs on the Lean machine. On 70,000
+programs, 209,913 functions, 32,316 of them refused, there was no difference, and none of the
+43,171 programs accepted as a whole got stuck. It sets `core.py` to the first of the stricter
+rules above, and does not generate programs for the second. It found two faults in `core.py`, both too strict: a linear value
+could not be returned, and a struct built from a part known to be `nil` forgot it.
 
 `compare_stores.py` found no difference on 130,000 programs, about two thirds of them refused. It
 also runs the accepted ones on the Lean machine, and none got stuck. An early run found two
@@ -108,7 +150,9 @@ made `core.py` stricter than §5.7, never looser, and it was corrected.
 `compare_calls.py` compares, for each function of a random program, the statement at which
 each checker first refuses it. They agree on 89,875 functions in 30,000 programs, 39,876 of
 them refused. One difference was found and `core.py` was corrected: after a `@disjoint`
-call it held a writable source as writable, where §5.4 says `read`. The proof covers §5.4.
+call it held a writable source as writable, where §5.4 said `read`. That rule turned
+out to be wrong for views of views (H9), which step 2 does not have. The step 2 proof and
+comparison keep it; step 4 has the corrected one.
 
 `compare.py` does the same for step 1. It gives random programs to the Lean checker and to the Python one, and compares
 the statement at which each first refuses. They agree on 100,000 programs, 40,085 of them
@@ -119,7 +163,8 @@ checkers are compared, not the two machines.
 
 ## What it does not show
 
-- Anything about branches, loops or closures, or about stores and calls together.
+- Anything about branches, loops or closures.
+- Stores of views through a parameter, which §5.4 allows in part (see step 4).
 - That the model says what SPEC.md says. A person has to judge that.
 - That real `RawMemory` code keeps its promises. Step 2 says what two kinds of it owe
   (`Fn.core`), and that this is enough.
