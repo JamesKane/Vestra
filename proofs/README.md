@@ -7,6 +7,7 @@ They use only what comes with Lean (4.37.1, pinned in `lean-toolchain`).
 lake build                       # checks the proofs, and prints the axioms they rest on
 python3 compare.py 100000        # compares the Lean checkers with
 python3 compare_calls.py 30000   # experiments/calculus/core.py
+python3 compare_stores.py 60000
 ```
 
 ## Step 1, straight-line code: proved
@@ -19,8 +20,8 @@ linear value.
 Covered: integers, linear values, `Span` and `MutSpan` of any variable (itself a view or
 not), borrowing again through a view, reading and changing in place, move, copy, drop.
 
-Calls are step 2. Nothing yet covers branches, loops, structs and fields, optionals and
-known `nil`, assignment through a view, or closures.
+Calls are step 2; structs, optionals and stores are step 3. Nothing yet covers branches,
+loops or closures.
 
 The invariant has two parts:
 
@@ -61,7 +62,48 @@ call, and it may not itself lend a view. `through:` is left out, and so is an ar
 `reset`. That nothing touches a parameter's storage behind its back during a call, which
 `core.py` tests, is not stated.
 
+## Step 3, stores through views, structs and optionals: proved
+
+`Vestra/Stores.lean` (rules and machine), `Vestra/StoresProof.lean` to
+`Vestra/StoresSound.lean` (theorems `sound` and `nothing_left`),
+`Vestra/StoresExamples.lean`. **An accepted program never gets stuck**, and a variable that
+the checker lets go of holds nothing linear. `!` on `nil` and `put` into a full slot are
+defined stops, not getting stuck.
+
+Covered: pairs (a struct with more fields is a pair of pairs), optionals, known `nil`,
+places such as `v.a[0].b`, views inside values and behind views, borrow, copy, `take`,
+`put`, assignment to a variable or to any place, building and taking apart.
+
+**This is one function without calls. It is not yet joined with step 2**, so the two
+theorems do not add up to one about programs that have both.
+
+The invariant is about ways and not variables: where each path from a variable leads. Its
+main parts:
+
+1. Two ways that reach overlapping storage, one of them to write, belong either to
+   variables of which one was made from the other, or to one variable where one way leads
+   on from the other.
+2. No way comes back to storage it has passed. This is what "no place may hold a view of
+   itself" is for.
+3. If a view was made from a place at or above its own, that place's way passes the view's
+   storage, and may write there if the view may. So a store through the view gives the new
+   value only to variables that the checker marks (§5.4).
+4. No view that may write covers a place known to be `nil`.
+
+The rules needed no correction. The invariant was tested first, after each statement of
+random programs (200,000 statements for the final form), and it failed for each of three
+rules broken on purpose.
+
+Simplified: only a whole variable is moved out, or a pair taken apart; a field is not
+moved out by itself. `@shareable` types are left out.
+
 ## Do these prove the rules we test?
+
+`compare_stores.py` found no difference on 130,000 programs, about two thirds of them refused. It
+also runs the accepted ones on the Lean machine, and none got stuck. An early run found two
+faults: the Lean rules lacked assignment to a variable that was moved out (added), and
+`core.py` forgot, when a value was moved, which parts of it were known to be `nil`. That
+made `core.py` stricter than §5.7, never looser, and it was corrected.
 
 `compare_calls.py` compares, for each function of a random program, the statement at which
 each checker first refuses it. They agree on 89,875 functions in 30,000 programs, 39,876 of
@@ -77,6 +119,7 @@ checkers are compared, not the two machines.
 
 ## What it does not show
 
+- Anything about branches, loops or closures, or about stores and calls together.
 - That the model says what SPEC.md says. A person has to judge that.
 - That real `RawMemory` code keeps its promises. Step 2 says what two kinds of it owe
   (`Fn.core`), and that this is enough.

@@ -240,6 +240,7 @@ class Checker:
             x = self.temp(Opt(e[1])); self.vars[x].nil.add((x,)); return x
         if k in ("move", "copy"):
             p = e[1]; v = self.need(p[0]); t, _ = type_at(v.t, p[1:])
+            known = set(v.nil)                          # a move ends it here, and the value takes it along
             if k == "copy":
                 if not copyable(t, self.rules.fun_copy): raise Reject("copy-of-move-only")
                 self.access(p, "r")
@@ -251,7 +252,7 @@ class Checker:
                 self.access(p, "w")
             x = self.temp(t, v.bound if nonescaping(t) else ())
             if v.bound: self.inherit(x, p[0])
-            for n in v.nil:
+            for n in known:
                 if n[:len(p)] == p: self.vars[x].nil.add((x,) + n[len(p):])
             if k == "move":
                 v.nil = {n for n in v.nil if not overlap(n, p)}

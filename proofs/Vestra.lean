@@ -2,3 +2,12 @@ import Vestra.Straight
 import Vestra.Calls
 import Vestra.CallsProof
 import Vestra.CallsExamples
+import Vestra.Stores
+import Vestra.StoresProof
+import Vestra.StoresMove
+import Vestra.StoresSteps
+import Vestra.StoresCopy
+import Vestra.StoresBorrow
+import Vestra.StoresPut
+import Vestra.StoresSound
+import Vestra.StoresExamples

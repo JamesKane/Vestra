@@ -1326,7 +1326,7 @@ Binary operators are left-associative, except that comparisons and ranges do not
 
 ## 15. Soundness guarantees
 
-These are the properties the rules are **designed** to give. None has been proved: there is no formal model of the language yet, and reviews have found and closed holes in earlier drafts (§16).
+These are the properties the rules are **designed** to give. None has been proved for the whole language. A model of the view and linearity rules is proved in part (§16), and reviews have found and closed holes in earlier drafts (§16).
 
 For every well-formed Vestra 2 program (outside discharged `RawMemory`/`Mmio`/`Asm`/`Extern` blocks, and assuming that the library types that contain such blocks uphold their own contracts that every stack has its guard region, §9.1, and that fiber runtimes meet the obligations of §12.7), a conforming implementation guarantees:
 
@@ -1346,7 +1346,7 @@ For every well-formed Vestra 2 program (outside discharged `RawMemory`/`Mmio`/`A
 
 **Open.** Each needs a decision, and those marked † wait for the core calculus below.
 
-- **A core calculus for §5.3–§5.5.** Started (`docs/05-core-calculus.md`): an executable model of places, bounds and linearity, tested by search. Straight-line code, calls and signatures are proved (`proofs/`); branches, loops, structs, stores through views and closures are not. It covers `nonescaping` closures (§7.4) but lacks escaping ones, `dyn`, generics, array indices and fibers, and nobody else has reviewed it. Until that is done, those sections take corrections only: no new way to make, store or widen a view.
+- **A core calculus for §5.3–§5.5.** Started (`docs/05-core-calculus.md`): an executable model of places, bounds and linearity, tested by search. Proved so far (`proofs/`), for straight-line code: calls and signatures; and, within one function, structs, optionals and stores through views. The two are not joined yet, and branches, loops and closures are not proved. It covers `nonescaping` closures (§7.4) but lacks escaping ones, `dyn`, generics, array indices and fibers, and nobody else has reviewed it. Until that is done, those sections take corrections only: no new way to make, store or widen a view.
 - **† Bounds finer than one per value.** Reading a view field yields the bound of the whole struct, so a parser that holds an input and an arena cannot return a token tied to the input alone. The candidate is to let `@bounded` name a field path (`through: self.input`). It is sound only if a callee that takes the struct `inout` cannot move a view from one field to another, which §5.4's store rule now allows.
 - **† Heap containers of views.** `Vec[Str]` and `HashMap[Str, V]` are rejected, since no view may be written through a pointer. Offsets into the source are the present answer.
 - **† Forked fibers that borrow.** A closure given to `scope.fork` must own what it uses, because an ordinary borrow ends with the call. The candidate is a parameter tied to a scope's brand, whose closure may borrow places and capabilities declared outside the scope until the scope ends.

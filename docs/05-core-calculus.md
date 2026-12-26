@@ -3,8 +3,8 @@
 Started 2026-12-26. This covers SPEC.md §5.3-§5.5, the part of §5.7 they need, and
 `nonescaping` closures (§7.4). It is a small language with exact rules, written as a program
 (`experiments/calculus/`), so the rules can be tested and not only read.
-**Straight-line code, calls and signatures are proved** ([proofs/](../proofs/README.md));
-the rest is tested. The changes it proposed were made in SPEC.md the same day
+**Straight-line code is proved, once with calls and signatures and once with structs,
+optionals and stores through views** ([proofs/](../proofs/README.md)); the rest is tested. The changes it proposed were made in SPEC.md the same day
 (§8, §9). "Rule 6" below is the rule of that name as it stood before.
 
 ## 1. Result
@@ -218,8 +218,9 @@ The first two are now in §5.4. The others went with rule 6.
 - Escaping closures, captured rows, brands and suspending closures (§7.4), `dyn P`, generics, capabilities in rows, fibers,
   `defer`, arrays with indices, `match inout`, `@repr(union)`, nonescaping types
   that hold no view.
-- **A full proof.** Straight-line code with calls is proved in Lean, without branches, loops,
-  structs, optionals, stores through views or closures ([proofs/](../proofs/README.md)). The statement to prove for the rest is: *if every function is accepted, `main`
+- **A full proof.** Two parts are proved in Lean: calls and signatures; and structs, optionals
+  and stores through views within one function. The two are not joined, and branches, loops
+  and closures are not proved ([proofs/](../proofs/README.md)). The statement to prove for the rest is: *if every function is accepted, `main`
   never gets stuck.* The invariant is that every unspoiled view's tag is alive, and
   that each tag's storage lies under a place in its bound.
 
