@@ -1,0 +1,5 @@
+name = "vestra-proofs"
+defaultTargets = ["Vestra"]
+
+[[lean_lib]]
+name = "Vestra"
