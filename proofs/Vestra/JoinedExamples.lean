@@ -221,4 +221,45 @@ def backs (b : StmtOf Nat) : List Fn := [back b, main ([.base (.int 0), .base (.
 example : fine (backs (.copy 2 1 [])) := by decide
 example : wrong (backs (.borrow 2 .r 0 [.star, .snd, .star])) := by decide
 
+/-! ## Errors -/
+
+abbrev RI : Ty := result .int .int
+/-- `func may() throws(Int) { if maybe() { throw 1 } }` -/
+def may : Fn := { params := [], ret := RI, result := 0, body := .scope (block
+  [.ite (block [.base (.int 4), err_ .int .int 0 4, .exit 0]) .skip, .base (.int 4), ok_ .int .int 0 4]) }
+/-- `var v = try may()`, in a function that throws `Int`; `rest` is dropped on the error path. -/
+def tryMay (x : Nat) (rest : List Stmt) (k : Nat := 0) : Stmt :=
+  block [.call x 0 [], try_ x (x + 1) (x + 3) (x + 4) (block ([err_ .int .int 0 (x + 4)] ++ rest ++ [.exit k])), .base (.drop (x + 3))]
+def thrower (b : List Stmt) : Fn := {
+  params := [], ret := RI, result := 0,
+  body := .scope (block (b ++ [.base (.int 90), ok_ .int .int 0 90])) }
+def top : Fn := main [.call 0 1 [], match_ 0 1 3 4 (.base (.drop 3)) (.base (.drop 4))]
+def T : List Bool := [true]
+
+/-- `try may()`, twice. -/
+example : fine [may, thrower [tryMay 10 [], tryMay 20 []], top] T && fine [may, thrower [tryMay 10 [], tryMay 20 []], top] := by decide
+/-- `let l = Loan(); try may(); l.end()`: lost on the error path, and right if that ends it. -/
+def loan (rest : List Stmt) : List Fn := [may, thrower [.base (.lin 5), tryMay 10 rest, .base (.consume 5)], top]
+example : wrong (loan [.base (.drop 5)]) T := by decide
+example : fine (loan [.base (.consume 5)]) T := by decide
+
+/-- `func owed() throws(Loan) { throw Loan() }` -/
+def owed : Fn := { params := [], ret := result .int .lin, result := 0, body := block [.base (.lin 4), err_ .int .lin 0 4] }
+/-- `do { try owed() } catch let e { ... }`: the error must be consumed. -/
+def owing (b : Stmt) : List Fn := [owed, main [do_ (block [.call 1 0 [], try_ 1 2 4 5 (block [.base (.move 0 5), .exit 0]), .base (.drop 4)]) b]]
+example : fine (owing (.base (.consume 0))) && wrong (owing (.base (.drop 0))) := by decide
+
+/-- `func lend(n: read S) throws(Span) { throw Span.of(n) }`; the caller changes `n` while it has the error. -/
+def lend : Fn := {
+  params := [⟨.view .r .int, true⟩], ret := result .int (.view .r .int), by_ := [0], result := 1,
+  body := block [.base (.borrow 5 .r 0 [.star]), err_ .int (.view .r .int) 1 5] }
+def lent (between : List Stmt) : List Fn := [lend, main [.base (.int 0), .base (.borrow 1 .r 0 []), .call 2 0 [1],
+  match_ 2 3 5 6 (.base (.drop 5)) (block (between ++ [.base (.use .r 6 [.star]), .base (.drop 6)]))]]
+example : fine (lent []) && wrong (lent [.base (.use .w 0 [])]) := by decide
+/-- A view of a local is thrown. -/
+def bad_ : Fn := {
+  params := [], ret := result .int (.view .r .int), result := 1,
+  body := block [.base (.int 0), .base (.borrow 5 .r 0 []), err_ .int (.view .r .int) 1 5] }
+example : wrong [bad_, main [.call 2 0 [], match_ 2 3 5 6 (.base (.drop 5)) (block [.base (.use .r 6 [.star]), .base (.drop 6)])]] := by decide
+
 end Vestra.Stores.Joined

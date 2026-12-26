@@ -775,6 +775,7 @@ theorem check_seq {P : Prog} {ns c a b M} (h : check P ns c (.seq a b) = some M)
 theorem adds_check {P : Prog} {ns q} : ∀ {c L}, check P ns c q = some L → AddsL c L (sets q) := by
   induction q with
   | skip => intro c L h; simp only [check, Option.some.injEq] at h; subst h; exact adds_one .refl
+  | panic => intro c L h j d hd; simp only [check, Option.some.injEq] at h; subst h; simp [At'] at hd
   | exit k =>
     intro c L h j d hd
     simp only [check, Option.some.injEq] at h; subst h
@@ -1229,6 +1230,7 @@ theorem exec_ok {P : Prog} {cf : Callee} (A : Agree P) (H : CallOk P cf) {ns n q
     Safe (Posts d σ G0 s.next L) (exec cf n d s q) := by
   induction q with
   | skip => intro c G s c' _ _ I S h; simp only [check, Option.some.injEq] at h; subst h; exact ⟨c, rfl, G, I, S, Nat.le_refl _⟩
+  | panic => intro c G s c' _ _ I S h; trivial
   | exit k =>
     intro c G s c' _ _ I S h
     simp only [check, Option.some.injEq] at h; subst h

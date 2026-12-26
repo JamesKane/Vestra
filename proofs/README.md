@@ -10,6 +10,7 @@ python3 compare_calls.py 30000   # experiments/calculus/core.py
 python3 compare_stores.py 60000
 python3 compare_joined.py 30000
 python3 compare_closures.py 20000
+python3 compare_errors.py 15000
 ```
 
 ## Step 1, straight-line code: proved
@@ -23,7 +24,7 @@ Covered: integers, linear values, `Span` and `MutSpan` of any variable (itself a
 not), borrowing again through a view, reading and changing in place, move, copy, drop.
 
 Calls are step 2, structs, optionals and stores step 3, branches and loops step 5, early exits step 6,
-closures step 7.
+closures step 7, errors step 8.
 
 The invariant has two parts:
 
@@ -204,7 +205,34 @@ Stricter than SPEC.md:
 Left out: escaping closures, and closures as generic bounds. That the captures are found correctly from the
 body is the compiler's work, and is not proved: here they are written out.
 
+## Step 8, `throws`, `try` and `catch`: proved
+
+SPEC.md §9 calls `throws(E)` sugar for returning a `Result[T, E]`, and the proof takes it at its word. A
+`Result` is written as a struct of two optionals, one of them `nil` (`ok_`, `err_`), and a set of errors in the same
+way. A `match` on it tests which part is there (`match_`). `try` is such a `match`, whose error path drops
+what is held and leaves by an early exit, to the end of the function or of the `do` (`try_`, `do_`). All of these are
+definitions in `Vestra/Joined.lean`, so the theorem covers them. The only new statement is `panic`, which
+`try!` needs, and which `match_` uses for the two cases that cannot be, neither part there and both.
+
+So these rules of §5.5 are not assumed, but follow: a linear value must be consumed on the error path of each
+`try`; none may be held by an unfinished expression; a linear error must be bound. That a thrown view keeps its
+sources follows from the signature rule. No rule of SPEC.md turned out to be wrong.
+
+- That `match_` never reaches its `panic` is tested, not proved. The theorem allows a program to stop there.
+- Lean accepts a little more than SPEC.md: where a `Result` is built in place, it knows which part is `nil`.
+- An error or result does not hold a closure, by the last of the limits in step 7.
+- Error sets were compared with at most two members. `mapError`, `defer`, error-set parameters and patterns inside
+  an error are left out.
+
 ## Do these prove the rules we test?
+
+`compare_errors.py` compares written-out errors with `core.py`, which has `Result`, `try`, `throw`, `do`/`catch` and
+`match` as rules of their own. On 15,000 programs, 45,060 functions, 13,540 of them refused and 12,186 accepted that
+throw, `try` or `match`, there was no difference in the verdict. None of the 5,380 programs accepted as a whole got stuck,
+also not with the `panic` of `match_` replaced by something that gets stuck. Three error rules broken on purpose in
+`core.py` each show up in 1,500 programs. Its Results come from calls, never built in place, and no error comes from a
+closure. Where one way moves an optional linear value that the other knows to be `nil`, `core.py` refuses and
+Lean need not; such programs are written so that both refuse.
 
 `compare_closures.py` writes each closure in both forms: a literal for `core.py`, and its struct and
 function for Lean. `core.py` must accept a function exactly when Lean accepts it and the bodies of its
@@ -250,7 +278,6 @@ checkers are compared, not the two machines.
 ## What it does not show
 
 - Escaping closures, and that a compiler finds the captures of a closure correctly.
-- `throw` and `try`: a function here has one kind of result.
 - Stores of views through a parameter, which §5.4 allows in part (see step 4).
 - That the model says what SPEC.md says. A person has to judge that.
 - That real `RawMemory` code keeps its promises. Step 2 says what two kinds of it owe

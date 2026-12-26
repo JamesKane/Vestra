@@ -22,6 +22,7 @@ FI, FH, FR = Fun([("inout", INT)], INT), Fun([("read", F0)], INT), Fun([("read",
 FA = Fun([("read", ARENA)], W)
 def fn(t, names, *b): return ("fn", t, names.split(), list(b))
 def run(f, *a): return ("eval", ("callv", v(f), list(a)))
+def do_(e): return ("eval", e)
 def do(f, *a): return ("eval", call(f, *a))
 def func(name, params, *b, ret=INT, **k): return Fn(name, params, ret, list(b), **k)
 add = lambda p: ("assign", v(p), I)
@@ -108,6 +109,51 @@ CLOSURE_HOLES = [
         main(let("n", I), do("start", fn(FH, "h", let("w", br("w", "n")), run("h"), add("w.*"))))]),
     ("H7 a captured slot known to be nil, filled on the first run", [
         twice, main(let("s", ("nil", St("L"))), do("twice", fn(F0, "", ("assign", v("s"), ("nil", St("L"))), ("put", v("s"), L1))), use(sk(("take", v("s")))), ("assign", v("s"), ("nil", St("L"))))]),
+]
+
+def tr(e): return ("try", e)
+def thr(e): return ("throw", e)
+def catch(t, x, *b): return (t, x, list(b))
+VR, ML, LL = St("V"), St("M"), St("L")
+end = lambda x: use(sk(mv(x)))
+may = func("may", [], ("if", None, [thr(I)], []), throws=[INT])                             # throws(Int)
+lend = func("lend", [("a", "read", St("S"))], ("if", None, [thr(make("V", br("r", "a.a")))], []), throws=[VR])
+find = func("find", [("a", "inout", INT)], ("if", None, [thr(I)], []), ("return", br("w", "a")), ret=W, throws=[INT])
+owed = func("owed", [], ("if", None, [thr(L1)], []), throws=[LL])
+gives = func("gives", [], ("if", None, [thr(I)], []), ("return", L1), ret=LL, throws=[INT])
+two = func("two", [], ("if", None, [thr(I)], [("if", None, [thr(L1)], [])]), throws=[INT, LL])
+body_ = [let("l", L1)]
+
+# name, expected, program. Errors: SPEC.md §9, and the error path of a `try` in §5.5.
+ERRORS = [
+    ("X1 try, with nothing linear held", True, [may, func("f", [], do_(tr(call("may"))), throws=[INT]), main(("do", [do_(tr(call("f")))], [catch(None, None)]))]),
+    ("X2 a linear value held at a try", False, [may, func("f", [], *body_, do_(tr(call("may"))), end("l"), throws=[INT])]),
+    ("X3 the same, inside a do that catches", True, [may, main(*body_, ("do", [do_(tr(call("may")))], [catch(None, "e")]), end("l"))]),
+    ("X4 made inside that do", False, [may, main(("do", [*body_, do_(tr(call("may"))), end("l")], [catch(None, "e")]))]),
+    ("X5 in an unfinished call", False, [gives, main(("do", [use(sk(L1), sk(tr(call("gives"))))], [catch(None, None)]))]),
+    ("X6 the try comes first in the call", True, [gives, main(("do", [use(sk(tr(call("gives"))), sk(L1))], [catch(None, None)]))]),
+    ("X7 a linear error is caught without a name", False, [owed, main(("do", [do_(tr(call("owed")))], [catch(None, None)]))]),
+    ("X8 caught and consumed", True, [owed, main(("do", [do_(tr(call("owed")))], [catch(None, "e", end("e"))]))]),
+    ("X9 try? on a linear error", False, [owed, main(do_(("try?", call("owed"))))]),
+    ("X10 a slot filled before the try, taken to be nil after", False, [may, main(let("s", ("nil", LL)),
+        ("do", [("put", v("s"), L1), do_(tr(call("may"))), use(sk(("unwrap", ("take", v("s")))))], [catch(None, None)]))]),
+    ("X11 the error views the argument, which changes", False, [lend, main(let("n", S1),
+        ("do", [do_(tr(call("lend", rd("n"))))], [catch(None, "e", add("n.a"), end("e"))]))]),
+    ("X12 the same, read", True, [lend, main(let("n", S1), ("do", [do_(tr(call("lend", rd("n"))))], [catch(None, "e", use(rd("n")), end("e"))]))]),
+    ("X13 the error views a local of the do", False, [lend, main(("do", [let("n", S1), do_(tr(call("lend", rd("n"))))], [catch(None, "e", end("e"))]))]),
+    ("X14 a view of a local is thrown", False, [func("f", [], let("n", I), thr(make("V", br("r", "n"))), throws=[VR])]),
+    ("X15 an error that cannot view anything holds nothing", True, [find, main(let("n", I), ("do", [let("w", tr(call("find", io("n")))), use(io("w"))], [catch(None, "e", add("n"))]), add("n"))]),
+    ("X16 a throw in a do goes out of the function", False, [func("f", [], *body_, ("do", [do_(tr(call("may"))), thr(I)], [catch(None, None)]), end("l"), throws=[INT]), may]),
+    ("X17 one error of two handled, the other passed on", True, [two, func("f", [], ("do", [do_(tr(call("two")))], [catch(INT, None), catch(None, "e", thr(mv("e")))]), throws=[LL]),
+        main(("do", [do_(tr(call("f")))], [catch(LL, "e", end("e"))]))]),
+    ("X18 a set of errors, not all handled", False, [two, main(("do", [do_(tr(call("two")))], [catch(INT, None)]))]),
+    ("X19 a wider set does not fit a smaller one", False, [two, func("f", [], do_(tr(call("two"))), throws=[INT])]),
+    ("X20 the Result is matched, and both cases consumed", True, [gives, main(let("r", call("gives")), ("match", mv("r"), "x", [end("x")], "e", []))]),
+    ("X21 the Result holds a linear value, and is dropped", False, [gives, main(let("r", call("gives")))]),
+    ("X22 a try in a loop, after a move", False, [may, main(*body_, ("do", [("while", [do_(tr(call("may"))), end("l"), ("assign", v("l"), L1)]), end("l")], [catch(None, None)]))]),
+    ("X23 try in a closure leaves the closure", True, [may, func("g", [("f", "read", Fun([], Res(INT, INT)))], do_(tr(("callv", v("f"), []))), throws=[INT]),
+        main(*body_, ("do", [do_(tr(call("g", fn(Fun([], Res(INT, INT)), "", do_(tr(call("may")))))))], [catch(None, None)]), end("l"))]),
+    ("X24 a linear error that writes, thrown from a `read` parameter", False, [func("f", [("a", "read", INT)], ("if", None, [thr(make("M", br("w", "a")))], []), throws=[ML])]),
 ]
 
 # Accepted by the rules as written, and wrong. Each must be rejected by the repaired rules.

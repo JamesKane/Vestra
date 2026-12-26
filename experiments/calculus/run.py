@@ -1,4 +1,4 @@
-"""python3 run.py cases | fuzz [programs] | closures [programs] | long [programs] | mutants [programs]"""
+"""python3 run.py cases | fuzz [programs] | closures [programs] | errors [programs] | long [programs] | mutants [programs]"""
 import multiprocessing
 import os
 import random
@@ -12,7 +12,7 @@ def verdict(prog, rules):
 
 def cases():
     bad = 0
-    for name, want, prog in CONFORMANCE + CLOSURES:
+    for name, want, prog in CONFORMANCE + CLOSURES + ERRORS:
         w, r = verdict(prog, AS_WRITTEN), verdict(prog, REPAIRED)
         stuck = [] if r else [execute(prog, REPAIRED, strict=s) for s in (False, True)]
         ok = (r is None) == want and not any(stuck)
@@ -44,8 +44,13 @@ CLOSURE_WORLDS = [[F0, INT, W], [F0, FH, INT], [F0, St("K"), INT], [FH, F0, St("
                   [FR, R, F0, INT], [FA, ARENA, W, F0], [FI, W, FS], [F0, F0] + LINEAR, [St("C"), F0, R, INT]]
 CLOSURE_WORLDS += [[F0] + LINEAR, [F0, Opt(St("L"))], [FH, St("J")], [FH, F0, St("J"), W], [F0, St("K"), W]]        # function values in structs: seldom built otherwise
 
+V, M, L = St("V"), St("M"), St("L")
+ERRORS_OF = [[INT], [L], [V], [M], [INT, L], [V, L], [V, INT], [M, INT]]
+ERROR_WORLDS = [[INT, L], [L, Opt(L), View("w", Opt(L))], [R, V, INT], [W, M, INT], [ARENA, W, M], [V, R, View("w", R)], [W, L, Opt(L)], [St("C"), V, R], [St("P"), W, M], [St("X"), R, V]]
+FALLIBLE = [Fun([], Res(INT, INT)), Fun([], Res(INT, L)), Fun([], Res(INT, L), "linear"), Fun([("read", R)], Res(INT, V)), Fun([("inout", INT)], Res(INT, M))]
+
 class Gen:
-    def __init__(self, rng, rules, closures=False): self.rng, self.rules, self.n, self.prog, self.nest, self.closures, self.loops, self.ret, self.exits = rng, rules, 0, [], 0, closures, 0, INT, True
+    def __init__(self, rng, rules, closures=False, errors=False): self.errors, self.throws = errors, (); self.rng, self.rules, self.n, self.prog, self.nest, self.closures, self.loops, self.ret, self.exits = rng, rules, 0, [], 0, closures, 0, INT, True
     def name(self): self.n += 1; return f"v{self.n}"
 
     def paths(self, want=None, steps=4):
@@ -79,6 +84,16 @@ class Gen:
             for f in r.sample(fs, min(2, len(fs))):
                 a = self.args(f.params, d + 1)
                 if a: opts += [("call", f.name, a)] * 2
+            if self.errors:
+                fs = [f for f in self.prog if f.throws and t in (f.ret, Opt(f.ret), f.out)]
+                for f in r.sample(fs, min(2, len(fs))):
+                    a = self.args(f.params, d + 1); c = ("call", f.name, a)
+                    if a is not None: opts += [c if f.out == t else ("try?", c) if f.ret != t else (r.choice(["try"] * 5 + ["try!"]), c)] * 2
+                if t[0] == "res":
+                    e = self.expr(t[1], d + 1); g = self.expr(r.choice(members(t[2])), d + 1)
+                    opts += [("okay", t, e)] * bool(e) + [("fail", t, g)] * bool(g)
+                qs = [p for p in self.paths(steps=0) if self.type(p)[0] == "res" and self.type(p)[1] == t]
+                if qs: opts += [("try", ("move", r.choice(qs)))] * 2
             if r.random() < .3:
                 e = self.expr(Opt(t), d + 1) if self.paths(Opt(t)) else None
                 if e and e[0] != "nil": opts.append(("unwrap", e))
@@ -99,8 +114,8 @@ class Gen:
 
     def closure(self, t):
         """Grown in place inside a throwaway call, so that each step can be checked."""
-        if self.nest > 1: return None
-        self.nest += 1; around = self.loops, self.ret; self.loops, self.ret = 0, t[2]
+        if self.nest > (0 if self.errors else 1) or self.errors and self.rng.random() < .4: return None
+        self.nest += 1; around = self.loops, self.ret, self.throws; f = Body("", [], t[2], []); self.loops, self.ret, self.throws = 0, f.ret, f.throws
         names, body, keep, outer = [self.name() for _ in t[1]], [], list(self.env), self.sink
         a = ("fn", t, names, body)
         outer.append(("eval", ("call", "touch", [a])))
@@ -125,15 +140,19 @@ class Gen:
                 if a_ is not None:
                     body.append(("eval", ("callv", (x,), a_)))
                     if not self.ok(): body.pop()
-        if t[2] != INT:
+        if f.throws and self.rng.random() < .6:
+            b = self.block(1, 2)
+            if b: body.append(("if", None, b, []))
+            if b and not self.ok(): body.pop()
+        if f.ret != INT:
             for _ in range(6):
-                e = self.expr(t[2], 2)
+                e = self.expr(f.ret, 2)
                 if not e: continue
                 body.append(("return", e))
                 if self.ok(): break
                 body.pop()
         good = self.ok()
-        outer.pop(); self.sink, self.env = outer, keep; self.nest -= 1; self.loops, self.ret = around
+        outer.pop(); self.sink, self.env = outer, keep; self.nest -= 1; self.loops, self.ret, self.throws = around
         return a if good else None
 
     def stmt(self, d):
@@ -143,10 +162,19 @@ class Gen:
             p = r.choice(fs); a = self.args([("", m, t) for m, t in self.type(p)[1]])
             if a is None: return None, None
             ret = self.type(p)[2]
+            if ret[0] == "res" and r.random() < .8: return ("eval", ("try", ("callv", p, a))), None
             return (("eval", ("callv", p, a)), None) if ret == INT else (("let", self.name(), ("callv", p, a)), ret)
         if self.prog and r.random() < self.calls:
             f = r.choice(self.prog); a = self.args(f.params)
+            if f.throws and a is not None:
+                e = ("call", f.name, a); j = r.random()
+                if j < .25: return ("let", self.name(), e), f.out
+                e = ("try" if j < .9 else "try?", e); return (("eval", e), None) if f.ret == INT else (("let", self.name(), e), f.ret if j < .9 else Opt(f.ret))
             return a and ("eval", ("call", f.name, a)), None
+        if self.errors and d < 2 and r.random() < (.12 if d or self.nest else .3): return self.handler(d)
+        if self.errors and k < .1:                                  # several values in one call, some of them from a `try`
+            a = [self.expr(r.choice(self.types)) for _ in range(r.choice([2, 2, 3]))]
+            return all(a) and ("eval", ("call", "touch", [("sink", e) for e in a])), None
         if k < .42:
             t = r.choice(self.types); e = self.expr(t); return e and ("let", self.name(), e), t
         if k < .66:
@@ -188,17 +216,53 @@ class Gen:
             self.loops += 1; a = self.block(d + 1, 5); self.loops -= 1
             return ("while", a), None
         return None, None
+    def handler(self, d):
+        """A `do` with what catches its errors, or a `match` on a Result."""
+        r = self.rng; rs = [(x, t) for x, t in self.env if t[0] == "res"]
+        if rs and r.random() < .6:
+            x, t = r.choice(rs); y, z = self.name(), self.name()
+            s = ("match", ("move", (x,)))
+            a = self.block(d + 1, 3, given=(y, t[1]), at=lambda b: ("match", s[1], y, b, z, []))
+            b = self.block(d + 1, 3, not leaves(a), given=(z, t[2]), at=lambda b: ("match", s[1], y, [], z, b))
+            return ("match", s[1], y, a, z, b), None
+        a = self.block(d + 1, 5, False, at=lambda b: ("do", b, []))
+        left, cs = self.check_do(a), []
+        if not left: return None, None
+        while left:
+            t = r.choice(sorted(left, key=str)) if r.random() < .4 or len(left) > 1 and r.random() < .7 else None
+            u = t or Err(left); left -= {t} if t else set(left)
+            x = self.name() if linear(u) or r.random() < .7 else None
+            i = len(cs); cs.append((t, x, [])); rest = [(None, None, [])] if left else []
+            b = self.block(d + 1, 3, given=(x, u) if x else None, at=lambda b: ("do", a, cs[:i] + [(t, x, b)] + rest))
+            cs[i] = (t, x, b)
+        return ("do", a, cs), None
+    def check_do(self, a):
+        """The errors that the body `a` lets out."""
+        out = set()
+        class Peek(Checker):
+            watch = 0
+            def fail(c, y, e):
+                if c.handlers and c.watch == len(c.handlers): out.update(members(e))
+                super().fail(y, e)
+            def stmt(c, s):
+                if s[0] == "do" and s[1] is a: c.watch = len(c.handlers) + 1
+                super().stmt(s)
+        self.sink.append(("do", a, []))
+        try: Peek({f.name: f for f in self.prog}, self.rules).check(self.fn, True)
+        except Reject: pass
+        self.sink.pop(); return out
     def type(self, p): return type_at(dict(self.env)[p[0]], p[1:])[0]
 
     def ok(self, partial=True):
         try: Checker({f.name: f for f in self.prog}, self.rules).check(self.fn, partial); return True
         except Reject: return False
 
-    def block(self, d, n, leave=True):
+    def block(self, d, n, leave=True, given=None, at=None):
         """Generated with its own environment; checked only when placed in the function."""
         keep, body = list(self.env), []
         outer = self.sink; self.sink = body
-        outer.append(("if", None, body, []))                       # a place to check it in
+        if given: self.env.append(given)
+        outer.append(at(body) if at else ("if", None, body, []))                       # a place to check it in
         for _ in range(self.rng.randrange(1, n + 1)): self.step(body, d)
         self.finish(body, keep)
         if leave and self.exits and self.rng.random() < .35: self.leave(body)
@@ -207,17 +271,21 @@ class Gen:
 
     def leave(self, body):
         """End a branch or a round early."""
-        n = len(body); how = self.rng.choice(["return"] + ["break", "break", "continue"] * (self.loops > 0))
-        if how == "return":
+        n = len(body); how = self.rng.choice(["return"] + ["break", "break", "continue"] * (self.loops > 0) + ["throw"] * 2 * bool(self.throws))
+        if how in ("return", "throw"):
             for x, t in self.env:                                   # what is linear may not be left behind
                 if linear(t) and self.rng.random() < .9: self.consume(body, x, t)
-        for _ in range(4 if how == "return" else 1):
-            e = self.expr(self.ret) if how == "return" else None
-            if how == "return" and not e: continue
+        for _ in range(4 if how in ("return", "throw") else 1):
+            e = self.expr(self.ret) if how == "return" else self.thrown() if how == "throw" else None
+            if how in ("return", "throw") and not e: continue
             body.append((how, e) if e else (how,))
             if self.ok(): return
             body.pop()
         del body[n:]
+
+    def thrown(self):
+        own = [("move", (x,)) for x, t in self.env if set(members(t)) <= set(self.throws) and t != INT]
+        return self.rng.choice(own) if own and self.rng.random() < .5 else self.expr(self.rng.choice(self.throws))
 
     def step(self, body, d):
         for _ in range(4):
@@ -254,10 +322,11 @@ class Gen:
         else: body.append(("eval", e))
         if not self.ok(): del body[n:]
 
-    def function(self, name, params, ret, size, bounded=None, disjoint=False):
+    def function(self, name, params, ret, size, bounded=None, disjoint=False, throws=()):
+        self.throws = throws
         self.env = [(x, t) for x, _, t in params]
         self.loops, self.ret = 0, ret
-        self.fn = Fn(name, params, ret, [], bounded, disjoint); self.sink = self.fn.body
+        self.fn = Fn(name, params, ret, [], bounded, disjoint, throws); self.sink = self.fn.body
         if bad_attribute(self.fn): return None
         for _ in range(size): self.step(self.fn.body, 0)
         self.probe(4)
@@ -277,6 +346,7 @@ class Gen:
     def program(self):
         """Each program draws on a few types only, so that its parts have something to do with each other."""
         r = self.rng
+        if self.errors: return self.errors_program()
         self.types = r.choice(CLOSURE_WORLDS) + [INT] if self.closures else r.choice([r.sample(TYPES, r.choice([1, 2, 3, 6])) + [INT, W], [ARENA, W], [R, W, INT], [St("C"), INT, R], [St("G"), ARENA, W], [View("w", St("S")), St("S"), St("P"), St("P")], [Opt(St("L")), View("w", Opt(St("L"))), St("L"), W], [Opt(W), View("w", Opt(W)), W, INT], [R, View("w", R), INT], [St("X"), R, View("w", R), INT], [St("X"), St("X"), R, INT],
                                [W, St("P"), INT], [Cell(Opt(St("L"))), View("w", Opt(St("L"))), St("L")]])
         self.calls = r.choice([.3, .5, .7] if self.closures else [.1, .3, .5])
@@ -300,8 +370,30 @@ class Gen:
         m = self.function("main", [], INT, r.choice([3, 6, 10, 16]))
         return self.prog + [m] if m else None
 
-def leaves(b): return bool(b) and b[-1][0] in ("return", "break", "continue")
-def size(b): return sum(1 + (size(s[2]) + size(s[3]) if s[0] == "if" else size(s[1]) if s[0] == "while" else 0) for s in b)
+    def errors_program(self):
+        """Functions that fail, and callers that handle it or pass it on."""
+        r = self.rng; self.types = r.choice(ERROR_WORLDS) + [INT]; self.calls = r.choice([.3, .5, .7])
+        for i in range(r.choice([1, 2, 2, 3])):
+            ps = [(f"{'abc'[j]}{i}", r.choice(["read", "inout", "sink"]), r.choice(self.types)) for j in range(r.choice([0, 1, 1, 2]))]
+            if r.random() < .3: j = r.choice(FALLIBLE); ps.append((f"f{i}", "sink" if j[3] else "read", j))
+            es = r.choice([e for e in ERRORS_OF if set(e) & set(self.types)] + ERRORS_OF[:1]) if r.random() < .85 else ()
+            ret = r.choice([INT, INT, INT] + [t for t in self.types if t[0] not in ("arena", "cell")])
+            whole = Res(ret, *es) if es else ret; b = None
+            if ps and nonescaping(whole) and r.random() < .3: b = [(r.choice(["by", "by", "through"]), r.choice(ps)[0])]
+            f = self.function(f"f{i}", ps, ret, r.choice([1, 2, 4, 6]), b, nonescaping(whole) and r.random() < .15, es)
+            if f: self.prog.append(f)
+        m = self.function("main", [], INT, r.choice([3, 6, 10]))
+        return self.prog + [m] if m and any(f.throws for f in self.prog) else None
+
+def leaves(b): return bool(b) and b[-1][0] in ("return", "break", "continue", "throw")
+def bodies(s):
+    """The blocks in a statement, each with what puts another in its place."""
+    if s[0] == "if": return [(s[2], lambda x: s[:2] + (x, s[3])), (s[3], lambda x: s[:3] + (x,))]
+    if s[0] == "while": return [(s[1], lambda x: ("while", x))]
+    if s[0] == "match": return [(s[3], lambda x: s[:3] + (x,) + s[4:]), (s[5], lambda x: s[:5] + (x,))]
+    if s[0] == "do": return [(s[1], lambda x: ("do", x, s[2]))] + [(c[2], lambda x, i=i, c=c: ("do", s[1], s[2][:i] + [(c[0], c[1], x)] + s[2][i + 1:])) for i, c in enumerate(s[2])]
+    return []
+def size(b): return sum(1 + sum(size(x) for x, _ in bodies(s)) for s in b)
 
 def literals(s, at=()):
     if isinstance(s, (tuple, list)):
@@ -319,35 +411,30 @@ def shrink(prog, rules, strict):
     def smaller(b):
         for i, s in enumerate(b):
             yield b[:i] + b[i + 1:]
-            if s[0] == "if":
-                for x in smaller(s[2]): yield b[:i] + [("if", s[1], x, s[3])] + b[i + 1:]
-                for x in smaller(s[3]): yield b[:i] + [("if", s[1], s[2], x)] + b[i + 1:]
-                yield b[:i] + s[2] + b[i + 1:]
-                yield b[:i] + s[3] + b[i + 1:]
+            for c, put in bodies(s):
+                for x in smaller(c): yield b[:i] + [put(x)] + b[i + 1:]
+                yield b[:i] + c + b[i + 1:]
             for q, a in literals(s):
                 for x in smaller(a[3]): yield b[:i] + [swap(s, q, ("fn", a[1], a[2], x))] + b[i + 1:]
-            if s[0] == "while":
-                for x in smaller(s[1]): yield b[:i] + [("while", x)] + b[i + 1:]
-                yield b[:i] + s[1] + b[i + 1:]
     again = True
     while again:
         again = False
         for i, f in enumerate(prog):
-            for q in ([prog[:i] + prog[i + 1:]] if i < len(prog) - 1 else []) + [prog[:i] + [Fn(f.name, f.params, f.ret, b, f.bounded, f.disjoint)] + prog[i + 1:] for b in smaller(f.body)]:
+            for q in ([prog[:i] + prog[i + 1:]] if i < len(prog) - 1 else []) + [prog[:i] + [Fn(f.name, f.params, f.ret, b, f.bounded, f.disjoint, f.throws)] + prog[i + 1:] for b in smaller(f.body)]:
                 if wrong(q): prog = q; again = True; break
             if again: break
     return prog, wrong(prog)
 
 def one(job):
-    seed, rules, strict, closures = job
-    prog = Gen(random.Random(seed), rules, closures).program()
+    seed, rules, strict, closures, errors = job
+    prog = Gen(random.Random(seed), rules, closures, errors).program()
     if not prog: return seed, 0, None
     return seed, sum(size(f.body) for f in prog), execute(prog, rules, range(4), strict) and prog
 
-def fuzz(rules, count, strict, start=0, stop=1, closures=False):
+def fuzz(rules, count, strict, start=0, stop=1, closures=False, errors=False):
     found, accepted, stmts = [], 0, 0
     with multiprocessing.Pool(int(os.environ.get("JOBS", 0)) or None) as pool:
-        for seed, n, prog in pool.imap(one, ((s, rules, strict, closures) for s in range(start, start + count)), 20):
+        for seed, n, prog in pool.imap(one, ((s, rules, strict, closures, errors) for s in range(start, start + count)), 20):
             accepted += n > 0; stmts += n
             if prog:
                 found.append((seed, prog))
@@ -359,6 +446,9 @@ MUTANTS = {"use of a disturbed view is allowed": "poison", "any view may be stor
            "a place may hold a view of itself": "self",
            "linear values may be dropped": "linear", "any view may be returned": "return",
            "what is known at a break is forgotten": "break", "what is known at a continue is forgotten": "continue"}
+
+ERROR_MUTANTS = {"a linear value in an unfinished expression is lost at a `try`": "unfinished", "a thrown view may come from anywhere": "thrown",
+                 "a `catch` knows only what the last `try` did": "catch", "linear values may be dropped": "linear"}
 
 CLOSURE_MUTANTS = {"using a function value is only a read": "exclusive", "a view may be stored in a capture": "capture",
                    "a closure may return a view of a capture": "returned"}
@@ -385,12 +475,20 @@ if __name__ == "__main__":
             for seed, prog, why in found: print(f"-- seed {seed}: {why[0]}\n{show(prog)}")
             fail |= bool(found) and rules is REPAIRED
         sys.exit(fail)
+    if what == "errors":
+        found, n, m = fuzz(REPAIRED, count, True, start, 3, errors=True)
+        print(f"== errors: {n} accepted programs, {m} statements, {len(found)} went wrong")
+        for seed, prog, why in found: print(f"-- seed {seed}: {why[0]}\n{show(prog)}")
+        sys.exit(bool(found))
     if what == "long":                                        # the repaired rules, many programs
         found, n, m = fuzz(REPAIRED, count, True, start, 3)
         print(f"repaired: {n} accepted programs, {m} statements, {len(found)} went wrong")
         for seed, prog, why in found: print(f"-- seed {seed}: {why[0]}\n{show(prog)}")
         sys.exit(bool(found))
     if what == "mutants":
+        for name, off in ERROR_MUTANTS.items():
+            found, n, m = fuzz(Rules(off={off}), count, True, start, 1, errors=True)
+            print(f"{'found' if found else 'MISSED'} after {n:5} programs: {name}")
         for name, off in CLOSURE_MUTANTS.items():
             found, n, m = fuzz(Rules(off={off}), count, True, start, 1, True)
             print(f"{'found' if found else 'MISSED'} after {n:5} programs: {name}")

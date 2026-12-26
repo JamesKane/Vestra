@@ -4,7 +4,7 @@ Started 2026-12-26. This covers SPEC.md §5.3-§5.5, the part of §5.7 they need
 `nonescaping` closures (§7.4). It is a small language with exact rules, written as a program
 (`experiments/calculus/`), so the rules can be tested and not only read.
 **Proved in Lean: calls, signatures, structs, optionals, stores through
-views, branches, loops, early exits and `nonescaping` closures** ([proofs/](../proofs/README.md)); the rest is tested. The changes it proposed were made in SPEC.md the same day
+views, branches, loops, early exits, `nonescaping` closures and errors** ([proofs/](../proofs/README.md)); the rest is tested. The changes it proposed were made in SPEC.md the same day
 (§8, §9). "Rule 6" below is the rule of that name as it stood before.
 
 ## 1. Result
@@ -222,8 +222,8 @@ The first two are now in §5.4. The others went with rule 6.
   `defer`, arrays with indices, `match inout`, `@repr(union)`, nonescaping types
   that hold no view.
 - **A full proof.** Calls, signatures, structs, optionals, stores through views, branches, loops,
-  early exits and `nonescaping` closures are proved in Lean. `throw`, and a callee that rearranges the
-  views behind its parameter, are not ([proofs/](../proofs/README.md)). The statement to prove for the rest is: *if every function is accepted, `main`
+  early exits, `nonescaping` closures and errors are proved in Lean. A callee that rearranges the
+  views behind its parameter is not ([proofs/](../proofs/README.md)). The statement to prove for the rest is: *if every function is accepted, `main`
   never gets stuck.* The invariant is that every unspoiled view's tag is alive, and
   that each tag's storage lies under a place in its bound.
 
@@ -446,3 +446,32 @@ what is stricter than SPEC.md.
 
 Lean and `core.py` agree on 39,935 functions in 20,000 random programs with closures, 14,740 of them
 refused.
+
+## 15. Errors
+
+Added on 2026-12-26: `throws(E)` with sets of errors, `Result`, `try`, `try?`, `try!`, `throw`, `do`/`catch`
+and `match sink` on a `Result`. No hole was found, and no rule changed.
+
+In `core.py` they are rules and steps of their own. At each `try` the checker follows the error path:
+what an unfinished expression holds is dropped, then what the scopes hold up to the `do` or the end of the
+function, and a linear value among it is refused. What a `catch` knows is what all those paths agree on. The error
+has the sources that the signature gives the call. `run.py cases` has 24 programs with a known answer
+(X1 to X24).
+
+The search accepted 33,513 random programs with errors (906,364 statements), and none went wrong.
+
+| Rule broken on purpose | Found after |
+|---|---|
+| A linear value in an unfinished expression is lost at a `try` | 533 programs |
+| A thrown view may come from anywhere | 31 |
+| A `catch` knows only what the last `try` did | 908 |
+| Linear values may be dropped | 12 |
+
+The first of these was missed at first: the generator hardly ever wrote a `try` after another value in one call. It does now.
+
+In Lean the same constructs are written out with what was already proved ([proofs/README.md](../proofs/README.md),
+step 8). The two agree on 45,060 functions in 15,000 random programs.
+
+```sh
+JOBS=8 python3 run.py errors 15000
+```

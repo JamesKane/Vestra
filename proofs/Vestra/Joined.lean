@@ -35,6 +35,7 @@ inductive Stmt
   | loop (a : Stmt)                                   -- while ? {a}
   | scope (a : Stmt)                                  -- {a}, which `exit 0` in it leaves
   | exit (k : Nat)                                    -- leave the k-th scope around it, from 0
+  | panic                                             -- stop the program
   | hide (k x y : Nat)                                -- var x = y, as a closure of signature k
   | callv (once : Bool) (k x y : Nat) (ys : List Nat) -- var x = y(ys...), a closure of signature k
   deriving Repr
@@ -46,6 +47,25 @@ def block (p : List Stmt) : Stmt := p.foldr .seq .skip
 /-- `while ? {a}` where `a` may use `exit 0` as `continue` and `exit 1` as `break`. A `return` puts the
 result in its variable, drops the rest, and leaves a scope around the whole body. -/
 def while_ (a : Stmt) : Stmt := .scope (.loop (.scope a))
+
+/-! **Errors** need no statement of their own. `throws(E)` is sugar for a `Result` (§9), which is written here
+as a struct of two optionals, one of them `nil`. -/
+
+def result (t e : Ty) : Ty := .pair (.opt t) (.opt e)
+/-- `var x = .ok(v)` and `var x = .err(v)`. They use `x + 1` and `x + 2`. -/
+def ok_ (t e : Ty) (x v : Nat) : Stmt :=
+  block [.base (.nil (x + 1) t), .base (.put (x + 1) [] v), .base (.nil (x + 2) e), .base (.pair x (x + 1) (x + 2))]
+def err_ (t e : Ty) (x v : Nat) : Stmt :=
+  block [.base (.nil (x + 1) t), .base (.nil (x + 2) e), .base (.put (x + 2) [] v), .base (.pair x (x + 1) (x + 2))]
+/-- `match sink x { .ok(v): a, .err(e): b }`. It uses `y` and `y + 1`. That neither or both are there does
+not happen, and the checker need not know it: it is a `panic`. -/
+def match_ (x y v e : Nat) (a b : Stmt) : Stmt := block [.base (.unpack x y (y + 1)),
+  .ifNil y [] (block [.base (.unwrap e (y + 1)), .base (.drop y), b])
+    (.ifNil (y + 1) [] (block [.base (.unwrap v y), .base (.drop (y + 1)), a]) .panic)]
+/-- `var v = try x`. On the error path `out` has the error in `e`: it wraps it, drops the rest, and leaves. -/
+def try_ (x y v e : Nat) (out : Stmt) : Stmt := match_ x y v e .skip out
+/-- `do {a} catch let e {b}`. In `a`, the error path of a `try` ends with `exit 0`. -/
+def do_ (a b : Stmt) : Stmt := .scope (block [.scope (block [a, .exit 1]), b])
 
 structure Param where
   ty : Ty
@@ -132,7 +152,7 @@ def sets : Stmt → List Nat
   | .base (.store x ..) | .base (.put x ..) => [x]
   | .base _ => []
   | .raw x _ | .call x .. | .hide _ x _ | .callv _ _ x .. => [x]
-  | .skip | .exit _ => []
+  | .skip | .exit _ | .panic => []
   | .seq a b | .ite a b | .ifNil _ _ a b => sets a ++ sets b
   | .loop a | .scope a => sets a
 
@@ -220,6 +240,7 @@ def settle (ns : List Nat) (f : Env → Option Outs) : Nat → Env → Option Ou
 def check (P : Prog) (ns : List Nat) : Env → Stmt → Option Outs
   | c, .skip => some [some c]
   | c, .exit k => some (List.replicate (k + 1) none ++ [some c])
+  | _, .panic => some []
   | c, .scope a => do
     match ← check P ns c a with
     | d :: e :: r => return (← join? ns d e) :: r
@@ -320,6 +341,7 @@ def rounds (f : St → Res (Nat × St)) : Nat → St → Res (Nat × St)
 def exec (callee : Callee) (n d : Nat) : St → Stmt → Res (Nat × St)
   | s, .skip => .ok (0, s)
   | s, .exit k => .ok (k + 1, s)
+  | _, .panic => .trap
   | s, .scope a => (exec callee n d s a).bind fun r => .ok (r.1 - 1, r.2)
   | s, .seq a b => (exec callee n d s a).bind fun r => if r.1 = 0 then exec callee n d r.2 b else .ok r
   | s, .ite a b => if (pick s).1 then exec callee n d (pick s).2 a else exec callee n d (pick s).2 b
