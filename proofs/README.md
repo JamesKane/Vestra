@@ -21,8 +21,8 @@ linear value.
 Covered: integers, linear values, `Span` and `MutSpan` of any variable (itself a view or
 not), borrowing again through a view, reading and changing in place, move, copy, drop.
 
-Calls are step 2; structs, optionals and stores are step 3. Nothing yet covers branches,
-loops or closures.
+Calls are step 2, structs, optionals and stores step 3, branches and loops step 5. Nothing yet
+covers closures.
 
 The invariant has two parts:
 
@@ -132,14 +132,39 @@ As in step 2, a `read` or `inout` parameter is a view made just before the call,
 `through:` and an arena's `reset` are left out. Raw code is one statement, which hands out new
 storage. Running out of call depth counts as a defined stop.
 
+## Step 5, branches and loops: proved
+
+In the same files, with `Vestra/JoinedFlow.lean`. The theorem `sound` now also covers `if` and
+`while` with a condition of which the checker knows nothing, and `if x.p == nil`, nested in any
+way. The machine takes its choices from a list, and the theorem holds **for every list**.
+
+Where two ways meet, a bound holds the sources of both, a view is spent if it is on either, and a
+place is known to be nil if it is on both. A loop is checked again with what its last round
+left, until nothing changes.
+
+The proof is short, for the environment that describes a run is that of the way taken. Meeting
+the other way only makes the function's checker forget something, and what it still says stays
+right (`Sim.forget`). One new fact was needed of step 3: what is found to be nil may be noted as
+nil, since looking at it ends every view that could write there (`inv_nil`). No rule of SPEC.md
+turned out to be wrong.
+
+Different from SPEC.md:
+
+- Drops are written out. Both ways must end with the same variables, and what one way has used
+  up, the other drops at its end. SPEC.md drops such a variable at the end of its scope.
+- A loop must settle within 20 rounds of checking, or it is refused. `core.py` does the same.
+- A loop that goes on longer than the machine's limit counts as a defined stop, as with calls.
+
 ## Do these prove the rules we test?
 
 `compare_joined.py` compares, for each function of a random program, the statement at which
-each checker first refuses it, and runs the accepted programs on the Lean machine. On 70,000
-programs, 209,913 functions, 32,316 of them refused, there was no difference, and none of the
-43,171 programs accepted as a whole got stuck. It sets `core.py` to the first of the stricter
-rules above, and does not generate programs for the second. It found two faults in `core.py`, both too strict: a linear value
-could not be returned, and a struct built from a part known to be `nil` forgot it.
+each checker first refuses it, and runs the accepted programs on the Lean machine, four times each
+with other choices. On 40,000 programs, 120,106 functions, 17,369 of them refused and 38,771
+accepted with branches or loops, there was no difference, and none of the 25,483 programs
+accepted as a whole got stuck. It sets `core.py` to the first of the stricter
+rules above, and does not generate programs for the second. It found three faults in `core.py`, all too strict: a linear value
+could not be returned, a struct built from a part known to be `nil` forgot it, and some correct
+loops were refused, because the list of which view is older kept views that were gone.
 
 `compare_stores.py` found no difference on 130,000 programs, about two thirds of them refused. It
 also runs the accepted ones on the Lean machine, and none got stuck. An early run found two
@@ -163,7 +188,8 @@ checkers are compared, not the two machines.
 
 ## What it does not show
 
-- Anything about branches, loops or closures.
+- Anything about closures.
+- Leaving early: `return`, `break`, `continue` and `throw` inside a branch or a loop.
 - Stores of views through a parameter, which §5.4 allows in part (see step 4).
 - That the model says what SPEC.md says. A person has to judge that.
 - That real `RawMemory` code keeps its promises. Step 2 says what two kinds of it owe

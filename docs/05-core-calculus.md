@@ -3,8 +3,8 @@
 Started 2026-12-26. This covers SPEC.md §5.3-§5.5, the part of §5.7 they need, and
 `nonescaping` closures (§7.4). It is a small language with exact rules, written as a program
 (`experiments/calculus/`), so the rules can be tested and not only read.
-**Straight-line code is proved, with calls, signatures, structs, optionals and stores
-through views** ([proofs/](../proofs/README.md)); the rest is tested. The changes it proposed were made in SPEC.md the same day
+**All but closures and early exits is proved: calls, signatures, structs, optionals, stores
+through views, branches and loops** ([proofs/](../proofs/README.md)); the rest is tested. The changes it proposed were made in SPEC.md the same day
 (§8, §9). "Rule 6" below is the rule of that name as it stood before.
 
 ## 1. Result
@@ -221,9 +221,9 @@ The first two are now in §5.4. The others went with rule 6.
 - Escaping closures, captured rows, brands and suspending closures (§7.4), `dyn P`, generics, capabilities in rows, fibers,
   `defer`, arrays with indices, `match inout`, `@repr(union)`, nonescaping types
   that hold no view.
-- **A full proof.** Straight-line code with calls, signatures, structs, optionals and stores through
-  views is proved in Lean. Branches, loops, closures, and a callee that rearranges the views behind
-  its parameter are not ([proofs/](../proofs/README.md)). The statement to prove for the rest is: *if every function is accepted, `main`
+- **A full proof.** Calls, signatures, structs, optionals, stores through views, branches and
+  loops are proved in Lean. Closures, leaving a branch or loop early, and a callee that rearranges the
+  views behind its parameter are not ([proofs/](../proofs/README.md)). The statement to prove for the rest is: *if every function is accepted, `main`
   never gets stuck.* The invariant is that every unspoiled view's tag is alive, and
   that each tag's storage lies under a place in its bound.
 
@@ -403,3 +403,19 @@ could read the buffer while an allocation in it was being written.
 |---|---|
 | Before the correction | 3,434 went wrong among 25,287 |
 | After (`disjoint_as_held` in `core.py`) | 0 among 25,287 |
+
+## 12. Branches and loops
+
+Proved on 2026-12-26 with the rules as they stood; no hole was found. The comparison with the proof
+showed a fault in `core.py`: it refused some correct loops ("no-fixpoint"), so the searches
+above never ran such programs. After the correction, with new seeds:
+
+| Search | Accepted | Went wrong |
+|---|---|---|
+| General | 22,675 | 0 |
+| Aimed at H8 | 5,438 | 0 |
+| Aimed at H9 | 6,246 | 0 |
+| With closures | 3,783 | 0 |
+
+Each deliberately broken rule was found again. One of them, "any view may be stored where the caller
+sees it", was missed by the general search among 8,145 programs, and found by `planted.py` after 33.

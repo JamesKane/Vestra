@@ -437,6 +437,7 @@ class Checker:
             if self.dead: raise Reject("unreachable")
             self.stmt(s)
             for x in [x for x in self.vars if x[0] == "%"]: self.drop(x)
+            self.older = {(a, b) for a, b in self.older if a in self.vars and b in self.vars}     # or a loop never settles
 
     def bind(self, x, t):
         """Give the temporary `t` a name."""

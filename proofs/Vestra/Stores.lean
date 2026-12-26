@@ -260,6 +260,8 @@ structure St where
   store : Var → Option Val
   live : List Tag
   next : Nat
+  /-- The choices still to come, where the checker knows nothing of a condition. Used by `Vestra/Joined.lean`. -/
+  picks : List Bool := []
 
 def St.get (s : St) (l : Loc) : Option Val := (s.store l.1).bind (·.get l.2)
 def St.put (s : St) (l : Loc) (w : Val) : St :=
@@ -381,6 +383,6 @@ def run (s : St) : List Stmt → Res St
   | q :: p => (step s q).bind (run · p)
 
 def Env.empty : Env := fun _ => none
-def St.empty : St := ⟨fun _ => none, [], 0⟩
+def St.empty : St := { store := fun _ => none, live := [], next := 0 }
 
 end Vestra.Stores

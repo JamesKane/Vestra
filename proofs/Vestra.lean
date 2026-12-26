@@ -14,5 +14,6 @@ import Vestra.StoresExamples
 import Vestra.Joined
 import Vestra.JoinedSim
 import Vestra.JoinedLeave
+import Vestra.JoinedFlow
 import Vestra.JoinedProof
 import Vestra.JoinedExamples

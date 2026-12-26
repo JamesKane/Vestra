@@ -1,7 +1,7 @@
 import Vestra.StoresSound
 /-
-The joining of steps 2 and 3: functions, calls and signatures, over structs, optionals,
-and stores through views. The theorem is in `Vestra/JoinedProof.lean`.
+Steps 4 and 5. The joining of steps 2 and 3: functions, calls and signatures, over structs,
+optionals, and stores through views; and branches and loops. The theorem is in `Vestra/JoinedProof.lean`.
 
 Nothing new is said of statements: they are those of `Vestra/Stores.lean`, checked by the
 same rules and run by the same machine. A frame is part of a variable's name.
@@ -24,7 +24,16 @@ inductive Stmt
   | base (q : StmtOf Nat)
   | raw (x : Nat) (k : Mode)                          -- var x = a view of new storage, from raw code
   | call (x : Nat) (f : Nat) (ys : List Nat)          -- var x = f(ys...), each moved
+  | skip
+  | seq (a b : Stmt)
+  | ite (a b : Stmt)                                  -- if ? {a} else {b}
+  | ifNil (y : Nat) (p : Path) (a b : Stmt)           -- if y.p == nil {a} else {b}
+  | loop (a : Stmt)                                   -- while ? {a}
   deriving Repr
+
+/-- Drops are written out. Both ways through an `if` must end with the same variables, and a
+loop must end each round with those it began with: what one way alone has, it drops. -/
+def block (p : List Stmt) : Stmt := p.foldr .seq .skip
 
 structure Param where
   ty : Ty
@@ -36,7 +45,7 @@ structure Fn where
   ret : Ty
   by_ : List Nat := []                                -- `@bounded(by: ...)`
   disjoint : Bool := false
-  body : List Stmt
+  body : Stmt
   result : Nat                                        -- the variable returned
   deriving Repr
 
@@ -67,8 +76,11 @@ def sets : Stmt → List Nat
   | .base (.store x ..) | .base (.put x ..) => [x]
   | .base _ => []
   | .raw x _ | .call x .. => [x]
+  | .skip => []
+  | .seq a b | .ite a b | .ifNil _ _ a b => sets a ++ sets b
+  | .loop a => sets a
 
-def Fn.names (F : Fn) : List Nat := List.range F.params.length ++ F.body.flatMap sets
+def Fn.names (F : Fn) : List Nat := List.range F.params.length ++ sets F.body
 
 /-! ## The checker -/
 
@@ -95,18 +107,62 @@ def gather (F : Fn) (es : List Ent) : List (Src × Mode) :=
     | some e => e.bound
     | none => []
 
-def check (P : Prog) (c : Env) : Stmt → Option Env
-  | .base q => if keeps c q then Stores.check c (inFrame 1 q) else none
-  | .raw x k => fresh c (1, x) { ty := .view k .int, bound := [] }
-  | .call x f ys => do
+/-- Where two ways meet: what may be a source on either, what is spoiled on either, and what is
+known to be nil on both. -/
+def _root_.Vestra.Stores.Ent.join (e f : Ent) : Ent :=
+  { ty := e.ty, bound := e.bound ++ f.bound.filter (!e.bound.contains ·), spoiled := e.spoiled || f.spoiled,
+    nils := e.nils.filter (f.nils.contains ·) }
+
+def look (l : List (Nat × Option Ent)) : Env := fun z =>
+  if z.1 = 1 then (l.find? (·.1 == z.2)).bind (·.2) else none
+
+/-- `ns` are all the variables of the function. Both ways must have the same ones. -/
+def join (ns : List Nat) (c d : Env) : Option Env :=
+  if ns.all fun y => (c (1, y)).map (·.ty) == (d (1, y)).map (·.ty) then
+    some (look (ns.map fun y => (y, (c (1, y)).bind fun e => (d (1, y)).map e.join))) else none
+
+/-- `d` knows at least what `c` does. -/
+def _root_.Vestra.Stores.Ent.le (d c : Ent) : Bool :=
+  d.ty == c.ty && c.nils.all (d.nils.contains ·) && (c.spoiled || !d.spoiled) && d.bound.all (c.bound.contains ·)
+
+def le (ns : List Nat) (d c : Env) : Bool := ns.all fun y => match d (1, y), c (1, y) with
+  | some d, some c => d.le c
+  | none, none => true
+  | _, _ => false
+
+/-- Go round a loop until nothing is learnt. -/
+def settle (ns : List Nat) (f : Env → Option Env) : Nat → Env → Option Env
+  | 0, _ => none
+  | k + 1, c => do
+    let d ← f c
+    if le ns d c then some c else
+      let c ← join ns c d
+      settle ns f k c
+
+def check (P : Prog) (ns : List Nat) : Env → Stmt → Option Env
+  | c, .skip => some c
+  | c, .seq a b => (check P ns c a).bind (check P ns · b)
+  | c, .ite a b => do
+    let d ← check P ns c a
+    let e ← check P ns c b
+    join ns d e
+  | c, .ifNil y p a b => do
+    let (_, t) ← place c (1, y) p .r
+    match t with
+    | .opt _ =>
+      let c := access c (1, y) p .r
+      let d ← check P ns (addNils c (1, y) [p]) a
+      let e ← check P ns c b
+      join ns d e
+    | _ => none
+  | c, .loop a => settle ns (check P ns · a) 20 c
+  | c, .base q => if keeps c q then Stores.check c (inFrame 1 q) else none
+  | c, .raw x k => fresh c (1, x) { ty := .view k .int, bound := [] }
+  | c, .call x f ys => do
     let F ← P f
     let (c, es) ← args c ys
     if es.map (·.ty) = F.params.map (·.ty) then
       fresh c (1, x) { ty := F.ret, bound := inner F.ret (gather F es) } else none
-
-def checkAll (P : Prog) (c : Env) : List Stmt → Option Env
-  | [] => some c
-  | q :: p => (check P c q).bind (checkAll P · p)
 
 /-- What a function knows when it starts. -/
 def Fn.start (F : Fn) : Env := fun z =>
@@ -133,7 +189,7 @@ def Fn.gives (F : Fn) (s : Src) : Bool :=
 
 /-- All but the rule for results that can write. -/
 def Fn.core (P : Prog) (F : Fn) : Bool :=
-  match checkAll P F.start F.body with
+  match check P F.names F.start F.body with
   | some c =>
     (match c (1, F.result) with
       | some e => decide (e.ty = F.ret) && !e.spoiled && (inner e.ty e.bound).all (F.gives ·.1)
@@ -153,30 +209,45 @@ def enter (d : Nat) (s : St) (i : Nat) : List Nat → Res St
   | [] => .ok s
   | y :: ys => (step s (.move (d + 1, i) (d, y))).bind (enter d · (i + 1) ys)
 
-def exec (callee : Callee) (d : Nat) (s : St) : Stmt → Res St
-  | .base q => step s (inFrame d q)
-  | .raw x k => (step s (.int (0, s.next))).bind fun s' => step s' (.borrow (d, x) k (0, s.next) [])
-  | .call x f ys => (enter d s 0 ys).bind fun s => callee (d + 1) s f (d, x)
+/-- The next choice. When none are left it is `false`. -/
+def pick (s : St) : Bool × St := (s.picks.head?.getD false, { s with picks := s.picks.tail })
 
-def execAll (callee : Callee) (d : Nat) (s : St) : List Stmt → Res St
-  | [] => .ok s
-  | q :: p => (exec callee d s q).bind (execAll callee d · p)
+/-- At most `n` rounds. -/
+def rounds (f : St → Res St) : Nat → St → Res St
+  | 0, _ => .trap
+  | n + 1, s => if (pick s).1 then (f (pick s).2).bind (rounds f n) else .ok (pick s).2
+
+def exec (callee : Callee) (n d : Nat) : St → Stmt → Res St
+  | s, .skip => .ok s
+  | s, .seq a b => (exec callee n d s a).bind (exec callee n d · b)
+  | s, .ite a b => if (pick s).1 then exec callee n d (pick s).2 a else exec callee n d (pick s).2 b
+  | s, .ifNil y p a b => (at_ s (d, y) p .r).bind fun r => match r.2.2.2 with
+    | .nil => exec callee n d r.1 a
+    | .some_ _ => exec callee n d r.1 b
+    | _ => .stuck
+  | s, .loop a => rounds (exec callee n d · a) n s
+  | s, .base q => step s (inFrame d q)
+  | s, .raw x k => (step s (.int (0, s.next))).bind fun s' => step s' (.borrow (d, x) k (0, s.next) [])
+  | s, .call x f ys => (enter d s 0 ys).bind fun s => callee (d + 1) s f (d, x)
 
 /-- Drop what is left of a frame. A linear value among it is lost, and the machine is stuck. -/
 def leave (d : Nat) (s : St) : List Nat → Res St
   | [] => .ok s
   | y :: ys => if (s.store (d, y)).isNone then leave d s ys else (step s (.drop (d, y))).bind (leave d · ys)
 
-/-- With at most `n` calls nested. Running out of depth is a stop, and no error of the checker. -/
+/-- With at most `n` calls nested, and `n` rounds of a loop. Running out is a stop, and no error of the
+checker. -/
 def callFn (P : Prog) : Nat → Callee
   | 0, _, _, _, _ => .trap
   | n + 1, d, s, f, x =>
     match P f with
     | none => .stuck
-    | some F => (execAll (callFn P n) d s F.body).bind fun s =>
+    | some F => (exec (callFn P n) n d s F.body).bind fun s =>
       (step s (.move x (d, F.result))).bind (leave d · F.names)
 
-/-- Run function `f`, which takes no arguments. Its frame is 2, and its result goes to `(1, 0)`. -/
-def run (P : Prog) (n : Nat) (f : Nat) : Res St := exec (callFn P n) 1 .empty (.call 0 f [])
+/-- Run function `f`, which takes no arguments, with these choices. Its frame is 2, and its result goes
+to `(1, 0)`. -/
+def run (P : Prog) (n : Nat) (picks : List Bool) (f : Nat) : Res St :=
+  exec (callFn P n) n 1 { St.empty with picks } (.call 0 f [])
 
 end Vestra.Stores.Joined
