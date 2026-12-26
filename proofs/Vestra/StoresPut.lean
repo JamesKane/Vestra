@@ -16,7 +16,7 @@ theorem put_get_in {v w : Val} {p : List Nat} : ∀ {u q}, v.get p = some u → 
     match v, n with
     | .pair a _, 0 | .pair _ a, 1 | .some_ a, 2 =>
       simp only [Val.get] at h; simpa [Val.put, Val.get] using ih h
-    | .int, _ | .lin, _ | .nil, _ | .view .., _ => simp [Val.get] at h
+    | .int, _ | .lin, _ | .code _, _ | .nil, _ | .view .., _ => simp [Val.get] at h
     | .pair .., n + 2 => simp [Val.get] at h
     | .some_ _, 0 | .some_ _, 1 | .some_ _, n + 3 => simp [Val.get] at h
 
@@ -28,7 +28,7 @@ theorem put_get_up {v w : Val} {p : List Nat} : ∀ {u r}, v.get p = some u → 
     match v, n with
     | .pair a _, 0 | .pair _ a, 1 | .some_ a, 2 =>
       simp only [Val.get] at h; simpa [Val.put, Val.get] using ih h
-    | .int, _ | .lin, _ | .nil, _ | .view .., _ => simp [Val.get] at h
+    | .int, _ | .lin, _ | .code _, _ | .nil, _ | .view .., _ => simp [Val.get] at h
     | .pair .., n + 2 => simp [Val.get] at h
     | .some_ _, 0 | .some_ _, 1 | .some_ _, n + 3 => simp [Val.get] at h
 
@@ -57,7 +57,7 @@ theorem put_get_off {v w : Val} {p : List Nat} : ∀ {q}, ¬ Along p q → (v.pu
         | 0 | 1 => simp [Val.put, Val.get]
         | 2 => simpa [Val.put, Val.get] using ih (go rfl)
         | m + 3 => simp [Val.put, Val.get]
-      | .int, _ | .lin, _ | .nil, _ | .view .., _ => simp [Val.put]
+      | .int, _ | .lin, _ | .code _, _ | .nil, _ | .view .., _ => simp [Val.put]
       | .pair .., n + 2 => simp [Val.put]
       | .some_ _, 0 | .some_ _, 1 | .some_ _, n + 3 => simp [Val.put]
 
@@ -81,6 +81,7 @@ theorem get_off {l m : Loc} {w} (h : ¬ Near l m) : (s.put l w).get m = s.get m 
 
 /-- Two values of the same shape on the outside. -/
 def Like : Val → Val → Prop
+  | .code g, .code h => g = h
   | .int, .int | .lin, .lin | .nil, .nil | .pair .., .pair .. | .some_ _, .some_ _ => True
   | .view t a, .view u b => t = u ∧ a = b
   | _, _ => False
@@ -90,7 +91,7 @@ theorem put_like {u w : Val} {r} (h : r ≠ []) : Like (u.put r w) u := by
   match u, r with
   | _, [] => exact absurd rfl h
   | .pair .., 0 :: _ | .pair .., 1 :: _ | .some_ _, 2 :: _ => simp [Val.put, Like]
-  | .int, _ :: _ | .lin, _ :: _ | .nil, _ :: _ | .view .., _ :: _ => simp [Val.put, Like]
+  | .int, _ :: _ | .lin, _ :: _ | .code _, _ :: _ | .nil, _ :: _ | .view .., _ :: _ => simp [Val.put, Like]
   | .pair .., (n + 2) :: _ => simp [Val.put, Like]
   | .some_ _, 0 :: _ | .some_ _, 1 :: _ | .some_ _, (n + 3) :: _ => simp [Val.put, Like]
 theorem Like.fits {T u v} (h : Like u v) (hf : Fits T v) : Fits T u := by

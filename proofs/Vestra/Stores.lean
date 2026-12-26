@@ -20,7 +20,10 @@ def set {α} (f : Var → Option α) (x : Var) (v : Option α) : Var → Option 
 @[simp] theorem set_self {α} (f : Var → Option α) (x v) : set f x v x = v := by simp [set]
 theorem set_ne {α} (f : Var → Option α) {x y : Var} (v) (h : y ≠ x) : set f x v y = f y := by simp [set, h]
 
+/-- The last two are for closures, in `Vestra/Joined.lean`: the code of function `g`, and the captures of
+some closure of signature `k`, of which nothing else is known. No value here has the type `obj`. -/
 inductive Ty | int | lin | view (m : Mode) (t : Ty) | pair (a b : Ty) | opt (t : Ty)
+  | code (g : Nat) | obj (once : Bool) (k : Nat)
   deriving DecidableEq, Repr
 
 inductive Step | fst | snd | star
@@ -29,7 +32,7 @@ abbrev Path := List Step
 
 /-- Over any names `V`, so that a function's own code need not name its frame. -/
 inductive StmtOf (V : Type)
-  | int (x : V) | lin (x : V) | nil (x : V) (t : Ty)
+  | int (x : V) | lin (x : V) | nil (x : V) (t : Ty) | code (x : V) (g : Nat)
   | borrow (x : V) (k : Mode) (y : V) (p : Path)
   | copy (x : V) (y : V) (p : Path)
   | move (x y : V)
@@ -50,6 +53,7 @@ def Ty.linear : Ty → Bool
   | .lin => true
   | .pair a b => a.linear || b.linear
   | .opt t => t.linear
+  | .obj once _ => once
   | _ => false
 
 /-- Holds a view: may not outlive what it views. -/
@@ -57,6 +61,7 @@ def Ty.views : Ty → Bool
   | .view .. => true
   | .pair a b => a.views || b.views
   | .opt t => t.views
+  | .obj .. => true
   | _ => false
 
 def Ty.copyable : Ty → Bool
@@ -64,7 +69,7 @@ def Ty.copyable : Ty → Bool
   | .view m _ => m == .r
   | .pair a b => a.copyable && b.copyable
   | .opt t => t.copyable
-  | .lin => false
+  | .lin | .code _ | .obj .. => false
 
 def Mode.min : Mode → Mode → Mode
   | .w, m => m
@@ -117,6 +122,7 @@ def consumed (nils : List Path) (p : Path) : Ty → Bool
   | .lin => false
   | .opt t => !t.linear || nils.contains p
   | .pair a b => consumed nils (p ++ [.fst]) a && consumed nils (p ++ [.snd]) b
+  | .obj once _ => !once
   | _ => true
 
 /-- Move a whole variable out. -/
@@ -154,6 +160,7 @@ def addNils (c : Env) (y : Var) (ns : List Path) : Env := fun d =>
 def check (c : Env) : Stmt → Option Env
   | .int x => fresh c x { ty := .int, bound := [] }
   | .lin x => fresh c x { ty := .lin, bound := [] }
+  | .code x g => fresh c x { ty := .code g, bound := [] }
   | .nil x t => fresh c x { ty := .opt t, bound := [], nils := [[]] }
   | .borrow x k y p => do
     let (e, t) ← place c y p k
@@ -232,7 +239,7 @@ structure Tag where
   mode : Mode
   deriving DecidableEq, Repr
 
-inductive Val | int | lin | nil | some_ (v : Val) | pair (a b : Val) | view (t : Tag) (from_ : List Nat)
+inductive Val | int | lin | code (g : Nat) | nil | some_ (v : Val) | pair (a b : Val) | view (t : Tag) (from_ : List Nat)
   deriving DecidableEq, Repr
 
 def Val.get : Val → List Nat → Option Val
@@ -319,6 +326,7 @@ def bind_ (s : St) (x : Var) (v : Val) : Res St :=
 def step (s : St) : Stmt → Res St
   | .int x => bind_ s x .int
   | .lin x => bind_ s x .lin
+  | .code x g => bind_ s x (.code g)
   | .nil x _ => bind_ s x .nil
   | .borrow x k y p => do
     let (s, l, thr, _) ← at_ s y p k

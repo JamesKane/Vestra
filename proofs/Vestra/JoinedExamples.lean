@@ -3,7 +3,7 @@ import Vestra.JoinedProof
 namespace Vestra.Stores.Joined
 open Vestra (Mode)
 
-def prog (l : List Fn) : Prog := fun i => l[i]?
+def prog (l : List Fn) (sigs : List Sig := []) : Prog := { fn := fun i => l[i]?, sig := fun k => sigs[k]? }
 def accepted (l : List Fn) : Bool := l.all (Fn.ok (prog l))
 /-- Runs the last function, with these choices. -/
 def ran (l : List Fn) (picks : List Bool) : Res St := run (prog l) 9 picks (l.length - 1)
@@ -136,5 +136,89 @@ def leaves (more : List Stmt) : Fn := {
 example : (leaves [.base (.consume 0)]).ok (prog []) && !(leaves []).ok (prog []) := by decide
 /-- An exit that nothing catches. -/
 example : !accepted [main [.exit 0]] && gets_stuck [main [.exit 0]] := by decide
+
+/-! ## Closures -/
+
+/-- `() -> Int`; the same, `@shareable`; the same, `linear`; and one that takes the first. -/
+def sigs : List Sig := [{}, { how := some .r }, { how := none }, { params := [⟨.view .w (.obj false 0), false⟩] },
+  { params := [⟨.view .r .int, false⟩], ret := .view .r .int, by_ := [0] }]
+def fine (l : List Fn) (picks : List Bool := []) : Bool :=
+  l.all (Fn.ok (prog l sigs)) && match run (prog l sigs) 12 picks (l.length - 1) with | .ok _ => true | _ => false
+/-- Some function is refused, and the last one, when it is run all the same, goes wrong. -/
+def wrong (l : List Fn) (picks : List Bool := []) : Bool :=
+  !l.all (Fn.ok (prog l sigs)) && match run (prog l sigs) 12 picks (l.length - 1) with | .stuck => true | _ => false
+abbrev F0 : Ty := .view .w (.obj false 0)
+
+/-- The body, function `g`, of a closure that captures views of type `t`: they are at `0.*.1`. -/
+def body (g : Nat) (t : Ty) (b : List Stmt) (m : Mode := .w) : Fn := {
+  params := [⟨.view m (.pair (.code g) t), true⟩], ret := .int, result := 9, body := block (b ++ [.base (.int 9)]) }
+/-- `var x = { ... }` with body `g`, of signature `k`, where `c` holds what is captured. -/
+def close (k g x c : Nat) (m : Mode := .w) : List Stmt :=
+  [.base (.code (x + 1) g), .base (.pair (x + 2) (x + 1) c), .base (.borrow (x + 3) m (x + 2) []), .hide k x (x + 3)]
+/-- `f()`, where `f` is still there after. -/
+def ask (k x f : Nat) (m : Mode := .w) : List Stmt := [.base (.borrow (x + 1) m f [.star]), .callv false k x (x + 1) []]
+
+/-- `func twice(_ f: () -> Unit) { f(); f() }` -/
+def twice_ : Fn := { params := [⟨F0, false⟩], ret := .int, result := 9, body := block (ask 0 1 0 ++ ask 0 3 0 ++ [.base (.int 9)]) }
+/-- `n = 1` -/
+def change : List Stmt := [.base (.use .w 0 [.star, .snd, .star])]
+/-- `var n = 0; twice({ n = 1 }); use(n)` -/
+example : fine [twice_, body 1 (.view .w .int) change,
+    main ([.base (.int 0), .base (.borrow 1 .w 0 [])] ++ close 0 1 2 1 ++ [.call 6 0 [2], .base (.use .r 0 [])])] := by decide
+/-- `n` is changed between two calls of the closure that holds it. -/
+example : wrong [twice_, body 1 (.view .w .int) change,
+    main ([.base (.int 0), .base (.borrow 1 .w 0 [])] ++ close 0 1 2 1 ++ ask 0 6 2 ++ [.base (.use .w 0 [])] ++ ask 0 8 2)] := by decide
+/-- One that hands `f` on, in a closure of its own: `twice({ f() })`. -/
+example : fine [twice_, body 1 (.view .w .int) change, body 2 (.view .w F0) [.base (.borrow 1 .w 0 [.star, .snd, .star, .star]), .callv false 0 2 1 []],
+    { params := [⟨F0, false⟩], ret := .int, result := 9, body := block ([.base (.borrow 1 .w 0 [])] ++ close 0 2 2 1 ++ [.call 6 0 [2]] ++ ask 0 7 0 ++ [.base (.int 9)]) },
+    main ([.base (.int 0), .base (.borrow 1 .w 0 [])] ++ close 0 1 2 1 ++ [.call 6 3 [2], .base (.use .r 0 [])])] := by decide
+
+/-- H5: `let g = copy f`, and then `f` and `g` by turns. -/
+def copies : Fn := {
+  params := [⟨F0, false⟩], ret := .int, result := 9,
+  body := block
+    ([.base (.copy 1 0 []), .base (.borrow 2 .w 0 [.star]), .base (.borrow 3 .w 1 [.star]), .callv false 0 4 3 [], .callv false 0 5 2 [], .base (.int 9)]) }
+example : wrong [copies, body 1 (.view .w .int) change,
+    main ([.base (.int 0), .base (.borrow 1 .w 0 [])] ++ close 0 1 2 1 ++ [.call 6 0 [2]])] := by decide
+
+/-- H6: a function value in a struct, called where the struct may only be read; and where it may be changed. -/
+def job (m : Mode) : Fn := {
+  params := [⟨.view m (.pair .int F0), true⟩], ret := .int, result := 9,
+  body := block
+    ([.base (.borrow 1 .w 0 [.star, .snd, .star]), .callv false 0 2 1 [], .base (.int 9)]) }
+def jobs (m : Mode) : List Fn := [job m, body 1 (.view .w .int) change,
+    main ([.base (.int 0), .base (.borrow 1 .w 0 [])] ++ close 0 1 2 1 ++
+      [.base (.int 6), .base (.pair 7 6 2), .base (.borrow 8 m 7 []), .call 9 0 [8], .base (.use .r 0 [])])]
+example : wrong (jobs .r) && fine (jobs .w) := by decide
+
+/-- H7: `var s: Loan? = nil; twice({ s = nil; s.put(makeLoan()) })`. The first run is right. -/
+def refill (first : List Stmt) : List Stmt := first ++ [.base (.lin 3), .base (.put 0 [.star, .snd, .star] 3)]
+def slot (first : List Stmt) (last : List Stmt) : List Fn := [twice_, body 1 (.view .w (.opt .lin)) (refill first),
+    main ([.base (.nil 0 .lin), .base (.borrow 1 .w 0 [])] ++ close 0 1 2 1 ++ [.call 6 0 [2]] ++ last)]
+def empties : List Stmt := [.base (.unwrap 7 0), .base (.consume 7)]
+example : wrong (slot [.base (.nil 1 .lin), .base (.store 0 [.star, .snd, .star] 1)] empties) := by decide
+
+/-- A `@shareable` closure may be copied, and used while a copy is. -/
+example : fine [body 0 (.view .r .int) [.base (.use .r 0 [.star, .snd, .star])] .r,
+    main ([.base (.int 0), .base (.borrow 1 .r 0 [])] ++ close 1 0 2 1 .r ++ [.base (.copy 6 2 []), .base (.borrow 7 .r 6 [.star])] ++
+      ask 1 8 2 .r ++ [.callv false 1 10 7 []])] := by decide
+
+/-- A `linear` closure owns what it moves in, and is called once. -/
+def once_ (rest : List Stmt) : List Fn := [
+    { params := [⟨.pair (.code 0) .lin, false⟩], ret := .int, result := 9,
+      body := block [.base (.unpack 0 1 2), .base (.consume 2), .base (.int 9)] },
+    main ([.base (.lin 0), .base (.code 1 0), .base (.pair 2 1 0), .hide 2 3 2] ++ rest)]
+example : fine (once_ [.callv true 2 4 3 []]) := by decide
+example : wrong (once_ []) && wrong (once_ [.callv true 2 4 3 [], .callv true 2 5 3 []]) := by decide
+
+/-- A closure may give back what it was handed, and not a view of a capture. -/
+def back (b : StmtOf Nat) : Fn := {
+  params := [⟨.view .w (.pair (.code 0) (.view .r .int)), true⟩, ⟨.view .r .int, false⟩],
+  ret := .view .r .int, by_ := [1], result := 2, body := .base b }
+/-- `let r = f(b)`, where `f` captured `a`; then `a = 1`; then `r` is used. -/
+def backs (b : StmtOf Nat) : List Fn := [back b, main ([.base (.int 0), .base (.int 10), .base (.borrow 1 .r 0 [])] ++ close 4 0 2 1 ++
+  [.base (.borrow 6 .r 10 []), .base (.borrow 7 .w 2 [.star]), .callv false 4 8 7 [6], .base (.use .w 0 []), .base (.use .r 8 [.star])])]
+example : fine (backs (.copy 2 1 [])) := by decide
+example : wrong (backs (.borrow 2 .r 0 [.star, .snd, .star])) := by decide
 
 end Vestra.Stores.Joined

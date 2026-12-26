@@ -12,6 +12,10 @@ same rules and run by the same machine. A frame is part of a variable's name.
 - **When it runs** in frame `d`, its variables are `(d, x)`, and `(0, n)` is storage that raw
   code hands out.
 
+**A closure** is written out as its two words. The captures are a struct in the frame that wrote the
+closure: the code of its body, and views of the places that it uses. The function value is a
+`MutSpan` of them. `hide` forgets the type of the captures, and all that is left is a signature.
+
 A call moves the arguments into the new frame, runs the body, moves the result out, and drops
 what is left. A `read` or `inout` parameter is a view that the caller made just before.
 -/
@@ -31,6 +35,8 @@ inductive Stmt
   | loop (a : Stmt)                                   -- while ? {a}
   | scope (a : Stmt)                                  -- {a}, which `exit 0` in it leaves
   | exit (k : Nat)                                    -- leave the k-th scope around it, from 0
+  | hide (k x y : Nat)                                -- var x = y, as a closure of signature k
+  | callv (once : Bool) (k x y : Nat) (ys : List Nat) -- var x = y(ys...), a closure of signature k
   deriving Repr
 
 /-- Drops are written out. Both ways through an `if` must end with the same variables, and a
@@ -44,7 +50,7 @@ def while_ (a : Stmt) : Stmt := .scope (.loop (.scope a))
 structure Param where
   ty : Ty
   lent : Bool := false                                -- `read` or `inout`: the place is the caller's
-  deriving Repr
+  deriving Repr, DecidableEq
 
 structure Fn where
   params : List Param
@@ -55,11 +61,55 @@ structure Fn where
   result : Nat                                        -- the variable returned
   deriving Repr
 
-abbrev Prog := Nat → Option Fn
+/-- The type of a closure. `how` is how its captures are reached: `.w`, by a `MutSpan` of them; `.r`,
+by a `Span`, if it is `@shareable`; and `none`, if it is `linear` and owns them. -/
+structure Sig where
+  how : Option Mode := some .w
+  params : List Param := []
+  ret : Ty := .int
+  by_ : List Nat := []
+  deriving Repr
+
+structure Prog where
+  fn : Nat → Option Fn
+  sig : Nat → Option Sig := fun _ => none
+instance : CoeFun Prog fun _ => Nat → Option Fn := ⟨Prog.fn⟩
+
+/-- How a function value holds captures of type `t`. -/
+def held : Option Mode → Ty → Ty
+  | some m, t => .view m t
+  | none, t => t
+
+/-- What the value holds is the captures of this type. -/
+def capsOf : Option Mode → Ty → Option Ty
+  | some m, .view j t => if m = j then some t else none
+  | some _, _ => none
+  | none, t => some t
+
+/-- `t` is the captures of a closure of signature `k`: the code `g`, and what is captured. The body `g` is a
+function that takes the captures first, and then what the signature says. Its result may not come from
+the captures. Only a `linear` closure holds anything linear. -/
+def Prog.closes (P : Prog) (once : Bool) (k : Nat) (t : Ty) : Bool :=
+  match P.sig k, t with
+  | some S, .pair (.code g) _ => S.how.isNone == once && (once || !t.linear) &&
+    match P.fn g with
+    | some F => match F.params with
+      | q :: ps => q.ty == held S.how t && ps == S.params && F.ret == S.ret && F.by_ == S.by_.map (· + 1)
+      | [] => false
+    | none => false
+  | _, _ => false
+
+/-- Names no closure type. -/
+def plain : Ty → Bool
+  | .view _ t | .opt t => plain t
+  | .pair a b => plain a && plain b
+  | .obj .. => false
+  | _ => true
 
 def inFrame (d : Nat) : StmtOf Nat → Stores.Stmt
   | .int x => .int (d, x)
   | .lin x => .lin (d, x)
+  | .code x g => .code (d, x) g
   | .nil x t => .nil (d, x) t
   | .borrow x k y p => .borrow (d, x) k (d, y) p
   | .copy x y p => .copy (d, x) (d, y) p
@@ -77,11 +127,11 @@ def inFrame (d : Nat) : StmtOf Nat → Stores.Stmt
 /-- The variables a statement can set. -/
 def sets : Stmt → List Nat
   | .base (.unpack _ y z) => [y, z]
-  | .base (.int x) | .base (.lin x) | .base (.nil x _) | .base (.borrow x ..) | .base (.copy x ..)
+  | .base (.int x) | .base (.lin x) | .base (.code x _) | .base (.nil x _) | .base (.borrow x ..) | .base (.copy x ..)
   | .base (.move x _) | .base (.pair x ..) | .base (.take x ..) | .base (.unwrap x _) => [x]
   | .base (.store x ..) | .base (.put x ..) => [x]
   | .base _ => []
-  | .raw x _ | .call x .. => [x]
+  | .raw x _ | .call x .. | .hide _ x _ | .callv _ _ x .. => [x]
   | .skip | .exit _ => []
   | .seq a b | .ite a b | .ifNil _ _ a b => sets a ++ sets b
   | .loop a | .scope a => sets a
@@ -91,12 +141,14 @@ def Fn.names (F : Fn) : List Nat := List.range F.params.length ++ sets F.body
 /-! ## The checker -/
 
 /-- §5.4: nothing that has a source is stored where the caller sees it. This is stricter than
-the specification, which lets a parameter that holds one view rearrange what is behind it. -/
+the specification, which lets a parameter that holds one view rearrange what is behind it. And a
+closure is not assigned to a place that has one, nor put into an optional place. -/
 def keeps (c : Env) : StmtOf Nat → Bool
-  | .store y p z | .put y p z =>
-    !p.contains .star || match c (1, y), c (1, z) with
+  | .nil _ t => plain t
+  | .store y p z | .put y p z => (c (1, z)).all (plain ·.ty) &&
+    (!p.contains .star || match c (1, y), c (1, z) with
       | some e, some f => (inner f.ty f.bound).isEmpty || e.bound.all (·.1.1.1 != 0)
-      | _, _ => true
+      | _, _ => true)
   | _ => true
 
 /-- Move the arguments out, left to right. A later one may not disturb an earlier one. -/
@@ -108,8 +160,8 @@ def args (c : Env) : List Nat → Option (Env × List Ent)
     if ys.any (fun z => hit e (1, z) [] .w) then none else some (c, e :: es)
 
 /-- The bound of a result, from the signature and the arguments alone. -/
-def gather (F : Fn) (es : List Ent) : List (Src × Mode) :=
-  F.by_.flatMap fun i => match es[i]? with
+def gather (by_ : List Nat) (es : List Ent) : List (Src × Mode) :=
+  by_.flatMap fun i => match es[i]? with
     | some e => e.bound
     | none => []
 
@@ -197,7 +249,18 @@ def check (P : Prog) (ns : List Nat) : Env → Stmt → Option Outs
     let F ← P f
     let (c, es) ← args c ys
     if es.map (·.ty) = F.params.map (·.ty) then
-      (fresh c (1, x) { ty := F.ret, bound := inner F.ret (gather F es) }).map ([some ·]) else none
+      (fresh c (1, x) { ty := F.ret, bound := inner F.ret (gather F.by_ es) }).map ([some ·]) else none
+  | c, .hide k x y => do
+    let S ← P.sig k
+    let (c, e) ← moveOut c (1, y)
+    let t ← capsOf S.how e.ty
+    if P.closes S.how.isNone k t && x != y then
+      (fresh c (1, x) { e with ty := held S.how (.obj S.how.isNone k) }).map ([some ·]) else none
+  | c, .callv once k x y ys => do
+    let S ← P.sig k
+    let (c, es) ← args c (y :: ys)
+    if S.how.isNone = once ∧ es.map (·.ty) = held S.how (.obj once k) :: S.params.map (·.ty) then
+      (fresh c (1, x) { ty := S.ret, bound := inner S.ret (gather (S.by_.map (· + 1)) es) }).map ([some ·]) else none
 
 /-- What a function knows when it starts. -/
 def Fn.start (F : Fn) : Env := fun z =>
@@ -268,6 +331,12 @@ def exec (callee : Callee) (n d : Nat) : St → Stmt → Res (Nat × St)
   | s, .base q => (step s (inFrame d q)).bind fun s => .ok (0, s)
   | s, .raw x k => ((step s (.int (0, s.next))).bind fun s' => step s' (.borrow (d, x) k (0, s.next) [])).bind fun s => .ok (0, s)
   | s, .call x f ys => ((enter d s 0 ys).bind fun s => callee (d + 1) s f (d, x)).bind fun s => .ok (0, s)
+  | s, .hide _ x y => (step s (.move (d, x) (d, y))).bind fun s => .ok (0, s)
+  -- the code is read out of the captures
+  | s, .callv once _ x y ys => ((enter d s 0 (y :: ys)).bind fun s =>
+      (at_ s (d + 1, 0) (if once then [.fst] else [.star, .fst]) .r).bind fun r => match r.2.2.2 with
+        | .code g => callee (d + 1) r.1 g (d, x)
+        | _ => .stuck).bind fun s => .ok (0, s)
 
 /-- Drop what is left of a frame. A linear value among it is lost, and the machine is stuck. -/
 def leave (d : Nat) (s : St) : List Nat → Res St

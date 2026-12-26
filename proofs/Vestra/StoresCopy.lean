@@ -293,7 +293,7 @@ theorem no_leak_plain : ∀ {v : Val} {T : Ty}, T.linear = false →
     (∀ q R, 3 ∉ q → hp s v q = some R → ∃ t, T.reach q = some t ∧ Fits t R.v) → v.leaks = false := by
   intro v
   induction v with
-  | int | nil | view => intros; rfl
+  | int | nil | view | code => intros; rfl
   | lin =>
     intro T hT h
     obtain ⟨t, a, b⟩ := h [] _ (by simp) rfl
@@ -328,7 +328,7 @@ theorem no_leak {ns : List Path} : ∀ {v : Val} {T : Ty} {p : Path}, consumed n
     (∀ q R, 3 ∉ emb q → p ++ q ∈ ns → hp s v (emb q) = some R → R.v = .nil) → v.leaks = false := by
   intro v
   induction v with
-  | int | nil | view => intros; rfl
+  | int | nil | view | code => intros; rfl
   | lin =>
     intro T p hc h _
     obtain ⟨t, a, b⟩ := h [] _ (by simp) rfl

@@ -9,6 +9,7 @@ python3 compare.py 100000        # compares the Lean checkers with
 python3 compare_calls.py 30000   # experiments/calculus/core.py
 python3 compare_stores.py 60000
 python3 compare_joined.py 30000
+python3 compare_closures.py 20000
 ```
 
 ## Step 1, straight-line code: proved
@@ -21,8 +22,8 @@ linear value.
 Covered: integers, linear values, `Span` and `MutSpan` of any variable (itself a view or
 not), borrowing again through a view, reading and changing in place, move, copy, drop.
 
-Calls are step 2, structs, optionals and stores step 3, branches and loops step 5, early exits step 6. Nothing yet
-covers closures.
+Calls are step 2, structs, optionals and stores step 3, branches and loops step 5, early exits step 6,
+closures step 7.
 
 The invariant has two parts:
 
@@ -172,7 +173,47 @@ Code that cannot be reached is not looked at; `core.py` refuses it, and SPEC.md 
 Drops are written out before each exit. `defer` is not in the language here; §5.5 defines it as writing its
 block at each exit, which the proof covers. Labels are not compared with `core.py`, which has none.
 
+## Step 7, closures: proved
+
+In the same files. A closure is written out as SPEC.md §7.4 lays it out in memory. What it captures is an
+ordinary struct in the frame of the function that writes it, next to the code: views of what it uses, and,
+for a `linear` one, the values it moves in. The function value is a `MutSpan` of that struct,
+a `Span` if it is `@shareable`, and the struct itself if it is `linear`. The body is a function, checked by
+itself, whose first parameter is the captures. Two statements are new: `hide` turns the struct (or view) into a
+value of type "some closure of signature `k`", and `callv` calls one.
+
+So the closure rules are not assumed; they follow from the rules for views and calls:
+
+- **H5**, no copy of an ordinary function value: a `MutSpan` is not copied.
+- **H6**, no call through a `read` place: a `MutSpan` is not used to write through a `Span`.
+- **H7**, nothing is known to be `nil` in a capture: a function knows nothing of its parameters.
+
+The proof gained one idea. A checker sees only "some closure", and the run has the real struct, so the two no
+longer agree on types. `Conc` relates them. What hiding may lose is only on the safe side: a hidden type
+counts as holding views, and as linear if it is `linear`. Reading the code out of the captures then always
+gives a function that fits the signature (`code_ok`). No rule of SPEC.md turned out to be wrong.
+
+Covered: closures with parameters and results, called any number of times, passed down, kept in structs,
+captured by other closures, `@shareable` and `linear` ones.
+
+Stricter than SPEC.md:
+
+- A closure's body stores nothing that has a source into a capture, by the first of the limits in step 4.
+- Nothing is assigned to a place whose type holds a closure, nor `put` there, and there is no `nil` of such a type.
+
+Left out: escaping closures, and closures as generic bounds. That the captures are found correctly from the
+body is the compiler's work, and is not proved: here they are written out.
+
 ## Do these prove the rules we test?
+
+`compare_closures.py` writes each closure in both forms: a literal for `core.py`, and its struct and
+function for Lean. `core.py` must accept a function exactly when Lean accepts it and the bodies of its
+closures. Only that verdict is compared. On 20,000 programs, 39,935 functions, 14,740 of them refused and
+13,141 accepted with closures, there was no difference, and none of the 8,551 programs accepted as a whole got
+stuck on the Lean machine. Each of five closure rules broken on purpose in `core.py` (exclusive calls, known
+`nil`, `@shareable` may not write, a closure holds what it captures, `linear` is called once) shows up in 1,500
+programs. Its closures have no parameters or results, are not kept in structs, and store no views; H5 and
+H6 are therefore checked only by the examples in `Vestra/JoinedExamples.lean`.
 
 `compare_joined.py` compares, for each function of a random program, the statement at which
 each checker first refuses it, and runs the accepted programs on the Lean machine, four times each
@@ -208,7 +249,7 @@ checkers are compared, not the two machines.
 
 ## What it does not show
 
-- Anything about closures.
+- Escaping closures, and that a compiler finds the captures of a closure correctly.
 - `throw` and `try`: a function here has one kind of result.
 - Stores of views through a parameter, which §5.4 allows in part (see step 4).
 - That the model says what SPEC.md says. A person has to judge that.

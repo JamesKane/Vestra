@@ -53,6 +53,7 @@ def Ty.reach : Ty → List Nat → Option Ty
   | _, _ => none
 
 def Fits : Ty → Val → Prop
+  | .code g, .code h => g = h
   | .int, .int | .lin, .lin | .pair .., .pair .. | .opt _, .nil | .opt _, .some_ _ => True
   | .view m _, .view t _ => m = t.mode
   | _, _ => False
@@ -133,7 +134,7 @@ theorem get_append (v : Val) (p q : List Nat) : v.get (p ++ q) = (v.get p).bind 
     | .pair a _, 0 => simpa [Val.get] using ih a
     | .pair _ b, 1 => simpa [Val.get] using ih b
     | .some_ a, 2 => simpa [Val.get] using ih a
-    | .int, _ | .lin, _ | .nil, _ | .view .., _ => simp [Val.get]
+    | .int, _ | .lin, _ | .code _, _ | .nil, _ | .view .., _ => simp [Val.get]
     | .pair .., n + 2 => simp [Val.get]
     | .some_ _, 0 | .some_ _, 1 | .some_ _, n + 3 => simp [Val.get]
 
@@ -206,7 +207,7 @@ theorem reach_append (p q : List Nat) : ∀ t : Ty, t.reach (p ++ q) = (t.reach 
     | .pair a b, 1 => simpa [Ty.reach] using ih b
     | .opt a, 2 => simpa [Ty.reach] using ih a
     | .view m a, 3 => simpa [Ty.reach] using ih a
-    | .int, _ | .lin, _ => simp [Ty.reach]
+    | .int, _ | .lin, _ | .code _, _ | .obj .., _ => simp [Ty.reach]
     | .pair .., n + 2 => simp [Ty.reach]
     | .opt _, 0 | .opt _, 1 | .opt _, n + 3 => simp [Ty.reach]
     | .view .., 0 | .view .., 1 | .view .., 2 | .view .., n + 4 => simp [Ty.reach]

@@ -25,7 +25,7 @@ theorem inline {l : List Nat} : ∀ {P : Pt} {w}, P.v.get l = some w →
     | .pair a _, 0 => rw [hv] at h; exact go a (by simp [next, hv]) h (by simp)
     | .pair _ b, 1 => rw [hv] at h; exact go b (by simp [next, hv]) h (by simp)
     | .some_ a, 2 => rw [hv] at h; exact go a (by simp [next, hv]) h (by simp)
-    | .int, _ | .lin, _ | .nil, _ | .view .., _ => rw [hv] at h; simp [Val.get] at h
+    | .int, _ | .lin, _ | .code _, _ | .nil, _ | .view .., _ => rw [hv] at h; simp [Val.get] at h
     | .pair .., n + 2 => rw [hv] at h; simp [Val.get] at h
     | .some_ _, 0 | .some_ _, 1 | .some_ _, n + 3 => rw [hv] at h; simp [Val.get] at h
 

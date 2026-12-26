@@ -147,14 +147,14 @@ theorem LeO.trans {a b c} (h : LeO a b) (k : LeO b c) : LeO a c := by
   cases a <;> cases b <;> cases c <;> try first | trivial | exact h.elim | exact k.elim
   exact ⟨k.1.trans h.1, fun n hn => h.2.1 n (k.2.1 n hn), fun hs => h.2.2.1 (k.2.2.1 hs), fun b hb => k.2.2.2 b (h.2.2.2 b hb)⟩
 
-theorem Sim.forget {d σ G0 T N c c' G} (S : Sim d σ G0 T N c G) (h : ∀ y, LeO (c (1, y)) (c' (1, y))) :
+theorem Sim.forget [Known] {d σ G0 T N c c' G} (S : Sim d σ G0 T N c G) (h : ∀ y, LeO (c (1, y)) (c' (1, y))) :
     Sim d σ G0 T N c' G := by
   refine ⟨S.pos, S.below, fun y => ?_, S.out, S.low, S.ghost, S.up⟩
   have a := S.loc y
   have b := h y
   cases h1 : c (1, y) <;> cases h2 : c' (1, y) <;> cases h3 : G (d, y) <;> rw [h1] at a b <;> rw [h2] at b <;> rw [h3] at a <;>
     try first | trivial | exact a.elim | exact b.elim
-  exact ⟨a.ty.trans b.1.symm, fun n hn => a.nils n (b.2.1 n hn), fun hs => a.fine (b.2.2.1 hs), fun s hs => (a.img s hs).mono b.2.2.2⟩
+  exact ⟨by rw [b.1]; exact a.ty, fun n hn => a.nils n (b.2.1 n hn), fun hs => a.fine (b.2.2.1 hs), fun s hs => (a.img s hs).mono b.2.2.2⟩
 
 /-- Only variables in `ns` exist. -/
 def Within (ns : List Nat) (c : Env) : Prop := ∀ y, (c (1, y)).isSome → y ∈ ns

@@ -54,7 +54,7 @@ theorem views_reach {p : List Nat} : ∀ {t u : Ty}, t.views = false → t.reach
     | .pair a b, 1 => simp [Ty.views] at h1; simp [Ty.reach] at h2; simpa using ih h1.2 h2
     | .opt a, 2 => simp [Ty.views] at h1; simp [Ty.reach] at h2; simpa using ih h1 h2
     | .view .., _ => simp [Ty.views] at h1
-    | .int, _ | .lin, _ => simp [Ty.reach] at h2
+    | .int, _ | .lin, _ | .code _, _ | .obj .., _ => simp [Ty.reach] at h2
     | .pair .., n + 2 => simp [Ty.reach] at h2
     | .opt _, 0 | .opt _, 1 | .opt _, n + 3 => simp [Ty.reach] at h2
 
@@ -92,7 +92,7 @@ theorem held_plain {v f} (hv : f.ty.views = false) (hb : f.bound = [])
     fun p P h3 h => absurd h3 (no3 h), by simp [hb, Names], by simp [hb]⟩
 
 /-- A value with nothing in it. -/
-theorem leaf_pt {v p P} (h : hp s v p = some P) (hv : v = .int ∨ v = .lin ∨ v = .nil) : p = [] ∧ P.v = v := by
+theorem leaf_pt {v p P} (h : hp s v p = some P) (hv : v = .int ∨ v = .lin ∨ v = .nil ∨ ∃ g, v = .code g) : p = [] ∧ P.v = v := by
   cases p with
   | nil => simp [hp, follow, root] at h; subst h; simp
   | cons n p =>
@@ -100,13 +100,15 @@ theorem leaf_pt {v p P} (h : hp s v p = some P) (hv : v = .int ∨ v = .lin ∨ 
     simp only [hp, follow, Option.bind_eq_some_iff] at h
     obtain ⟨R, h1, _⟩ := h
     match n with
-    | 0 | 1 | 2 | 3 => rcases hv with rfl | rfl | rfl <;> simp [next, root] at h1
+    | 0 | 1 | 2 | 3 => rcases hv with rfl | rfl | rfl | ⟨_, rfl⟩ <;> simp [next, root] at h1
     | n + 4 => simp [next] at h1
 
 theorem held_int : Held c s .int ⟨.int, [], false, []⟩ :=
   held_plain rfl rfl (fun p P h => by obtain ⟨rfl, hr⟩ := leaf_pt h (by simp); exact ⟨.int, rfl, by rw [hr]; trivial⟩) (by simp)
 theorem held_lin : Held c s .lin ⟨.lin, [], false, []⟩ :=
   held_plain rfl rfl (fun p P h => by obtain ⟨rfl, hr⟩ := leaf_pt h (by simp); exact ⟨.lin, rfl, by rw [hr]; trivial⟩) (by simp)
+theorem held_code {g} : Held c s (.code g) ⟨.code g, [], false, []⟩ :=
+  held_plain rfl rfl (fun p P h => by obtain ⟨rfl, hr⟩ := leaf_pt h (by simp); exact ⟨.code g, rfl, by rw [hr]; rfl⟩) (by simp)
 theorem held_nil {t ns} : Held c s .nil ⟨.opt t, [], false, ns⟩ := by
   have e : ∀ {p P}, hp s .nil p = some P → p = [] ∧ P.v = .nil := fun h => leaf_pt h (by simp)
   constructor
@@ -617,6 +619,10 @@ theorem int_sound (I : Inv c s) {x c'} (h : check c (.int x) = some c') : Good c
 
 theorem lin_sound (I : Inv c s) {x c'} (h : check c (.lin x) = some c') : Good c' (step s (.lin x)) := by
   obtain ⟨s', h1, h2⟩ := give I held_lin h
+  simpa only [Good, step, h1] using h2
+
+theorem code_sound (I : Inv c s) {x g c'} (h : check c (.code x g) = some c') : Good c' (step s (.code x g)) := by
+  obtain ⟨s', h1, h2⟩ := give I held_code h
   simpa only [Good, step, h1] using h2
 
 theorem nil_sound (I : Inv c s) {x t c'} (h : check c (.nil x t) = some c') : Good c' (step s (.nil x t)) := by

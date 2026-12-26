@@ -3,8 +3,8 @@
 Started 2026-12-26. This covers SPEC.md §5.3-§5.5, the part of §5.7 they need, and
 `nonescaping` closures (§7.4). It is a small language with exact rules, written as a program
 (`experiments/calculus/`), so the rules can be tested and not only read.
-**All but closures is proved: calls, signatures, structs, optionals, stores through
-views, branches, loops and early exits** ([proofs/](../proofs/README.md)); the rest is tested. The changes it proposed were made in SPEC.md the same day
+**Proved in Lean: calls, signatures, structs, optionals, stores through
+views, branches, loops, early exits and `nonescaping` closures** ([proofs/](../proofs/README.md)); the rest is tested. The changes it proposed were made in SPEC.md the same day
 (§8, §9). "Rule 6" below is the rule of that name as it stood before.
 
 ## 1. Result
@@ -221,9 +221,9 @@ The first two are now in §5.4. The others went with rule 6.
 - Escaping closures, captured rows, brands and suspending closures (§7.4), `dyn P`, generics, capabilities in rows, fibers,
   `defer`, arrays with indices, `match inout`, `@repr(union)`, nonescaping types
   that hold no view.
-- **A full proof.** Calls, signatures, structs, optionals, stores through views, branches, loops
-  and early exits are proved in Lean. Closures, `throw`, and a callee that rearranges the
-  views behind its parameter are not ([proofs/](../proofs/README.md)). The statement to prove for the rest is: *if every function is accepted, `main`
+- **A full proof.** Calls, signatures, structs, optionals, stores through views, branches, loops,
+  early exits and `nonescaping` closures are proved in Lean. `throw`, and a callee that rearranges the
+  views behind its parameter, are not ([proofs/](../proofs/README.md)). The statement to prove for the rest is: *if every function is accepted, `main`
   never gets stuck.* The invariant is that every unspoiled view's tag is alive, and
   that each tag's storage lies under a place in its bound.
 
@@ -435,3 +435,14 @@ covers early exits**. Both have them now. With new seeds:
 
 If the checker forgets what is known at a `break`, the search finds it after 53 programs, and for a
 `continue` after 19. Both are in `run.py mutants`.
+
+## 14. Closures, proved
+
+Proved on 2026-12-26 with the rules as they stood; no hole was found. The proof does not take the closure
+rules of §9 as given. It writes a closure out as a struct of its captures and a function, and the function value
+as a view of that struct (or, for a `linear` one, the struct itself). The corrections for H5, H6 and H7 then
+follow from the rules for views and calls. [proofs/README.md](../proofs/README.md), step 7, says what is covered and
+what is stricter than SPEC.md.
+
+Lean and `core.py` agree on 39,935 functions in 20,000 random programs with closures, 14,740 of them
+refused.
