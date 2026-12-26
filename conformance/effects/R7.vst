@@ -1,0 +1,9 @@
+// R7: call a closure from inside itself
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+func nest(_ f: nonescaping (nonescaping () -> Unit) -> Unit) {
+    f({}) // @ok
+    f({ f({}) }) // @bad
+}

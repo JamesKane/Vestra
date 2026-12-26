@@ -9,6 +9,8 @@ This directory contains the architecture, high-level component design, and imple
 | [01-architecture.md](01-architecture.md) | System goals, end-to-end compilation pipeline, intermediate representations (AST → Typed HIR → VIL → LLVM IR), SwiftPM package layout, LLVM C API integration, and diagnostic/conformance architecture. |
 | [02-components.md](02-components.md) | Detailed design of each subsystem: driver & manifest, lexer/parser, name resolution, type & protocol checker, capability & `forbid` system, target layout & `comptime` interpreter, VIL ownership/linearity/exclusivity/view passes, and LLVM IR codegen. |
 | [03-roadmap.md](03-roadmap.md) | Phased implementation plan from SwiftPM/LLVM scaffolding through full `conformance/run.py` compliance, native host execution, bare-metal targets, and `vestra audit` tooling, plus risk register and spec coordination notes. |
+| [04-compiler-gaps.md](04-compiler-gaps.md) | What the checker enforces and misses as of 2026-12-05, and the plan to close the gaps before code generation. |
+| [05-core-calculus.md](05-core-calculus.md) | A small tested model of the view, exclusivity and linearity rules (SPEC §5.3-§5.5) and `nonescaping` closures (§7.4): four holes in the former §5.3 rule 6 and the simpler rule that replaced it, and three gaps in the closure rules. The part for straight-line code, calls and signatures is proved in Lean, in [proofs/](../proofs/README.md). |
 
 ## Reference Specifications
 

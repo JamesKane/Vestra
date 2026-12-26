@@ -1,0 +1,16 @@
+// R19: put assembly in a suspending function
+module probe.driver
+import probe.fx
+
+func tick() using Suspend throws(fx.Cancelled) { try fx.checkpoint() }
+
+func spin() {
+    // Safety: a hint with no other effect.
+    with Asm { asm(options: [nomem]) { "yield" } }
+}
+
+func wait() using Suspend throws(fx.Cancelled) {
+    spin() // @ok
+    with Asm { asm(options: [nomem]) { "yield" } } // @bad
+    try tick()
+}

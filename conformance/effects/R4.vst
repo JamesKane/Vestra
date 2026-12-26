@@ -1,0 +1,17 @@
+// R4: keep a view of a thread-bound value across a suspension
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+func tick() using Suspend throws(fx.Cancelled) { try fx.checkpoint() }
+
+@threadbound unique struct PerCore { let bytes: [8]UInt8 }
+
+func total(_ s: Span[UInt8]) -> Int { s.count }
+
+func work(_ p: sink PerCore) using Suspend throws(fx.Cancelled) -> Int { // @bad
+    let s = p.bytes.span() // @bad
+    try tick() // @bad
+    total(s) // @bad
+} // @bad
+func work(_ p: sink PerCore) -> Int { total(p.bytes.span()) } // @ok

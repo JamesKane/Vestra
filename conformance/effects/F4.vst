@@ -1,0 +1,19 @@
+// F4: fork two fibers in a scope and join both
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+func work(_ n: Int) using Suspend throws(fx.Cancelled) -> Int {
+    try fx.checkpoint()
+    n * 2
+}
+
+func total() using Suspend throws(fx.Cancelled | fx.NoStacks) -> Int {
+    try fx.withScope({ [S] scope =>
+        let a = scope.fork(try fx.reserve[1](), { try work(1) })
+        let b = scope.fork(try fx.reserve[1](), { try work(2) })
+        let x = try a.join()
+        let y = try b.join()
+        x + y
+    })
+}

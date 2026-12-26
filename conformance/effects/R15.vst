@@ -1,0 +1,14 @@
+// R15: read the unwritten bytes of a union with `as`
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+@repr(union) struct Either {
+    var small: UInt8
+    var large: UInt64
+}
+
+func peek(_ e: Either, _ n: Int64) -> UInt64 {
+    n as UInt64 // @ok
+    e as UInt64 // @bad
+}

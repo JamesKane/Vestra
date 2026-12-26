@@ -1,0 +1,14 @@
+// A46: share an atomic pointer without anyone asserting it is safe
+module probe.driver
+import probe.model
+
+struct Node { let value: Int }
+
+struct Head { let first: Atomic[MutPtr[Node]?] }
+
+// Safety: nodes are immutable and never freed. // @ok
+@asserted extension Head: Sendable, Shareable {} // @ok
+
+static head: Head = Head(first: Atomic(nil))
+
+public func caseBody(_ given: sink model.Grants) {}

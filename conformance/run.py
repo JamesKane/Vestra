@@ -10,6 +10,7 @@ drops the @bad lines; the bad variant drops the @ok lines.
 
 The compiler is called as
     $VESTRAC check --lib model/model.vst --lib model/wire.vst FILE
+(programs in effects/ get `--lib effects/lib/fx.vst` instead)
 and a rejection counts only if its output contains `[<diagnostic>]` from
 expect.tsv. This command line and those tags are this suite's contract; the
 specification defines neither.
@@ -44,7 +45,7 @@ def balance(text):
 def lint():
     problems = []
     listed = {r["file"] for r in rows()}
-    found = {str(p.relative_to(ROOT)) for d in ("cases", "controls", "ways", "extra")
+    found = {str(p.relative_to(ROOT)) for d in ("cases", "controls", "ways", "extra", "effects")
              for p in (ROOT / d).glob("*.vst")}
     for f in sorted(listed ^ found):
         problems.append(f"{f}: listed in expect.tsv and on disk disagree")
@@ -62,7 +63,7 @@ def lint():
                 problems.append(f"{r['id']}: {name} variant has unbalanced brackets")
             if len(re.findall(r"^module ", v, re.M)) != 1:
                 problems.append(f"{r['id']}: {name} variant needs exactly one module line")
-    for p in sorted((ROOT / "model").glob("*.vst")):
+    for p in sorted([*(ROOT / "model").glob("*.vst"), *(ROOT / "effects" / "lib").glob("*.vst")]):
         if not balance(p.read_text()):
             problems.append(f"{p.name}: unbalanced brackets")
     return problems
@@ -111,16 +112,19 @@ def check():
     if not cc:
         print("VESTRAC is not set: there is no compiler, so nothing is measured.")
         return 2
-    libs = [a for p in ("model.vst", "wire.vst") for a in ("--lib", str(ROOT / "model" / p))]
+    model = [a for p in ("model.vst", "wire.vst") for a in ("--lib", str(ROOT / "model" / p))]
+    effects = ["--lib", str(ROOT / "effects" / "lib" / "fx.vst")]
     unexpected = 0
     with tempfile.TemporaryDirectory() as tmp:
-        def compile_(src):
+        def compile_(src, libs):
             path = pathlib.Path(tmp) / "driver.vst"
             path.write_text(src)
             p = subprocess.run([cc, "check", *libs, str(path)], capture_output=True, text=True, timeout=120)
             return p.returncode == 0, p.stdout + p.stderr
         for r in rows():
-            got = judge(r["kind"], r["diagnostic"], (ROOT / r["file"]).read_text(), compile_)
+            libs = effects if r["file"].startswith("effects/") else model
+            got = judge(r["kind"], r["diagnostic"], (ROOT / r["file"]).read_text(),
+                        lambda src, libs=libs: compile_(src, libs))
             mark = "" if got == r["expect"] else f"   (predicted {r['expect']})"
             unexpected += got != r["expect"]
             print(f"{r['id']:4} {r['port']:14} {got}{mark}")

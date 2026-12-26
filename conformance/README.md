@@ -3,30 +3,80 @@
 The 18 hazards (E01–E18), 11 valid-code controls (W1–W11) and 11 bypasses
 (A1–A11), written in Vestra 2 against [SPEC.md](../SPEC.md).
 
-The predicted verdicts are readings of the specification: the author's and three
-blind reviews. The second review read the state committed as `2d21097` and the
-third `643a501`. The changes made in answer to the third, A20–A27, X4, and the
-later rules (static initialization, raw pointers, volatile ordering and `asm`,
-`@bounded`, `split`, `Mmio`, linear views, capabilities in statics) have had no
-independent check. A partial compiler now exists; see below.
+The predicted verdicts are readings of the specification: the author's and four
+blind reviews. The second read the state committed as `2d21097`, the third
+`643a501` and the fourth `05d8a2f`. The changes made in answer to the fourth,
+A28–A32 and X5 have had no independent check. A partial compiler now exists; see
+below.
+
+## The effects programs
+
+`effects/` was written on 2026-12-26 to test SPEC.md §7.4, §8.2, §9, §12.6 and
+§12.7 by using them. **Nothing in it has been compiled**; every verdict is the
+author's reading. The 2026-12-05 compiler cannot parse `lib/fx.vst`, so
+`run.py check` reports all 38 programs as failures, which says nothing about them.
+
+- `lib/fx.vst` is a small ZIO-style runtime: `retry`, `zipPar`, `race`, scoped
+  fibers, `suspendUntil`, `uninterruptible` and a scheduler with one worker.
+- F1-F8 use it and should be accepted.
+- R1-R30 should each be rejected. Most stand for a hole or contradiction found by
+  the reviews of that day. Their new diagnostic tags are this suite's own.
+
+What writing it found:
+
+| Finding | Outcome |
+|---|---|
+| `zipPar` and `fork` cannot report an empty stack pool as an error: they own `linear` closures, which must be called on every path | Settled, §12.6: `reserve[N]()` can fail, and its `Stacks[N]` is handed to `zipPar`, `race` or `fork` (F8, R27, R28) |
+| `uninterruptible({ restore => ... })` could not be typed: `restore` would be a generic closure, and a suspending closure type that takes a suspending closure | Corrected, §12.6: a second function, `interruptible` |
+| The recommended cleanup could not close a `linear` connection, since the body was not `linear` | Corrected, §12.6 |
+| The cases of `Result` had no names, so a program could not inspect one | Corrected, §9: `ok`, `err` |
+| "The call that lent `f`" was ambiguous when a closure is passed on | Corrected, §12.7 |
+| Nothing said that code after `while true` is unreachable | Corrected, §7.1 |
+| A type with a slot for a waiting `Resumer` is itself `linear`, so a mailbox must be closed by hand | A cost of transitive linearity; kept |
+| No function can turn a pointer into a view for its caller, so each access repeats `MutSpan.raw(p, count: 1)` and an index | A cost of §5.4; kept |
+| Whether `[f(); N]` calls `f` once or `N` times was not stated | Corrected, §11: once |
+| Whether pointers may be compared with `==` was not stated | Corrected, §12.1: yes, without exposing the address |
+| `fx` had two bugs an external review found: results aligned to more than 16 bytes were misplaced, and `run` looped forever on a block size of zero | Fixed: a `comptime` assertion, and a check on entry |
+| A stack too small for its closure is found only at run time, since needs are not known to `comptime` | A cost of §12.7; `vestra audit --stack` reports needs before the program runs |
+| When both sides of `zipPar` fail, the first in order may hold only the `Cancelled` caused by the other | Library matter: `fx` reports the side that failed first |
+
+Not covered: more than one worker (`fork` forms a closure over raw pointers, which
+would then need an `@asserted` wrapper to be `Sendable`), blocking threads, and a runtime `Scope` of
+cleanup actions.
 
 ## Compiler runs
 
-`vestrac 0.2.0-phase2` (parse and type check only) in `compiler/`, from a
-snapshot taken 2026-12-04 15:14 while it was being developed. 60 programs:
+`vestrac 0.5.0-phase5` in `compiler/`, from a snapshot taken 2026-12-05 04:41.
+All 66 programs of that date behave as predicted: 65 pass, and X2 has its control
+rejected, which is also the prediction.
 
-| Programs | Result |
-|---|---|
-| 18: E01, E04, E05, E09, E10, E12, E13, E17, E18, A1, A3, A7–A12, X1 | Mistake rejected with the predicted diagnostic |
-| 13: W1–W11, X3, X4 | Accepted, as predicted. This means little while move and borrow checks are missing |
-| 26: the other E and A cases | Mistake accepted. The compiler reports no moves, linearity, exclusivity, views or compile-time assertions yet |
-| E14 | Wrong reason. **Compiler deviation:** `addr` of a plain `static` demands `RawMemory` and gives `MutPtr`, against §12.3 |
-| A26 | Control rejected: the compiler does not yet accept `linear nonescaping` (§14) |
-| X2 | Control rejected, as predicted |
+The 15 added on 2026-12-23 (A33–A44, X6–X8) test rules that build predates. Run
+with it, A37 passes and the other 14 do not. A38–A40 are accepted mistakes; the
+rest are stopped by missing syntax (`linear` and `using (...)`), by the missing
+`RawCell.ptr()` (§12.4), by an initializer treating plain numbers as borrowed
+(§5.4), or by `T: Trivial` not allowing `copy` (§5.5). So `run.py check` now exits 1.
 
-An earlier snapshot (14:47) rejected E15's control for lacking array-literal and
-const-argument inference, which the specification still does not define. A22
-expects the diagnostic `move-out-of-borrow`, which the compiler does not have.
+On 2026-12-26 SPEC.md dropped function types that store a closure (§7.2, §7.4).
+A30, A38, A40–A44 and X8 were rewritten for that and mean the same mistakes. With
+the same build, 66 of the 81 programs behave as predicted. A30, which used to
+pass, no longer does, because the build cannot parse an `fn` type; A38 and A40
+now stop at missing syntax instead of being accepted.
+
+Later that day A37, A39 and X7 moved to `capability struct` (§8.1), the arena in
+A33-A36 and X6 to the pointer-based one of §12.5, and A45-A47 were added. A37
+stopped passing, because the build cannot parse `capability struct`.
+
+Then the core calculus (`docs/05-core-calculus.md`) replaced §5.3 rule 6. A27 used to
+expect a rejection of a line the rule named as legal, so it now tests using a view
+while its pieces are live. A34 and A35 now fail at the declaration (`needs-disjoint`),
+and A48-A51 stand for the four holes. A52-A54 stand for the three it found in the
+closure rules. Outside `effects/`, 64 of 91 programs now behave as predicted; the build
+cannot compile the controls of A52-A54, so it says nothing about them. A27 is the new failure: the build still
+refuses to use the two pieces together.
+
+This does not show that the rules are enforced. On new programs the compiler had
+not seen, it accepted 23 of 78 mistakes and rejected 4 of 34 legal programs. See
+[the assessment and plan](../docs/04-compiler-gaps.md).
 
 ## Sources
 
@@ -66,7 +116,10 @@ code), **blocked** (rests on something the spec does not define),
 | A1–A11 | Each program as written is rejected (A8 assumes a manifest). The model flaw in `discover` gets round the purpose of A7, A10 and A11 |
 | A12–A19 | Written to show holes; closed, confirmed by the third review |
 | A20–A23 | Written to show holes the third review found; closed on the author's reading |
-| A24–A27, X4 | Written for the five decisions below; closed or legal on the author's reading |
+| A24–A27, X4 | Written for the five decisions below |
+| A28–A32, X5 | Written for the fourth review's findings; closed or legal on the author's reading |
+| A33–A44, X6–X8 | Written for the rules added on 2026-12-23; the author's reading only |
+| A45–A54 | Written for later corrections; the author's reading only. The core calculus models the holes behind A48–A54 |
 | X2 | The control is rejected: a type holding a `RawCell` cannot even be moved to another core. Rust accepts this because moving and sharing are separate properties there |
 
 ## Holes in the specification
@@ -103,11 +156,20 @@ code), **blocked** (rests on something the spec does not define),
 
 | Question | Decision |
 |---|---|
-| The view rules reject ordinary code | `@bounded(by:)` and `@bounded(through:)` (§5.4). Builders and containers of views, several live arena allocations and field-by-field bounds are still rejected |
-| `split` and `chunks` pieces | Compiler-known; no other function yields simultaneous mutable pieces (§5.3) |
+| The view rules reject ordinary code | `@bounded(by:)` and `@bounded(through:)` (§5.4). Builders and containers of views and field-by-field bounds are still rejected. Several live arena allocations were too, until `@disjoint` (below) |
+| `split` and `chunks` pieces | Compiler-known; no other function yields simultaneous mutable pieces of one view (§5.3) |
 | `Mmio` alone breaks memory safety | An `Mmio` discharge carries the `RawMemory` obligations (§12.1, §15) |
 | Linear together with `nonescaping` | Allowed, without `deinit` (§5.4) |
 | A capability wrapped into a `static` | No struct capability at any depth; protocol capability values may be stored (§8.3) |
+
+### Added on 2026-12-23, not reviewed
+
+| Question | Decision | Probes |
+|---|---|---|
+| An allocator could have only one usable mutable result at a time | `@disjoint` results, checked in the body (§5.4); an arena (§12.5) | A33–A36, X6 |
+| How a row argument is determined or written; whether a smaller row fits a larger one | §8.2 | A37, A39, A40, X7 |
+| A closure using a capability its type omits was already an error, but had no probe | §7.4, unchanged | A38 |
+| A closure could not own a linear value | `linear` function types (§7.4) | A41–A44, X8 |
 
 ### Grammar and text, listed but not changed
 
@@ -122,6 +184,33 @@ per-field bounds through `inout`; `MIN % -1`,
 under `@nopanic`; `[val; N]` of a `unique` constant; conformance methods whose
 parameter modes differ from the requirement; whether a `MutSpan` reached through
 an enum payload, array element or `Span` is downgraded to read-only.
+
+### Found by the fourth review and fixed, not re-reviewed
+
+| Problem | Fix |
+|---|---|
+| `nil` could not be returned under `through:` or from a function with no source (X5) | §5.4: empty cases have an empty bound |
+| `through:` an `inout` receiver was ambiguous about what stayed locked | §5.4 |
+| Nothing said two writable views of one source conflict (A27) | §5.3 rule 6, since replaced (below) |
+| Generic `sink` arguments fell under two rules (A23) | §5.4 |
+| A view could point at a by-value or temporary `MutSpan` | §5.4, §13 |
+| A function value forgot what bounded its result (A30) | §5.4 |
+| An `@interrupt` function could be called (A29) | §12.3 |
+| Derived reflection could read a union (A32) | §6.3, §10 |
+| A closure changing a capture was `Sendable` (A28) | §7.3 |
+| Pointer-backed generics hid a token or a non-`Sendable` type (A31) | §5.8, §7.3 |
+
+Not fixed: a function type hides what a closure captured, so a token or brand can
+travel inside one; a non-generic struct holding only integers as addresses is
+still `Sendable`; there is no memory model; closure storage and stack overflow
+are unspecified; `MIN % -1`; a closure cannot record a view it is handed, and no
+method can accept a new view into an existing value; `@nopanic` ignores
+`deinit`.
+
+Since then (2026-12-26), SPEC.md has gained text for closures, whose types no longer hide
+their captures (§7.4), the memory model (§12.2), stack overflow and `@nopanic` with
+`deinit` (§9.1), and `MIN % -1` (§4.1). None of it is reviewed, and no case here
+tests it yet.
 
 ### Costs of the view rules
 
@@ -147,12 +236,12 @@ as in `let v = find(t, key: Key(3))`, cannot be used after that statement.
 
 ### Defects in the text
 
-6. §11 says "integer lanes never trap" and then lists a trap.
-7. §8.4 bans "any linkage attribute"; §12.3 exempts `@inline`.
-8. §7.1's `copyBytes` example writes through a `read` `MutSpan`.
+6. *(Closed: §11 states which lane operations trap.)*
+7. *(Closed: §8.4 exempts `@inline` too.)*
+8. *(Closed: `copyBytes` takes its `MutSpan` `inout`.)*
 9. *(Closed: a type may be both, §5.4.)*
 10. *(Closed: `Mmio` carries the obligations, §12.1.)*
-11. §4.2's equal-alignment rule rejects `[8]UInt8 as Record` (W10).
+11. *(Closed 2026-12-26: `as` needs equal size and a fixed layout, not equal alignment; A45.)*
 
 ## Flaws in the model
 

@@ -1,0 +1,17 @@
+// R6: recurse on one stack through a closure
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+func tick() using Suspend throws(fx.Cancelled) { try fx.checkpoint() }
+
+func trampoline(_ f: nonescaping () using Suspend throws(fx.Cancelled) -> Unit) using Suspend throws(fx.Cancelled) {
+    try f()
+}
+
+func rec(_ n: Int) using Suspend throws(fx.Cancelled) {
+    if n > 0 {
+        try trampoline({ try tick() }) // @ok
+        try trampoline({ try rec(n - 1) }) // @bad
+    }
+}

@@ -1,0 +1,20 @@
+// A31: park a token in a static inside a container that only points at it
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+unique struct Token {
+    private let seal: UInt8
+}
+
+func needs() using Token {}
+
+struct Slot[T] {
+    let address: UInt
+}
+
+comptime func empty() -> Slot[Token] { Slot[Token](address: 0) } // @bad
+
+static parked: Slot[Token] = empty() // @bad
+
+public func caseBody(_ g: sink model.Grants) {}

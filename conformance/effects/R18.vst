@@ -1,0 +1,16 @@
+// R18: carry the caller's capabilities into a forked fiber
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+protocol Clock: Shareable { func now() -> Int }
+struct Fixed { let at: Int }
+extension Fixed: Clock { func now() -> Int { self.at } }
+
+func ask() using Suspend, Clock throws(fx.Cancelled | fx.NoStacks) -> Int {
+    try fx.withScope({ [S] scope =>
+        let c = scope.fork(try fx.reserve[1](), { with Clock = Fixed(at: 3) { Clock.now() } }) // @ok
+        let c = scope.fork(try fx.reserve[1](), { using (Clock) => Clock.now() }) // @bad
+        try c.join()
+    })
+}

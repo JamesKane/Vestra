@@ -1,0 +1,49 @@
+// A33: reset an arena while an allocation from it is live
+module probe.driver
+import probe.model
+
+public nonescaping struct Arena {
+    private let base: MutPtr[UInt8]
+    private let size: Int
+    private var used: RawCell[Int]
+
+    public static func over(_ memory: sink MutSpan[UInt8]) -> Arena {
+        Arena(base: memory.pointer, size: memory.count, used: RawCell(0))
+    }
+
+    @bounded(by: self)
+    @disjoint
+    public func alloc[T: Trivial](_ count: Int, of value: T) -> MutSpan[T]? {
+        if count <= 0 { return nil }
+        let align = Type.of(T).alignment
+        let (bytes, overflow) = count.multiplyingChecked(Type.of(T).size)
+        if overflow { return nil }
+        // Safety: `over` took the buffer's only writable view and the arena's
+        // bound holds it. `used` only grows until `reset`, which needs every
+        // result dead, so no two live results overlap.
+        with RawMemory {
+            var used = MutSpan.raw(self.used.ptr(), count: 1)
+            let here = self.base.byteOffset(by: used[0]).address
+            let rem = (here % align.to[UInt]()).to[Int]()
+            let pad = if rem == 0 { 0 } else { align - rem }
+            if pad > self.size - used[0] { return nil }
+            let at = used[0] + pad
+            if bytes > self.size - at { return nil }
+            used[0] = at + bytes
+            var out = MutSpan.raw(self.base.byteOffset(by: at).cast[T](), count: count)
+            for i in 0..<count { out[i] = copy value }
+            return out
+        }
+    }
+
+    public inout func reset() { self.used = RawCell(0) }
+}
+
+public func caseBody(_ given: sink model.Grants) {
+    var data: [64]UInt8 = [0; 64]
+    var arena = Arena.over(data.mutSpan())
+    var a = arena.alloc[UInt8](4, of: 0)!
+    arena.reset() // @bad
+    a[0] = 1
+    arena.reset() // @ok
+}

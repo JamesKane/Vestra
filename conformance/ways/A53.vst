@@ -1,0 +1,30 @@
+// A53: reach one function value through two `read` borrows of the struct that holds it
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+nonescaping struct Job {
+    var run: nonescaping (nonescaping () -> Unit) -> Unit
+}
+
+func one(_ a: inout Job) {
+    a.run({ })
+}
+
+func both(_ a: Job, _ b: Job) {
+    a.run({ b.run({ }) }) // @bad
+}
+
+func start(_ f: sink nonescaping (nonescaping () -> Unit) -> Unit) {
+    var job = Job(run: f)
+    one(&job)
+    both(job, job)
+}
+
+public func caseBody() {
+    var n = 0
+    start({ h =>
+        var w = MutSpan.of(&n)
+        h()
+        w[0] += 1
+    })
+}

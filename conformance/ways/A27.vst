@@ -1,6 +1,5 @@
-// A27: use together two pieces split by a function of your own
+// A27: use a view while pieces of it, split by a function of your own, are live
 module probe.driver
-forbid RawMemory, Mmio, Asm, Extern
 import probe.model
 
 func halves(_ s: inout MutSpan[UInt8]) -> (MutSpan[UInt8], MutSpan[UInt8]) {
@@ -10,8 +9,10 @@ func halves(_ s: inout MutSpan[UInt8]) -> (MutSpan[UInt8], MutSpan[UInt8]) {
 public func caseBody(_ given: sink model.Grants) {
     var data: [4]UInt8 = [0; 4]
     var view = data.mutSpan()
-    var (a, b) = view.split(at: 2) // @ok
-    var (a, b) = halves(&view) // @bad
+    var (a, b) = halves(&view)
     a[0] = 1
+    view[1] = 3 // @bad
     b[0] = 2
+    a[1] = 4
+    view[1] = 3 // @ok
 }

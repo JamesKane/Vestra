@@ -125,7 +125,7 @@ Because [SPEC.md](../SPEC.md) and [conformance/](../conformance/README.md) are b
 |---|---|---|
 | **Package manifest format (`Vestra.toml`)** (not yet specified in §13) | `VestraDriver` | Keep manifest parsing behind a `PackageConfig` protocol; support `--lib` CLI mode first so `conformance/run.py` works before the manifest format is finalized. |
 | **Pointer dereference syntax** (other than volatile intrinsics) | `VestraSyntax` / `VestraSema` | Keep `Ptr`/`MutPtr` built-in methods in a single table in `VestraSema` so adding `.read()`/`.write()` or `*p` is a localized change. |
-| **`as` alignment rule vs. W10** (§4.2 equal-alignment vs. equal-size) | `VestraSema` (`checkBitCast`) | Isolated to one predicate in `checkBitCast`. |
+| **`as` alignment rule** (§4.2 now needs equal size and a fixed layout; the code still needs equal alignment) | `VestraSema` (`checkBitCast`) | Isolated to one predicate in `checkBitCast`. |
 | **`Sendable` vs. `Sync` for `RawCell` (X2)** | `VestraSema` (marker derivation) | Marker protocol rules are table-driven over `holdsByValue`; splitting `Sendable` into move-vs-share if the spec adopts it touches one module. |
 | **LLVM C API version drift** | `CLLVM` / `VestraLLVM` | All `LLVM*` C calls live strictly inside `VestraLLVM`; no LLVM types leak into `VestraVIL` or `VestraSema`. |
 | **Swift ARC overhead in compiler passes** | `VestraSyntax` / `VestraSema` / `VestraVIL` | Arena-backed `ContiguousArray` storage with `UInt32` IDs avoids class retain/release traffic from Phase 1 onward. |

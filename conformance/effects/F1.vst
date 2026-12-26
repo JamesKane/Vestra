@@ -1,0 +1,16 @@
+// F1: retry around a closure that neither suspends nor can be interrupted
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+struct BadByte { let at: Int }
+
+func parse(_ s: Span[UInt8]) throws(BadByte) -> UInt8 {
+    if let b = s.get(0) { b } else { throw BadByte(at: 0) }
+}
+
+func twice(_ s: Span[UInt8]) throws(BadByte) -> UInt8 {
+    try fx.retry(2, { try parse(s) })
+}
+
+func always() -> Int { fx.retry(2, { 7 }) }

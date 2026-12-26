@@ -1,0 +1,15 @@
+// R26: borrow a packed field that may be misaligned
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+@repr(packed) struct Wire {
+    var tag: UInt8
+    var length: UInt32
+}
+func bump(_ n: inout UInt32) { n = n &+ 1 }
+
+func grow(_ w: inout Wire) {
+    w.length = w.length &+ 1 // @ok
+    bump(&w.length) // @bad
+}

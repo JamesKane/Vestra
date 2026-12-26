@@ -1,0 +1,11 @@
+// R14: resume a fiber that may have ended
+module probe.driver
+import probe.fx
+
+func drive(_ f: sink Fiber) {
+    // Safety: the caller started it on a sound stack.
+    with RawMemory {
+        if let g = f.resume() { drive(g) }
+        if let g = f.resume() { drive(g) } // @bad
+    }
+}

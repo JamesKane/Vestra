@@ -1,0 +1,12 @@
+// A44: drop a linear closure without calling it
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+public func caseBody(_ given: sink model.Grants) {
+    var g = given
+    let lease = g.dpu4.power()
+    let loan = lease.scanout(g.buf.clean())
+    let job: some linear () -> Unit = { _ = loan.retire() }
+    job() // @ok
+}

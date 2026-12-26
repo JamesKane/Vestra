@@ -1,0 +1,18 @@
+// A52: copy a function value, to run a closure inside itself
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+func again(_ f: nonescaping (nonescaping () -> Unit) -> Unit) {
+    f({ })
+    let g = copy f // @bad
+    f({ g({ }) }) // @bad
+}
+
+public func caseBody() {
+    var n = 0
+    again({ h =>
+        var w = MutSpan.of(&n)
+        h()
+        w[0] += 1
+    })
+}

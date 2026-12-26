@@ -1,0 +1,13 @@
+// R13: receive a resumer and forget it
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+func wait(_ box: fx.Mailbox[Int]) using Suspend throws(fx.Cancelled) -> Int {
+    try box.wait()
+}
+
+func onEvent(_ r: sink fx.Resumer[Int], _ ready: Bool) {
+    if ready { r.resume(1) } else { r.resume(0) } // @ok
+    if ready { r.resume(1) } // @bad
+}

@@ -1,0 +1,25 @@
+// A39: pass a function with a larger row than the parameter allows
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+capability struct Db {
+    private let seal: UInt8
+}
+
+capability struct Log {
+    private let seal: UInt8
+}
+
+func find() using Db -> Int { 1 }
+func note() using Log {}
+
+func one() -> Int { 1 }
+func pure(_ body: nonescaping () -> Int) -> Int { body() }
+
+func go() using Db -> Int {
+    pure(one) // @ok
+    pure(find) // @bad
+}
+
+public func caseBody(_ given: sink model.Grants) {}

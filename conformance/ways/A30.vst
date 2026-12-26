@@ -1,0 +1,22 @@
+// A30: turn a generic function into a value that forgets what bounds its result
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+protocol Peek {
+    func get() -> UInt8
+}
+
+extension UInt8: Peek {
+    func get() -> UInt8 { self }
+}
+
+func erase[T: Peek](_ x: T) -> dyn Peek { x }
+
+func dangle() -> dyn Peek { // @bad
+    let hide: fn(UInt8) -> dyn Peek = erase[UInt8] // @bad
+    let n: UInt8 = 7 // @bad
+    hide(n) // @bad
+} // @bad
+
+public func caseBody(_ g: sink model.Grants) {}

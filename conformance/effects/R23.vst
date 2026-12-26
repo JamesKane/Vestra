@@ -1,0 +1,7 @@
+// R23: store a closure under a bare function type
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+struct Hook[F: () -> Int] { let f: F } // @ok
+struct Hook { let f: () -> Int } // @bad

@@ -1,0 +1,19 @@
+// R29: hand a view of a thread-local back out of its accessor
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+func tick() using Suspend throws(fx.Cancelled) { try fx.checkpoint() }
+
+@thread_local static table: [64]UInt8 = [0; 64]
+
+func read(_ pick: nonescaping ([64]UInt8) -> UInt8) using Suspend throws(fx.Cancelled) -> UInt8 { // @ok
+    let s = table.access(pick) // @ok
+    try tick() // @ok
+    s // @ok
+} // @ok
+func read(_ pick: nonescaping ([64]UInt8) -> Span[UInt8]) using Suspend throws(fx.Cancelled) -> UInt8 { // @bad
+    let s = table.access(pick) // @bad
+    try tick() // @bad
+    s[0] // @bad
+} // @bad

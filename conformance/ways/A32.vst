@@ -1,0 +1,22 @@
+// A32: derive a reflective reader for a union
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+protocol Show {
+    comptime func show() -> Int { 0 }
+}
+
+struct Plain {
+    let a: UInt32
+}
+
+@repr(union) struct Both {
+    let a: UInt32
+    let b: UInt32
+}
+
+derive(Show) for Plain
+derive(Show) for Both // @bad
+
+public func caseBody(_ g: sink model.Grants) {}

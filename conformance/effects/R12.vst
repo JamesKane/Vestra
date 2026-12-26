@@ -1,0 +1,14 @@
+// R12: let a child fiber out of its scope
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+func work() using Suspend throws(fx.Cancelled) -> Int { 1 }
+
+func leak() using Suspend throws(fx.Cancelled | fx.NoStacks) {
+    let x = try fx.withScope({ [S] scope =>
+        let c = scope.fork(try fx.reserve[1](), { try work() })
+        try c.join() // @ok
+        c // @bad
+    })
+}

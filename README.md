@@ -9,7 +9,7 @@
 
 ## Documents
 
-- [SPEC.md](SPEC.md) — The complete Vestra 2 language specification (core language, grammar, systems primitives, and formal soundness guarantees).
+- [SPEC.md](SPEC.md) — The complete Vestra 2 language specification (core language, grammar, systems primitives, and the soundness guarantees it is designed to give).
 - [ENFORCEMENT.md](ENFORCEMENT.md) — The rule in Vestra 2 that answers each of the 18 Sky1 hazards, 11 controls, and 11 bypasses. By design; only partly measured against an early compiler.
 - [conformance/](conformance/README.md) — Those cases ported to Vestra 2 source, with a runner, and the specification holes the port found (several definitions are still missing, and the latest rules are unreviewed).
 - [SWIFT-GAPS.md](SWIFT-GAPS.md) — Which of Embedded Swift's gaps for systems work the specification covers.
@@ -33,3 +33,4 @@
    - Arithmetic that traps in every profile, a derived `Sendable` marker, borrowing captures for `nonescaping` closures, and a checked `@nopanic`
    - `unique struct` for move-only capabilities, and an `as` and `derive` that cannot reach private fields
    - Left-to-right evaluation order, `p.address`, `StrConst` for static strings, `RawCell[T]` for interior storage, and a defined capability model (§8)
+5. **Effect-oriented programs in the style of ZIO** (added 2026-12-26, unreviewed): error sets in `throws`, closures with their own type, associated and captured rows, compiler-known suspension on small exact-size stacks, and scheduling and interruption as library code (SPEC.md §12.6–§12.7)

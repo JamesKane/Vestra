@@ -1,0 +1,16 @@
+// A28: change a captured variable from a closure that must be sendable
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+func run(_ work: @sendable nonescaping () -> Unit) {
+    work()
+}
+
+public func caseBody(_ given: sink model.Grants) {
+    var g = given
+    var n: UInt32 = 0
+    run({ _ = n }) // @ok
+    run({ n = n &+ 1 }) // @bad
+    g.input = n
+}

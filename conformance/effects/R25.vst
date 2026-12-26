@@ -1,0 +1,9 @@
+// R25: treat == on arrays as a lane mask
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+func pick(_ a: [4]Int32, _ b: [4]Int32) -> [4]Int32 {
+    select(a.laneEq(b), a, b) // @ok
+    select(a == b, a, b) // @bad
+}

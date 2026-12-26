@@ -1,0 +1,13 @@
+// R24: use the value of a `try` inside its operand
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+struct Late { let ms: Int }
+struct Page { let size: Int }
+func fetch() throws(Late) -> Page { Page(size: 1) }
+
+func size() throws(Late) -> Int {
+    (try fetch()).size // @ok
+    try fetch().size // @bad
+}

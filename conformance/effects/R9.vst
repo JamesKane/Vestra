@@ -1,0 +1,16 @@
+// R9: change a capture in a stored closure that can be called again
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+struct Hook[F: () -> Int] { let f: F }
+
+func make() -> Int {
+    var n: Int = 0
+    let h = Hook(f: { n }) // @ok
+    let h = Hook(f: { // @bad
+        n += 1 // @bad
+        n // @bad
+    }) // @bad
+    h.f()
+}

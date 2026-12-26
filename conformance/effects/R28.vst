@@ -1,0 +1,18 @@
+// R28: use one reservation twice
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+func work(_ n: Int) using Suspend throws(fx.Cancelled) -> Int {
+    try fx.checkpoint()
+    n
+}
+
+func sum() using Suspend throws(fx.Cancelled | fx.NoStacks) -> Int {
+    let room = try fx.reserve[2]()
+    let (a, b) = try fx.zipPar(room, { try work(1) }, { try work(2) })
+    let more = try fx.reserve[2]()
+    let (c, d) = try fx.zipPar(more, { try work(3) }, { try work(4) }) // @ok
+    let (c, d) = try fx.zipPar(room, { try work(3) }, { try work(4) }) // @bad
+    a + b + c + d
+}

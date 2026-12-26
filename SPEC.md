@@ -4,17 +4,17 @@
 
 Vestra 2 has one organizing rule:
 
-> **Everything that matters is in the signature. Nothing that matters is hidden.**
+> **What a function needs from its caller is in its signature. What it does on its own authority is written in its body, at a `with`.**
 
-A function's signature states what it borrows versus consumes (`read`/`inout`/`sink`), how it can fail (`throws(E)`), and what authority it can reach (`using ...`). If a behaviour is not written in a type or signature, the compiler guarantees it cannot occur.
+A function's signature states what it borrows versus consumes (`read`/`inout`/`sink`), how it can fail recoverably (`throws(E)`), and what authority its caller must supply (`using ...`). A body may also bind authority it can obtain itself: `with RawMemory { ... }`, or `with Alloc = value { ... }` over a value it can name. That is visible in the body, not in the signature, and unsafe discharges are audited (§12.1). Where a caller needs a guarantee that something **cannot** happen, however deep the call, the signature says so with `@nopanic` (§9.1) or `@without(Cap)` (§8.5), and the compiler checks it.
 
 ---
 
 ## 1. Vision, priorities, and non-goals
 
-Vestra 2 serves **operating systems** (bare-metal kernels, drivers, userland services) and **high-performance applications** (engines, audio, numerics, simulation) with **one language and no mode switch**. There is no freestanding vs. hosted dialect, no strict vs. managed split, and no global allocator assumption.
+Vestra 2 is **first a language for operating systems**: bare-metal kernels, drivers and userland services. It also suits performance-critical application code (engines, audio, numerics, simulation) that fits the same constraints, with **one language and no mode switch**. Where the two pull apart, the kernel wins. Applications should know what is absent today: stackless coroutines (fibers have a small stack each, §12.7), a dynamic-linking model, and heap containers of views (§5.4, §16). There is no freestanding vs. hosted dialect, no strict vs. managed split, and no global allocator assumption.
 
-Priorities, in order: **safety, performance, security — weighted by comprehensibility.** When expressive power conflicts with comprehensibility, comprehensibility wins, and the boundary is bridged by ordinary libraries or external code generators (e.g., machine-description compilers), never by adding language magic.
+Priorities, in order: **safety, performance, security — weighted by comprehensibility.** When expressive power conflicts with comprehensibility, comprehensibility wins, and the boundary is bridged by ordinary libraries or external code generators (e.g., machine-description compilers), never by adding language magic. One exception is deliberate: effect-oriented programs (typed environment, typed errors, composable effects, structured fibers) are supported at the cost of a few extra generic forms (§7.2, §7.4, §8.2, §9). Code that does not use them need not know them. §12.6 shows the result.
 
 **Non-goals (design invariants):**
 
@@ -23,7 +23,7 @@ Priorities, in order: **safety, performance, security — weighted by comprehens
 - **No exceptions or stack unwinding.** Errors are values (`Result[T, E]` / `throws(E)`).
 - **No inheritance, no classes, no virtual-by-default.** Composition and protocols only.
 - **No surface references (`&T`/`&mut T`) and no lifetime syntax (`'a`).** Ownership is parameter modes; view lifetimes are inferred from scope and signature.
-- **No concurrency runtime in the language.** No `async`/`await`, `spawn`, `select`, `Channel`, or `Future` in the grammar. Concurrency is built in libraries over `Atomic[T]`, move semantics, and non-escaping closures.
+- **No concurrency runtime in the language.** No `async`/`await`, `spawn`, `select`, `Channel`, or `Future` in the grammar. Threads, fibers and structured concurrency are built in libraries over `Atomic[T]`, move semantics, and non-escaping closures (§12.6). The language knows only which functions may suspend (`Suspend`, §12.7); it never schedules anything.
 - **No macro language or AST quasiquoting.** Compile-time work is pure `comptime` evaluation, read-only type reflection, and `derive`. Large-scale code generation (registers, IPC stubs, machine graphs) is done by host tools outside the language.
 - **No `unsafe` keyword.** Unsafe operations are four granular capabilities (`RawMemory`, `Mmio`, `Asm`, `Extern`) governed by the same `using`/`with` mechanism as every other authority, and bannable per module/package.
 - **No preprocessor.** Conditional compilation is `comptime` branching on `cfg`, with every branch type-checked.
@@ -36,20 +36,21 @@ Priorities, in order: **safety, performance, security — weighted by comprehens
 
 **The local-reasoning test.** Pick any line of Vestra 2; a developer can answer five questions from the signatures and types in scope and the line itself, without reading another file:
 
-1. Does this allocate? *(only if `Alloc` is in the row, or the line uses a value whose type names an allocator it owns — `Box[T, A]`, `Vec[T, A]`; §8.3)*
-2. Does this copy a non-trivial value? *(only where `copy` is written; implicit copies are `Trivial` values of at most 64 bytes and read-only views of two words, §5.2)*
+1. Can this allocate? *(certainly not if the callee is `@without(Alloc)`, §8.5. Otherwise an `Alloc` in the row, or a type naming an allocator — `Box[T, A]`, `Vec[T, A]`, §8.3 — says that it may; their absence is not a guarantee, since a callee may bind an allocator it can name, or use a value that wraps one)*
+2. Does this copy a non-trivial value? *(only where `copy` is written; implicit copies are `Trivial` values of canonical size at most 64 bytes and read-only views of two words, §5.2; naming a `const` also writes its value out at each use, §4.3)*
 3. Does this call indirectly? *(only through `dyn Protocol`, a function value, or a protocol capability in the row, §8.1)*
-4. Can this fail recoverably? *(only if `throws(E)` / `try` is present. Traps are a separate, closed list: §9.1)*
-5. What authority can this reach? *(its `using` capability row, plus authority held by the values passed to it, §8.3)*
+4. Can this fail recoverably? *(only if `throws(E)` / `try` is present. Traps are a separate, closed list, and `@nopanic` excludes them: §9.1)*
+5. What authority does this take from its caller? *(its `using` capability row, plus authority held by the values passed to it, §8.3. What it may bind for itself is limited by what it can name, by its module's `forbid`, §8.4, and by `@without`, §8.5)*
 
 **The compiler-known core.** Only types and operations whose semantics the compiler *must* enforce are built into the language:
 
-- **Primitives:** `Int8`..`Int64`, `UInt8`..`UInt64`, `Int`, `UInt`, `Float32`, `Float64`, `Bool`, `Unit`, `Never`, fixed arrays/vectors `[N]T`.
-- **Core algebraic types:** `Optional[T]` (`T?`), `Result[T, E]` (`throws(E)`).
+- **Primitives:** `Int8`..`Int128`, `UInt8`..`UInt128`, `Int`, `UInt`, `Float32`, `Float64`, `Bool`, `Unit`, `Never`, fixed arrays/vectors `[N]T`.
+- **Core algebraic types:** `Optional[T]` (`T?`), `Result[T, E]` (`throws(E)`), ranges (`a..<b`, `a..b`).
 - **Memory & views:** `Ptr[T]`, `MutPtr[T]`, `Span[T]`, `MutSpan[T]`, `Str` (UTF-8 `Span[UInt8]` view), `StrConst` (static string, §4.4), `RawCell[T]` (§12.4).
 - **Concurrency & hardware primitives:** `Atomic[T]`, `MemoryOrder`, volatile load/store intrinsics, inline `asm`.
+- **Suspension:** the capability `Suspend` and the type `Fiber` (§12.7).
 - **Compile-time reflection:** `Type`, `Field`, `cfg`.
-- **Marker protocols:** `Primitive`, `Trivial`, `Copyable`, `Discardable`, `Escapable`, `Sendable` (§7.3).
+- **Marker protocols:** `Primitive`, `Trivial`, `Copyable`, `Discardable`, `Escapable`, `Sendable`, `Shareable` (§7.3).
 
 Everything else — `Box`, `Vec`/`Buffer`, `Arc`, `String`, `HashMap`, `Mutex`, `Channel`, `MmioView`, `Sysreg`, `PerCpu`, `Matrix`, `Arena` — is **ordinary library code** with no special compiler status.
 
@@ -62,18 +63,18 @@ The surface syntax is Swift- and Scala-3-flavoured: `func`, `struct`, `enum`, `p
 - **Brace-delimited blocks always.** Indentation is formatting, never grammar.
 - **Newlines separate.** Inside `{ }`, and at file level, a newline ends a statement, declaration, member or `match` arm; `;` does the same and is optional. A newline does **not** separate:
   1. while the innermost unclosed bracket is `(` or `[` (a `{` opened inside them separates by newline within its own body);
-  2. after a line that **ends** with a binary or assignment operator, `.`, `,`, `:` or `=>`, or with a complete attribute;
-  3. before a line that **begins** with `.`, `else`, `catch`, or a binary operator that has no prefix form (every binary operator except `-` and `&`);
+  2. after a line that **ends** with a binary or assignment operator, `.`, `?.`, `,`, `:`, `->` or `=>`, or with a complete attribute;
+  3. before a line that **begins** with `.`, `?.`, `else`, `catch`, or a binary operator that has no prefix form (every binary operator except `-` and `&`);
   4. in a declaration header, before a line that begins with `using`, `throws`, `->` or `where`;
   5. between the strings of an `asm` template.
 
-  So a line beginning with `(`, `[`, `-` or `&` always starts something new, never a call, index, subtraction or bit-and on the previous line. A line beginning with `.` continues a method chain; a leading-dot value such as `.none` that must stand on its own line follows a `;`.
+  So a line beginning with `(`, `[`, `-` or `&` always starts something new, never a call, index, subtraction or bit-and on the previous line. A line beginning with `.` continues a method chain; a leading-dot value such as `.idle` that must stand on its own line follows a `;`.
 - **Expression blocks:** A block evaluates to its final expression; `return` is for early exit. `if` and `match` are expressions.
 - **Block heads:** In the head of `if`, `while`, `for` and `match`, a `{` always opens the body. A closure literal there must be parenthesized.
 - **Brackets after an expression:** `e[...]` parses as one *bracket-application*. It is a generic instantiation when `e` names a type or a generic function, and an index otherwise. The grammar stays context-free; the distinction is made in name resolution.
 - **Comments:** `//` to end of line; `/* ... */` block comments **nest**.
 - **Source encoding:** UTF-8. Identifiers are ASCII letters/digits/`_` (starting with letter or `_`).
-- **Contextual words:** `read`, `type`, `asm`, `volatile`, `out` and `clobbers` are reserved only in the position where the grammar uses them (a parameter mode, a protocol or extension member, a statement opening with `asm(`, an `asm` argument). Elsewhere they are ordinary identifiers, so a method may be named `read`.
+- **Contextual words:** `read`, `type`, `asm`, `volatile`, `out`, `lateout`, `sym`, `options` and `clobbers` are reserved only in the position where the grammar uses them (a parameter mode, a protocol or extension member, a statement or declaration opening with `asm(` or `asm {`, an `asm` argument). Elsewhere they are ordinary identifiers, so a method may be named `read`.
 
 ---
 
@@ -81,39 +82,46 @@ The surface syntax is Swift- and Scala-3-flavoured: `func`, `struct`, `enum`, `p
 
 ### 4.1 Numeric primitives and arithmetic
 
-Integers: `Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32`, `UInt64`, and pointer-sized `Int`, `UInt`. Floats: `Float32`, `Float64`. Each integer type exposes compile-time `T.min`, `T.max`, and `T.bitWidth`.
+Integers: `Int8`, `Int16`, `Int32`, `Int64`, `Int128`, `UInt8`, `UInt16`, `UInt32`, `UInt64`, `UInt128`, and pointer-sized `Int`, `UInt`. Floats: `Float32`, `Float64`. Each integer type exposes compile-time `T.min`, `T.max`, and `T.bitWidth`. The 128-bit types have an alignment of 16 on every target; `a.to[UInt128]() * b.to[UInt128]()` on two `UInt64`s is the full product.
 
-- **Overflow:** `+`, `-`, `*`, unary `-`, and `MIN / -1` **trap in every profile** (never undefined behaviour, and never a silent wrap). The program that is tested is the program that ships. Constant expressions that overflow are compile errors.
-- **Explicit wrapping & checked ops:** `&+`, `&-`, `&*` always wrap, and are the written opt-out for hot paths and modular arithmetic. `addingChecked`, `subtractingChecked`, and `multiplyingChecked` return `(T, Bool)` where the second element is `true` on overflow.
+- **Overflow:** `+`, `-`, `*`, unary `-`, `MIN / -1`, and `MIN % -1` **trap in every profile** (never undefined behaviour, and never a silent wrap). The program that is tested is the program that ships. Constant expressions that overflow are compile errors.
+- **Explicit wrapping & checked ops:** `&+`, `&-`, `&*` always wrap, and are the written opt-out for hot paths and modular arithmetic. `addingChecked`, `subtractingChecked`, and `multiplyingChecked` return `(T, Bool)` where the second element is `true` on overflow. `addingSaturating`, `subtractingSaturating` and `multiplyingSaturating` clamp to `T.min`/`T.max`.
 - **Division/remainder by zero** traps in all profiles.
 - **Shifts:** `<<` and `>>` operate in the left operand's type (`>>` is arithmetic on signed, logical on unsigned). A shift amount `< 0` or `>= T.bitWidth` traps in every profile; on constants it is a compile error. `x.shiftedWrapping(left: n)` / `(right: n)` take the amount modulo `T.bitWidth`.
 - **Typed literals:** Unannotated integer and float literals adopt their expected context type (including inside shifts, binary ops, `if`/`match` arms, and calls) before codegen — e.g. `let k: UInt64 = 1 << 32` computes in `UInt64`, never in 32-bit `int`. A literal with no context type is `Int` or `Float64`.
 - **No implicit numeric conversions:**
   - `x.to[T]()` converts and **traps** if `x` does not fit `T` (including `NaN` or out-of-range float-to-int).
-  - `x.toWrapping[T]()` truncates or sign/zero-extends without trapping.
-  - `T(literal)` types a literal explicitly (`UInt64(1)`). `T(x)` on a non-literal numeric `x` is a compile error naming `.to` and `.toWrapping`.
+  - `x.toWrapping[T]()` truncates or sign/zero-extends between integer types without trapping (a compile error on floats).
+  - `x.toChecked[T]() -> T?` converts, and yields `nil` exactly where `.to` would trap.
+  - `x.toSaturating[T]()` converts an integer or a float to an integer by clamping out-of-range values to `T.min`/`T.max` and mapping `NaN` to `0`.
+  - `T(literal)` types a literal explicitly (`UInt64(1)`). `T(x)` on a non-literal numeric `x` is a compile error naming `.to`, `.toChecked`, `.toWrapping`, and `.toSaturating`.
 
 ### 4.2 Byte reinterpretation (`as`)
 
 `x as T` reinterprets the bits of `x` as type `T`. It is permitted **only** when:
 1. Both source and target types are `Trivial`,
-2. Both have identical compile-time size and alignment, computed from the real layout including `@repr` and `@bits` attributes,
-3. **Every bit pattern of the source is a valid value of the target.** So the target may not be or contain a `Bool`, an `enum`, an `Optional`, a `Ptr`/`MutPtr` or a `StrConst` (use `E.from(raw)`, `x != 0`, or `Ptr.fromAddress` under `RawMemory`),
-4. The source has no padding bytes,
+2. Both have the same compile-time size, computed from the real layout including `@repr` and `@bits` attributes. Their alignments may differ, since `as` works on a value and not on an address. **The layout must be one this specification fixes:** at any depth, neither type may hold by value a tuple of two or more elements, an enum without a raw type, or a struct that has two or more fields and is not `@repr(C)` or `@repr(packed)`, because the compiler orders the parts of those as it likes (§6.3),
+3. **Every bit pattern of the source is a valid value of the target.** So the target may not be or contain a `Bool`, an `enum`, an `Optional`, a `Ptr`/`MutPtr`, a `StrConst`, or a function pointer (`fn` or `@interrupt fn`) (use `E.from(raw)`, `x != 0`, or `Ptr.fromAddress` under `RawMemory`),
+4. The source is not and does not contain a `@repr(union)`, whose bytes may be uninitialized beyond the active field, and has no padding bytes, and no unused bits in a struct with `@bits` fields (the bytes are taken in the target's own order),
 5. **Every part of both types is visible at the call site.** For every struct held by value (§5.8) in the source or the target, at any depth, all of its fields are accessible there. Wrapping a type does not hide it: `bytes as [1]Handle` and `bytes as Wrapper` are rejected whenever `bytes as Handle` is. This prevents forging private capability and handle types by bit-casting.
 6. **Neither type mentions a type parameter or a brand** (§7.4). `as` therefore cannot move a value from one brand to another, and a generic body cannot cast on a caller's behalf to a type it cannot inspect.
 
+**From a byte buffer.** `bytes.loadAs[T](at: i) -> T?`, on a `Span[UInt8]`, copies `T`'s size in bytes starting at `i` and reinterprets them. It has every rule above for the target type, needs no capability, and gives `nil` if the bytes are not all in the span. It is how a parser reads a packet or disk header; fields in another byte order are swapped afterwards.
+
 ### 4.3 Bindings
 
-- `let` (immutable) and `var` (mutable) at local scope. Every local is definitely-assigned before use.
-- `const` at module or struct scope: immutable, compile-time-evaluated value.
-- `static` at module scope: fixed-address storage. A `static` may hold **only** an immutable value, an `Atomic[T]`, a `RawCell[T]` (§12.4), or a struct/array composed of those — never a plain mutable value. Every core can reach a `static`, so its type must be `Sendable` (§7.3): a bare `RawCell` is rejected, a library `Mutex[T]` that asserts `Sendable` is accepted.
+- `let` (immutable) and `var` (mutable) at local scope. A declaration may omit its initializer (`let x: T`, `var x: T`); every local must be definitely-assigned before use (§5.7).
+- `const` at module or struct scope: immutable, compile-time-evaluated value. A `const`'s type must be `Copyable`, `Discardable`, and `Escapable` — it may not be or hold a `unique`, `capability`, or `linear` type, a `nonescaping` view, an `Atomic`, or a `RawCell`, since each use materializes a fresh copy of the value.
+- `static` at module scope: fixed-address storage. A `static` may hold **only** an immutable value, an `Atomic[T]`, a `RawCell[T]` (§12.4), or a struct/array composed of those — never a plain mutable value. Every core can read a `static` concurrently, so its type must be `Shareable` (§7.3): a bare `RawCell` is rejected (it is `Sendable` but not `Shareable`), while a library `Mutex[T]` that asserts `Shareable` is accepted.
 - `@noinit static` (§12.3): uninitialized `.bss` storage of a `Trivial` type, reachable only via `addr(decl)` under `RawMemory`.
 
-**Static initialization.** A `static` other than a `@noinit` one is initialized **at compile time, in every profile**.
+- `@extern("C") static name: T` **refers to** a data symbol defined elsewhere, in C, assembly or a linker script, and defines nothing. It has no initializer. The program cannot see who writes it, so, like a `@noinit` one, it is reachable only through `addr(name)`, a `MutPtr[T]`. With `@weak` the symbol may be missing, and `addr(name)` is a `MutPtr[T]?`. A linker-script label is declared as a `UInt8` and used for its address: `addr(__bss_start).address`. Declaring one is subject to `forbid Extern` (§8.4).
+- `@thread_local static name: T = value` has one instance for each thread, each starting as the value given and never destroyed. It is reached only by `name.access(f)`, with `f: nonescaping (T) using C throws(E) -> R`, where `C` may not contain `Suspend`, and `R` and every member of `E` must be `Escapable`. Otherwise a fiber could resume on another thread with a view of the first one's instance, whether it suspended inside `f` or `f` handed the view back. Its type need not be `Shareable`, so a `RawCell` is allowed. It is a compile error on a target that defines no thread-local storage.
+
+**Static initialization.** A `static` other than a `@noinit` or `@extern` one is initialized **at compile time, in every profile**.
 
 - Its initializer is any expression `comptime` can evaluate (§10): for example literals, operators, `if`, struct, enum, tuple and array construction, `Atomic(v)`, `RawCell(v)` and calls to `comptime func`s, including a type's `comptime static func`. A library type with `private` fields that is meant to live in a `static` offers such a constructor. A call to any other function is a compile error.
-- It may contain `addr(decl)` and `addr(table[i])`. These are link-time constants: they can be stored in the value being built, but compile-time code cannot read through them, compare them or take their `.address`.
+- It may contain `addr(decl)` and `addr(table[i])`. It may also contain `addr(decl.field)`, at any depth of `var` or `let` fields of a `static`. These are link-time constants: they can be stored in the value being built, but compile-time code cannot read through them, compare them or take their `.address`.
 - The storage is emitted already holding the value. No guard, flag, lazy path or initializer code exists for it, so it may be used from an exception vector or the panic handler. An all-zero value may be placed in zero-filled storage; whatever loads the image, or runs first in it, must have cleared that storage.
 - A `static` is never destroyed: its `deinit` does not run. Its type may not be `linear`, since nothing could consume it.
 - A `static` has **exactly one definition**, emitted by the module that declares it. Every use in every module refers to that storage, including uses in generic or inlined code compiled elsewhere. (What separately loaded images share is a matter for a dynamic-linking model, which this specification does not yet have.)
@@ -152,50 +160,69 @@ Method receivers use the same modes: `func` (`read self`), `inout func` (`inout 
 
 Every binding is **affine**: passing it to a `sink` parameter, returning it, or otherwise moving it leaves its place uninitialised (§5.7). Use-after-move is a compile error naming the move site — including when moving out of a struct field or an `Optional` slot via `.take()`.
 
-- **`Trivial` types.** A type is `Trivial` if it is a primitive, a `Ptr[T]`/`MutPtr[T]`, a `StrConst`, or a `struct`, `enum` (with or without payloads), `Optional[T]`, `[N]T` or tuple whose fields and payloads are all `Trivial` — provided it has no `deinit`, is not `unique` or `linear`, is not `nonescaping`, and holds no `Atomic` or `RawCell`. This one definition governs implicit copy, `as` (§4.2), `@noinit` (§12.3) and `@repr(union)` (§6.3).
-- **Implicit copy.** A `Trivial` value of **at most 64 bytes** copies implicitly. A larger `Trivial` value (such as `[4096]UInt8`) is `Copyable` but needs `copy x`, so a large `memcpy` is never silent. Passing by `read` never copies, whatever the size.
-- **Views copy implicitly.** `Span[T]` and `Str` are not `Trivial` (they are `nonescaping`), but they copy implicitly: a copy is another read-only view with the same bound. A `MutSpan[T]` is **never** `Trivial` and **never** `Copyable`.
+- **`Trivial` types.** A type is `Trivial` if it is a primitive, a `Ptr[T]`/`MutPtr[T]`, a `StrConst`, a function pointer `fn`, or a `struct`, `enum` (with or without payloads), `Optional[T]`, `[N]T` or tuple whose fields and payloads are all `Trivial` — provided it has no `deinit`, is not `unique`, `capability`, or `linear`, is not `nonescaping`, and holds no `Atomic` or `RawCell`. This one definition governs implicit copy, `as` (§4.2), `@noinit` (§12.3) and `@repr(union)` (§6.3).
+- **Implicit copy.** A concrete `Trivial` value whose **canonical 64-bit size** (treating pointer-sized scalars `Int`, `UInt`, `Ptr`, `MutPtr`, `StrConst`, and `fn` as 8 bytes, so type-checking never varies between 32-bit and 64-bit targets) is **at most 64 bytes** copies implicitly. A larger `Trivial` value (such as `[4096]UInt8`) is `Copyable` but needs `copy x`, so a large `memcpy` is never silent. In generic code, a type parameter bounded only by `Trivial` does not copy implicitly (write `copy x`), whereas one bounded by `Primitive` always does. Passing by `read` never copies, whatever the size.
+- **Views copy implicitly.** `Span[T]`, `Str`, and `dyn P` are not `Trivial` (they are `nonescaping`), but they copy implicitly: a copy is another read-only view with the same bound. A `MutSpan[T]` is **never** `Trivial` and **never** `Copyable`.
 - **Non-trivial `Copyable` types require explicit `copy x`.** Duplicating a non-trivial value is never silent.
-- **`unique struct`.** A struct declared `unique` has exactly one owner: it is never `Trivial` and never `Copyable`, whatever its fields. Unlike a `linear` value it may simply go out of scope. It is how a capability, token or lease says so in its declaration, without an empty `deinit`. A `unique` or `linear` type may also be `nonescaping`; every `linear` type is already move-only.
-- **Move-only types** (`unique` types, types with `deinit`, `linear` types, `MutSpan[T]`, `Atomic[T]`, `RawCell[T]`, and types with non-copyable fields) cannot be copied at all; `copy` on them is a compile error.
+- **`unique` and `capability` declarations.** A `struct` or `enum` declared `unique` has exactly one owner: it is never `Trivial` and never `Copyable`, whatever its fields. Unlike a `linear` value it may simply go out of scope. A `capability struct` (§8.1) is implicitly `unique` and may additionally be declared `linear` or `nonescaping`. A `unique` or `linear` type may also be `nonescaping`; every `linear` type is already move-only.
+- **Move-only types** (`unique` and `capability` types, types with `deinit`, `linear` types, `MutSpan[T]`, `Atomic[T]`, `RawCell[T]`, `nonescaping` function values that are not `@shareable` (§7.4), and types with non-copyable fields) cannot be copied at all; `copy` on them is a compile error.
 
 ### 5.3 The Law of Exclusivity (transitive)
 
 For any storage location `L` at any program point:
 1. Any number of `read` accesses to `L` may overlap, **or**
 2. Exactly one `inout` access to `L` may be live — never both.
-3. **Transitivity through views:** Reaching a `MutSpan[T]` field through a `read` parameter or `let` binding downgrades it to read-only (`Span[T]`). Writing through `t.slots[0] = v` inside `func inspect(_ t: DomainTable)` is a compile error.
+3. **Transitivity through views:** Reaching a `MutSpan[T]` through any `read` path — a `read` parameter, `let` binding, struct field, enum payload, array element, or `Span` — downgrades it to read-only (`Span[T]`). Writing through `t.slots[0] = v` inside `func inspect(_ t: DomainTable)` is a compile error.
 4. **Disjointness:** Distinct struct fields are independent locations. Elements of a fixed array with distinct constant indices are independent; dynamic indices conflict with any other element of the same array. The fields of a `@repr(union)` struct overlap: together they are one location. Conflicts are judged by **path**, not by name: `h.hits += 1` does not conflict with a borrow of `h.m`.
-5. **Disjoint partitions (compiler-known).** `MutSpan[T].split(at: i) -> (MutSpan[T], MutSpan[T])` returns two disjoint pieces that may be used `inout` at the same time. `MutSpan[T].chunks(n) -> MutChunks[T]` returns a `unique nonescaping` sequence whose `next() -> MutSpan[T]?` yields pieces disjoint from each other and independent of the sequence. All pieces take the bound of the span that was split, which stays held until every piece and the sequence are dead. **No other function gets this treatment:** pieces returned by a function you write, even one built from these two, are bounded under §5.4 like any result and conflict with each other.
-6. **Interior cells:** The contents of an `Atomic[T]` or `RawCell[T]` are outside this law; only their own operations reach them.
+5. **Disjoint partitions (compiler-known).** `MutSpan[T].split(at: i) -> (MutSpan[T], MutSpan[T])` returns two disjoint pieces that may be used `inout` at the same time. `MutSpan[T].chunks(n) -> MutChunks[T]` returns a `unique nonescaping` sequence whose `next() -> MutSpan[T]?` yields pieces disjoint from each other and independent of the sequence. All pieces take the bound of the span that was split, which stays held until every piece and the sequence are dead. `split` and `chunks` take their receiver `inout`; it may be a temporary, such as `a.mutSpan()`.
+6. **Writable views are exclusive.** A view that can write (a `MutSpan`, or a view holding one) holds what it was made from exclusively (§5.4): borrowing that place again, reading it or writing it is an error while the view is live. (A `@disjoint` result holds its source only `read`, since its storage is its own.) A view made **from a view**, with `MutSpan.of(&v[i])` or by passing `&v`, is a reborrow. It holds `v` in turn, and `v` can be used again once the reborrow is no longer live. A function that only reads its arguments cannot return a writable view unless it is `@disjoint` (§5.4), so no call gives two views of the same storage. **Distinct fields or elements of a single value are therefore independent** (rule 4), also after destructuring one (`var (a, b) = halves(&view)`, `let Pair(a: x, b: y) = p`): no value can hold two overlapping writable views. Each piece still carries the original value's bound, which stays held until every piece is dead.
+7. **Interior cells:** The contents of an `Atomic[T]` or `RawCell[T]` are outside this law; only their own operations reach them.
 
 **Views of arrays.** `a.span()` borrows the array `a` (`read`) and yields a `Span[T]`; `a.mutSpan()` borrows a `var` array `inout` and yields a `MutSpan[T]`. Neither moves `a`: the array is usable again once the view is no longer live (§5.4). There is no implicit array-to-span conversion.
+
+**Views of one value.** `Span.of(place)` borrows any place `read` and yields a one-element `Span[T]`; `MutSpan.of(&place)` borrows a mutable place `inout` and yields a one-element `MutSpan[T]`. Both are compiler-known and need no capability. They are how a function returns a borrow of a field that is not an array:
+
+```vestra
+func header(of p: read Packet) -> Span[Header] { Span.of(p.header) }   // bounded by `p`
+```
+
+The place may not be a temporary, a field that cannot be borrowed (§6.3) or a union field.
 
 ### 5.4 Non-escapable views (`nonescaping`)
 
 A type may be declared **`nonescaping struct`** — generalizing the compiler's non-escapability rule from built-in `Span[T]`/`MutSpan[T]`/`Str` to **any library type** (such as a `RegisterView` tied to a hardware `Lease`).
 
+**In brief** (the rules below are the definition):
+
+1. A view remembers what it was made from, and cannot outlive it or be used after it is disturbed.
+2. A view returned by a call is assumed to come from every argument it could have come from. `@bounded` says which ones it really comes from.
+3. While a writable view lives, nothing else uses its source. `split`, `chunks` and `@disjoint` functions give several at once, over storage that does not overlap.
+4. A view may be stored only where it cannot outlive its sources, so never behind a pointer.
+
+A compiler that rejects a program under this section names the source that was outlived or disturbed, where the view was made, and, for a call result, the parameter that made it a source.
+
 Every view has a **bound**: the set of *sources* it depends on. A source is a place, a temporary or a raw discharge. A view may be used only while all its sources are in scope and undisturbed. The bound is fixed by how the view arises:
 
 | How the view arises | Its bound |
 |---|---|
-| `a.span()`, `a.mutSpan()`, forming a `dyn P` | the place `a`, and, if `a` is `nonescaping`, `a`'s own bound |
+| `a.span()`, `a.mutSpan()`, `Span.of(a)`, `MutSpan.of(&a)`, forming a `dyn P` | the place `a`, and, if `a` is `nonescaping`, `a`'s own bound |
 | Reading a `MutSpan` as a `Span` | the `MutSpan`'s bound, and the `MutSpan` itself when it is a named place, which it borrows `read` |
 | A view of static data (a `StrConst`'s `str()`, a span of an immutable `static`) | empty: it may go anywhere |
 | A copy, a move, a view field read, a pattern binding | the bound of the original |
-| An initializer, tuple, array or enum case | every source of every view put into it; if no view was put in, it is **unattached**, tied to the scope that built it |
+| `nil`, and any enum case without a payload | empty: there is nothing in it to point anywhere |
+| Any other initializer, tuple, array or enum case | every source of every view put into it; if no view was put in, it is **unattached**, tied to the scope that built it |
 | A raw mint (`Span.raw`, `MutSpan.raw`, §12.1) inside a `with` discharge | unattached, tied to that discharge block |
 | The result or thrown error of a call | given by the signature, below |
 
 **At the call: the bound comes from the signature.** The sources of a returned view are gathered from the arguments, and no body is consulted:
 
-- Every `read` and `inout` argument, the receiver and each capability in the row is a source, **except a `read` argument or receiver whose declared type is `Primitive` (§7.3: an integer, float or `Bool`), a `Ptr`/`MutPtr` or a `StrConst`.**
-- The two rules here that look at a type look at the **declared** parameter type. A parameter declared with a type parameter, an associated type or `some P` is always a source by its place, whatever it is instantiated with.
-- A `Span`, `Str` or `dyn P` argument passes on its own bound, so `first(a.span())` is bounded by `a`, not by the temporary span. Passed `inout`, the place holding it is a source too. A `MutSpan` passes on its own bound and, when it is a named place, that place as well, so a result reborrows it.
+- Every `read` and `inout` argument, the receiver and each capability in the row is a source, **except a `read` argument or receiver whose declared type is `Primitive` (§7.3: an integer, float or `Bool`), a `Ptr`/`MutPtr`, a `StrConst`, or a function pointer `fn`.**
+- The two rules here that look at a type look at the **declared** parameter type. A `read` or `inout` parameter declared with a type parameter, an associated type or `some P` is always a source by its place, whatever it is instantiated with. (`sink` ones follow the `sink` rule below.)
+- A `Span`, `Str` or `dyn P` argument passes on its own bound, so `first(a.span())` is bounded by `a`, not by the temporary span. Passed `inout`, the place holding it is a source too. A `MutSpan` passes on its own bound and, when it is a named place or the result may hold a `dyn P`, its place as well, so a result reborrows it.
 - Any other argument contributes its place, and, if it is itself `nonescaping`, its own bound as well.
 - A `nonescaping` argument passed `sink` contributes its own bound. Other `sink` arguments contribute nothing.
 - A temporary that is a source lives to the end of the enclosing statement, and the view cannot be used after that.
-- A source reached through an `inout` argument is held exclusively while the result is live.
+- An `inout` argument's **place** — or an `inout` capability in the row (§8.1) — is held exclusively while a result bounded by it is live. Sources in the argument's own bound keep whatever access the view holding them already had.
 - An unattached view keeps its scope through a call: a result that takes its bound from one is confined to that scope too.
 
 This default is deliberately conservative: `find(table, key: k) -> Span[T]` is bounded by `k` too if `k` is a `Str` or a struct, though not if it is an `Int`.
@@ -209,16 +236,35 @@ This default is deliberately conservative: `find(table, key: k) -> Span[T]` is b
 
 - The list is not empty, and only what it lists is a source. Other arguments, the receiver and capabilities in the row contribute nothing. Each entry names a parameter or `self`.
 - `by: p`: `p` contributes exactly what it would under the rules above. Listing an argument those rules exempt is an error.
-- `through: p`: `p` contributes **only its own bound**, that is, what it views, and not itself. The caller may go on using, changing or destroying `p` while the result lives. This is allowed only where `p`'s declared type is `nonescaping`-capable and `Copyable`, the result and error types are known `Copyable`, and none of them holds a `dyn P`. So neither side can hold a `MutSpan` or another exclusive view that two calls could hand out twice.
+- `through: p`: `p` contributes **only its own bound**, that is, what it views, and not itself. The caller may go on using, changing or destroying `p` while the result lives. This is allowed only where `p`'s declared type is `nonescaping`-capable and `Copyable`, the result and error types are known `Copyable`, and every one of those types is **provably free of `dyn P`** (an abstract type parameter or associated type is rejected here unless instantiated or constrained to a concrete `dyn`-free type, since `dyn P` is itself `Copyable`). So neither side can hold a `MutSpan` or an address-taking existential view. If `p`'s type is `@threadbound` (§12.7), the result and error types must be too, or the view could leave the thread it belongs to; for an abstract type this is checked at each instantiation.
 - In the body, a parameter's **place** and its **own bound** are different sources. Every source of a returned or thrown view must be one the list contributes, static data, or unattached. Under `through: p` that means a view `p` already holds, or one derived from it, never a view of `p`'s own inline storage. An unattached view may be returned only if the list has a `by:` entry.
-- An implementation of a requirement may not contribute more than the requirement lists; if the requirement has no `@bounded`, the default applies to callers through the protocol. A call through a function type always uses the default.
+- An implementation of a requirement may not contribute more than the requirement lists; if the requirement has no `@bounded`, the default applies to callers through the protocol, and an implementation may contribute no more than that. A call through a function type always uses the default.
+- **Using a function as a value** of a function type is legal only if every source its own signature gives its result or error is also a source under the function type. So a generic function whose argument bounds its result cannot become a `(UInt8) -> dyn P`, where that argument would be exempt.
 
-**In the body: what a returned view may be made from.** Every source of a returned or thrown view must be one of those the signature gives the caller, static data, or unattached. A view of a local, of a temporary, of storage owned by a `sink` parameter, or of anything else the caller cannot see is rejected. An unattached view may be returned only by a function whose signature gives it at least one source, and it then takes the signature's bound: so `RegisterView(base: lease.base)`, or a span minted from raw memory, returned from `regs(of lease:)` is tied to `lease`. Otherwise an unattached view stays in the scope that built it, and a raw mint inside its discharge block. A closure body is held to the same rule with its own parameters; its captures are not sources it may return.
+**Results that can write.** A function whose result or thrown error can write (it holds a `MutSpan` by value, §5.8) must have a source that can write: an `inout` parameter, receiver or capability, or a `sink` parameter that holds a writable view. Otherwise it must be marked `@disjoint`. This is checked from the signature alone, for functions, methods and protocol requirements. A result of abstract type is not counted, since the function its value came from was. A closure has no such mark: where its result can write and none of its own parameters can, it may return only what a `@disjoint` call gave it.
 
-**Storing a view.** One rule covers every store of a `nonescaping` value (storing anything else is not restricted here), and it is keyed on where the view lands. Assigning a place, writing an element or field reached through a view, `put`, `replace`, and a closure's assignment to a capture are all stores. A store through a view is a store into that view's sources.
+So `inout func whole() -> MutSpan[UInt8]` is legal and holds its receiver exclusively, while `func whole() -> MutSpan[UInt8]` is an error: a caller could pass the receiver and the view to one function, which could not know that they reach the same storage.
+
+**Disjoint results.** `@disjoint` is the author's promise that the storage of the result is reached by no other live view and no other access, whatever else is called on the same source:
+
+```vestra
+@bounded(by: self) @disjoint func alloc[T: Trivial](_ count: Int, of value: T) -> MutSpan[T]?
+```
+
+- **At the call** the result has the sources its signature gives, like any other. They are all held `read`: while the result lives they stay in scope, and may not be moved, consumed, assigned or borrowed `inout`. So any number of results may be live and used together, and none survives a `reset`.
+- **In the body** nothing is special. Safe code cannot make a writable view out of `read` arguments, so the result comes from a raw mint (§12.1) or from another `@disjoint` call, and a module that forbids `RawMemory` can still wrap one `@disjoint` function in another. Whoever mints owes the promise, as part of obligation 4 of §12.1.
+- Every source the signature gives must come from a `read` argument or receiver, or a `read` capability in the row. The result type must be able to hold a `nonescaping` value.
+- An implementation of a `@disjoint` requirement must be `@disjoint`.
+- A lock's guard is a `@disjoint` result too, if it holds a `MutSpan`: `acquire` takes the lock `read`, and the lock is what makes the promise true.
+
+An allocator written this way holds a pointer, not a `MutSpan`: behind a `read` receiver a `MutSpan` field can only be read (§5.3 rule 3). §12.5 gives an arena.
+
+**In the body: what a returned view may be made from.** Every source of a returned or thrown view must be one of those the signature gives the caller, static data, or unattached. So a method may return what `self.arena.alloc(...)` gave it, but not an allocation from an arena that is its own local. A view of a local, of a temporary, of storage owned by a `sink` parameter, or of anything else the caller cannot see is rejected. An unattached view may be returned only by a function whose signature gives it at least one source, and it then takes the signature's bound: so `RegisterView(base: lease.base)`, or a span minted from raw memory, returned from `regs(of lease:)` is tied to `lease`. Otherwise an unattached view stays in the scope that built it, and a raw mint inside its discharge block. A closure body is held to the same rule with its own parameters; its captures are not sources it may return.
+
+**Storing a view.** One rule covers every store of a `nonescaping` value (storing anything else is not restricted here), and it is keyed on where the view lands. Assigning a place, writing an element or field reached through a view, `put`, `replace`, and a closure's assignment to a capture are all stores. A store through a view is a store into the view itself and into each of its sources.
 
 - Every source of the stored view must stay in scope for as long as every destination is used afterwards. The destination then holds those sources; where paths join it holds all of them. No place may hold a view of itself.
-- Some destinations are visible to a caller: anything reached through a `read` or `inout` parameter, through a view received as a parameter in any mode (however it is then moved or copied), or through a closure capture. Into such a destination a view may be stored only if it is static data or derived from that destination's own current bound, and never one of its own inline storage. So a cursor may advance itself, but a callee cannot plant one argument's view in another.
+- Some destinations are visible to a caller: anything reached through a `read` or `inout` parameter, through a view received as a parameter in any mode (however it is then moved or copied), or through a closure capture. Into such a destination a view may be stored only if it is static data or derived from that destination's own current bound, and never one of its own inline storage. Where there are several destinations, each is judged by its own bound and not by their union. So a cursor may advance itself, but a callee cannot plant one argument's view in another.
 - A view goes in a `static` only if it is static data, and is never captured by an escaping closure. No view is written to heap storage or through a pointer: that requires the stored type to be `Escapable`, so a container such as `Box[T, A]` that keeps its elements behind a pointer requires `T: Escapable`.
 
 - Any type that holds a `nonescaping` value (§5.8) is itself `nonescaping`.
@@ -245,8 +291,8 @@ A `struct` or `enum` may be declared `linear`:
 - A `linear` value **must be consumed on every non-panicking control-flow path** before its scope ends. Reaching scope exit with a live `linear` binding is a compile error. Every exit counts as a path: `return`, `break`, `continue`, `throw`, and the error path of each `try`.
 - **Transitive linearity:** Any type that holds a `linear` value (§5.8) is itself `linear`.
 - **There are exactly three ways to consume a linear value:**
-  1. **Transfer it:** return it, or pass it to a `sink` parameter. The obligation moves with it.
-  2. **Destructure it** with a struct or enum pattern (§6.2): `let Loan(buffer: b, id: _) = loan`. The fields become ordinary bindings. A struct pattern is legal only where every field is visible, so a type with a `private` field can be destructured only in its defining file. That is what makes `retire` the only way to end a `Loan`.
+  1. **Transfer it:** return it, pass it to a `sink` parameter, move it into a `linear` closure that captures it (§7.4), or, for a `linear` function value, call it. The obligation moves with it; a call discharges the function value's own.
+  2. **Destructure it** with a struct or enum pattern (§6.2): `let Loan(buffer: b, id: _) = loan`. The fields become ordinary bindings. A struct pattern is legal only where every field is visible, so a type with a `private` field can be destructured only in its defining file. That is what makes `retire` the only way to end a `Loan`. (The same form ends a value with a `deinit` without running it, §5.7.)
   3. **Prove it empty:** an `Optional[L]` the compiler knows is `nil` is consumed.
 
   There is **no implicit drop**, in the defining module or anywhere else: a `sink` parameter of a linear type carries the same obligation as a local. The `sink` loop and `sink` scrutinee forms below are transfers.
@@ -265,14 +311,27 @@ A `struct` or `enum` may be declared `linear`:
   - Writing `slot = v` or `slot = nil` is accepted only where `slot` is **known to be `nil`** (§5.7).
   - Otherwise use `slot.put(v)`, which **traps** if the slot is occupied, or `slot.replace(v) -> T?`, which returns the displaced value for the caller to consume.
 - **Generics.** An abstract type (a type parameter, an associated type or a `some P` result) is assumed to have no property its bounds do not state. Unless known `Discardable` it is treated as linear: it must be moved on every path and may not be left to fall out of scope. Unless known `Escapable` it is treated as `nonescaping`: it may not be stored in a `static` or captured by an escaping closure. Unless known `Copyable` it may not be copied. The markers `Primitive` and `Trivial` imply all three. A bound on any other protocol grants none of them unless that protocol refines a marker that does. So every generic container says in its signature what it can hold.
-- **Closures.** A closure may not capture a `linear` value: a closure can run zero or many times. Pass it as a `sink` argument instead.
-- **Destruction:** Ordinary affine types with `deinit` are destroyed deterministically in **reverse declaration order at scope exit** (never shortened to last-use), on every exit path. A `deinit` has an empty capability row; it reaches authority only through the value's own fields (§8.3). `panic` is terminal and runs no `deinit`s.
+- **Closures.** Only a `linear` closure (`linear` or `nonescaping linear`, §7.4), which runs exactly once, may capture a `linear` value by move. Any other closure can run zero or many times: pass the value as a `sink` argument instead.
+- **Destruction:** A `linear` type may **not** declare a `deinit` (since there is no implicit drop, a `deinit` could never run). Ordinary affine types with `deinit` are destroyed deterministically in **reverse declaration order at scope exit** (never shortened to last-use), on every exit path. A `deinit` has an empty capability row; it reaches authority only through the value's own fields (§8.3). `panic` is terminal and runs no `deinit`s.
+- **`defer { ... }`** runs its block when control leaves the enclosing block after reaching the `defer`. It means exactly what writing that block at each such exit would mean: `return`, `break`, `continue`, `throw`, the error path of each `try`, and the normal end. No other ownership rule is needed:
+  - The order is that of destruction. A `defer` runs after locals declared below it are destroyed and before those declared above it, and several run last to first. The value of a `return`, a `throw` or the block itself is evaluated first.
+  - Until the exit, what the block uses is an ordinary live binding: it may be borrowed, and may be consumed only by the `defer`, since consuming it earlier would make the exit a use after move.
+  - Names and capabilities mean what they mean where the `defer` is written. The block has type `Unit`, and may not contain a `return`, `throw`, `try`, `break` or `continue` that leaves it; a `try` caught by a `do`/`catch` inside it is fine.
+  - `panic` runs no `defer`.
+
+  ```vestra
+  let guard = lock.acquire()          // linear nonescaping
+  defer { guard.release() }           // also covers the error path of the `try`
+  try update(guard)
+  ```
 
 ### 5.6 Evaluation order and borrows within one expression
 
 - **Left to right, always.** Operands of a binary operator, arguments of a call, elements of an array or tuple literal, and fields of a struct initializer are evaluated in the order **written** (not field-declaration order). A callee expression is evaluated before its arguments. In an assignment, the sub-expressions of the left side are evaluated first, then the right side, then the store. `&&`, `||` and `??` short-circuit in every context, including `static` and `const` initializers.
 - **An argument's access lasts until the call returns.** The `read`, `inout` or `sink` access of each argument begins when that argument is evaluated and ends when the call returns. So `f(x, eat(x))` with `eat` taking `sink` is a compile error: the move overlaps the earlier `read` of `x`. So are `g(&x, x)` and `g(&t, t.count)`; read the field into a local first.
-- **Scrutinees.** `match e` and `if let p = e` over a named place **borrow** it (`read`) for the arm, and their bindings are read-only views into it. Changing a place the arm borrows from, while a binding from it is still live, is an exclusivity error under §5.3 rule 4. To take ownership instead, write `match sink x`, or, for an `Optional`, `if let p = sink x` (likewise `while let`), where `p` is a single name that takes the whole wrapped value. Any other pattern over an owned value goes through `match sink x`, which is exhaustive. The bindings own their payloads, and `x` is moved on every path, including the failing path of `if let`, where it was `nil`. A scrutinee that is a temporary (a call result, `.take()`) is always owned.
+- **Scrutinees.** `match e` and `if let p = e` (likewise `while let`) over a named place **borrow** it (`read`) for the arm, and their bindings are read-only views into it. Changing a place the arm borrows from, while a binding from it is still live, is an exclusivity error under §5.3 rule 4.
+  - **Mutable matching (`inout`).** `match inout place`, `if inout p = place`, and `while inout p = place` borrow a mutable lvalue `place` (including an element of a `var` array or `MutSpan`) **`inout`** exclusively for the arm or body. In a `match inout` arm, `inout x` binds a mutable exclusive view of that field or payload (disjoint fields/payloads in the same pattern are independent per §5.3 rule 4), and `let x` binds a read-only view. Because `place` is borrowed `inout`, assigning to `place` itself while any binding is live is an exclusivity error, so an enum's tag cannot change underneath a payload binding. Moving out of an `inout` pattern binding requires reassigning it before every arm exit (§5.7).
+  - **Consuming matching (`sink`).** To take ownership instead, write `match sink x`, or, for an `Optional`, `if let p = sink x` (likewise `while let`), where `p` is a single name that takes the whole wrapped value. Any other pattern over an owned value goes through `match sink x`, which is exhaustive. The bindings own their payloads, and `x` is moved on every path, including the failing path of `if let`, where it was `nil`. If a guard fails on `match sink x`, ownership stays with the scrutinee for the remaining arms. A scrutinee that is a temporary (a call result, `.take()`) is always owned.
 
 ### 5.7 Initialization state
 
@@ -283,15 +342,18 @@ The compiler tracks, at every point of a function, whether each **place** — a 
 - **Assigning** a moved `var` initialises it again. A loop body must leave every place that is live at the loop head as it found it, on the back edge and on every `continue`.
 - **Assigning over a live value** destroys the old value (running its `deinit`) after the right side has been evaluated. Over a live `linear` value it is an error.
 - **Scope exit** destroys whatever is still initialised on the path taken. Where a value with a `deinit` was moved on only some paths, the compiler keeps a hidden flag to destroy it exactly once.
-- **Partial moves.** A field may be moved out of a local or a `sink` parameter, and reassigned if the root is a `var`. Until then the whole value cannot be used, and its other fields remain usable. At scope exit the remaining fields are destroyed in reverse declaration order. Nothing may be moved out of: a value whose type has a `deinit`; a `read` parameter; any closure capture; a borrowed pattern binding; a `static`; or an indexed element (use `.take()` or a consuming loop).
-- **`inout` parameters are whole at every exit.** Anything moved out of one, the whole value or a field, must be reassigned before every exit, including the error path of each `try`.
-- **Known `nil`.** For an `Optional` place, including an array element at a constant index, the compiler also tracks whether it is known to be `nil`. This becomes true when the place is initialised or assigned with `nil` (an array literal does so element by element), after `.take()`, inside `if x == nil`, and after `if x != nil` whose body cannot complete. It holds at a point only if it holds on every path reaching it. It ends at any write, or any `inout` access, that **may overlap** the place (§5.3 rule 4): assigning it anything but `nil`; `put` or `replace`; an assignment or `put` through a dynamic index into the same array; taking `mutSpan()`; an `inout` method on a value holding it; passing such a value `&`; or a closure that borrows it `inout`. A `linear` `Optional` that is known `nil` is consumed.
+- **Partial moves.** A field may be moved out of a local or a `sink` parameter, and reassigned if the root is a `var`. Until then the whole value cannot be used, and its other fields remain usable. At scope exit the remaining fields are destroyed in reverse declaration order. Nothing may be moved out of: a value whose type has a `deinit` (but see the next rule); a `read` parameter; a closure capture, except in the body of a `linear` closure (§7.4); a borrowed pattern binding; a `static`; or an indexed element (use `.take()` or a consuming loop).
+- **Ending a value without its `deinit`.** In the file that defines a type with a `deinit`, an owned value of it may be destructured whole: by a struct pattern, `let File(fd: fd) = self`, or by `match sink` for an enum. The value ends there, its `deinit` does **not** run, and its fields become ordinary bindings, destroyed as usual if nothing consumes them. This is how a `sink func` such as `close() throws(E)` or `intoRaw()` takes over from the `deinit`. Outside the defining file such a pattern is an error, even if every field is visible, so nobody else can skip a type's cleanup.
+- **`inout` parameters and `inout` pattern bindings are whole at every exit.** Anything moved out of one, the whole value or a field, must be reassigned before every exit, including the error path of each `try`.
+- **Known `nil`.** For an `Optional` place, including an array element at a constant index, the compiler also tracks whether it is known to be `nil`. This becomes true when the place is initialised or assigned with `nil` (an array literal does so element by element), after `.take()`, inside `if x == nil`, and after `if x != nil` whose body cannot complete. It holds at a point only if it holds on every path reaching it. It ends at any write, or any `inout` access, that **may overlap** the place (§5.3 rule 4): assigning it anything but `nil`; `put` or `replace`; an assignment or `put` through a dynamic index into the same array; taking `mutSpan()` or `MutSpan.of`; an `inout` method on a value holding it; passing such a value `&`; or a closure that borrows it `inout`. In the body of a closure that is not `linear`, no captured place is known to be `nil` at the start, since the body may have run before. A `linear` `Optional` that is known `nil` is consumed.
 
 ### 5.8 What a type holds
 
 A type **holds by value** the types of: its struct fields and enum payloads, the wrapped type of `Optional`, both sides of `Result`, the elements of a fixed array or tuple, and the contents of a `RawCell`, at any depth. A closure value likewise holds its captures. `Ptr`, `MutPtr`, `Span`, `MutSpan`, `Str` and `dyn P` refer to a value and do not hold it.
 
-Every property that spreads from a part to a whole spreads along exactly this relation: linearity (§5.5), non-escapability (§5.4), being move-only (§5.2), the visibility `as` demands (§4.2), not being `Sendable` (§7.3, unless an `@asserted` conformance stops it), holding a struct capability (§8.3) and mentioning a brand (§7.4). A type is `Discardable` if it holds nothing linear, and `Escapable` if it holds nothing `nonescaping`.
+Every property that spreads from a part to a whole spreads along exactly this relation: linearity (§5.5), non-escapability (§5.4), being move-only (§5.2), the visibility `as` demands (§4.2), not being `Sendable` or `Shareable` (§7.3, unless an `@asserted` conformance stops it), holding a `capability struct` (§8.3), being `@threadbound` (§12.7) and mentioning a brand (§7.4).
+
+For `Sendable`, `Shareable`, `@threadbound` and `capability struct`s, a generic type **also holds its type arguments**, whether or not any field contains them by value. So a heap box of a capability token or of a thread-bound guard is as restricted as what is in it, and a generic container over a non-`Sendable` or non-`Shareable` type inherits that restriction unless an `@asserted` conformance says otherwise (`Sendable` and `Shareable` only). A type is `Discardable` if it holds nothing linear, and `Escapable` if it holds nothing `nonescaping`.
 
 ---
 
@@ -315,9 +377,11 @@ public struct Handle {
   - `public` — anywhere.
 - **Modules are closed.** The files of a module are exactly those its package manifest lists (§13). A file elsewhere that declares `module kernel.ipc` is a compile error, so no outside file can join a module to reach its `internal` members.
 - **Extensions get no extra access.** An `extension` has the access of the file it is written in. It cannot add stored fields or a `deinit`, and it cannot redeclare an existing member.
+- **Field mutability (`let` vs `var`):** A `let` field cannot be assigned or borrowed `inout` individually after the struct is initialized, even through a `var` binding or `inout` parameter; the whole struct value may still be reassigned as a unit. A `var` field may be mutated through a `var` binding or `inout` access.
 - A struct gets a synthesized memberwise initializer **only** at the visibility of its least-visible field. A struct with a `private` field cannot be constructed by literal outside its defining file — making capability/handle forgery impossible.
-- A struct that stands for authority is declared `unique` (§5.2) so that it cannot be duplicated. `unique` does not prevent forging: that takes a `private` field.
-- Structs may declare associated `const` members and `static func` methods. Two members of one type may not share a name; there is no overloading.
+- A struct that stands for authority is declared `capability struct` (§8.1) — which implies `unique` (§5.2) and bars it from `static` and `const` (§8.3) — or `unique` if it is a non-capability token or lease. Neither `unique` nor `capability` prevents forging: that takes a `private` field.
+- Structs and enums may declare associated `const` members and `static func` methods, and (when neither `linear` nor `nonescaping`) a `deinit`. Two members of one type may not share a name; there is no overloading.
+- **Type aliases:** `typealias Name[Params] = Type` introduces a transparent alias for `Type` (no new type identity; inherits the declared visibility).
 - A type may not contain itself by value, directly or through other types. Recursion goes through a pointer or a library `Box`.
 
 ### 6.2 Enums (tagged sums and raw-value enums)
@@ -339,7 +403,8 @@ public enum Request {
 ```
 
 - `match` is exhaustive over enums, `Bool`, `Optional`, and tuples of exhaustive types. A match over an integer or `StrConst` needs a `default`. Missing cases are compile errors, never undefined behaviour.
-- Patterns support literals (including negative integers `case -1:`), wildcards `_`, bindings `let x`, or-patterns `case .a | .b:`, guards `where expr`, and nested patterns.
+- An `enum` may be declared `unique`, `linear`, or `nonescaping`, and (when neither `linear` nor `nonescaping`) may declare a `deinit`, with the same rules as structs.
+- Patterns support literals (including negative integers `case -1:`), wildcards `_`, bindings `let x` (and `inout x` in `match inout`, §5.6), or-patterns `case .a | .b:`, guards `where expr`, and nested patterns.
 - **Struct patterns** `Point(x: let a, y: _)` destructure a struct whose fields are all visible at that point. Every field must be named or covered by a trailing `..`; a `linear` struct may not use `..`.
 - **Bare identifiers.** In a `case` pattern, a bare identifier must name a `const` or a payload-free enum case and is compared with `==`; `let x` binds. In a `let`, `var` or `for` pattern, a bare identifier binds.
 - **Or-patterns** must bind the same names at the same types in every alternative. A guard sees its arm's bindings as read-only borrows and cannot move them; ownership passes only when the arm is taken. A guard that fails moves on to the next arm.
@@ -347,12 +412,14 @@ public enum Request {
 ### 6.3 Layout attributes
 
 - `@repr(C)` — C-compatible field order and padding.
-- `@repr(packed)` — alignment 1, no padding.
-- `@repr(align(N))` — minimum alignment `N` (power of two).
-- `@repr(union)` — untagged overlay of `Trivial` fields (sized/aligned to max). Reading a field requires `RawMemory`.
-- `@bits(N)` on fields of a `@repr(packed)` struct for fixed bit-width register layouts.
+- `@repr(packed)` — alignment 1, no padding. `@repr(packed(N))`, with `N` a power of two, caps each field's alignment and the struct's at `N`; the borrowing rule below then applies to fields whose own alignment is larger than `N`.
+- `@repr(align(N))` — minimum alignment `N` (power of two). It may also be written on a `static`.
+- `@repr(union)` — untagged overlay of `Trivial` fields (sized/aligned to max). Reading a field, by name, pattern or any other way, requires `RawMemory`.
+- `@bits(N)` on fields of a `@repr(packed)` struct for fixed bit-width register layouts. The type is an integer, a `Bool` (`N` = 1), or a raw-value enum whose cases cover all `2^N` values. Fields are laid out in order, each from the least significant free bit of the lowest byte upwards, on every target. On a big-endian target a multi-byte field therefore does not match a native integer load.
+- **Fields that cannot be borrowed.** Every field of a `@repr(packed)` struct must be `Trivial`. A `@bits` field, and any field of a packed struct whose type is not known to have alignment 1 (or at most `N`), may sit at an address no pointer to it could use. Such a field, and anything inside it, is only **read as a copy** or **assigned whole or by part**. It cannot be passed `&`, viewed (`span()`, `mutSpan()`, `Span.of`, `MutSpan.of`, `dyn P`), bound by `match inout`, or be the receiver of an `inout` method. Using it where a `read` borrow is expected copies it to a temporary first, so §5.2 applies: a value over 64 bytes, or of generic type, needs `copy`.
 - Absent a `@repr` attribute, the compiler may reorder fields to minimize padding.
 - `Type.of(T).size` and `.alignment` are defined for **every** type, including enums, optionals and types from other modules, and always reflect these attributes.
+- **Zero-sized types.** `Unit`, `Never`, a struct with no fields or only zero-sized ones, and `[0]T` have size 0. The alignment of `[0]T` is that of `T`, of a struct the largest of its fields', and otherwise 1. Values of such a type occupy no bytes, so views of them never overlap, even at equal addresses.
 
 ---
 
@@ -360,24 +427,64 @@ public enum Request {
 
 ### 7.1 Functions and labels
 
-Parameters carry argument labels by default; `_` omits the external label (`func copyBytes(_ src: Span[UInt8], to dst: MutSpan[UInt8])`). Omitting `-> T` means returning `Unit`.
+Parameters carry argument labels by default; `_` omits the external label (`func copyBytes(_ src: Span[UInt8], to dst: inout MutSpan[UInt8])`). Omitting `-> T` means returning `Unit`.
 
+- **Default arguments:** A parameter may declare a default expression (`= expr`). It is evaluated at each call site that omits the argument, in left-to-right argument order, in the caller's scope and capability row; it may not refer to other parameters. Default arguments are not part of a function type and do not apply when calling through a function value.
 - **Results are not silently dropped.** Discarding a non-`Unit` result is a compile error; write `_ = f()` or mark the function `@discardable`. A `Result` or a `linear` value can never be discarded this way.
-- A function returning a value must end in a value or be unable to complete normally. A `-> Never` body must not complete normally.
+- A function returning a value must end in a value or be unable to complete normally. Control cannot pass a `return`, `throw`, `break` or `continue`, an expression of type `Never`, a `while true` with no `break` out of it, or an `if` or `match` none of whose branches can complete. A `-> Never` body must not complete normally.
 
-### 7.2 Generics
+### 7.2 Generics, `where` clauses, and conditional extensions
 
-Generics are always **monomorphized** (no specialization, no SFINAE, no HKT, no GATs). Generic parameters may be types (`[T: Ord]`), compile-time constants (`[const N: Int]`), or capability rows (`[using C]`, §8.2). A protocol may itself take type parameters (`protocol Store[T]`), which is how a table is written once over both span-backed and array-backed storage.
+Generics are always **monomorphized** (no specialization, no SFINAE, no HKT, no GATs). Generic parameters may be types (`[T: Ord]`), compile-time constants (`[const N: Int]`), capability rows (`[using C]`, §8.2), or error sets (`[throws E]`, §9). A protocol may itself take type parameters (`protocol Store[T]`), which is how a table is written once over both span-backed and array-backed storage.
 
-### 7.3 Protocols: `[T: P]`, `some P`, and `dyn P`
+- **`const` generic parameter types:** A `const` parameter's type must be an integer, `Bool`, `StrConst`, a raw-value enum, or a `Trivial` struct, tuple, or fixed array composed of those.
+- **Function types as bounds.** A function type written without `nonescaping` is not the type of a value. It is a **bound**, on a type parameter or after `some`: `func measure[A, using C, throws E, F: () using C throws(E) -> A](_ f: sink F) using C throws(E) -> A`. The bound is met by a closure literal, which then has **its own type** (§7.4), and by any `fn` value or closure value whose own type fits. One with a smaller row or error set fits too, with no adapter, since a call through `F` is monomorphized and direct. A bound joined to others by `&` is parenthesized: `[F: (linear () -> Unit) & Sendable]`. Writing a bare function type for a parameter, field or binding is a compile error that names the choices of §7.4.
+- **`where` clauses:** A `func`, `struct`, `enum`, `protocol`, or `extension` may carry a `where` clause listing comma-separated constraints:
+  - **Type bounds and same-type constraints:** `T: Eq & Hash`, `S.Element == UInt8`. Associated rows and error sets take them too: `where E.Env: Shareable, E.Failure: Discardable`.
+  - **Compile-time `const` predicates:** any `comptime`-evaluable boolean expression over `const` parameters (e.g. `where N > 0, N & (N - 1) == 0`), checked at every instantiation exactly like `comptime { assert(...) }` (§10).
+- **Generic extensions and conditional conformances:** An `extension` may declare generic parameters and a `where` clause (`extension[T: Eq] Box[T]: Eq { ... }`, `@asserted extension[T: Sendable] Mutex[T]: Shareable {}`). Likewise, `derive` may declare generic parameters and bounds (`derive[T: Eq](Eq) for Pair[T]`).
+
+### 7.3 Protocols: `[T: P]`, `some P`, `dyn P`, and function pointers
 
 Vestra 2 keeps all three protocol uses, each with one clear cost model:
 
 - **`[T: P]`** — generic bound, monomorphized, statically dispatched, zero cost.
-- **`some P`** — opaque concrete type (return-position static polymorphism, no witness table). The caller knows only what is written, so it treats a `some P` result like an unconstrained type parameter: linear, and `nonescaping` with the bound §5.4 gives. Write `some P & Discardable & Escapable` for an ordinary owned value; the concrete type must satisfy every bound written.
-- **`dyn P`** — explicit existential **view** (two words: the address of a value + a witness table). The *only* dynamic dispatch in the language besides protocol capabilities (§8.1). Nothing moves into a `dyn P` and nothing is allocated: it borrows a value that stays where it is, and is `nonescaping`, bounded by that value. It is formed wherever `dyn P` is expected and a conforming value is given. A `dyn P` binding is a read view and copies implicitly; the one mutable form is an argument, `f(&x)` to an `inout dyn P` parameter, through which `inout` methods may be called. `sink` methods cannot be called through `dyn`. Owned collections of mixed types are written as an `enum`.
+- **`some P`** — opaque concrete type (return-position static polymorphism, no witness table). The caller knows only what is written, so it treats a `some P` result like an unconstrained type parameter: linear, and `nonescaping` with the bound §5.4 gives. Write `some P & Discardable & Escapable` (or a protocol/alias that refines both) for an ordinary owned value; the concrete type must satisfy every bound written. On a **local** (§7.4) `some` hides nothing: it states a bound the initializer is checked against, and the local keeps its concrete type with all its markers.
+- **`dyn P`** — explicit existential **view** (two words: the address of a value + a witness table). The *only* dynamic dispatch in the language besides protocol capabilities (§8.1). Nothing moves into a `dyn P` and nothing is allocated: it borrows a value that stays where it is, and is `nonescaping`, bounded by that value. It is formed wherever `dyn P` is expected and a conforming value is given. A `dyn P` binding is a read view and copies implicitly; the one mutable form is an argument, `f(&x)` to an `inout dyn P` parameter, through which `inout` methods may be called. An `inout dyn P` parameter cannot be reassigned as a whole (its concrete type is unknown). `sink` methods cannot be called through `dyn`. Owned collections of mixed types are written as an `enum`.
+- **`dyn`-compatibility (object safety):** A protocol `P` may be used as `dyn P` or as a protocol capability (§8.1) only if:
+  1. every callable (non-`sink`, non-`static`) requirement has no generic parameters of its own and mentions `Self` only as its receiver (not in parameter or return types);
+  2. every associated type of `P` is pinned at the use site (`dyn Iterator[Element = UInt8]`).
+  3. every callable requirement whose row contains `Suspend` declares a stack budget, `@stack(max: N)` (§12.7).
 
-Protocols may declare associated types (`type Element`), pinned by name in brackets (`some Iterator[Element = UInt8]`), and conformances bind them (`extension MyIter: Iterator { type Element = UInt8; ... }`).
+  `static` methods and `sink` methods on `P` do not prevent `dyn`-compatibility; they simply cannot be called through `dyn P`.
+- **Operator protocols:** Standard `Eq` drives `==` and `!=`; `Ord` drives `<`, `<=`, `>`, `>=` (built-in primitives implement them natively).
+
+Protocols may declare associated types (`type Element`), pinned by name in brackets (`some Iterator[Element = UInt8]`, `dyn Iterator[Element = UInt8]`), and conformances bind them (`extension MyIter: Iterator { type Element = UInt8; ... }`).
+
+**Associated rows and error sets.** A protocol may also leave open what its methods require and how they fail, with `using Name` and `throws Name` members. A conformance binds each with a parenthesized list, and a use site pins them the same way:
+
+```vestra
+protocol Effect {
+    type Value
+    using Env
+    throws Failure
+    sink func run() using Env throws(Failure) -> Value
+}
+
+extension LoadUser: Effect {
+    type Value = User
+    using Env = (Db, Log)
+    throws Failure = (DbError)
+    sink func run() using Db, Log throws(DbError) -> User { ... }
+}
+
+func timed[E: Effect](_ e: sink E) using E.Env, Clock throws(E.Failure) -> E.Value { ... }
+// pinned: some Effect[Value = User, using Env = (Db), throws Failure = (DbError)]
+```
+
+A conformance writes all of them; none is inferred. For `dyn P` each must be pinned, like an associated type. A bound may be given as for a parameter: `using Env: Shareable`, `throws Failure: Discardable`.
+
+**Function pointers vs. closures.** A **function pointer** `fn(T) using C throws(E) -> U` is a single non-capturing code address: it is `Trivial`, `Sendable`, `Shareable`, has `.address -> UInt`, and is ABI-compatible with a C function pointer when `@extern("C")`. Any named function or non-capturing closure converts implicitly to a matching `fn(...)` type (and `addr(f)` produces one, §12.3). A **closure** may carry captured state, and has no single type that hides what it captured (§7.4).
 
 **Conformance rules** (these close the "second definition under a trusted name" bypass, A8):
 
@@ -385,6 +492,7 @@ Protocols may declare associated types (`type Element`), pinned by name in brack
 - `@sealed protocol P` accepts conformances only from its own package. `@sealed struct T` accepts extensions only from its own package.
 - There is at most one conformance of a type to a protocol in a program. A second one is a link error, never a silent choice.
 - A protocol may carry a `comptime` requirement (§10). It is evaluated for **every** conformance, hand-written or derived, so a conformance cannot skip the check.
+- A conforming method's receiver mode, parameter modes and error set (§9) must match the protocol requirement. Its `using` row may be a subset (§8.2) and its `@bounded` list no wider (§5.4). It must carry every `@nopanic`, `@without` and `@disjoint` that the requirement does, and may carry more. It is held to the requirement's `@stack` budget without repeating it (§12.7).
 
 **Marker protocols** are compiler-known and **cannot be conformed to by hand**; the compiler derives them from a type's structure:
 
@@ -395,27 +503,71 @@ Protocols may declare associated types (`type Element`), pinned by name in brack
 | `Copyable` | not move-only (§5.2) |
 | `Discardable` | holds nothing `linear` (§5.8) |
 | `Escapable` | holds nothing `nonescaping` (§5.8) |
-| `Sendable` | every field is `Sendable`. Primitives, `Atomic[T]`, `StrConst`, `Ptr`/`MutPtr` (an address; using it needs `RawMemory` or `Mmio`) and function pointers are. `Span[T]`/`MutSpan[T]` are when `T` is. **`RawCell[T]` is not.** |
+| `Sendable` | may be **moved** (`sink`) to another thread or core. Holds when every field (and type argument, §5.8) is `Sendable`. Primitives, `StrConst` and `fn` pointers are. `Atomic[T]`, `RawCell[T]` and `MutSpan[T]` are when `T: Sendable`. `Span[T]` is when `T: Shareable`. **`Ptr[T]` and `MutPtr[T]` are not.** |
+| `Shareable` | may be **read concurrently** from multiple threads or cores (required for `static`, §4.3). Holds when every field (and type argument, §5.8) is `Shareable`. Primitives, `StrConst` and `fn` pointers are. `Atomic[T]` is when `T: Sendable`, since any thread may take the value out. `Span[T]` and `MutSpan[T]` are when `T: Shareable`. **`RawCell[T]`, `Ptr[T]`, and `MutPtr[T]` are not.** |
 
-`Sendable` means a value may be moved to, or read from, another thread or core. It is the property a library `spawn`, channel or per-core hand-off demands of what crosses (`func spawn[T: Sendable & Escapable](_ value: sink T, ...)`).
+So an atomic integer may be shared as it is, while an atomic **pointer** is neither, like the pointer in it: a lock-free list is shared by asserting the conformance on the type that wraps it, where the proof belongs.
 
-- **`Sendable` is the one marker that may be asserted.** A type that holds a `RawCell` and guards it (a `Mutex`, an `Arc`) declares `@asserted extension Mutex: Sendable {}` in its defining package. The assertion is listed by `vestra audit --unsafe`, requires a `// Safety:` comment, and is a compile error in a module that forbids `RawMemory`.
-- A closure value is `Sendable` when every capture is. A function-typed or `dyn` parameter demands it in its type: `@sendable (T) -> U`, `dyn P & Sendable`.
+Separating `Sendable` (safe to transfer sole ownership across cores) from `Shareable` (safe to read concurrently across cores) lets a type with single-threaded interior storage — such as an `Arena` (§12.5) or a `CellCounter` — be moved to another core (`Sendable`) while still rejecting concurrent sharing in a `static` or `Arc` (not `Shareable`). A library `spawn` demands `Sendable & Escapable` (`func spawn[T: Sendable & Escapable](_ value: sink T, ...)`), while a `static` or read-sharing `Arc[T]` demands `Shareable`.
+
+- **`Sendable` and `Shareable` are the two markers that may be asserted.** A library type that guards a `RawCell` or raw pointer declares an `@asserted` conformance in its defining package — for example:
+  - `@asserted extension[T: Sendable] Mutex[T]: Shareable {}` (`Mutex[T]` is already `Sendable` when `T: Sendable`)
+  - `@asserted extension[T: Sendable & Shareable] Arc[T]: Sendable, Shareable {}`
+  - `@asserted extension[T: Sendable, A: Sendable] Box[T, A]: Sendable {}`
+  Each assertion is listed by `vestra audit --unsafe`, requires a `// Safety:` comment, and is a compile error in a module that forbids `RawMemory`.
+- **Closures:** A non-`linear` closure value is `Sendable` (respectively `Shareable`) when every capture is `Sendable` (respectively `Shareable`) **and its body changes none of them**: it assigns no captured place, passes none `&` and calls no `inout` method on one. State that threads share is changed through `Atomic` or a lock, whose operations take `read`. A `linear` closure (§7.4) may change its captures and still be `Sendable`, since whoever runs it owns it exclusively. For any closure each capture is judged by **how** it is captured, and one failure is enough:
+
+  | Captured | `Sendable` requires |
+  |---|---|
+  | by value (copied or moved in) | its type is `Sendable` |
+  | by `inout` borrow (`nonescaping linear` only) | the place's type is `Sendable` |
+  | by `read` borrow, captured capabilities included | the place's type is `Shareable` |
+
+  Function-typed and `dyn` parameters demand these in their type: `@sendable (T) -> U`, `@shareable (T) -> U`, `dyn P & Shareable`.
 
 ### 7.4 Closures and generative branding
 
-Closures are written `{ params => body }`. How a closure captures is decided by the type it is checked against, never by an annotation in the closure:
+Closures are written `{ params => body }`. Parameter types and modes may be omitted when inferred from an expected function type, or written explicitly (`{ x: Int, t: inout Table => ... }`). How a closure captures is decided by the type it is checked against, never by an annotation in the closure:
 
-- **An escaping closure captures by value** (copying implicitly copyable captures, moving the rest). It may outlive its scope, so it holds nothing borrowed. A closure bound to a `let`, stored, or returned is escaping.
-- **A closure passed directly to a `nonescaping` parameter captures by borrow.** A captured place the body only reads is borrowed `read`; one it assigns to, passes `&` or calls an `inout` method on is borrowed `inout`. The borrows last exactly as long as the call the closure is passed to, and obey the Law of Exclusivity (§5.3) like any other argument: `forEach(xs.span(), { x => sum += x })` is legal, while `apply(&sum, { x => sum += x })` is an error because `sum` is accessed `inout` twice in one call. Nothing can be moved out of a capture, borrowed or owned, because a closure may run more than once.
+- **An escaping closure captures by value** (copying implicitly copyable captures, moving the rest). It may outlive its scope, so it holds nothing borrowed: every capture must be `Escapable`. Every closure is escaping except one passed directly to a `nonescaping` parameter.
+- **An escaping closure has its own type.** The type is anonymous and holds (§5.8) the captures inline, at their own size. Nothing allocates and nothing is hidden: size, `Sendable`, `Shareable`, `Copyable` and the rest follow from the captures, and a `capability struct` or a brand among them restricts the closure value as it would a struct. It is copied only by `copy`. Since the type has no name, a place for such a value is written in one of these ways:
+
+  | Place | Written |
+  |---|---|
+  | A parameter | `func later[F: linear () -> Unit](_ job: sink F)` |
+  | A field | `struct Job[F: () -> Unit] { let run: F }` |
+  | A result | `func make() -> some () -> Unit` |
+  | A local | `let f = { ... }`, or `let f: some linear () -> Unit = { ... }` to state the bound |
+
+  A function-type bound implies `Escapable`, and one that is not `linear` implies `Discardable`. A local without a stated bound is not `linear`.
+- **Closures of different types in one place** need a type that says so: an `enum` with a case for each, a protocol the program implements, or an `fn` with its state passed beside it.
+- **Only a `linear` escaping closure may change its captures** (§7.3) or move out of them, so its bound must be `linear`. Any other can be called through a `read` borrow, and so called again while a first call is still running: in `both(f, f)` with `func both(...) { a({ b({}) }) }`, both calls would hold the same capture `inout`. State that must change lives in an `Atomic` or a lock, or is passed as an `inout` argument.
+- **A `nonescaping` function value is two words**, the code address and the address of the captures, which stay in the frame that wrote the closure. There is no limit on their size. If the row contains `Suspend` there is a third word, the stack the call needs (§12.7). An `fn` type whose row contains `Suspend` declares a budget instead, `@stack(max: N)`.
+- **A closure passed directly to a `nonescaping` parameter captures by borrow.** A captured place the body only reads is borrowed `read`; one it assigns to, passes `&` or calls an `inout` method on is borrowed `inout`. The borrows last exactly as long as the call the closure is passed to, and obey the Law of Exclusivity (§5.3) like any other argument: `forEach(xs.span(), { x => sum += x })` is legal, while `apply(&sum, { x => sum += x })` is an error because `sum` is accessed `inout` twice in one call. Nothing can be moved out of a capture, borrowed or owned, unless the closure is `linear` (below).
 - **`nonescaping` closure parameters** may also receive and capture `nonescaping` views, because the callee cannot store or return the closure.
-- A closure's capability row is the row of the function type it is checked against (§8.2), never the row of the place it is written.
-- **Generative branding (rank-2 `nonescaping` closures):** A `nonescaping` closure parameter may introduce a universally-quantified phantom type parameter `[Brand]`:
+- **Using a `nonescaping` function value is exclusive.** Such a closure may change what it borrows, so calling it, passing it on, or capturing it is an `inout` access to the place that holds it, although nothing is written at the use and the parameter need not be `inout`. The access lasts as long as the call. So calling it repeatedly is legal, while `f({ f({}) })` and `both(f, f)` are exclusivity errors. A parameter or local that is itself a function value may be used however it is declared. One held in a field, element or payload may be used only where that place can be borrowed `inout`, so not through a `read` parameter or a `Span`: two such borrows could reach one closure. For the same reason the value cannot be copied (§5.2). A value of type `@shareable (T) -> U` changes nothing (§7.3): using it is a `read` access, and it may be copied.
+- A closure's capability row is the row of the function type it is checked against (§8.2), never the row of the place it is written. Where that row is a row parameter still to be determined, or there is no expected function type, it is the closure's body row (§8.2). Only a captured row (§8.2) lets a closure use capabilities of the place it is written.
+- **`linear` closures run exactly once.** A value whose bound is `linear (T) -> U` (escaping), or whose type is **`nonescaping linear (T) -> U`**, is `linear` (§5.5):
+  - An escaping `linear` closure captures every referenced place by value (including `linear` values) and may not capture a `nonescaping` view.
+  - A **`nonescaping linear`** closure combines both properties: it cannot escape the call, must be invoked exactly once on every non-panicking path in the callee, captures places the body moves out of by move (ending the caller's binding, including `linear` values), and captures all other places by borrow (`read` or `inout`, including `nonescaping` views). This lets bracketed APIs such as `withDevice`, `withLock`, and `withArena` both borrow locals and consume outer `linear` tokens inside their callback.
+  - In a `linear` closure's body, each moved-in capture is an owned local, mutable if the captured binding was a `var`. It may be moved out, and a `linear` capture must be consumed on every path, error paths included. Whatever remains is destroyed when the body exits.
+  - Calling a `linear` function value consumes it, so the callee must be a place that may be moved from (§5.7) or a temporary. A `linear` function value cannot be called through a `read` or `inout` parameter, and cannot be discarded without a call.
+  - A named function or a closure value that is not `linear` also meets a `linear` bound or type; the value is then consumed. A `linear` one never becomes ordinary.
+
+```vestra
+func runLater[F: linear () -> Unit](_ job: sink F) { job() }
+
+func finish[const N: Int](_ loan: sink Loan[N]) {
+    runLater({ _ = loan.retire() })     // `loan` moves into the closure, which must consume it
+}
+```
+
+- **Generative branding (rank-2 `nonescaping` closures):** A `nonescaping` (or `nonescaping linear`) closure parameter may introduce a universally-quantified phantom type parameter `[Brand]`:
 
 ```vestra
 public func withDevice(
     _ raw: RawDevice,
-    _ body: nonescaping [Brand](Device[Brand]) -> Unit
+    _ body: sink nonescaping linear [Brand](Device[Brand]) -> Unit
 ) {
     // Compiler mints a fresh, unnameable opaque type for Brand per call.
     body(Device.internalNew(raw))
@@ -428,6 +580,16 @@ withDevice(raw, { [Brand] dev =>
 ```
 
 Inside `body`, `Device[Brand]` and any `Queue[Brand]` created from it share the same `Brand`. A queue from a second `withDevice` call has a distinct `Brand2` and **cannot** be passed to the first device (catching runtime-discovered instance mix-ups like E17 at compile time, with zero runtime cost and zero lifetime annotations). A value whose type mentions `Brand`, or that holds one (§5.8), cannot leave `body`: it cannot be returned, stored in a `dyn P`, or written to a place declared outside the closure.
+
+### 7.5 Iteration (`for`) and ranges
+
+- **Ranges:** `a..<b` (half-open, empty when `a >= b`) and `a..b` (closed, empty when `a > b`) over any integer type `T` are compiler-known `Trivial` values. Neither traps on construction or iteration.
+- **`for` loops:** `for p in expr { ... }` accepts:
+  1. a range (`a..<b`, `a..b`): binds each integer value in order (`@nopanic`);
+  2. a fixed array `[N]T`, `Span[T]`, or `MutSpan[T]`: borrows each element `read` (or `inout` when written `for inout x in expr` over a mutable array or `MutSpan`), `@nopanic`, with no bounds traps;
+  3. `MutChunks[T]` (§5.3 rule 5): yields each disjoint `MutSpan[T]` chunk in order (`@nopanic`);
+  4. `for x in sink arr` over a fixed array `[N]T` (including linear elements, §5.5): moves each element into `x`, consuming the array; no `break`, `return`, `throw` or `try` may leave a consuming loop over a `linear` element type;
+  5. any type conforming to the standard `Iterator` protocol (`protocol Iterator { type Element; inout func next() -> Element? }`): repeatedly calls `next()` until `nil`. (`for` over a `linear` iterator requires the iterator to be consumed after exhaustion.)
 
 ---
 
@@ -445,54 +607,106 @@ with Alloc = myArena {
 
 ### 8.1 What a capability is
 
-A capability is an ordinary **type** named in a row. There are three kinds:
+A capability is one of four kinds of type named in a `using` row:
 
 | Kind | Example | Bound by | Passed as |
 |---|---|---|---|
 | **Built-in marker** | `RawMemory`, `Mmio`, `Asm`, `Extern` | `with RawMemory { ... }`, anywhere the module does not `forbid` it | nothing (erased) |
-| **Struct capability** | `unique struct Sleep { private let token: Unit }`, `unique struct ThreadCtx` | `with Sleep = value { ... }` | a `read` hidden parameter; erased when zero-sized |
-| **Protocol capability** | `protocol Alloc`, `protocol Log` | `with Alloc = value { ... }`, any value conforming to the protocol | a hidden `dyn P` pair: calls through it are indirect |
+| **Capability struct** | `capability struct Sleep { private let token: Unit }`, `capability struct ThreadCtx` | `with Sleep = value { ... }` (`read`) or `with ThreadCtx = &value { ... }` (`inout`) | a hidden `read` or `inout` parameter; erased when zero-sized |
+| **Protocol capability** | `protocol Alloc`, `protocol Log`, `protocol Rng` (`dyn`-compatible, §7.3) | `with Alloc = value { ... }` (`read`) or `with Rng = &prng { ... }` (`inout`) | a hidden `dyn P` (or `inout dyn P`) pair: calls through it are indirect |
+| **Suspension** | `Suspend` only | nothing the program writes: the body of a fiber receives it (§12.7) | one hidden word |
 
-- **Authority is possession of a value.** `with Cap = v` type-checks `v` against `Cap`. Who may discharge a struct or protocol capability is therefore whoever can obtain a value of it, which the type's visibility controls (§6.1): a `Sleep` with a `private` field can be minted only by its defining file.
-- Inside a body with `using Cap`, the capability is in scope as a value named by its type (`Log.info(...)`, `Alloc.allocate(...)`).
+- **Explicit declaration:** Only a built-in marker, `Suspend`, a `capability struct` (which is implicitly `unique`, §5.2), or a `dyn`-compatible protocol may appear in a `using` row. An ordinary `struct` cannot be used as a capability, so downstream `using` rows can never retroactively restrict an upstream `static` (§8.3).
+- **Mutable capabilities (`using inout Cap`):** A capability struct or protocol capability may be requested `inout` (`func sim() using inout Rng`). It is bound with `with Rng = &place { ... }` (exclusive `inout` borrow of `place` for the block) or `with Rng = expr { ... }` over a non-`linear` temporary. This allows stateful capabilities — such as a safe `BufferLogger`, deterministic `Prng`, or test mock — to be written in modules that `forbid RawMemory`, with no `RawCell`. While `using inout Cap` is in scope, exclusivity (§5.3) applies just like an `inout` parameter; left-to-right evaluation (§5.6) allows sequential calls (`f(Rng.next(), Rng.next())`) without conflict.
+- **Authority is possession of a value.** `with Cap = v` type-checks `v` against `Cap`. Who may discharge a capability struct or protocol capability is therefore whoever can obtain a value of it, which the type's visibility controls (§6.1): a `Sleep` with a `private` field can be minted only by its defining file.
+- Inside a body with `using Cap` (or `using inout Cap`), the capability is in scope as a value named by its type (`Log.info(...)`, `Alloc.allocate(...)`, `Rng.next()`). Where an expression is expected the name alone is that value (a `dyn P` for a protocol capability), borrowed in the mode of the row, so it may be passed on: `helper(&Rng)`. It cannot be moved. Where a type is expected the name is still the type, and `static` members are reached through it as usual. Built-in markers and `Suspend` have no value to name.
 - A `using` capability the body never uses is a warning.
+- Where a hot path cannot afford indirect `dyn P` dispatch through a protocol capability, pass a monomorphized generic parameter `[A: Alloc]` instead.
 
 ### 8.2 Rows on functions, closures and generics
 
-- `using Cap1, Cap2` declares required capabilities in the signature. A call is legal only where every capability in the callee's row is in scope.
-- `with` binds lexically. A nested `with` of the same capability shadows the outer one for its block. `with Cap = place` borrows the place (`read`) for the block and never moves it; `with Cap = expression` over a temporary owns it for the block, so the temporary may not be `linear`.
-- **Row polymorphism:** Higher-order functions abstract over unknown capability sets with a row parameter, declared `using C` in the generic list:
+- `using Cap1, inout Cap2` declares required capabilities in the signature. A call is legal only where every capability in the callee's row is in scope with at least the required mode (an `inout` binding satisfies both `Cap` and `inout Cap`; a `read` binding satisfies only `Cap`).
+- `with` is an expression (evaluating to its block's final expression) and binds lexically. A nested `with` of the same capability shadows the outer one for its block. `with Cap = place` borrows `place` `read` for the block; `with Cap = &place` borrows `place` `inout` for the block; `with Cap = expression` over a temporary owns it for the block (satisfies `read` or `inout`), so the temporary may not be `linear`.
+- **Row polymorphism:** Higher-order functions abstract over unknown capability sets (including their `read`/`inout` modes) with a row parameter, declared `using C` in the generic list:
   `func forEach[T, using C](_ xs: Span[T], _ f: nonescaping (T) using C -> Unit) using C`
-- **`@interrupt` functions** (§12.3) have an empty row, and their bodies may discharge only `RawMemory`, `Mmio` and `Asm`. No struct or protocol capability can be bound inside one. This restricts the handler's own body: a function it calls may bind any capability whose value that function can obtain. So nothing reachable from a handler can require a capability that such a function cannot mint (one with a `private` field and no public source, §6.1). For a capability anyone can implement, such as a protocol, it gives no such guarantee.
+- **Rows are sets.** Order and repetition do not matter; combining `Cap` and `inout Cap` in one row produces `inout Cap`. An explicit row argument is written `using (...)`: `retry[using (Db, inout Log)](...)`, or `using ()` for the empty row.
+- **Body row.** The body row of a closure literal is every capability its body needs (with the strictest mode needed) and does not bind itself: the row of each function, method and function value it calls, and each capability it names, except where an enclosing `with` inside the body binds that capability. A nested closure contributes nothing by being written, only by being called or by being passed to a function whose row then contains its capabilities.
+- **Inferring a row argument.** A row parameter that is not given explicitly is determined by the call's arguments. For each parameter whose function type has the row `C`, or `C` beside named capabilities, a closure literal contributes its body row and any other function value its declared row, less the capabilities named beside `C` (at or stronger than the required mode). `C` is the union of the contributions. The arguments are then checked against the resulting types, and the call needs `C` in scope like any other row. A function type with two undetermined row parameters is an error at the call; write the arguments. A type parameter with a function-type bound (§7.2) takes part as if the parameter had that function type.
+
+  ```vestra
+  func retry[using C](_ times: Int, _ body: nonescaping () using C throws(DbError) -> User) using C throws(DbError) -> User { ... }
+
+  try retry(3, { try getUser(7) })    // getUser is `using Db, Log`, so C is Db, Log
+  ```
+
+  Only closures are inferred. A declared `func` always writes its row, and what it calls must fit within it. An inferred row counts as written for `forbid` (§8.4).
+- **Bounded rows.** `[using C: Shareable]` accepts only a row whose every entry is `read` and is a capability struct or a protocol capability known to be `Shareable`; a protocol is known to be if it refines the marker (`protocol Db: Shareable`). Built-in markers, `Suspend` and `inout` entries are excluded: a body that needs raw memory discharges it itself, and an `inout` capability has one user at a time.
+- **Captured rows.** A closure literal passed directly to a `nonescaping` parameter may begin with `using (...)`, naming capabilities, or a row parameter, that are in scope where it is written:
+
+  ```vestra
+  runBoth({ using (C) => first() }, { using (C) => second() })   // each is `() -> Unit` to runBoth
+  ```
+
+  Each is captured as a `read` borrow of the capability, like any borrowed place, and lasts as long as the call. The body may use it, and it adds nothing to the closure's own row. It is a capture for `Sendable` and `Shareable` too, so a row parameter crosses to another thread only if bounded by `Shareable`. Neither a built-in marker nor `Suspend` can be captured, nor any capability `inout`. An escaping closure cannot capture a row: it would outlive the `with`.
+- **A smaller row fits a larger one.** Where a function type is expected, a function whose type differs from it only by requiring a sub-row (fewer capabilities, or `read` where the expected type provides `inout`) is accepted:
+  - a named function used as a value;
+  - any function value passed directly to a `nonescaping` parameter.
+
+  Capabilities may be hidden parameters (§8.1), so this can need an adapter. In the first case the adapter is static code and in the second it lives in the caller's frame, so the conversion never allocates. Elsewhere, wrap the value explicitly: `{ x => f(x) }`. The rule applies to the value itself, not inside another type: a `Span` of functions, or a function type that takes one, must match exactly. A larger or stricter row never fits a smaller one.
+- **`@interrupt` functions** (§12.3) have an empty row, and their bodies may discharge only `RawMemory`, `Mmio` and `Asm`. No capability struct or protocol capability can be bound inside one. This restricts the handler's own body: a function it calls may bind any capability whose value that function can obtain. So nothing reachable from a handler can require a capability that such a function cannot mint (one with a `private` field and no public source, §6.1). For a capability anyone can implement, such as a protocol, it gives no such guarantee.
 
 ### 8.3 Stored authority
 
 A value may hold a capability value in a field — a `Box[T, A]` holds the allocator that will free it. Using such a value needs no row, because the authority arrived as an argument, visibly, in a type. Two rules keep this honest:
 
 - A library type that holds an allocator names it in its type (`Box[T, A: Alloc]`, `Vec[T, A: Alloc]`), so local-reasoning question 1 is answered by the types on the line.
-- A `static` or `const` may not hold, **at any depth** (§5.8), a value of a **struct capability**: a struct type named in a `using` row anywhere in the program. Token authority cannot be parked where every function can reach it, in a wrapper or otherwise. A value that implements a **protocol capability** may be stored, so a global container may hold its allocator; what protects such a capability is who can obtain the value, not this rule.
+- A `static` or `const` may not hold, **at any depth** (§5.8), a value of a **`capability struct`**. Token authority cannot be parked where every function can reach it, in a wrapper or otherwise. Because `capability struct` is declared on the type itself (§8.1), this check is completely modular. A value that implements a **protocol capability** may be stored in a `static` (if `Shareable`), so a global container may hold its allocator; what protects such a capability is who can obtain the value, not this rule.
 
 ### 8.4 Capability bans (`forbid`)
 
 A package manifest or module header may declare `forbid RawMemory, Mmio, Asm, Extern` (or any other capability type). In a module that forbids `Cap`, each of these is a compile error:
 
-1. a `with` discharge of `Cap` (and, for `RawMemory`, an `@asserted` `Sendable` conformance, §7.3);
-2. `Cap` in the `using` row of any function, closure or function type the module declares;
-3. instantiating a row parameter with a row that contains `Cap`;
-4. for `Extern`: declaring an `@extern` item or using any linkage attribute (§12.3);
-5. for `Asm`: declaring a `@naked` function.
+1. a `with` discharge of `Cap` (and, for `RawMemory`, an `@asserted` `Sendable` or `Shareable` conformance, §7.3);
+2. `Cap` (in either `read` or `inout` mode) in the `using` row, written or inferred, of any function, closure or function type the module declares;
+3. instantiating a row parameter with a row that contains `Cap`, binding or pinning an associated row (§7.3) to one, or capturing `Cap` in a closure (§8.2);
+4. for `Extern`: declaring an `@extern` item or using any linkage attribute other than `@inline` (§12.3);
+5. for `Asm`: declaring a `@naked` function, module-level `asm`, or a `@cpu` function (§12.3).
 
-So a forbidden module can neither exercise the capability nor be handed it by a caller. This gives granular, macro-proof `#![forbid(unsafe_code)]` enforcement. Generic code and `derive` defaults that another package wrote are checked in **that** package: their discharges are that package's, and that package is trusted code.
+So a forbidden module can neither exercise the capability nor be handed it by a caller. This gives granular, macro-proof `#![forbid(unsafe_code)]` enforcement. Generic code and `derive` defaults that another package wrote are checked in **that** package: their discharges are that package's, and that package is trusted code. Forbidding a protocol capability bans binding and requiring it, not calling a method on a value of a type that happens to conform; `@without` (§8.5) excludes that too.
+
+### 8.5 Promising not to use a capability (`@without`)
+
+`forbid` limits what a module writes. It says nothing about what the functions it calls do. `@without(Cap)` on a function is a promise about the whole call: `Cap` is not used, however deep. `Cap` is any capability type, and several may be listed. The body may not contain:
+
+1. a `with` that binds or discharges `Cap`, or `Cap` in the function's own row;
+2. a call to a requirement of `Cap`, when `Cap` is a protocol, directly on a value or through a conformance;
+3. a call to a function that is not itself `@without(Cap)`, or an indirect call, unless the function type (`@without(Cap) (T) -> U`) or the protocol requirement is so marked;
+4. destruction of a value whose `deinit`, or that of anything it holds, is not `@without(Cap)`; a value of abstract type counts as such unless it is known `Trivial`.
+
+So an audio callback marked `@without(Alloc)` neither allocates nor frees through `Alloc`, and the drop of a `Box` inside it is an error. The attribute is part of the signature and of a function type; a marked function fits where an unmarked one is expected, never the reverse. A conforming method must carry each `@without` its requirement does. Compiler-known operations that use no capability are allowed. On an `@extern` declaration the promise is trusted, not checked. A type that hands out memory without conforming to `Alloc` is not seen by `@without(Alloc)`: the promise is about the named capability, not about a behaviour. Neither `@without` nor `@nopanic` passes through a higher-order function by itself: there is no parameter that stands for "as the argument is", as `using C` and `throws E` are for rows and errors. A combinator needs a marked version for each promise.
 
 ---
 
 ## 9. Errors and optionals
 
-- **Typed errors only:** `throws(E)` is sugar for returning `Result[T, E]`. There is no untyped `throws` and no implicit error widening (convert explicitly with `.mapError(...)`). Methods may throw like any function.
-- `try expr` propagates the error (early return); `try? expr` converts to `T?`; `try! expr` panics on error. `try` and its variants cover the **whole expression to their right**: `try! f().field` is the field of the unwrapped value.
-- `do { ... } catch e { ... }` handles errors inline (as statement or expression). Every `try` inside one `do` must have the same error type `E`. `throw` is legal anywhere in a `throws(E)` function, including inside a `match` arm and inside a `catch` handler, and always returns the error.
-- **Optionals:** `T?` (`Optional[T]`) is the only form of absence. A `T` converts to `T?` where `T?` is expected. There are no implicit numeric or user-defined conversions; the other implicit adjustments are a literal adopting its context type, forming a `dyn P` view, and reading a `MutSpan` as a `Span`. Supports `??` (short-circuiting), `?.`, `if let`, `while let`, postfix `!`, `.take()`, `.put(...)` and `.replace(...)`.
-- **Niche optimization:** `Ptr[T]?` and `MutPtr[T]?` are guaranteed one machine word (null = `.none`), ABI-compatible with C `T*`.
+- **Typed errors only:** `throws(E)` is sugar for returning `Result[T, E]`, whose cases are `ok(T)` and `err(E)`. Calling a `throws(E)` function without `try` yields `Result[T, E]` directly (which may be matched, inspected, or converted with `.mapError(...)` — never silently discarded, §7.1). There is no untyped `throws`. Methods may throw like any function.
+- `try expr` propagates the error (early return); `try? expr` converts to `T?`; `try! expr` panics on error. `try` and its variants are operators on a `Result`, and take the **whole expression to their right** (§14). So `try f().mapError(...)` transforms the error and then propagates it, while using the value goes outside: `(try f()).field`, `(try a()) + b`.
+- `do { ... } catch pat { ... }` handles errors inline (as statement or expression). Its error set `E` is the union of the sets of every `try` inside it that no inner `do` or closure handles. Multiple `catch` clauses are matched top-to-bottom like `match` arms against `E` and must be exhaustive over `E` (a final `catch let e` or `catch` handles all remaining cases; an unmatched error is a compile error). `throw` is legal anywhere in a `throws(E)` function, including inside a `match` arm and inside a `catch` handler, and always returns the error.
+- **Error sets.** `throws(A | B)` lists every type of error a function can fail with. Like a row it is a set: order and repetition do not matter, and equal types collapse, including after instantiation. `throws(Never)` is the empty set, and the same type as no `throws` at all. Whether a call without `try` yields `T` or `Result[T, E]` depends on the signature as written where the call is checked: `throws(E)` with an abstract `E` gives a `Result`, even if `E` is later instantiated as empty. Where the call itself fixes `E` as empty, as when `forEach` is given a closure that cannot fail, it yields a plain `T` and needs no `try`. `Result[T, Never]` has the layout of `T`, so nothing is paid for it.
+  - **Widening.** `try` and `throw` accept an error whose set is contained in the one they propagate to. This is the only place an error changes set, it never wraps or converts a value, and the target set is always written on the function or formed by the `do`.
+  - **Members are named types** (a struct, enum or primitive, with its arguments), never a tuple, array, `some P` or `dyn P`, and are told apart by type. A set of two or more can be named only in `throws(...)` and as the error argument of `Result[T, A | B]`. A value of one, such as `e` in `catch let e`, may be bound, moved, matched, thrown and put in a `Result` whose set contains its own. It cannot be a struct field or fill an ordinary type parameter. A linear one is consumed like any enum, by `match sink`. Its layout is unspecified (Tier V). It holds (§5.8) each member, so it is `linear` if one is.
+  - **Matching.** `T(p)` matches an error of member type `T` against the pattern `p`: `DbError(.timeout)`, `Cancelled(let c)`. `let e` takes whatever is left, and so does a clause with no pattern. `T(p)` is allowed for a set of any size, so adding or removing an error does not disturb the other clauses; where the set as written has a single member, its patterns may also be used bare. For an error with no fields that is `Cancelled()`, a struct pattern, while in the form `T(p)` something must stand for `p`: `Cancelled(_)`. An unguarded `T(p)` whose `p` always matches removes `T`, and `e` in a later clause has the set that remains. A clause left with nothing to match by an instantiation is not an error. So handling one error and passing on the rest is explicit:
+
+    ```vestra
+    do { try fetch(id) }                     // throws(DbError | Timeout)
+    catch Timeout(let t) { cached(id) }
+    catch let e { throw e }                  // e: DbError
+    ```
+  - **Error-set parameters.** `[throws E]` abstracts over a set, may be bounded by markers that every member must satisfy (`[throws E: Discardable]`), and may be used only in `throws(...)`, in `Result` and as an argument to another. It is inferred as a row is (§8.2): each closure literal contributes the errors its body lets out, any other function value its declared set, less the members written beside `E`, and `E` is the union. An explicit argument is written `throws (A | B)`, or `throws ()` for the empty set. Removing a member from an abstract `E` leaves `E`. Since `E` may turn out to contain a type written beside it, a `T(p)` clause takes every `T`, whichever side it came from. A clause may also name a concrete type that is not written beside `E`: `catch Cancelled(let c)` on `throws(E)` handles that error if `E` turns out to contain it, and is dropped by an instantiation where it does not. The clause is type-checked once, in the generic body, like the rest of it, whether or not any instantiation keeps it. Within the clause the type is known to be a member of `E`, so `throw c` is legal. `.mapError` exists only where the `Result` has a single error type; for a set, use `do`/`catch`.
+  - **A smaller set fits a larger one** where a function value is expected, in the same two cases as a smaller row (§8.2). This adapter also rebuilds the returned `Result` in the larger layout, so it is not free. A conforming method's set must equal its requirement's.
+  - An ordinary type parameter used as `throws(E)` still stands for one error type.
+- **Optionals:** `T?` (`Optional[T]`) is the only form of absence. Its cases have no names: `nil` is the pattern and the value for the empty one, and `if let` opens the other. A `T` converts to `T?` where `T?` is expected. There are no implicit numeric or user-defined conversions; the other implicit adjustments are a literal adopting its context type, forming a `dyn P` view, reading a `MutSpan` as a `Span`, converting a named function or non-capturing closure to `fn(...)` (§7.3), and using a function where a larger row (§8.2), a larger error set or a `linear` function type (§7.4) is expected. Supports `??` (short-circuiting), `?.`, `if let`, `if inout`, `while let`, `while inout`, postfix `!`, `.take()`, `.put(...)` and `.replace(...)`.
+- **Niche optimization:** `Ptr[T]?` and `MutPtr[T]?` are guaranteed one machine word (null = `nil`), ABI-compatible with C `T*`.
 - **`panic`:** Terminal, no unwinding, no `deinit`s. Freestanding targets bind exactly one `@panic_handler` function at link time; zero or two is a link error. The handler receives the file and line, and must be `@nopanic` (§9.1) so that a panic cannot recurse.
 
 ### 9.1 Traps
@@ -501,7 +715,7 @@ A trap is a `panic` the language raises. This is the complete list:
 
 | Trap | Profiles |
 |---|---|
-| Integer overflow of `+ - *`, unary `-`, `MIN / -1` | all |
+| Integer overflow of `+ - *`, unary `-`, `MIN / -1`, `MIN % -1` | all |
 | Shift amount out of range | all |
 | Division or remainder by zero | all |
 | `x.to[T]()` out of range | all |
@@ -513,7 +727,13 @@ A trap is a `panic` the language raises. This is the complete list:
 
 Nothing else in safe code traps, and no trap depends on the build profile.
 
-**`@nopanic`.** A function marked `@nopanic` is checked to be unable to trap or panic. Its body may not contain any operation in the table above, a call to `panic`, or a call to a function that is not itself `@nopanic`. In practice it uses `&+`/`&-`/`&*`, the checked operations, `if let`, `??` and `span.get(i) -> T?` in place of their trapping forms. An indirect call is allowed only through a function type written `@nopanic (T) -> U` or a protocol requirement marked `@nopanic`. The attribute is part of the signature: it is required on the `@panic_handler` (§9), and optional everywhere else, including `@interrupt` handlers.
+**Stack exhaustion** is not a trap, because the panic handler would need the stack that has run out. It is a fault, and never a silent overwrite:
+
+- The compiler makes every function touch its frame in address order, in steps no larger than the target's guard size, before using any of it. So a frame of any size reaches the guard region before anything beyond it. (`@naked` functions are the author's responsibility, under `Asm`. A suspending function on a fiber's stack needs no guard: its use is computed beforehand, §12.7.)
+- Whoever creates a stack (a boot stub, a kernel, a thread library) owes an inaccessible region of at least the guard size below it, unless it is a fiber's stack (§12.7). This is a condition of §15, like the obligations of §12.1.
+- What follows the fault is decided by the fault handler, which needs a stack of its own. `@nopanic` does not promise that the stack suffices. `vestra audit --stack` lists each function's frame size, the worst-case depth of every function whose calls are all direct and not recursive, and for each suspending function its stack need, the chain that causes it and the largest locals in it.
+
+**`@nopanic`.** A function marked `@nopanic` is checked to be unable to trap or panic. Its body may not contain any potentially-trapping operation in the table above, a call to `panic`, a call to a function that is not itself `@nopanic`, or destruction of a value whose `deinit`, or that of anything it holds, is not `@nopanic`. Destruction counts wherever it happens: at scope exit, of a temporary, or by assignment over a live value. A value of abstract type counts as not `@nopanic` unless it is known `Trivial`. Statically non-trapping forms are permitted: indexing a fixed array `[N]T` by a compile-time constant in `0..<N`, dividing/taking remainder by a non-zero compile-time constant (other than `-1` on signed integers), and shifting by a compile-time constant in `0..<T.bitWidth`. For dynamic indexing without traps, use `span.get(i) -> T?` (for `Copyable` `T`), the compiler-known closure accessors `span.withElement(at: i, _ f: nonescaping (T) -> R) -> R?` and `mutSpan.withMutElement(at: i, _ f: nonescaping (inout T) -> R) -> R?` (which borrow or mutate any `T`, including move-only or large types, without copying; the call has the row and error set of `f`, and is `@nopanic` exactly when `f` is), or `for` over ranges, arrays, and spans (§7.5), alongside `&+`/`&-`/`&*`, the checked and saturating operations, `.toChecked`, `.toSaturating`, `if let`, and `??`. An indirect call is allowed only through a function type written `@nopanic (T) -> U` (or `@nopanic fn(T) -> U`) or a protocol requirement marked `@nopanic`. The attribute is part of the signature and of a function type, and a `@nopanic` function fits where an unmarked one is expected, never the reverse. It is required on the `@panic_handler` (§9), and optional everywhere else, including `@interrupt` handlers.
 
 ---
 
@@ -521,15 +741,15 @@ Nothing else in safe code traps, and no trap depends on the build profile.
 
 Vestra 2 has **no macro system**. Compile-time programming has two layers:
 
-1. **Pure `comptime` evaluation:** `const` declarations, `comptime { ... }` blocks, `comptime func`, and `comptime { assert(...) }` run in a deterministic, sandboxed compiler interpreter with no I/O, no clock, and no unsafe capabilities.
+1. **Pure `comptime` evaluation:** `const` declarations, `comptime { ... }` blocks, `comptime func`, and `comptime { assert(...) }` run in a deterministic, sandboxed compiler interpreter with no I/O, no clock, and no unsafe capabilities. The one exception reads a build input: `embedBytes("path")` is the contents of a file as an `[N]UInt8`, and `embedSize("path")` is `N`. The path is a literal, relative to the package root and unable to leave it, and the file counts as part of the source, so it must exist even where only an inactive branch names it: `static font: [embedSize("font.bin")]UInt8 = embedBytes("font.bin")`.
    - It computes with the **target's** semantics (pointer width, integer widths, IEEE-754 floats evaluated in software), so a result never depends on the host.
    - It has a step budget (manifest option, default 1,000,000 steps per top-level evaluation). Exceeding it is a compile error naming the evaluation.
    - A `comptime func` has an empty capability row and may call only other `comptime func`s. Anything that cannot be evaluated is a compile error, never a warning. Unless its signature involves `Type` or `Field`, ordinary code may also call it at run time.
    - **An assertion always runs.** A `comptime { assert(...) }` at module scope runs once. One in a generic body, or over a `const` generic, runs for **every instantiation**, whether or not its value is used and at every optimization level.
-2. **Read-only reflection and `derive`:** At compile time, `Type.of(T)` yields a `Type` value (shape below). Protocols may provide a `comptime` reflective default implementation adopted via `derive(Eq, Hash, Clone, Ord) for T`.
+2. **Read-only reflection and `derive`:** At compile time, `Type.of(T)` yields a `Type` value (shape below). Protocols may provide a `comptime` reflective default implementation adopted via `derive(Eq, Hash, Clone, Ord) for T` (or conditionally for generic types: `derive[T: Eq](Eq) for Pair[T]`).
    - Fixed arrays `[N]T` and tuples support `derive(Eq, Hash, Clone)` natively, so array-backed kernel state can be cloned and hashed in host state-space checkers. A table over `MutSpan` fields is move-only and cannot be cloned; a table meant for both homes is written over a `Store[T]` protocol parameter (§7.2), instantiated with spans in the kernel and arrays on the host.
    - A derived conformance is visible wherever the type and protocol are, across modules.
-   - **`derive` gets no access its author lacks.** `derive(P) for T` is legal only where every field of `T` is visible at the `derive` declaration and every field and payload type conforms to `P`. So a type with a `private` field can be derived only in its defining file, and a driver cannot derive `Clone` for a model's handle. `derive(Clone)` for a `unique` or `linear` type is rejected everywhere.
+   - **`derive` gets no access its author lacks.** `derive(P) for T` is never legal for a `@repr(union)` type, whose fields cannot be read without `RawMemory`. It is otherwise legal only where every field of `T` is visible at the `derive` declaration and every field and payload type conforms to `P`. So a type with a `private` field can be derived only in its defining file, and a driver cannot derive `Clone` for a model's handle. `derive(Clone)` for a `unique` or `linear` type is rejected everywhere.
    - A `comptime` field walk over `T` (or the standard `PureData` / `WireSafe` protocol, whose check is a `comptime` requirement, §7.3) statically rejects pointers or views at any nesting depth in cross-domain messages (catching E14).
 
 **The shape of `Type`.** `Type` and `Field` values exist only at compile time. Every type has exactly one `kind`, from a closed enum, so a walk that accepts a list of kinds rejects everything else:
@@ -543,34 +763,44 @@ Vestra 2 has **no macro system**. Compile-time programming has two layers:
 | `.array` | `[N]T` | `.element`, `.count` |
 | `.optional` | `T?` | `.element` |
 | `.pointer` | `Ptr`, `MutPtr` | `.element` |
-| `.view` | `Span`, `MutSpan`, `Str`, `StrConst` | `.element` |
+| `.view` | `Span`, `MutSpan`, `MutChunks`, `Str`, `StrConst` | `.element` |
 | `.cell` | `RawCell` | `.element` |
 | `.atomic` | `Atomic` | `.element` |
-| `.function` | function types | |
+| `.function` | function types, `fn`, and a closure's own type, whose captures are not listed | |
+| `.fiber` | `Fiber` | |
+| `.errors` | an error set of two or more, as the payload of a `Result` case | `.members` |
 | `.existential` | `dyn P` | |
 
-Every type also has `.name`, `.size`, `.alignment` and `.kind`. `.fields` and `.cases` are compile-time arrays; each `Field` has `.name`, `.type`, `.offset` and `.size`.
+Every type also has `.name: StrConst`, `.size: Int`, `.alignment: Int` and `.kind`. `.fields` and `.cases` are compile-time arrays; `.count` on `.array` has type `Int`; each `Field` has `.name: StrConst`, `.type: Type`, `.offset: Int` and `.size: Int` in bytes, and `.bitOffset: Int` and `.bitSize: Int`. For a `@bits` field only the last two are defined, and using the others is a compile error; bits are numbered from the least significant. `Type.of(T).field("name")` is the `Field` of that name, or a compile error, so an offset is asserted in one line: `comptime { assert(Type.of(Regs).field("ctrl").offset == 0x10, "layout") }`.
 
 - **Shape is public; values are not.** Reflection lists **every** field, `private` ones included, so a check cannot be evaded by hiding a field. It gives names, types and layout only.
-- Reading a field of a value reflectively (`self[f]`), and building a value field by field (`Self.make({ f => ... })`, called once per field in declaration order), are legal only inside a reflective default adopted by `derive`, where the `derive` site's visibility rule has already been applied. These two operations are defined for records; reflective defaults over sum types are not.
+- Reading a field of a value reflectively (`self[f]`), and building a value field by field (`Self.make({ f => ... })`, called once per field in declaration order), are legal only inside a reflective default adopted by `derive`, where the `derive` site's visibility rule has already been applied. These two operations are defined for records other than unions; reflective defaults over sum types are not.
 - **`assert(condition, message)`** is a compile-time operation. A failed assertion is a compile error carrying the message and naming the instantiation.
 
 ### Conditional compilation (`cfg` and `@when`)
 
 - `cfg` is a `comptime` constant exposing `.arch`, `.os`, `.endian`, `.pointerBits`, `.profile`, plus manifest-declared `cfg.has("feature")` and `cfg.option("key")`.
-- `@when(predicate)` gates declarations; `comptime if` / `comptime match` branch statements/expressions.
-- **Every branch is parsed, name-resolved and type-checked — against its own configuration.** An inactive branch sees the declarations its own predicate selects, not the active build's. Only the active branch is lowered. Two things are deferred to the build that activates a branch: the text of `asm` templates, and layout-dependent `comptime` assertions. A reference to a declaration that a branch's configuration lacks is an error naming that configuration.
+- `@when(predicate)` gates declarations and imports; `comptime if` / `comptime match` branch statements/expressions.
+- **Every branch is parsed, name-resolved and type-checked — against its own configuration.** A guard is built from comparisons of `cfg` fields and options with constants, `cfg.has`, `&&`, `||` and `!`. The manifest of the package that contains the branch, not that of the program being built, lists the package's targets, each fixing `arch`, `os`, `endian` and `pointerBits`, its features, and the values each option may take. An inactive branch is checked against **one** configuration, chosen the same way by every compiler:
+  1. It must satisfy the branch's guard and every enclosing guard. An `else` branch, or a later `match` arm, has the negation of the guards before it.
+  2. Features, options and the profile that no such guard mentions keep their active values.
+  3. Among those that remain, the active target is tried first, whether or not this manifest lists it, then the others in manifest order; for each, features are tried off before on, and option values in manifest order, the first-listed varying slowest.
+
+  A branch that no listed configuration satisfies is a compile error: it could never be built. This check stops branches from rotting; it does not prove that every combination compiles. `vestra check --all-targets` checks the package once for each listed target. Only the active branch is lowered. Sizes, alignments and `comptime` assertions in it are computed for the target of its chosen configuration. Only the text of `asm` templates is left to the build that activates the branch. A reference to a declaration that a branch's configuration lacks is an error naming that configuration.
 
 ---
 
 ## 11. Fixed arrays and portable SIMD (`[N]T`)
 
-`[N]T` is both the fixed-size array and the portable SIMD vector type:
+`[N]T` is both the fixed-size array and the portable SIMD vector type (`N: Int`, `N >= 0` at compile time):
 
-- Array literals `[a, b, c]` and repeat literals `[val; N]` (`val` must be implicitly copyable or `const`).
+- Array literals `[a, b, c]` and repeat literals `[val; N]` (`val` must be implicitly copyable or a `const`, and is evaluated once, whatever `N` is).
 - Bounds-checked indexing `a[i]` (traps on out-of-bounds).
-- **Integer lanes never trap.** On integer `[N]T`, lane-wise arithmetic is written with the wrapping operators `&+ &- &*`; plain `+ - *` on an integer vector is a compile error naming them, so a vector line cannot hide a wrap or a per-lane check. Lane-wise `/` and `%` trap if any divisor lane is zero, and shift amounts are per-lane modulo the width. Float lanes use `+ - * /`.
-- For numeric `T`, `[N]T` supports portable lane-wise arithmetic/logic (`+ - * / % & | ^ << >>` and the wrapping forms, as above), comparisons yielding `[N]Bool`, branch-free `select(mask, t, f)`, reductions (`.sum()`, `.min()`, `.max()`), and compile-time `shuffle`. Target-specific exotic instructions live in `@when`-gated library functions using `asm`.
+- **Explicit wrapping on integer lanes.** On integer `[N]T`, lane-wise arithmetic is written with the wrapping operators `&+`, `&-`, `&*` and `.shiftedWrapping(left:)` / `.shiftedWrapping(right:)` (taking shift amounts per-lane modulo the element width). Plain `+`, `-`, `*`, `<<`, `>>` on an integer vector are compile errors naming the wrapping forms, so a vector line never hides a wrap or a per-lane check. Lane-wise `/` and `%` trap if any divisor lane is zero (or on `MIN / -1`, `MIN % -1` for signed lanes). Float lanes use `+ - * /`.
+- For numeric `T`, `[N]T` supports portable lane-wise arithmetic/logic (`&+ &- &* / % & | ^` on integers, `+ - * /` on floats, plus `.shiftedWrapping`), the lane-wise comparisons `a.laneEq(b)`, `laneNe`, `laneLt`, `laneLe`, `laneGt` and `laneGe` yielding `[N]Bool`, branch-free `select(mask, t, f)`, reductions (`.sum()` wrapping on integers, `.min()`, `.max()`), and compile-time `shuffle`. Target-specific exotic instructions live in `@when`-gated library functions using `asm`.
+- **`==` compares whole arrays.** `[N]T` conforms to `Eq` when `T` does, and `a == b` is a `Bool`, as it is for every other type and in generic code. Arrays do not conform to `Ord`, so `<` on two arrays is an error naming `laneLt`.
+- **One layout, whatever the use.** `[N]T` is `N` contiguous elements with the alignment of `T`, exactly like a C array, and `[N]Bool` is `N` bytes. Holding one in a vector register is an optimization that never shows in a size, an alignment or an ABI. A buffer that needs vector alignment asks for it with `@repr(align(N))` on a struct. The C ABI's own vector types are not expressible.
+- **Fused multiply-add is written, never inferred.** `a.mulAdd(b, c)`, on floats and float lanes, computes `a * b + c` with one rounding, in software where the target has no instruction for it. The compiler never fuses, reassociates or otherwise changes the result of `+ - * /` on floats.
 
 ---
 
@@ -580,14 +810,14 @@ Every type also has `.name`, `.size`, `.alignment` and `.kind`. `.fields` and `.
 
 | Capability | Gates |
 |---|---|
-| `RawMemory` | `Ptr`/`MutPtr` dereference, `Ptr.fromAddress`, `Span.raw`/`MutSpan.raw`, unchecked indexing, reading a `@repr(union)` field |
+| `RawMemory` | `Ptr`/`MutPtr` dereference, `offset`, `byteOffset`, `cast`, `Ptr.fromAddress`, `Span.raw`/`MutSpan.raw`, unchecked indexing, reading a `@repr(union)` field |
 | `Mmio` | Volatile load/store intrinsics (`volatileLoad`, `volatileStore`) |
 | `Asm` | Inline `asm` blocks, `@naked` functions |
 | `Extern` | Calling `@extern` foreign functions; declaring `@extern` items and linkage attributes (§8.4) |
 
 Every `with` discharge of an unsafe capability is audit-visible (`vestra audit --unsafe`) and requires a `// Safety:` comment.
 
-**Raw pointers.** `Ptr[T]` and `MutPtr[T]` are non-null addresses. There is no dereference operator: storage behind a pointer is reached through a raw view, or through four whole-value operations. All of them require `RawMemory`.
+**Raw pointers.** `Ptr[T]` and `MutPtr[T]` are non-null addresses. There is no dereference operator: storage behind a pointer is reached through a raw view, or through six whole-value operations. All of them require `RawMemory`.
 
 | Operation | Effect |
 |---|---|
@@ -597,25 +827,38 @@ Every `with` discharge of an unsafe capability is audit-visible (`vestra audit -
 | `p.store(v)` | assigns over the value at a `MutPtr`, destroying the old one; `T: Discardable` |
 | `p.initialize(v)` | writes `v` (`sink`) to a `MutPtr` location that holds no value; destroys nothing |
 | `p.take() -> T` | moves the value out of a `MutPtr` location, which then holds no value |
+| `p.loadUnaligned() -> T` | as `load`, at any address; `T: Trivial` |
+| `p.storeUnaligned(v)` | writes `v` to a `MutPtr` at any address; `T: Trivial` |
 
-A single object is the element `[0]` of a one-element raw view, which can be borrowed `read` or `inout` like any element. The view's bound is given in §5.4, so it cannot outlive the discharge except as that section allows. Every `T` stored through a pointer is `Escapable`. A `linear` value goes in with `initialize` and comes out with `take`; the compiler does not track what raw storage holds, so consuming it is the author's contract. A pointer of another type is made from an address: `MutPtr[U].fromAddress(p.address + offset)`. Its caller owes a **non-zero** address at that call, since a zero pointer stored in a `Ptr[T]?` would read as `nil`; passing zero is undefined behaviour.
+A single object is the element `[0]` of a one-element raw view, which can be borrowed `read` or `inout` like any element. The view's bound is given in §5.4, so it cannot outlive the discharge except as that section allows. Every `T` stored through a pointer is `Escapable`. A `linear` value goes in with `initialize` and comes out with `take`; the compiler does not track what raw storage holds, so consuming it is the author's contract. 
+
+**Deriving pointers.** `p.offset(by: n)` moves by `n` elements, `p.byteOffset(by: n)` by `n` bytes, and `p.cast[U]()` changes the element type. All need `RawMemory`. The result belongs to the same allocation as `p` and may be used only within it; an offset that leaves it, other than to one past its end, is undefined behaviour. Pointers of one type, and optional ones, compare with `==` and `!=` by address; this needs no capability and does not expose the address. `Ptr.fromAddress(a)` is for addresses that come from outside: hardware, page tables, a system call. Its result may be used for any storage whose address the program has exposed through `.address` or `.baseAddress`, or that the program did not allocate. The compiler must assume more about such a pointer, so derived pointers optimize better, and a target with tagged pointers can support only those. The caller of `fromAddress` owes a **non-zero** address at that call, since a zero pointer stored in a `Ptr[T]?` would read as `nil`; passing zero is undefined behaviour.
 
 The author of a `RawMemory` **or `Mmio`** discharge owes all of the following, at every access through a pointer, raw view or volatile intrinsic. Breaking any of them is undefined behaviour. `Mmio` is therefore no safer than `RawMemory`: a module that forbids only one of them has no memory-safety guarantee.
 
 1. **Valid:** every byte accessed is mapped, live storage of one allocation, `static` or hardware region. A pointer into a `RawCell`, or made from a view's address, is dead once the owner is moved or destroyed.
-2. **Aligned** to the alignment of `T`.
+2. **Aligned** to the alignment of `T`, except for `loadUnaligned` and `storeUnaligned`.
 3. **Initialized:** a read, `load` or `take`, including a read through a raw view, finds a valid value of `T` there. A raw view may cover storage that holds none, such as a `@noinit` static, if each element is written before it is read. Assigning an element destroys the old one, so a type with a `deinit` is first written with `initialize`.
-4. **Not stolen:** nothing writes storage that safe code holds immutable or borrowed `read`, or touches storage that safe code holds borrowed `inout`. While a `MutSpan.raw` or a writing operation has access, nothing else accesses the same storage; while a `Span.raw` has it, nothing writes it. Atomic operations on an `Atomic` are exempt from this whole obligation, and writes to the contents of a `RawCell` (§12.4) from its first sentence. Accesses from other cores or devices are atomic, volatile, or ordered by synchronization.
+4. **Not stolen:** nothing writes storage that safe code holds immutable or borrowed `read`, or touches storage that safe code holds borrowed `inout`. While a `MutSpan.raw` or a writing operation has access, nothing else accesses the same storage; while a `Span.raw` has it, nothing writes it. Atomic operations on an `Atomic` are exempt from this whole obligation, and writes to the contents of a `RawCell` (§12.4) from its first sentence. Accesses from other cores or devices are atomic, volatile, or ordered by synchronization. A minted view that is returned has access for as long as the caller's view lives, and nothing the caller does is an excuse for overlap: it may pass the view and the object it came from to one function, which cannot tell that they are related. So the author of a `@disjoint` function (§5.4) must ensure that its result overlaps nothing else that is handed out while it lives, and a `Span` minted from a `read` receiver must not cover storage that anything may write meanwhile.
 
-**Layout, and atomics over existing memory.** `RawCell[T]` has the size, alignment and layout of `T`. `Atomic[T]` has the size and bit layout of `T` and an alignment **equal to its size**, which on some targets is stricter than `T`'s. So an existing word is viewed atomically by making a `Ptr[Atomic[T]]` from its address and taking a one-element `Span.raw`; atomic operations work through a `read` borrow. For as long as any agent uses that view, every access to those bytes is atomic and of the same size, apart from accesses ordered wholly before or after all of them.
+**Layout, and atomics over existing memory.** `RawCell[T]` has the size, alignment and layout of `T`. `Atomic[T]` has the size and bit layout of `T` and an alignment **equal to its size**, which on some targets is stricter than `T`'s. So an existing word is viewed atomically by making a `Ptr[Atomic[T]]` with `p.cast[Atomic[T]]()` and taking a one-element `Span.raw`; atomic operations work through a `read` borrow. For as long as any agent uses that view, every access to those bytes is atomic and of the same size, apart from accesses ordered wholly before or after all of them.
 
 ### 12.2 Atomics and volatile intrinsics
 
-- `Atomic[T]` is compiler-known for target-supported lock-free primitives (`UInt8`..`UInt64`, `Int8`..`Int64`, `UInt`, `Int`, `Bool`, `Ptr[U]`, `MutPtr[U]`, plus `UInt128` on targets with native 128-bit atomics — compile/link error if unsupported, never a silent lock).
+- `Atomic[T]` is compiler-known for target-supported lock-free primitives (`UInt8`..`UInt64`, `Int8`..`Int64`, `UInt`, `Int`, `Bool`, `Ptr[U]`, `MutPtr[U]`, `Ptr[U]?`, `MutPtr[U]?`, plus `[2]UInt` on targets with a double-word compare-and-swap — compile/link error if unsupported, never a silent lock).
 - `enum MemoryOrder { case relaxed, acquire, release, acqRel, seqCst }`. Default is `.seqCst`. Invalid operation/ordering pairs (e.g. `load(.release)`, `store(.acquire)`, `failure > success` in CAS) are compile errors when the ordering is a literal, and trap when it is held in a variable (§9.1).
-- `compilerFence` emits no instruction. The compiler moves no memory access of any kind across it. It orders nothing for other cores or devices.
-- Operations: `load`, `store`, `exchange`, `fetchAdd`/`Sub`/`And`/`Or`/`Xor`, `compareExchange`, `compareExchangeWeak`, plus `compilerFence(order)`.
+- `compilerFence()` emits no instruction and takes no ordering. The compiler moves no memory access of any kind across it. It orders nothing for other cores or devices.
+- `atomicFence(order)` orders the surrounding atomic and ordinary accesses for other cores, as the memory model below defines. It takes `.acquire`, `.release`, `.acqRel` or `.seqCst`; `.relaxed` is an invalid ordering. It does not order device accesses.
+- Operations: `load`, `store`, `exchange`, `fetchAdd`/`Sub`/`And`/`Or`/`Xor`, `compareExchange`, `compareExchangeWeak`, plus `atomicFence(order)` and `compilerFence()`. Integers have them all, and `fetchAdd` and `fetchSub` **wrap**, never trap. `Bool` has all but `fetchAdd`/`Sub`. Pointers and `[2]UInt` have only `load`, `store`, `exchange` and the two compare-exchanges.
 - Calling mutating methods on a `static x: Atomic[T]` does not require `var` (interior atomic mutability is what `Atomic` is for).
+- **Memory model.** Vestra 2 adopts the C++20 memory model for `Atomic[T]`, `atomicFence` and ordinary accesses, without `consume`. In outline:
+  - Each `Atomic` has one order of modification that every thread agrees on.
+  - A `.release` (or stronger) store **synchronizes with** an `.acquire` (or stronger) load that reads its value, or a value from the chain of read-modify-writes that follows it. Fences extend this to relaxed operations beside them, as in C++20.
+  - An access **happens before** another if it comes earlier in one thread's evaluation order (§5.6), or through a chain of such steps and synchronizations.
+  - All `.seqCst` operations and fences have a single total order consistent with this.
+  - Two accesses to the same bytes from different threads, at least one of them a write and at least one not atomic, are a **data race** unless one happens before the other. A data race is undefined behaviour. Safe code cannot write one (§15); the author of a discharge must not (§12.1, obligation 4).
+  - A **thread** is any independent flow of control: a core, a thread or fiber a library creates, or an interrupt handler. A handler and the code it interrupts run on one core, so between them `compilerFence` with relaxed atomics is enough. Starting a thread and waiting for one synchronize only because the library that does it uses atomics or `asm` to make them so.
+  - Volatile accesses are not atomic and create no synchronization. A device is outside this model, and is ordered by barriers (below).
 - **Volatile intrinsics:** `volatileLoad[T: Primitive](_ p: Ptr[T]) using Mmio -> T` and `volatileStore[T: Primitive](_ p: MutPtr[T], _ v: T) using Mmio`. Single access of exact width `sizeof(T)`. `T` is an integer or float type whose width the target can access in one instruction; any other width is a compile error, and so is `Bool`, since memory may hold neither value. Typed `MmioView[T]`, `MmioRegion[T]`, and endian-swapping wrappers are ordinary library types built on these two intrinsics.
 - **Ordering of volatile accesses.** The compiler never removes, invents, duplicates, merges or splits one, and performs them in program order relative to each other and to `volatile` `asm` blocks. That is all. It **may** move ordinary and atomic accesses across them, and the processor may reorder any of them as the memory type allows. Code that fills a buffer and then rings a doorbell needs a barrier between the two: an `asm` block holding the target's instruction (§12.3), normally wrapped by a HAL library. Atomic orderings do not order device accesses.
 
@@ -624,15 +867,25 @@ The author of a `RawMemory` **or `Mmio`** discharge owes all of the following, a
 - **Uninitialized statics:** `@noinit @section(".bss.tables") static buf: [4096]UInt8`. Element type must be `Trivial`. Not readable as a plain variable; obtain its address with `addr(buf)` and mint a `MutSpan.raw` under `RawMemory`.
 - **Storage for a non-`Trivial` value** (a kernel object that holds linear handles) is sized by reflection, never by hand:
   `@noinit @repr(align(Type.of(Kernel).alignment)) static store: [Type.of(Kernel).size]UInt8`
-- **Address-of-symbol:** `addr(decl)` yields `Ptr[T]` (or `MutPtr[T]` for `@noinit`) for a `static` or `func`, and `addr(table[i])` yields the address of one element of a `static` array (bounds-checked; a constant index is checked at compile time). It never applies to a local. Needs no capability; dereferencing requires `RawMemory`. Unambiguous with `&x` (`inout`).
-- **Pointers to integers:** `p.address -> UInt` on a `Ptr`, `MutPtr` or function pointer, and `s.baseAddress -> UInt` on a `Span`, `MutSpan` or `Str`, need no capability. They are how an address reaches a page-table descriptor, `VBAR`, or a `(ptr, len)` syscall. The way back, `Ptr.fromAddress`, requires `RawMemory`.
+- **Address-of-symbol:** `addr(decl)` yields `Ptr[T]` (or `MutPtr[T]` for `@noinit`) for a `static`, a function pointer `fn(...) -> ...` (§7.3) for a `func`, or a non-callable `@interrupt fn` code pointer for an `@interrupt` handler (both `Trivial`, `Sendable`, and `Shareable`). `addr(table[i])` yields the address of one element of a `static` array (bounds-checked; a constant index is checked at compile time). It never applies to a local. Needs no capability; dereferencing requires `RawMemory`. Unambiguous with `&x` (`inout`).
+- **Pointers to integers:** `s.pointer` yields the `Ptr[T]` (from a `MutSpan`, the `MutPtr[T]`) at which a view starts. `p.address -> UInt` on a `Ptr`, `MutPtr` or function pointer (`fn` / `@interrupt fn`), and `s.baseAddress -> UInt` on a `Span`, `MutSpan` or `Str`, need no capability. Neither is ever zero: an empty view starts at some non-zero aligned address. They are how an address reaches a page-table descriptor, `VBAR`, or a `(ptr, len)` syscall. The way back, `Ptr.fromAddress`, requires `RawMemory`.
 - **Linkage attributes:** `@section("name")`, `@symbol("name")`, `@weak`, `@visibility(.default | .hidden | .protected)`, `@naked`, `@inline(.always | .never | .hint)`, `@panic_handler`. All but `@inline` change what a symbol is or where it lives, so they are rejected in a module that forbids `Extern` (§8.4), and `vestra audit --linkage` lists every use. A `@symbol` definition is Tier V unless it also carries `@extern("C")`.
-- **Inline assembly:** `asm(volatile: true, in: [...], out: [...], inout: [...], clobbers: [...]) { "..." }` gated on `Asm`. Each operand is `name: value`, used in the template as `{name}`, or `"x0": value`, which pins a register. Undeclared register writes are compile errors on known targets.
+- **Inline assembly:** `asm(volatile: true, in: [...], out: [...], inout: [...], clobbers: [...]) { "..." }` gated on `Asm`. Each operand is `name: value` (or `name: &place` for `out`/`inout`), used in the template as `{name}`, or `"x0": value`, which pins a register. An `out` operand writes to a mutable `place` (which may be uninitialized and becomes initialized on exit); an `inout` operand reads and writes an already-initialized mutable `place`. Undeclared register writes are compile errors on known targets. The block leaves the stack pointer as it found it.
   - **Memory.** The compiler assumes an `asm` block may read and write any memory whose address can be known outside it: statics, anything reached through a pointer, and anything whose address has been taken. It moves no access to such memory across the block. This is what makes a library barrier correct.
   - **`volatile`.** With `volatile: true`, the default, the block executes each time control reaches it and keeps program order with other volatile blocks and volatile accesses. `volatile: false` is the author's promise that the block writes no memory and has no effect beyond its outputs; it may then be removed when no output is used, or shared between identical uses. A block with no outputs must be volatile.
+  - **Registers.** An `out` register is never shared with an input, since the block may write it before it has read them all. `lateout` instead of `out` permits sharing, for an output written only after the last input is read. Condition flags count as clobbered unless `options` says `preservesFlags`.
+  - **Constants and symbols.** `const: [n: expr]` puts a compile-time integer or `StrConst` into the template text, and may use `const` generic parameters, so one function serves every system register: `func readSys[const R: StrConst]() using Asm -> UInt64`. `sym: [f: decl]` puts in the symbol name of a function or `static`.
+  - **`options: [...]`** may hold `nomem` (the block accesses no memory, so accesses may move across it even if it is volatile), `readonly` (it writes none), `preservesFlags`, and `noreturn` (control never leaves it, and the block has type `Never`). Each is the author's promise, like `volatile: false`.
+  - **Module-level assembly.** `asm { "..." }` as a declaration is assembled once, outside any function, and takes only `const` and `sym` operands. It is for what no function can express: aligned vector tables whose entries are code, fix-up sections, real-mode start-up code. Symbols it defines are declared to Vestra by `@extern` items. It needs a `// Safety:` comment, is listed by `vestra audit --asm`, and is rejected under `forbid Asm`.
   - What the instructions themselves order or complete is defined by the target architecture, not by this specification.
-- **Interrupt handlers:** `@interrupt func handler(_ frame: inout TrapFrame)` — emits target prologue/epilogue (or marks a vector-table entry), returns `Unit`, cannot `throw`, and has an empty capability row (§8.2).
-- **FFI:** `@extern("C")` uses the platform C ABI (by-value scalars, C linkage, `Ptr[T]?` matching `T*`). Calling a foreign `@extern` function requires `Extern`.
+- **Interrupt handlers.** `@interrupt func` has two forms, told apart by its parameter:
+  - `@interrupt func handler()` is entered **by the hardware**. The compiler emits the target's interrupt prologue and epilogue, saving every register it uses and ending with the interrupt-return instruction. It is a compile error on a target whose vectors cannot enter compiled code that way.
+  - `@interrupt func handler(_ frame: inout F)`, with `F` a `@repr(C)` struct, is entered **by an assembly stub** (a `@naked` function in the HAL). It follows the C ABI, receives the frame's address as its only argument, and returns normally to the stub, which saves the registers, builds the frame and performs the interrupt return.
+
+  Neither form can be **called** by Vestra code or used as a callable function value; only `addr(handler)` may name it (yielding `@interrupt fn`). Both return `Unit`, cannot `throw`, and have an empty capability row (§8.2).
+- **CPU features.** `@cpu("avx2", ...)` lets the compiler use the named features of the target in one function. Running it on a processor without them is undefined behaviour, so calling it, taking its address or converting it to a function value requires `Asm`, except from a function or a build that has the same features. The usual shape is a check at start-up and one audited call.
+- **No floating point.** A function marked `@nofp` uses no floating-point or vector register, not even to copy memory. It may not use floating-point types or lane-wise operations, and may call only `@nofp` functions, directly or through a function type or requirement so marked. The manifest can set this for a whole build, the standard library included, which is the normal choice for a kernel that does not save those registers; code that does use them is then a separate build unit entered through `@extern("C")`.
+- **FFI:** `@extern("C")` uses the platform C ABI (by-value scalars, C linkage, `Ptr[T]?` matching `T*`, `@extern("C") fn(...)` matching C function pointers). `@extern("sysv64")`, `@extern("win64")`, `@extern("aapcs")` (32-bit Arm) and `@extern("aapcs64")` name one convention whatever the platform's default, and are compile errors on an architecture that lacks it. The convention is part of an `fn` type, and two different ones never match. `@extern("efiapi")` is whatever UEFI uses on the target: `win64` on x86_64 and the platform's C convention elsewhere. A foreign C function with variable arguments is declared with a final `...` (`@extern("C") func printf(_ format: Ptr[UInt8], ...) -> Int32`) and may be called with integers of at least 32 bits, `Float64` and pointers; narrower values are converted explicitly. Vestra cannot define one. Calling a foreign `@extern` function requires `Extern`.
 
 ### 12.4 Interior storage (`RawCell[T]`)
 
@@ -646,24 +899,211 @@ The author of a `RawMemory` **or `Mmio`** discharge owes all of the following, a
 
 ### 12.5 Kernel idioms (non-normative)
 
-Three checks that were language features in Vestra 1 are library patterns here. None needs anything beyond the rules above.
+The first three were language features in Vestra 1 and are library patterns here; the fourth is a region allocator. None needs anything beyond the rules above.
 
-- **Boot-only code (was `@kernel_init`).** Declare `unique struct BootPhase { private let token: Unit }` in the boot file. Early-boot functions say `using BootPhase`. The boot entry is the only place that can mint the value, and it binds it for one block: `with BootPhase = BootPhase(token: ()) { earlyInit() }`. No `static` may hold a capability value (§8.3), so once that block ends nothing in the program can call a `using BootPhase` function again. The rule is one-way by construction.
+- **Boot-only code (was `@kernel_init`).** Declare `capability struct BootPhase { private let token: Unit }` in the boot file. Early-boot functions say `using BootPhase`. The boot entry is the only place that can mint the value, and it binds it for one block: `with BootPhase = BootPhase(token: ()) { earlyInit() }`. No `static` may hold a `capability struct` (§8.3), so once that block ends nothing in the program can call a `using BootPhase` function again. The rule is one-way by construction.
 - **Barriers after system-register writes (was `@no_auto_barrier` and the barrier audit).** The register table belongs to the `Sysreg` library or the machine-description generator, which emits each write with the barrier its table demands and offers an explicitly named unbarriered form. `vestra audit --asm` lists every `asm` block, so each hand-placed barrier remains reviewable.
-- **Vector tables (was compiler-emitted).** A table of handler addresses is `@section(".vectors") static table: [16]Ptr[...] = [addr(syncHandler), ...]` over `@interrupt` functions. An architecture whose table holds code rather than addresses (aarch64) uses one `@naked` stub in the HAL that branches to those handlers.
+- **Vector tables (was compiler-emitted).** A table of handler addresses is `@section(".vectors") static table: [16]@interrupt fn = [addr(syncHandler), ...]` over `@interrupt` functions. An architecture whose table holds code rather than addresses (aarch64) uses `@naked` stubs in the HAL that build the frame and branch to handlers of the second form (§12.3).
+- **Arenas.** Many allocations from one buffer, all released at once, with no run-time check on use:
+
+```vestra
+public nonescaping struct Arena {
+    private let base: MutPtr[UInt8]
+    private let size: Int
+    private var used: RawCell[Int]
+
+    public static func over(_ memory: sink MutSpan[UInt8]) -> Arena {
+        Arena(base: memory.pointer, size: memory.count, used: RawCell(0))
+    }
+
+    @bounded(by: self)
+    @disjoint
+    public func alloc[T: Trivial](_ count: Int, of value: T) -> MutSpan[T]? {
+        if count <= 0 { return nil }
+        let align = Type.of(T).alignment
+        let (bytes, overflow) = count.multiplyingChecked(Type.of(T).size)
+        if overflow { return nil }
+        // Safety: `over` took the buffer's only writable view and the arena's
+        // bound holds it. `used` only grows until `reset`, which needs every
+        // result dead, so no two live results overlap.
+        with RawMemory {
+            var used = MutSpan.raw(self.used.ptr(), count: 1)
+            let here = self.base.byteOffset(by: used[0]).address
+            let rem = (here % align.to[UInt]()).to[Int]()
+            let pad = if rem == 0 { 0 } else { align - rem }
+            if pad > self.size - used[0] { return nil }
+            let at = used[0] + pad
+            if bytes > self.size - at { return nil }
+            used[0] = at + bytes
+            var out = MutSpan.raw(self.base.byteOffset(by: at).cast[T](), count: count)
+            for i in 0..<count { out[i] = copy value }
+            return out
+        }
+    }
+
+    public inout func reset() { self.used = RawCell(0) }
+}
+
+// Safety: `over` took the only view of the buffer, and `alloc` results hold the
+// arena, so an arena that can be moved has no allocation in use.
+@asserted extension Arena: Sendable {}
+```
+
+  Results of `alloc` can be used side by side, because it is `@disjoint` (§5.4). `reset` takes `inout`, so it is a compile error while any of them lives; the buffer in turn is held until the arena is dead. Nothing allocated runs a `deinit`, which `T: Trivial` makes harmless. Allocations cannot hold views of each other (§5.4 lets no view be stored through a pointer), so linked structures use indices.
+
+---
+
+### 12.6 Effects idiom (non-normative)
+
+This is how programs in the style of Scala's ZIO are written. Everything here is library code over the rules above and the fiber operations of §12.7. The examples have not been compiled.
+
+**An effect is a function.** `ZIO[R, E, A]` is `() using R throws(E) -> A`. Code is written in direct style, and `try` takes the place of `flatMap`. An effect that must be kept, passed on or combined before it runs is a closure with its own type (§7.4), or a struct that conforms to a protocol such as `Effect` (§7.3).
+
+| ZIO | Here |
+|---|---|
+| `R`, services | the `using` row; protocol capabilities |
+| `E`, `E1 \| E2` | error sets (§9) |
+| `provide`, `ZLayer` | `with`; a layer is a function that builds a service from others. Wiring is written out, not derived |
+| test services | another value in the `with` |
+| `acquireRelease`, `Scope` | `defer` and `linear` (§5.5); for a number of resources known only at run time, a library `Scope` that owns an allocator |
+| `retry`, `Schedule`, `timeout`, `race`, `zipPar` | functions with a row and an error-set parameter |
+| `Fiber`, `fork`, `join` | in a scope, a handle that interrupts its fiber if dropped; outside one, a `linear` handle, which must be joined or interrupted |
+| `ZIO.async` | a `linear Resumer[T]` |
+| `attemptBlocking` | a `Block` capability |
+| `FiberRef` | `with`, inherited by the sides of `zipPar` and `race`; a job given to `scope.fork` must own the service and bind it again (§16). Changes come back as a value from `join` |
+| interruption | the error `Cancelled`, thrown at suspension points |
+| defects (`Cause.Die`) | none: `panic` ends the program (§9), and no supervisor sees it |
+| `Ref`, `Queue`, STM, streams | libraries |
+
+**Combinators.** One definition serves every environment and every way to fail, suspending or not:
+
+```vestra
+public func retry[A, using C, throws E: Discardable](
+    _ times: Int,
+    _ body: nonescaping () using C throws(E) -> A
+) using C throws(E) -> A {
+    var left = times
+    while left > 0 {
+        do { return try body() }
+        catch Cancelled(let c) { throw c }     // only if E contains it: never retry an interruption
+        catch { left -= 1 }
+    }
+    try body()
+}
+```
+
+Around a closure that does not suspend, `Cancelled` is not in `E`, and the caller never hears of it.
+
+**Suspension is in the row.** A function that may suspend says `using Suspend` (§12.7); one that does not cannot suspend the fiber that called it. So a parameter of type `nonescaping () -> Unit`, as a spinlock or a per-core accessor takes, already rules out suspending inside it. A library type tied to one core or thread is `@threadbound` (§12.7), and cannot be held across a suspension. Row parameters carry `Suspend` like any other capability, so no combinator needs a second, asynchronous version.
+
+**The runtime.** A scheduler owns worker threads and a pool of stacks, and is built on the operations of §12.7. It keeps its own record for each fiber (queue links, the interruption flag, the mask depth) next to the fiber's stack, and finds it with `Fiber.stackAddress()`. The pool can run out, and this is where it shows: `reserve[N]()` takes room for `N` fibers and throws `NoStacks` if there is not enough. It returns a `unique Stacks[N]`, which gives the room back if dropped. Everything that starts fibers takes one: `zipPar` and `race` a `Stacks[2]`, `fork` a `Stacks[1]`. They cannot fail for lack of room themselves, and could not report it if they did, since they own `linear` closures that must be called on every path. The count is in the type, so a wrong one does not compile. A simple pool has blocks of one size, and a closure whose `stackSize` is larger is a mistake in the program, which traps. When a fiber resumes on another worker, the scheduler supplies the synchronization that makes it one thread of the memory model (§12.2).
+
+**Waiting for an event.** `suspendUntil` hands its callback a `linear Resumer[T]`, which wakes the fiber with a value. Because it is `linear`, a completion path that forgets to wake the fiber does not compile. The callback stores it where the event will find it, typically an `Optional` slot. It also says how to take it back: on interruption the runtime does so, or finds that the event has already fired and lets it win. An operation a device cannot abandon, such as a DMA transfer, is not taken back; the fiber waits until the loan can be retired.
+
+**Blocking.** `@threadbound capability struct Block` is given only to code on the runtime's blocking threads. A wrapper for a system call that blocks says `using Block`, so calling it on a worker does not compile; `blocking({ ... })` moves the work and suspends the caller. An `@extern` function that blocks without saying so is not caught. Workers do not preempt fibers either: a long computation calls `checkpoint()`, which lets others run and is a suspension point.
+
+**Structured concurrency.** Both sides below run on fibers that end before the call returns, so they may borrow the caller's locals:
+
+```vestra
+public func zipPar[A: Sendable & Escapable & Discardable,
+                   B: Sendable & Escapable & Discardable,
+                   using C: Shareable,
+                   throws E: Sendable & Escapable & Discardable](
+    _ room: sink Stacks[2],
+    _ a: sink @sendable nonescaping linear () using Suspend, C throws(E | Cancelled) -> A,
+    _ b: sink @sendable nonescaping linear () using Suspend, C throws(E | Cancelled) -> B
+) using Suspend, C throws(E | Cancelled) -> (A, B)
+```
+
+Each closure is moved into a job with a captured row, `{ using (C) => ... a() ... }`, whose own row is `Suspend` alone. When one side fails, the other is interrupted, and `zipPar` waits for it before it throws. An error the second side then throws is dropped, which `E: Discardable` permits; `zipParResults` returns both `Result`s instead. `race` has the same shape. Fibers whose number is not known in advance belong to a branded scope: `withScope(stacks, { [S] scope => ... })`, where `scope.fork` takes a `Stacks[1]` and a `sink F` with `F: (linear () using Suspend throws(E | Cancelled) -> A) & Sendable` and returns a `Child[S, ...]` that the brand keeps inside. A `Child` that is dropped, for example because joining another one threw, interrupts its fiber, and `withScope` waits for every fiber before it returns. A `Scope` that collects cleanup actions at run time stores each as an `fn` with its state beside it, and so fixes one `@stack(max: N)` budget for all of them. Such a job borrows nothing: it owns what it captures, including any service it needs, and binds that with `with`.
+
+**Interruption.** Interrupting a fiber makes its current or next suspension point throw `Cancelled`, and every later one too, until the fiber ends. So `defer`, `deinit` and the linear rules clean up exactly as for any error, and a computation that never suspends is not interrupted. **Cleanup that suspends must be protected.** A `defer` may suspend if its function may, but in an interrupted fiber its first suspension point would throw `Cancelled` again and the rest would be skipped. So it is written `defer { uninterruptible({ close(conn) }) }`. ZIO does this by itself in `acquireRelease`; here a library `withResource` does it, and is the form to prefer. A `deinit` has an empty row and never suspends. `uninterruptible({ ... })` holds interruption back, and `interruptible({ ... })`, called inside it, lets it through again. Both take a `nonescaping linear` body, so that cleanup can consume a linear value. Acquiring a resource needs no such mask: interruption arrives only at a suspension point, so none can fall between acquiring a value and holding it.
+
+A complete program:
+
+```vestra
+func loadPage(_ id: Int) using Suspend, Db, Http throws(DbError | HttpError | Cancelled | NoStacks) -> Page {
+    let (user, posts) = try zipPar(
+        try reserve[2](),                          // evaluated before either closure exists
+        { try retry(3, { try Db.user(id) }) },     // for zipPar, C is Db, Http and E is DbError | HttpError
+        { try Http.posts(id) })
+    Page(user: user, posts: posts)
+}
+```
+
+`Db` and `Http` refine `Shareable`, and their methods declare `using Suspend`, `Cancelled` and a stack budget (§12.7) where they wait.
+
+### 12.7 Suspension and fiber stacks
+
+A **fiber** is a computation that can stop in the middle and be continued later, by any thread. The compiler provides the stack discipline and six operations. Scheduling, waking, interruption and allocation are library code (§12.6).
+
+**`Suspend`.** A function whose row contains `Suspend` is a *suspending* function. For one with a row parameter this is decided at each instantiation, so `retry` over a plain closure is an ordinary function. `Suspend` behaves as a `capability struct` that only the compiler can make: it is always `read`, is neither `Sendable` nor `Shareable`, cannot be bound by `with`, and is not a value a program can name, store or capture. It exists only inside the body of a fiber. So a function without it in its row cannot suspend the fiber that called it, however deep the call. It grants no unsafe power, and may be listed in `forbid` like any capability.
+
+**Two stacks.** While a fiber runs, two stacks are in use:
+
+- Suspending functions have their frames on the **fiber's stack**.
+- Every other function runs on the **worker's stack**, that of the thread that resumed the fiber. This covers a `deinit`, an `@extern` function, the panic handler and any helper the compiler inserts. Such a call always returns before the fiber can suspend, so nothing of it needs keeping.
+
+Every fiber's stack also has a fixed **reserve**, a constant of the target beyond the need below. A non-suspending call may stay on the fiber's stack only if everything it does fits in the reserve, and inlining one into a suspending function may enlarge that function's frame only at the reserve's expense. So whether a budget holds never depends on which ordinary calls were inlined or moved. Neither stack ever moves, so borrows and views work across a suspension. An `asm` block may not appear in a suspending function, since its use of the stack is unknown; it goes in an ordinary function, which the suspending one calls. A call the compiler inserts, such as to the runtime symbols of §13, is a call like any other, even if it is added late in code generation: it runs on the worker's stack, unless the toolchain knows the implementation linked and that it fits in the reserve. The same holds for a dynamic linker's lazy symbol resolver.
+
+**Stack need.** The need of a suspending function is its own frame plus the largest need among the suspending calls it makes, together with whatever switching stacks costs. A suspending closure counts where it is called, and where it is passed as a `nonescaping` argument to a suspending function that calls it or passes it on in turn. Merely forming one does not count, nor does handing it to `Fiber.start` or `startBorrowed`, which give it a stack of its own. No call is treated as a tail call for this purpose. The need of the callee is:
+
+| Call | Its need |
+|---|---|
+| Direct, or through a generic bound | computed from the callee |
+| Through a `nonescaping` function parameter | carried in the value: its third word (§7.4), computed where the closure is formed. If it may be one of several, the largest |
+| Through `dyn P`, a protocol capability or an `fn` | the declared budget, `@stack(max: N)`, in bytes, plus the largest need among the suspending closures passed to the call |
+
+A function that takes suspending `nonescaping` closures therefore has a need of the form "a constant, or a constant plus the need of one of them, whichever is largest". A closure it only starts on another fiber, as `zipPar` does, is not among them. The constants are known when it is compiled, and its caller, who knows the closures, computes the sum. Through a budget, where the body is unknown, every closure passed is assumed to be called. For this to be exact, a closure must be able to appear only once on any path. So a suspending function type may not itself have a parameter of a suspending `nonescaping` function type; a named function or a protocol requirement may.
+
+- **Budgets** are written only where the body is unknown: on a protocol requirement, `@stack(max: 512) func user(_ id: Int) using Suspend throws(DbError | Cancelled) -> User`, or before an `fn` type. A conformance, function or closure whose constants exceed it is a compile error showing the chain responsible. A conforming method does not write one, and a direct call to it uses its computed need. The need of closures passed in is the caller's and is not counted, so `@stack(max: 256) func run(_ cb: nonescaping () using Suspend -> Unit) using Suspend` is checked without knowing `cb`. A budget is part of a function type: a smaller one fits where a larger one is expected.
+- **Recursion** among suspending functions is an error, since the need would have no bound. That includes recursion through a closure: `rec` may not call `trampoline({ rec() })` if `trampoline` calls what it is given. Through a budget it is caught as well: a method that calls back into its own requirement needs the budget plus its own frame. A recursive algorithm starts a new fiber at each level, whose stack does not count toward its parent's: `walk` may call `zipPar(room, { walk(left) }, { walk(right) })`.
+- **When it is known.** Frame sizes exist only after code generation. Errors about budgets and recursion may therefore be reported at link time, and a need is never visible to `comptime`.
+- **Build profiles.** Frames are larger in an unoptimized build. The manifest may give a profile a whole-number factor by which every budget is multiplied, so that one written for the release build does not fail a debug one.
+
+**Values tied to a thread.** A fiber may continue on another thread, and everything on its stack goes with it. For most values that are not `Sendable` this is harmless: a reference count without atomics, or a view of an `Arena`, is unsafe to *share* between two threads, and here all its users move together, because the body that started the fiber was `Sendable` and so brought none in from outside. The exception is a value whose meaning depends on *which* thread holds it: an operating-system lock guard, a pointer to per-core data, a `Block` token.
+
+- Such a type is declared `@threadbound`. The property spreads as §5.8 says, through type arguments too (so `Box[Guard, A]` has it), and a type that has it is neither `Sendable` nor `Shareable`, nor can it be asserted to be.
+- **No `@threadbound` value may be live across a suspending call**, whether as a local, a parameter, a temporary or a capability bound by `with`, nor may a suspending function borrow one from its caller across such a call. A value counts as live while any live view has it as a source, whatever the type of the view. Since a `deinit` runs at scope exit and never earlier, a thread-bound lock guard with one cannot share a block with a later suspension; give it a block of its own. Where the type is abstract, the check is made at each instantiation.
+- Marking the type is the duty of the library that defines it, like the rest of its `RawMemory`, `Asm` or `Extern` contract (§15). `vestra audit --unsafe` lists the types that wrap such code, are not `Sendable`, and are not marked.
+
+**Operations.** `Fiber` is a compiler-known `linear` type, one word wide, that is neither `Sendable` nor `Shareable`.
+
+| Operation | Needs | Effect |
+|---|---|---|
+| `stackSize(of: f) -> Int` | | The bytes a stack must have to run `f`, including its captures, the reserve and the compiler's own record. `f` is a place holding a suspending function value, which is only borrowed |
+| `Fiber.start(p, f) -> Fiber` | `RawMemory` | Moves `f` onto the stack at `p: MutPtr[UInt8]`. `f` is a `sink F` with `F: linear () using Suspend -> Unit`. Runs nothing yet |
+| `Fiber.startBorrowed(p, f) -> Fiber` | `RawMemory` | The same for a `nonescaping linear () using Suspend -> Unit`. Counts as the one call `f` must receive |
+| `fiber.resume() -> Fiber?` | `RawMemory` | A `sink` method. Runs the fiber until it pauses, and returns it; or until its body returns, and returns `nil` |
+| `Fiber.pause()` | `Suspend` | Stops the current fiber; `resume` returns to its caller. Returns when the fiber is next resumed |
+| `Fiber.stackAddress() -> UInt` | `Suspend` | The address the current fiber was started with |
+
+Each `resume` records the stack it was called on in the fiber, so resuming nests: a scheduler that is itself on a fiber may resume another, which then uses the same worker's stack below it. `startBorrowed` and `stackSize` need a place to refer to, and a `nonescaping` closure literal cannot be bound to a local, so a library passes the literal to a helper with a `sink nonescaping linear` parameter. An ordinary closure given where a suspending `nonescaping` one is expected gets an adapter (§8.2), whose stack need is the adapter's own.
+
+Since `resume` takes the fiber and gives it back only if it is unfinished, a fiber can be neither resumed after its end nor forgotten in the middle, where it would strand linear values.
+
+Whoever starts and resumes fibers owes, beside the obligations of §12.1:
+
+1. The stack is `stackSize(of: f)` bytes, aligned to 16, and nothing else touches it until `resume` returns `nil`. It needs no guard region.
+2. If a fiber is resumed by a thread other than the one that started it, its body is `Sendable`, and each `resume` happens before the next (§12.2).
+3. A fiber from `startBorrowed` finishes before the borrows of `f` end, that is, before the return of the call whose argument the closure literal was. Functions that pass `f` on in between may return earlier.
+4. No interrupt or signal handler runs on a fiber's stack. Where the processor would push a frame onto the current stack, handlers are given a stack of their own. Under a hosted system this binds foreign code too: a library that installs a signal handler without asking for the alternate stack (`SA_ONSTACK`) breaks it, and nothing in Vestra detects that.
+5. The resuming thread's own stack has its guard region (§9.1).
+6. On a target with a hardware shadow stack, the runtime gives each fiber one and switches it with the fiber.
 
 ---
 
 ## 13. Modules, packages, ABI, and tooling
 
 - **Modules & packages:** A module (`module kernel.ipc`) is the namespace and compilation unit. A package manifest lists each module's files (§6.1) and defines dependencies, `cfg` features/options, panic behaviour (`abort`/`hang`/`reset`), the `comptime` step budget, and capability bans (`forbid RawMemory, Asm, Mmio, Extern`). Declarations in a module may appear in any order.
+- **What a freestanding program must supply:** one `@panic_handler` (§9); and `memcpy`, `memmove`, `memset` and `memcmp`, with their C meaning and C ABI, because the compiler calls them for copies and comparisons it does not expand. A target may add a short list of arithmetic helpers, such as 128-bit division. The toolchain offers an implementation of them all, linked weakly, and `vestra build --runtime-symbols` prints the exact list for a target. The compiler inserts no other call to a symbol the program does not name.
 - **ABI:** **Tier C** for `@extern("C")` and `@repr(C)` items. **Tier V** for native Vestra items:
-  - marker capabilities and zero-sized struct capabilities are erased; other capabilities pass as hidden parameters (§8.1);
+  - marker capabilities and zero-sized struct capabilities are erased; other capabilities pass as hidden parameters (§8.1), `Suspend` as one word that locates the running fiber's record;
   - `throws(E)` returns `Result[T, E]`;
-  - `inout` passes by pointer; `read` passes by value a parameter whose declared type is `Primitive`, a pointer, `StrConst`, `Span`, `MutSpan`, `Str` or `dyn P`, and any other implicitly copyable value of at most two machine words by value unless the function's result or error type may be `nonescaping` (a returned view must not point at the callee's copy, §5.4); everything else passes by pointer, with compile-time-only lifetimes.
+  - `inout` passes by pointer; `read` passes by value a parameter whose declared type is `Primitive`, a pointer, `StrConst`, `fn`, `Span`, `Str` or `dyn P`, and a `MutSpan` or any other implicitly copyable value of at most two machine words by value unless the function's result or error type may be `nonescaping` (a returned view must not point at the callee's copy, §5.4); everything else passes by pointer, with compile-time-only lifetimes.
 
   So a typestate or capability layer over raw register access adds no instructions.
-- **Tooling (`vestra`):** `build`, `check`, `test`, `fmt`, `audit`. `audit --capabilities` lists each function's row; `--unsafe` lists every discharge with its `// Safety:` comment; `--asm` lists every `asm` block with its template, so system-register writes stay reviewable now that `Sysreg` is a library; `--linkage` lists every linkage attribute.
+- **Tooling (`vestra`):** `build`, `check`, `test`, `fmt`, `audit`. `audit --capabilities` lists each function's row; `--unsafe` lists every discharge with its `// Safety:` comment; `--asm` lists every `asm` block with its template, so system-register writes stay reviewable now that `Sysreg` is a library; `--linkage` lists every linkage attribute; `--stack` lists frame sizes and worst-case depths (§9.1).
 
 ---
 
@@ -681,7 +1121,8 @@ CHAR        ::= (* any UTF-8 scalar except '"', '\' and newline *)
 BYTE        ::= (* any printable ASCII byte except '"', "'" and '\' *)
 NEWLINE     ::= (* a line end that separates, per §3 *)
 sep         ::= NEWLINE | ';'
-IDENT       ::= (LETTER | '_') (LETTER | DIGIT | '_')*
+IDENT       ::= LETTER (LETTER | DIGIT | '_')*
+              | '_' (LETTER | DIGIT | '_')+          (* bare '_' is reserved, never an IDENT *)
 INT         ::= DIGIT (DIGIT | '_')*
               | '0x' HEX (HEX|'_')* | '0o' OCT (OCT|'_')* | '0b' BIN (BIN|'_')*
 FLOAT       ::= DIGIT (DIGIT|'_')* '.' DIGIT (DIGIT|'_')* EXP?
@@ -694,28 +1135,30 @@ COMMENT     ::= '//' (* any scalars up to the line end *)
               | '/*' (* any scalars, with nested comments *) '*/'
               (* trivia: removed before parsing; a line end after or inside one still counts *)
 
-(* Keywords (53) *)
-(* module import forbid func struct enum protocol extension deinit
+(* Keywords (57) *)
+(* module import forbid func struct enum protocol extension typealias deinit
    let var const static return if else match case default
-   for in while break continue do catch throw throws with using where
-   comptime copy inout sink nonescaping some dyn linear unique
+   for in while break continue do catch defer throw throws with using where
+   comptime copy inout sink nonescaping some dyn linear unique capability fn
    try as derive true false nil self Self addr
    private internal package public *)
-(* Contextual, reserved only where the grammar names them: read type asm volatile out clobbers *)
+(* Contextual, reserved only where the grammar names them: read type asm volatile out lateout sym options clobbers *)
 
 (* Compilation unit *)
-file        ::= sep* module sep+ (forbid-decl sep+)* (import sep+)*
+file        ::= sep* module sep+ ((forbid-decl | import) sep+)*
                 (declaration (sep+ declaration)*)? sep*
 module      ::= 'module' dotted
 forbid-decl ::= 'forbid' type (',' type)*
-import      ::= 'import' dotted
+import      ::= attribute* 'import' dotted                 (* only @when *)
 dotted      ::= IDENT ('.' IDENT)*
 
 declaration ::= attribute* visibility? ( func | struct | enum | protocol
-                                       | extension | const | static | derive )
+                                       | extension | typealias | const | static | derive )
               | 'comptime' block                      (* module-scope assertion *)
+              | asm-stmt                              (* module-level assembly; '()' may be omitted *)
 attribute   ::= '@' IDENT ('(' args? ')')?
-type-attr   ::= '@' IDENT                    (* sendable, nopanic: no arguments *)
+type-attr   ::= '@' IDENT ('(' (STRING | IDENT ':' INT | type (',' type)*) ')')?
+                                  (* @sendable, @shareable, @nopanic, @nofp, @without(Cap), @interrupt, @extern("C"), @stack(max: N) *)
 visibility  ::= 'private' | 'internal' | 'package' | 'public'
 
 func        ::= 'comptime'? 'static'? recv-mode? 'func' IDENT generics? params
@@ -724,81 +1167,103 @@ recv-mode   ::= 'inout' | 'sink'
 generics    ::= '[' gparam (',' gparam)* ']'
 gparam      ::= IDENT (':' bound)?          (* type parameter *)
               | 'const' IDENT ':' type      (* constant parameter *)
-              | 'using' IDENT               (* capability-row parameter *)
+              | 'using' IDENT (':' bound)?  (* capability-row parameter *)
+              | 'throws' IDENT (':' bound)? (* error-set parameter *)
 gargs       ::= '[' garg (',' garg)* ']'
 garg        ::= type | const-expr | IDENT '=' type   (* type or constant: decided by name resolution *)
+              | err-set                     (* only as the error argument of Result *)
+              | row-arg | set-arg
+              | 'using' IDENT '=' row-list | 'throws' IDENT '=' set-list   (* pinned associated row or set *)
+row-arg     ::= 'using' row-list             (* argument for a capability-row parameter *)
+set-arg     ::= 'throws' set-list            (* argument for an error-set parameter *)
+row-list    ::= '(' (row-item (',' row-item)*)? ')'
+set-list    ::= '(' err-set? ')'
+err-set     ::= type ('|' type)*
+row-item    ::= 'inout'? type
 const-expr  ::= expr                         (* must be comptime-evaluable, §10 *)
-params      ::= '(' (param (',' param)*)? ')'
+params      ::= '(' (param (',' param)*)? ')'      (* ', ...' may end those of an @extern("C") declaration *)
 param       ::= (IDENT | '_')? IDENT ':' pmode? type ('=' expr)?
 pmode       ::= 'read' | 'inout' | 'sink'
-effects     ::= ('using' type (',' type)*)? ('throws' '(' type ')')?
-where       ::= 'where' expr
+effects     ::= ('using' row-item (',' row-item)*)? ('throws' '(' err-set ')')?
+where       ::= 'where' constraint (',' constraint)*
+constraint  ::= type ':' bound                        (* type bound *)
+              | type '==' type                        (* same-type constraint *)
+              | expr                                  (* comptime const-generic predicate *)
 
-struct      ::= ('linear' | 'unique')? 'nonescaping'? 'struct' IDENT generics? where?
+struct      ::= ('linear'? 'capability' | 'linear' | 'unique')? 'nonescaping'? 'struct'
+                IDENT generics? where?
                 '{' sep* (s-member (sep+ s-member)*)? sep* '}'
 s-member    ::= attribute* visibility? ( ('var' | 'let') IDENT ':' type
                                        | const
                                        | 'deinit' block
                                        | func )
-enum        ::= 'linear'? 'nonescaping'? 'enum' IDENT generics? (':' type)?
+enum        ::= ('linear' | 'unique')? 'nonescaping'? 'enum' IDENT generics? (':' type)? where?
                 '{' sep* (e-member (sep+ e-member)*)? sep* '}'
 e-member    ::= 'case' variant (',' variant)*
-              | attribute* visibility? (const | func)
+              | attribute* visibility? (const | 'deinit' block | func)
 variant     ::= IDENT ('(' (payload (',' payload)*)? ')' | '=' const-expr)?
 payload     ::= (IDENT ':')? type
 
-protocol    ::= 'protocol' IDENT generics? (':' type (',' type)*)?
+protocol    ::= 'protocol' IDENT generics? (':' type (',' type)*)? where?
                 '{' sep* (p-member (sep+ p-member)*)? sep* '}'
-p-member    ::= 'type' IDENT (':' bound)?
-              | attribute* 'static'? recv-mode? 'func' IDENT generics? params effects? ('->' type)?
-              | 'comptime' func                       (* reflective default *)
+p-member    ::= ('type' | 'using' | 'throws') IDENT (':' bound)?
+              | attribute* 'static'? recv-mode? 'func' IDENT generics? params effects? ('->' type)? where?
+              | attribute* 'comptime' 'static'? recv-mode? 'func' IDENT generics? params
+                effects? ('->' type)? where? block    (* reflective default *)
               | 'comptime' block                      (* conformance requirement *)
-extension   ::= attribute* 'extension' type (':' type (',' type)*)? where?
+extension   ::= 'extension' generics? type (':' type (',' type)*)? where?
                 '{' sep* (ext-member (sep+ ext-member)*)? sep* '}'
-                                                      (* attribute: @asserted, for Sendable only *)
+                                                      (* leading @asserted on declaration for Sendable/Shareable only *)
 ext-member  ::= 'type' IDENT '=' type
+              | 'using' IDENT '=' row-list | 'throws' IDENT '=' set-list
               | attribute* visibility? (const | func)
 
+typealias   ::= 'typealias' IDENT generics? '=' type
 const       ::= 'const'  IDENT (':' type)? '=' expr
-static      ::= 'static' IDENT ':' type ('=' expr)?       (* '=' omitted only with @noinit *)
-derive      ::= 'derive' '(' type (',' type)* ')' 'for' type
+static      ::= 'static' IDENT ':' type ('=' expr)?       (* '=' omitted only with @noinit or @extern *)
+derive      ::= 'derive' generics? '(' type (',' type)* ')' 'for' type where?
 
 (* Types *)
 type        ::= dotted gargs? | 'Self'
               | '[' const-expr ']' type
               | type '?'
-              | type-attr* ('nonescaping' brands?)?
+              | type-attr* ('nonescaping' 'linear'? brands? | 'linear')?
                 '(' (fn-param (',' fn-param)*)? ')' effects? '->' type
-                                  (* '[' directly after 'nonescaping' opens a brand list *)
+                                  (* '[' directly after 'nonescaping' / 'linear' opens a brand list *)
+              | type-attr* 'fn' ('(' (fn-param (',' fn-param)*)? ')' effects? '->' type)?
+                                  (* bare '@interrupt fn' is the non-callable handler code pointer *)
+                                  (* a function type without 'nonescaping' or 'fn' is only a bound, §7.2 *)
               | '(' type ')'                          (* grouping *)
               | '(' type (',' type)+ ')'
               | 'some' bound | 'dyn' bound
 brands      ::= '[' IDENT (',' IDENT)* ']'
 fn-param    ::= pmode? type
-bound       ::= type ('&' type)*
+bound       ::= type ('&' type)*             (* a function type beside '&' is parenthesized *)
 
 (* Statements *)
 block       ::= '{' sep* (statement (sep+ statement)*)? sep* '}'
-statement   ::= ('let' | 'var') pattern (':' type)? '=' expr
+statement   ::= ('let' | 'var') (pattern (':' type)? '=' expr | IDENT ':' type)
               | expr
               | '_' '=' expr
               | 'return' expr?
               | 'break' IDENT? | 'continue' IDENT?
-              | (IDENT ':')? 'for'   pattern 'in' 'sink'? expr block
-              | (IDENT ':')? 'while' ('let' pattern '=' scrutinee | expr) block
-              | 'with' w-bind (',' w-bind)* block
+              | (IDENT ':')? 'for'   ('inout' pattern 'in' expr | pattern 'in' 'sink'? expr) block
+              | (IDENT ':')? 'while' (binding | expr) block
               | 'do' block ('catch' pattern? block)+
+              | 'defer' block
               | asm-stmt
               | lvalue assign-op expr
-asm-stmt    ::= 'asm' '(' asm-arg (',' asm-arg)* ')' '{' sep* STRING (sep* STRING)* sep* '}'
+asm-stmt    ::= 'asm' ('(' (asm-arg (',' asm-arg)*)? ')')? '{' sep* STRING (sep* STRING)* sep* '}'
 asm-arg     ::= 'volatile' ':' ('true' | 'false')
-              | ('in' | 'out' | 'inout') ':' '[' (asm-opnd (',' asm-opnd)*)? ']'
+              | 'options' ':' '[' (IDENT (',' IDENT)*)? ']'
+              | ('in' | 'out' | 'lateout' | 'inout' | 'const' | 'sym') ':' '[' (asm-opnd (',' asm-opnd)*)? ']'
               | 'clobbers' ':' '[' (STRING (',' STRING)*)? ']'
 asm-opnd    ::= (IDENT | STRING) ':' '&'? expr
-w-bind      ::= type ('=' expr)?
+w-bind      ::= type ('=' '&'? expr)?
 assign-op   ::= '=' | '+=' | '-=' | '*=' | '/=' | '%=' | '&=' | '|=' | '^=' | '<<=' | '>>='
 lvalue      ::= IDENT | 'self' | lvalue '.' IDENT | lvalue '[' args ']'
-scrutinee   ::= 'sink'? expr
+scrutinee   ::= ('inout' | 'sink')? expr     (* of a match *)
+binding     ::= 'let' pattern '=' 'sink'? expr | 'inout' pattern '=' expr
 
 (* Expressions *)
 expr        ::= literal | path
@@ -808,8 +1273,10 @@ expr        ::= literal | path
               | expr '!'                              (* force-unwrap; same line as expr *)
               | unop expr | expr binop expr
               | expr 'as' type
-              | 'if' ('let' pattern '=' scrutinee | expr) block ('else' (expr | block))?
-              | 'match' scrutinee '{' sep* arm (sep+ arm)* sep* '}'
+              | if-expr
+              | match-expr
+              | 'comptime' (if-expr | match-expr)     (* conditional compilation branch, §10 *)
+              | 'with' w-bind (',' w-bind)* block
               | '{' closure-head? sep* (statement (sep+ statement)*)? sep* '}'
                   (* where a block could also begin, '{' opens a block: parenthesize the closure *)
               | 'comptime' (block | expr)
@@ -819,8 +1286,11 @@ expr        ::= literal | path
               | 'addr' '(' path ('[' expr ']')? ')'
               | '[' (expr (',' expr)* ','? | expr ';' const-expr)? ']'
               | '(' expr (',' expr)* ')'
-closure-head ::= brands? IDENT (',' IDENT)* '=>'
-bracket-arg ::= arg | type
+if-expr     ::= 'if' (binding | expr) block ('else' (if-expr | block))?
+match-expr  ::= 'match' scrutinee '{' sep* arm (sep+ arm)* sep* '}'
+closure-head ::= brands? ('using' row-list ','?)? (c-param (',' c-param)*)? '=>'     (* row-list: captured row, §8.2 *)
+c-param     ::= (IDENT | '_') (':' pmode? type)?
+bracket-arg ::= arg | type | err-set | row-arg | set-arg
 literal     ::= INT | FLOAT | STRING | BYTESTRING | BYTECHAR | 'true' | 'false' | 'nil'
               | '(' ')'                               (* the Unit value *)
 path        ::= IDENT | 'self' | 'Self' | dotted | '.' IDENT
@@ -835,16 +1305,17 @@ arm         ::= 'case' pattern ('|' pattern)* ('where' expr)? ':' (statement | b
 
 (* Patterns *)
 pattern     ::= '_' | '-'? INT | FLOAT | STRING | BYTECHAR | 'true' | 'false' | 'nil'
-              | 'let' IDENT | IDENT
+              | ('let' | 'inout') IDENT | IDENT
               | '.' IDENT ('(' (pattern (',' pattern)*)? ')')?
               | dotted '(' (field-pat (',' field-pat)*)? (','? '..')? ')'
+              | dotted gargs? '(' pattern ')'         (* a member of an error set, §9 *)
               | '(' pattern (',' pattern)+ ')'
 field-pat   ::= IDENT ':' pattern
 ```
 
 Construction `Point(x: 1, y: 2)` and conversion `UInt64(1)` are calls whose head names a type; `[4]UInt8` is not constructible by call (use a literal).
 
-In a type, postfix `?` binds tighter than a leading `[N]`: `[3]T?` is three optionals, and an optional array is written `([3]T)?`.
+In a type, postfix `?` binds tighter than `[N]`, `some`, `dyn`, and `->`: `[3]T?` is three optionals, `A -> B?` returns `B?`, and `dyn P?` is not valid (write `(dyn P)?`, `([3]T)?`, `((A) -> B)?`).
 
 **Operator precedence (tightest first):**
 postfix `()  []  .  ?.  !` → `copy  -unary  !  ~` → `as` → `* / % &*` → `+ - &+ &-` → `<< >>` → `&` → `^` → `|` → `.. ..<` → `== != < <= > >=` → `&&` → `||` → `??` → `try  try?  try!  throw`.
@@ -853,31 +1324,92 @@ Binary operators are left-associative, except that comparisons and ranges do not
 
 ---
 
-## 15. Formal soundness guarantees
+## 15. Soundness guarantees
 
-For every well-formed Vestra 2 program (outside discharged `RawMemory`/`Mmio`/`Asm`/`Extern` blocks, and assuming the library types that contain such blocks uphold their own contracts), a conforming implementation guarantees:
+These are the properties the rules are **designed** to give. None has been proved: there is no formal model of the language yet, and reviews have found and closed holes in earlier drafts (§16).
+
+For every well-formed Vestra 2 program (outside discharged `RawMemory`/`Mmio`/`Asm`/`Extern` blocks, and assuming that the library types that contain such blocks uphold their own contracts that every stack has its guard region, §9.1, and that fiber runtimes meet the obligations of §12.7), a conforming implementation guarantees:
 
 1. **Memory safety:** No use-after-free, no uninitialized reads, no out-of-bounds accesses, no null dereferences, no dangling `nonescaping` views, no invalid values produced by `as`.
 2. **No use-after-move:** Consumed affine bindings (including moved struct fields and `.take()`n slots) are rejected statically.
 3. **Transitive exclusivity:** No aliasing mutable accesses; `read` views cannot mutate through nested `MutSpan` fields; `MutSpan` cannot be duplicated. `RawCell` contents are the one exception and are reachable only under `RawMemory` or `Mmio`.
 4. **No leaked linear resources:** Every `linear` value is consumed on every non-panicking control-flow path, including through everything a type holds (§5.8) and through generic and opaque types; there is no implicit drop.
-5. **Data-race freedom:** Only `Atomic[T]` may be mutated across threads/cores in safe code; every `static` and every value a library hands across threads is `Sendable`, which no type holding a `RawCell` is unless its package asserts it, audit-visibly; values handed across are moved, never aliased.
-6. **Capability & boundary safety:** A function obtains authority only through its `using` row and the values passed to it; modules declaring `forbid Cap` can neither discharge `Cap` nor receive it; no file outside a module's manifest list reaches its `private` or `internal` members.
+5. **Data-race freedom** (as §12.2 defines a data race): Only `Atomic[T]` may be mutated across threads/cores in safe code; every `static` is `Shareable` and every value a library hands across threads is `Sendable` (moving it, never aliasing it); `RawCell[T]` is not `Shareable` and raw pointers are neither `Sendable` nor `Shareable` unless their package asserts it, audit-visibly.
+6. **Capability & boundary safety:** A function obtains authority only through its `using` row, the values passed to it, and what it can itself name and bind (§8.1); `@without(Cap)` rules `Cap` out for a whole call (§8.5); `capability struct`s cannot be stored in `static` or `const`; modules declaring `forbid Cap` can neither discharge `Cap` nor receive it; no file outside a module's manifest list reaches its `private` or `internal` members.
 7. **Deterministic destruction, evaluation & reproducible `comptime`:** Live bindings run `deinit` in reverse declaration order at scope exit; evaluation is left to right; `comptime` evaluation is pure, bounded, and independent of the host.
 
 ---
 
 ## 16. Open questions
 
-No design question is deliberately deferred.
+**Feature freeze (2026-12-26).** No feature is added until the text has been reviewed again and `conformance/effects/` has been checked against it. Corrections and removals continue.
+
+**Open.** Each needs a decision, and those marked † wait for the core calculus below.
+
+- **A core calculus for §5.3–§5.5.** Started (`docs/05-core-calculus.md`): an executable model of places, bounds and linearity, tested by search. Straight-line code, calls and signatures are proved (`proofs/`); branches, loops, structs, stores through views and closures are not. It covers `nonescaping` closures (§7.4) but lacks escaping ones, `dyn`, generics, array indices and fibers, and nobody else has reviewed it. Until that is done, those sections take corrections only: no new way to make, store or widen a view.
+- **† Bounds finer than one per value.** Reading a view field yields the bound of the whole struct, so a parser that holds an input and an arena cannot return a token tied to the input alone. The candidate is to let `@bounded` name a field path (`through: self.input`). It is sound only if a callee that takes the struct `inout` cannot move a view from one field to another, which §5.4's store rule now allows.
+- **† Heap containers of views.** `Vec[Str]` and `HashMap[Str, V]` are rejected, since no view may be written through a pointer. Offsets into the source are the present answer.
+- **† Forked fibers that borrow.** A closure given to `scope.fork` must own what it uses, because an ordinary borrow ends with the call. The candidate is a parameter tied to a scope's brand, whose closure may borrow places and capabilities declared outside the scope until the scope ends.
+- **Destroying a value of abstract type** in `@nopanic` and `@without` code (§8.5, §9.1). Only a type known `Trivial` qualifies, so generic code of that kind cannot drop a `unique` handle that has no `deinit`, or an `Atomic`. The candidates are a derived marker for "destroying it runs no code", or judging it at each instantiation, as `@threadbound` is. Related: a combinator needs one version for each promise.
+- **Dynamic linking**, and what separately loaded images share (§4.3).
+- **Defining C variadic functions,** and checking a layout against C headers.
+- **Front-end definitions:** imports and name qualification, the package manifest's format, and inference of type and constant arguments.
 
 **Decided (2026-12-04), recorded here because each reverses or extends an earlier position:**
 
+- *Accepted (2026-12-26), from adding closures to the core calculus, not yet independently reviewed:* a `nonescaping` function value that is not `@shareable` cannot be copied (§5.2) or used through a `read` borrow of what holds it (§7.4), and a closure that may run again knows nothing of its captured slots (§5.7). The first two let a closure run inside itself; the third lost a `linear` value.
+- *Accepted (2026-12-26), from the core calculus, tested by search, not yet independently reviewed:* a function whose result can write needs a source that can write, or `@disjoint` (§5.4). This replaces the rule that two writable views of one source take turns (§5.3 rule 6), which was unsound: a callee given an object and a view minted from it could not see that they overlap. The distinction between anchors and ordinary sources goes with it, and the author of a mint may no longer rely on the caller's exclusivity (§12.1).
+- *Accepted (2026-12-26), from a third external review, fixes not yet re-reviewed:*
+  - Holes: a `@thread_local` accessor cannot hand back a view (§4.3), and `@threadbound` spreads through type arguments (§5.8).
+  - Contradictions: an atomic pointer is neither `Sendable` nor `Shareable` (§7.3), and the two rules for the body of a `@disjoint` function agree (§5.4; the special one has since been removed).
+  - `as` needs a layout this specification fixes, and no longer needs equal alignment (§4.2).
+  - Gaps filled: `==` on pointers (§12.1), repeat literals (§11), capability names as values (§8.1), whose manifest and which files `cfg` branches are checked against (§10), and where a budget is written (§12.7).
+  - Declined under the freeze: wrapping compound assignment (`&+=`) and `addr` of a field inside an array element.
+- *Accepted (2026-12-26), not yet independently reviewed:* room for fibers is reserved in a separate step that can fail, before any closure is given (§12.6). An error from `zipPar` or `fork` itself is impossible, because they own `linear` closures.
+- *Accepted (2026-12-26), from a second external review, not yet re-reviewed:*
+  - `as` rejects unions as a source (§4.2). `try` is an operator on a `Result`, as its precedence always said (§9). `Sendable` is judged by how each capture is made (§7.3). `through:` cannot strip `@threadbound` (§5.4).
+  - Forming a suspending closure no longer counts toward the stack, so recursion through new fibers is legal (§12.7).
+  - A `catch` may name a concrete error on an abstract set, and a call that fixes its set as empty needs no `try` (§9).
+  - New for systems work: external data symbols and thread-local statics (§4.3); `loadAs` (§4.2); 128-bit integers (§4.1); `packed(N)` and bit order (§6.3); `embedBytes` (§10); `asm` constants, symbols, options and module-level blocks, `@cpu`, `@nofp`, UEFI and variadic calls (§12.3); the runtime symbols (§13).
+- *Accepted (2026-12-26), from an external review of the text, fixes not yet re-reviewed:*
+  - A function type without `nonescaping` is only a bound; the erased, 32-byte form drafted earlier the same day is removed (§7.2, §7.4).
+  - An escaping closure that is not `linear` cannot change its captures, and using a `nonescaping` function value is an exclusive access (§7.4). Re-entering a closure could alias a capture.
+  - `@threadbound` values cannot be held across a suspension; budgets exclude the closures passed in; a fixed reserve makes budgets independent of inlining (§12.7).
+  - Error-set patterns work for sets of any size, and what may be done with a set value is stated (§9).
+  - `@nopanic` counts every destruction, and a conformance may promise more than its requirement (§7.3, §9.1).
+  - Pointers are derived without going through an integer (§12.1); nullable and double-word atomics (§12.2); two forms of interrupt handler (§12.3); zero-sized types (§6.3); reflection of `Fiber`, error sets and bit fields (§10).
+- *Accepted (2026-12-26), not yet independently reviewed:* `Suspend` and `Fiber` are compiler-known, and only suspending functions use a fiber's stack, whose exact size is computed (§12.7). This replaces the guarded stack for each fiber drafted earlier the same day. A small prototype (`experiments/fibers/`) supports the cost: 360 bytes for a sleeping fiber against 16 KB. It has no `dyn` budgets, borrowed closures, interruption or second worker.
+- *Accepted (2026-12-26), to support effect-oriented programs in the style of ZIO, not yet independently reviewed, and not yet tried in a library:*
+  - Function types are bounds, and a closure checked against one keeps its own type and size (§7.2, §7.4).
+  - `throws` takes a set of errors, `try` widens into a larger set, and `[throws E]` abstracts over one (§9). This reverses "no implicit error widening".
+  - Protocols may have associated rows and error sets (§7.3).
+  - Rows may be bounded by `Shareable`, and a `nonescaping` closure may capture a row (§8.2).
+  - Scheduling, structured concurrency and interruption are library code (§12.6).
+- *Accepted (2026-12-26), from a language-design review, not yet independently reviewed:*
+  - The organizing rule no longer claims that unsigned behaviour cannot occur; `@without(Cap)` gives that guarantee where it is wanted (§2, §8.5).
+  - `==` on arrays yields `Bool`, and lane-wise comparisons have their own names; array layout and fused multiply-add are fixed (§11).
+  - An erased representation for escaping function values (§7.4), since removed.
+  - The C++20 memory model is adopted and `atomicFence` added (§12.2). Stack exhaustion is a guarded fault (§9.1).
+  - Potentially misaligned packed fields cannot be borrowed (§6.3); `Span.of` and `MutSpan.of` view a single place (§5.3).
+  - `defer` (§5.5), and ending a value without its `deinit` by destructuring it in its defining file (§5.7).
+  - Saturating arithmetic, `.toChecked`, unaligned raw access, named calling conventions, and a fixed choice of configuration for inactive `cfg` branches (§4.1, §12.1, §12.3, §10).
 - Arithmetic overflow and out-of-range shifts trap in every profile (§4.1). Vestra 1 wrapped in release (decision of 2026-12-01).
 - `unique struct` declares a move-only type (§5.2). Without it a token struct is `Trivial` and copies silently.
 - `as` checks visibility at every depth and refuses type parameters and brands (§4.2); tuples are transitively `linear` and `nonescaping` (§5.4, §5.5); `derive` requires every field visible (§10). The first two close holes found by porting the conformance cases.
-- *Accepted, not yet independently reviewed:* a `@bounded` attribute narrows view bounds, replacing the earlier deferral (§5.4); only the compiler's own `split` and `chunks` yield simultaneous mutable pieces (§5.3); an `Mmio` discharge carries the obligations of a `RawMemory` one (§12.1); a type may be both `linear` and `nonescaping` (§5.4); no `static` holds a struct capability at any depth (§8.3).
+- *Accepted, not yet independently reviewed:* a `Sendable` closure changes none of its captures (§7.3); for `Sendable` and struct capabilities, generic types and pointers hold their type arguments (§5.8); an `@interrupt` function cannot be called (§12.3); unions cannot be derived (§10).
+- *Accepted, reviewed once and corrected since:* a `@bounded` attribute narrows view bounds, replacing the earlier deferral (§5.4); only the compiler's own `split` and `chunks` yield simultaneous mutable pieces of one view (§5.3); an `Mmio` discharge carries the obligations of a `RawMemory` one (§12.1); a type may be both `linear` and `nonescaping` (§5.4); no `static` holds a struct capability at any depth (§8.3).
 - *Accepted, not yet independently reviewed:* statics are initialized at compile time and defined once (§4.3); storage behind a pointer is reached through raw views and four whole-value operations, with a closed list of obligations, and `Atomic[T]` has a promised layout (§12.1); volatile ordering and the memory effect of `asm` are defined, and device barriers stay library code (§12.2, §12.3).
+- *Accepted (2026-12-23), not yet independently reviewed:* a closure's row is inferred where a row parameter is undetermined, and row arguments can be written (§8.2); a smaller row fits a larger one where no allocation can be needed (§8.2); `linear` closures run exactly once and may capture `linear` values (§7.4).
+- *Accepted (2026-12-23), not yet independently reviewed:* the results of a `@disjoint` function may be used side by side (§5.3, §5.4). This extends the exception made for `split` and `chunks`. The body is checked, and the promise of disjointness belongs to the `RawMemory` discharge that mints the view.
+- *Accepted (2026-12-26), from senior PL review, not yet independently reviewed:*
+  - Distinct writable fields/elements of a single struct, tuple, or array (including after destructuring) do not suspend each other (§5.3 rule 6, §5.4); mutual suspension applied to views obtained from separate expressions sharing an ordinary source, and has since been removed.
+  - Struct capabilities are declared explicitly with `capability struct` (implying `unique`, barred from `static`/`const` modularly), and capabilities support `using inout Cap` / `with Cap = &place` so stateful capabilities can be written without `RawMemory` (§8.1–§8.3).
+  - `Sendable` (safe to move across cores) and `Shareable` (safe to read concurrently across cores, required for `static`) are distinct derived markers: `RawCell[T]` is `Sendable` when `T: Sendable` and not `Shareable`; `Ptr[T]`/`MutPtr[T]` are neither; both may be `@asserted` (§4.3, §7.3, §15).
+  - `match inout` / `if inout` / `while inout` and `for inout` allow in-place mutation of enum payloads and elements without moving (§5.6, §7.5).
+  - `nonescaping linear` closures combine non-escaping borrows with once-only execution and `linear` capture consumption (§7.4).
+  - Implicit-copy 64-byte threshold uses canonical 64-bit layout so type-checking is target-independent, and generic `T: Trivial` requires explicit `copy` (§5.2).
+  - Function pointers `fn(...) -> ...` (and non-callable `@interrupt fn`) are distinct from capturing closure types (§7.3, §12.3, §14).
+  - Closed spec and grammar gaps: generic `extension`/`derive` and full `where` constraints (§7.2, §10), `dyn`-compatibility rules (§7.3), `for`/range iteration (§7.5), `typealias` and `let`/`var` field rules (§6.1), `unique enum`/`enum` `deinit`/no `deinit` on `linear` (§5.5, §6.2), `const` type restrictions (§4.3), `throws` without `try` and exhaustive multi-`catch` (§9), `@nopanic` `deinit`, constant-safe ops, and `withElement`/`withMutElement` (§9.1), integer SIMD `.shiftedWrapping` consistency (§11), `Float.toSaturating` and `MIN % -1` (§4.1), and grammar fixes (`IDENT` vs `_`, `comptime if`/`match`, closure param types, `with` as expression, `?.`/`->` newlines, `?` precedence) (§3, §14).
 - Every view has a bound, checked where a function returns one and wherever one is stored; only a `read` argument declared `Primitive`, pointer or `StrConst` fails to bound a result (§5.4).
 - A `dyn P` is a borrowed view and owns nothing (§7.3); a `some P` result is linear and `nonescaping` unless its bounds say otherwise.
 - `Escapable` is a derived marker (§7.3). `RawCell[T]` holds its `T` and has a consuming `unwrap` (§12.4).

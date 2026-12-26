@@ -1,0 +1,15 @@
+// A50: fill a slot through one view and empty it through another that thinks it is nil
+module probe.driver
+import probe.model
+
+public func caseBody(_ given: sink model.Grants) {
+    var g = given
+    var slot: model.LockGuard? = nil
+    var a = MutSpan.of(&slot)
+    a[0] = nil
+    var c = MutSpan.of(&a[0])
+    c[0].put(g.lock.guarded())
+    a[0] = nil // @bad
+    if let h = a[0].take() { g.lock.unlock(h) }
+    if let h = sink slot { g.lock.unlock(h) }
+}

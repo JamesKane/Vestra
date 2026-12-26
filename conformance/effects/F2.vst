@@ -1,0 +1,54 @@
+// F2: a page loaded from two services at once, with fakes bound by the caller
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+public struct DbError { public let code: Int }
+public struct HttpError { public let status: Int }
+
+public protocol Db: Shareable {
+    @stack(max: 512) func user(_ id: Int) using Suspend throws(DbError | fx.Cancelled) -> Int
+}
+public protocol Http: Shareable {
+    @stack(max: 512) func posts(_ id: Int) using Suspend throws(HttpError | fx.Cancelled) -> Int
+}
+
+struct FakeDb { let base: Int }
+extension FakeDb: Db {
+    func user(_ id: Int) using Suspend throws(DbError | fx.Cancelled) -> Int {
+        try fx.checkpoint()
+        if id < 0 { throw DbError(code: 1) }
+        self.base + id
+    }
+}
+struct FakeHttp { let base: Int }
+extension FakeHttp: Http {
+    func posts(_ id: Int) using Suspend throws(HttpError | fx.Cancelled) -> Int {
+        try fx.checkpoint()
+        self.base + id
+    }
+}
+
+func loadPage(_ id: Int) using Suspend, Db, Http throws(DbError | HttpError | fx.Cancelled | fx.NoStacks) -> Int {
+    let (user, posts) = try fx.zipPar(try fx.reserve[2](),
+        { try fx.retry(3, { try Db.user(id) }) },
+        { try Http.posts(id) })
+    user + posts
+}
+
+public func demo() -> Int {
+    var memory: [65536]UInt8 = [0; 65536]
+    let db = FakeDb(base: 100)
+    let http = FakeHttp(base: 1000)
+    var out: Int = 0
+    fx.run(memory.mutSpan(), blockSize: 4096, {
+        with Db = db, Http = http {
+            do { out = try loadPage(7) }
+            catch DbError(let e) { out = e.code }
+            catch HttpError(let e) { out = e.status }
+            catch fx.Cancelled(_) { out = -1 }
+            catch fx.NoStacks(_) { out = -2 }
+        }
+    })
+    out
+}

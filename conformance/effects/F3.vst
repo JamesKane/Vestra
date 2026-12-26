@@ -1,0 +1,13 @@
+// F3: race a slow computation against a fast one
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+func slow(_ turns: Int) using Suspend throws(fx.Cancelled) -> Int {
+    for i in 0..<turns { try fx.checkpoint() }
+    turns
+}
+
+func fastest() using Suspend throws(fx.Cancelled | fx.NoStacks) -> Int {
+    try fx.race(try fx.reserve[2](), { try slow(1000) }, { try slow(3) })
+}

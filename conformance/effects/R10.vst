@@ -1,0 +1,14 @@
+// R10: handle one of two errors and forget the other
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+struct Late { let ms: Int }
+struct Lost { let id: Int }
+func fetch() throws(Late | Lost) -> Int { throw Lost(id: 1) }
+
+func use() -> Int {
+    do { try fetch() }
+    catch Late(let e) { e.ms }
+    catch Lost(let e) { e.id } // @ok
+}

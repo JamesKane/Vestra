@@ -1,0 +1,11 @@
+// R8: pass one closure as two arguments
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+func both(_ a: nonescaping () -> Unit, _ b: nonescaping () -> Unit) { a(); b() }
+
+func twice(_ f: nonescaping () -> Unit, _ g: nonescaping () -> Unit) {
+    both(f, g) // @ok
+    both(f, f) // @bad
+}

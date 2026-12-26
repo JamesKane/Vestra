@@ -1,0 +1,709 @@
+module probe.fx
+
+// A small effect runtime in the style of ZIO, written against SPEC §12.6 and
+// §12.7: retry, zipPar, race, scoped fibers, suspendUntil, uninterruptible, and
+// a scheduler with ONE worker. It has never been compiled. Its purpose is to
+// find out whether the specification lets it be written; see ../README.md.
+//
+// A stack block:   [ Join[A, E] | Record | the fiber's stack ]
+// The Record sits a fixed distance below the stack, so a running fiber finds it
+// from Fiber.stackAddress(). One worker means no two of these functions ever run
+// at once, which is what every Safety comment about exclusive access relies on.
+
+public struct Cancelled {}
+
+// ---- records and the run queue ---------------------------------------------
+
+struct Record {
+    var fiber: Fiber?                    // present while it is not running
+    var next: MutPtr[Record]?            // run queue
+    var queued: Bool
+    var interrupted: Bool
+    var done: Bool
+    var held: Bool                       // a Child handle still refers to it
+    var mask: Int
+    var joiner: MutPtr[Record]?
+    var group: MutPtr[Group]?
+    let sched: MutPtr[Sched]
+    let block: MutPtr[UInt8]
+}
+
+struct Free { var next: MutPtr[Free]? }
+
+struct Sched {
+    var head: MutPtr[Record]?
+    var tail: MutPtr[Record]?
+    var free: MutPtr[Free]?
+    var spare: Int                       // blocks on the free list
+    var live: Int                        // fibers not yet freed
+    let blockSize: Int
+}
+
+// Fibers somebody waits for together.
+struct Group {
+    var left: Int
+    var first: Int                       // 1 or 2: the side that stopped it, or 0
+    var kids: [2]MutPtr[Record]?
+    let parent: MutPtr[Record]
+}
+
+const HEADER: Int = roundUp(Type.of(Record).size, to: 16)
+
+// Blocks are aligned to 16, and a Record sits at a multiple of 16 within one.
+comptime { assert(Type.of(Record).alignment <= 16, "a Record needs more than block alignment") }
+
+comptime func roundUp(_ n: Int, to a: Int) -> Int { (n + a - 1) / a * a }
+
+func push(_ p: MutPtr[Record]) {
+    // Safety: `p` is a live record of this scheduler; one worker.
+    with RawMemory {
+        var r = MutSpan.raw(p, count: 1)
+        if r[0].queued || r[0].done { return }
+        r[0].queued = true
+        r[0].next = nil
+        var s = MutSpan.raw(r[0].sched, count: 1)
+        let tail = s[0].tail
+        if let t = tail {
+            var last = MutSpan.raw(t, count: 1)
+            last[0].next = p
+        } else {
+            s[0].head = p
+        }
+        s[0].tail = p
+    }
+}
+
+func pop(_ sched: MutPtr[Sched]) -> MutPtr[Record]? {
+    // Safety: queued records are live; one worker.
+    with RawMemory {
+        var s = MutSpan.raw(sched, count: 1)
+        let head = s[0].head
+        if let p = head {
+            var r = MutSpan.raw(p, count: 1)
+            let next = r[0].next
+            s[0].head = next
+            if next == nil { s[0].tail = nil }
+            r[0].next = nil
+            r[0].queued = false
+        }
+        head
+    }
+}
+
+func interrupt(_ p: MutPtr[Record]) {
+    // Safety: callers hold `p` only while its block is not freed.
+    with RawMemory {
+        var r = MutSpan.raw(p, count: 1)
+        r[0].interrupted = true
+    }
+    push(p)                              // every wait below tolerates a spurious wake
+}
+
+func isInterrupted(_ p: MutPtr[Record]) -> Bool {
+    // Safety: as above.
+    with RawMemory {
+        let r = Span.raw(p, count: 1)
+        r[0].interrupted && r[0].mask == 0
+    }
+}
+
+func current() using Suspend -> MutPtr[Record] {
+    // Safety: every fiber is started HEADER bytes above its record.
+    with RawMemory {
+        MutPtr[UInt8].fromAddress(Fiber.stackAddress()).byteOffset(by: -HEADER).cast[Record]()
+    }
+}
+
+// ---- blocks ----------------------------------------------------------------
+
+public struct NoStacks {}
+
+/// Room for N fibers, taken from the pool before any closure is handed over.
+/// Dropping it unused gives the room back.
+public unique struct Stacks[const N: Int] where N > 0 {
+    private let sched: MutPtr[Sched]
+    private let blocks: [N]MutPtr[UInt8]
+
+    deinit {
+        for b in self.blocks { giveBlock(self.sched, b) }
+    }
+}
+
+/// The only step that can run out. zipPar and fork own `linear` closures, which
+/// must be called on every path, so by then it is too late to report it.
+public func reserve[const N: Int]() using Suspend throws(NoStacks) -> Stacks[N] where N > 0 {
+    let sched = schedOf(current())
+    // Safety: the free list holds only unused blocks, and `spare` counts them;
+    // one worker.
+    with RawMemory {
+        if sched.load().spare < N { throw NoStacks() }
+        let one = popBlock(sched)
+        var blocks = [one; N]
+        for i in 1..<N { blocks[i] = popBlock(sched) }
+        Stacks(sched: sched, blocks: blocks)
+    }
+}
+
+// The caller has checked that one is spare.
+func popBlock(_ sched: MutPtr[Sched]) -> MutPtr[UInt8] {
+    // Safety: as in `reserve`.
+    with RawMemory {
+        var s = MutSpan.raw(sched, count: 1)
+        let free = s[0].free
+        if let f = free {
+            s[0].free = f.load().next
+            s[0].spare -= 1
+            return f.cast[UInt8]()
+        }
+    }
+    panic("no fiber stack left")
+}
+
+func giveBlock(_ sched: MutPtr[Sched], _ block: MutPtr[UInt8]) {
+    // Safety: nothing uses the block any more.
+    with RawMemory {
+        var s = MutSpan.raw(sched, count: 1)
+        let f = block.cast[Free]()
+        f.initialize(Free(next: s[0].free))
+        s[0].free = f
+        s[0].spare += 1
+    }
+}
+
+func schedOf(_ p: MutPtr[Record]) -> MutPtr[Sched] {
+    // Safety: `p` is a live record.
+    with RawMemory { Span.raw(p, count: 1)[0].sched }
+}
+
+// A fiber may be interrupted, and so queued, while it is running to its end. Its
+// block then stays until the worker takes the record off the queue.
+func release(_ p: MutPtr[Record]) {
+    // Safety: the fiber has ended and the caller gives up the last handle to it.
+    let idle = with RawMemory {
+        var r = MutSpan.raw(p, count: 1)
+        r[0].held = false
+        !r[0].queued
+    }
+    if idle { freeBlock(p) }
+}
+
+func freeBlock(_ p: MutPtr[Record]) {
+    // Safety: the fiber has ended, is not queued, and no handle refers to it.
+    with RawMemory {
+        let r = p.take()
+        // Record is linear, because it holds a Fiber?, so `..` is not allowed.
+        let Record(fiber: none, next: _, queued: _, interrupted: _, done: _, held: _,
+                   mask: _, joiner: _, group: _, sched: sched, block: block) = r
+        endEmpty(none)
+        var s = MutSpan.raw(sched, count: 1)
+        s[0].live -= 1
+        giveBlock(sched, block)
+    }
+}
+
+func endEmpty(_ f: sink Fiber?) {
+    if let left = sink f { stranded(left) }
+}
+
+func stranded(_ f: sink Fiber) -> Never { panic("a fiber was freed before it ended") }
+
+func newRecord(_ sched: MutPtr[Sched], _ block: MutPtr[UInt8], _ at: MutPtr[Record],
+               group: MutPtr[Group]?, held: Bool) {
+    // Safety: `at` lies in a block just taken, and holds no value.
+    with RawMemory {
+        var s = MutSpan.raw(sched, count: 1)
+        s[0].live += 1
+        at.initialize(Record(fiber: nil, next: nil, queued: false, interrupted: false,
+                             done: false, held: held, mask: 0, joiner: nil, group: group,
+                             sched: sched, block: block))
+    }
+}
+
+func launch(_ sched: MutPtr[Sched], _ block: MutPtr[UInt8], _ group: MutPtr[Group]?,
+            _ body: sink nonescaping linear () using Suspend -> Unit) -> MutPtr[Record] {
+    // Safety: the block came from a reservation; `pair` and `run`, which lent `body`, do not
+    // return before this fiber has ended.
+    with RawMemory {
+        let rec = block.cast[Record]()
+        if HEADER + stackSize(of: body) > sched.load().blockSize { panic("fiber stack too small") }
+        newRecord(sched, block, rec, group: group, held: false)
+        let fiber = Fiber.startBorrowed(block.byteOffset(by: HEADER), body)
+        var r = MutSpan.raw(rec, count: 1)
+        r[0].fiber.put(fiber)
+        push(rec)
+        rec
+    }
+}
+
+// ---- the worker --------------------------------------------------------------
+
+func step(_ p: MutPtr[Record]) {
+    // Safety: no raw view is held across `resume`; the fiber mints its own.
+    with RawMemory {
+        var r = MutSpan.raw(p, count: 1)
+        if r[0].done {
+            if !r[0].held { freeBlock(p) }
+            return
+        }
+        if let fiber = r[0].fiber.take() {
+            if let paused = fiber.resume() {
+                var again = MutSpan.raw(p, count: 1)
+                again[0].fiber.put(paused)
+            } else {
+                finished(p)
+            }
+        }
+    }
+}
+
+func finished(_ p: MutPtr[Record]) {
+    // Safety: the fiber has ended, so only its handle and its group refer to it.
+    with RawMemory {
+        var r = MutSpan.raw(p, count: 1)
+        r[0].done = true
+        let joiner = r[0].joiner
+        let group = r[0].group
+        let held = r[0].held
+        if let j = joiner { push(j) }
+        if let g = group {
+            var gs = MutSpan.raw(g, count: 1)
+            gs[0].left -= 1
+            for i in 0..<2 {
+                let kid = gs[0].kids[i]
+                if let k = kid { if k == p { gs[0].kids[i] = nil } }
+            }
+            push(gs[0].parent)
+        }
+        if !held { release(p) }
+    }
+}
+
+/// Runs `main` and everything it starts, on this thread, to the end.
+public func run(_ memory: sink MutSpan[UInt8], blockSize: Int,
+                _ main: sink nonescaping linear () using Suspend -> Unit) {
+    var mem = memory
+    let size = roundUp(blockSize, to: 16)
+    if size <= HEADER { panic("fiber blocks too small") }      // also zero and negative sizes
+    let cell = RawCell(Sched(head: nil, tail: nil, free: nil, spare: 0, live: 0, blockSize: size))
+    let sched = cell.ptr()
+    // Safety: `mem` is the only view of the buffer and lives to the end of `run`.
+    with RawMemory {
+        let base = mem.pointer
+        var at = (16 - (base.address % 16).to[Int]()) % 16
+        while at + size <= mem.count {
+            giveBlock(sched, base.byteOffset(by: at))
+            at += size
+        }
+    }
+    // Too little memory for one fiber is a mistake in the program, not a load.
+    _ = launch(sched, popBlock(sched), nil, main)
+    while let p = pop(sched) { step(p) }
+    // Safety: nothing else runs now.
+    with RawMemory {
+        if sched.load().live != 0 { panic("every fiber left is waiting") }
+    }
+}
+
+// ---- suspension points --------------------------------------------------------
+
+/// Lets other fibers run. A suspension point.
+public func checkpoint() using Suspend throws(Cancelled) {
+    let me = current()
+    if isInterrupted(me) { throw Cancelled() }
+    push(me)
+    Fiber.pause()
+    if isInterrupted(me) { throw Cancelled() }
+}
+
+func shiftMask(_ p: MutPtr[Record], by n: Int) {
+    // Safety: a fiber changes only its own mask.
+    with RawMemory {
+        var r = MutSpan.raw(p, count: 1)
+        r[0].mask += n
+    }
+}
+
+/// Holds interruption back while `body` runs.
+// FINDING 4: the body must be `linear`, or cleanup could not consume a linear value.
+public func uninterruptible[A, using C, throws E](
+    _ body: sink nonescaping linear () using Suspend, C throws(E) -> A
+) using Suspend, C throws(E) -> A {
+    let me = current()
+    shiftMask(me, by: 1)
+    defer { shiftMask(me, by: -1) }
+    try body()
+}
+
+/// Lets interruption through again. Called inside `uninterruptible`.
+// FINDING 2: §12.6 hands the body a `restore` closure. That cannot be written: it
+// would be a generic closure, and a suspending closure type taking a suspending
+// closure, which §12.7 forbids. A plain function does the same job.
+public func interruptible[A, using C, throws E](
+    _ body: sink nonescaping linear () using Suspend, C throws(E) -> A
+) using Suspend, C throws(E) -> A {
+    let me = current()
+    // Safety: a fiber reads only its own record.
+    let depth = with RawMemory { Span.raw(me, count: 1)[0].mask }
+    shiftMask(me, by: -depth)
+    defer { shiftMask(me, by: depth) }
+    try body()
+}
+
+// ---- waiting for an event ------------------------------------------------------
+
+struct Wait[T] {
+    var value: T?
+    let owner: MutPtr[Record]
+}
+
+/// Must be used exactly once: `resume` it, or give it back through `cancel`.
+public linear struct Resumer[T: Sendable & Escapable & Discardable] {
+    private let at: MutPtr[Wait[T]]
+
+    public sink func resume(_ value: sink T) {
+        let Resumer(at: at) = self
+        // Safety: the waiting frame cannot end before this has happened.
+        with RawMemory {
+            var w = MutSpan.raw(at, count: 1)
+            w[0].value = value
+            push(w[0].owner)
+        }
+    }
+
+    sink func revoke() { let Resumer(at: _) = self }
+}
+
+/// `register` stores the resumer where the event will find it. `cancel` takes it
+/// back, or returns nil if the event has already used it.
+public func suspendUntil[T: Sendable & Escapable & Discardable](
+    _ register: sink nonescaping linear (sink Resumer[T]) -> Unit,
+    cancel: nonescaping () -> Resumer[T]?
+) using Suspend throws(Cancelled) -> T {
+    let me = current()
+    let cell = RawCell(Wait[T](value: nil, owner: me))
+    register(Resumer(at: cell.ptr()))
+    while true {
+        // Safety: this frame owns `cell`; one worker.
+        with RawMemory {
+            var w = MutSpan.raw(cell.ptr(), count: 1)
+            if let v = w[0].value.take() { return v }
+        }
+        if isInterrupted(me) {
+            if let back = cancel() {
+                back.revoke()
+                throw Cancelled()
+            }
+        }
+        Fiber.pause()
+    }
+}
+
+/// A place an event can leave a value for one waiting fiber.
+// FINDING 3: this holds a RawCell[Resumer[T]?], so it is linear, and must be ended
+// by `close` although it is almost always empty.
+public linear struct Mailbox[T: Sendable & Escapable & Discardable] {
+    private let slot: RawCell[Resumer[T]?]
+
+    public static func new() -> Mailbox[T] { Mailbox(slot: RawCell(nil)) }
+
+    public func wait() using Suspend throws(Cancelled) -> T {
+        try suspendUntil({ r => self.store(r) }, cancel: { self.takeBack() })
+    }
+
+    /// Wakes the waiting fiber, if there is one.
+    public func send(_ value: sink T) -> Bool {
+        if let r = self.takeBack() {
+            r.resume(value)
+            true
+        } else { false }
+    }
+
+    public sink func close() {
+        let Mailbox(slot: cell) = self
+        if let r = cell.unwrap() { stillWaiting(r) }
+    }
+
+    func store(_ r: sink Resumer[T]) {
+        // Safety: one worker, and no view of the slot outlives a call.
+        with RawMemory {
+            var s = MutSpan.raw(self.slot.ptr(), count: 1)
+            s[0].put(r)
+        }
+    }
+
+    func takeBack() -> Resumer[T]? {
+        // Safety: as above.
+        with RawMemory {
+            var s = MutSpan.raw(self.slot.ptr(), count: 1)
+            s[0].take()
+        }
+    }
+}
+
+// Safety: one worker, so no two fibers are ever inside a Mailbox at once.
+@asserted extension[T: Sendable & Escapable & Discardable] Mailbox[T]: Shareable {}
+
+func stillWaiting[T: Sendable & Escapable & Discardable](_ r: sink Resumer[T]) -> Never {
+    panic("a mailbox was closed while a fiber waits on it")
+}
+
+// ---- combinators -----------------------------------------------------------------
+
+public func retry[A, using C, throws E: Discardable](
+    _ times: Int,
+    _ body: nonescaping () using C throws(E) -> A
+) using C throws(E) -> A {
+    var left = times
+    while left > 0 {
+        do { return try body() }
+        catch Cancelled(let c) { throw c }
+        catch { left -= 1 }
+    }
+    try body()
+}
+
+// The caller's fiber waits until both fibers have ended, so what they borrow from
+// it stays alive. Returns the side that asked to stop the other, or 0.
+func both(
+    _ room: sink Stacks[2],
+    _ a: sink @sendable nonescaping linear () using Suspend -> Bool,
+    _ b: sink @sendable nonescaping linear () using Suspend -> Bool
+) using Suspend -> Int {
+    let cell = RawCell(Group(left: 2, first: 0, kids: [nil, nil], parent: current()))
+    let g = cell.ptr()
+    pair(room, g, { note(g, 1, a()) }, { note(g, 2, b()) })
+    // Safety: both fibers have ended.
+    with RawMemory { Span.raw(g, count: 1)[0].first }
+}
+
+func pair(
+    _ room: sink Stacks[2],
+    _ g: MutPtr[Group],
+    _ a: sink nonescaping linear () using Suspend -> Unit,
+    _ b: sink nonescaping linear () using Suspend -> Unit
+) using Suspend {
+    let me = current()
+    let Stacks(sched: sched, blocks: blocks) = room      // no deinit: the fibers own them now
+    let ka = launch(sched, blocks[0], g, a)
+    let kb = launch(sched, blocks[1], g, b)
+    // Safety: neither fiber has run yet.
+    with RawMemory {
+        var gs = MutSpan.raw(g, count: 1)
+        gs[0].kids = [ka, kb]
+    }
+    var told = false
+    while leftIn(g) > 0 {
+        if !told && isInterrupted(me) {
+            told = true
+            stopKids(g)
+        }
+        Fiber.pause()
+    }
+}
+
+func leftIn(_ g: MutPtr[Group]) -> Int {
+    // Safety: the group lives in a waiting frame.
+    with RawMemory { Span.raw(g, count: 1)[0].left }
+}
+
+func note(_ g: MutPtr[Group], _ side: Int, _ stop: Bool) {
+    if !stop { return }
+    // Safety: as above.
+    let isFirst = with RawMemory {
+        var gs = MutSpan.raw(g, count: 1)
+        let none = gs[0].first == 0
+        if none { gs[0].first = side }
+        none
+    }
+    if isFirst { stopKids(g) }
+}
+
+// The side that asks is running to its end, so interrupting it too is harmless.
+func stopKids(_ g: MutPtr[Group]) {
+    // Safety: `finished` clears a kid before its block can be reused.
+    let kids = with RawMemory { Span.raw(g, count: 1)[0].kids }
+    for k in kids { if let p = k { interrupt(p) } }
+}
+
+func failed[T, throws E](_ slot: Result[T, E]?) -> Bool {
+    if let r = slot {
+        match r {
+            case .ok(_): false
+            case .err(_): true
+        }
+    } else { false }
+}
+
+func settle[T, throws E](_ slot: inout Result[T, E]?) throws(E) -> T {
+    if let r = slot.take() { return try r }
+    panic("a side ended without a result")
+}
+
+/// Both results, or the first error, after both sides have ended.
+public func zipPar[A: Sendable & Escapable & Discardable,
+                   B: Sendable & Escapable & Discardable,
+                   using C: Shareable,
+                   throws E: Sendable & Escapable & Discardable](
+    _ room: sink Stacks[2],
+    _ a: sink @sendable nonescaping linear () using Suspend, C throws(E | Cancelled) -> A,
+    _ b: sink @sendable nonescaping linear () using Suspend, C throws(E | Cancelled) -> B
+) using Suspend, C throws(E | Cancelled) -> (A, B) {
+    var ra: Result[A, E | Cancelled]? = nil
+    var rb: Result[B, E | Cancelled]? = nil
+    let first = both(room,
+        { using (C) =>
+            ra = a()
+            failed(ra)
+        },
+        { using (C) =>
+            rb = b()
+            failed(rb)
+        })
+    // If the second side failed first, the first one holds only the Cancelled
+    // that followed from it. Report the cause.
+    if first == 2 { _ = try settle(&rb) }
+    let va = try settle(&ra)
+    let vb = try settle(&rb)
+    (va, vb)
+}
+
+/// The outcome of whichever side ends first. The other is interrupted.
+public func race[A: Sendable & Escapable & Discardable,
+                 using C: Shareable,
+                 throws E: Sendable & Escapable & Discardable](
+    _ room: sink Stacks[2],
+    _ a: sink @sendable nonescaping linear () using Suspend, C throws(E | Cancelled) -> A,
+    _ b: sink @sendable nonescaping linear () using Suspend, C throws(E | Cancelled) -> A
+) using Suspend, C throws(E | Cancelled) -> A {
+    var ra: Result[A, E | Cancelled]? = nil
+    var rb: Result[A, E | Cancelled]? = nil
+    let first = both(room,
+        { using (C) =>
+            ra = a()
+            true
+        },
+        { using (C) =>
+            rb = b()
+            true
+        })
+    if first == 2 { return try settle(&rb) }
+    try settle(&ra)
+}
+
+// ---- scoped fibers -----------------------------------------------------------------
+
+struct Join[A, throws E] { var out: Result[A, E]? }
+
+public struct Scope[S] {
+    private let group: MutPtr[Group]
+
+    /// `job` owns what it uses. Dropping the Child interrupts it.
+    public func fork[A: Sendable & Escapable & Discardable,
+                     throws E: Sendable & Escapable & Discardable,
+                     F: (linear () using Suspend throws(E) -> A) & Sendable](
+        _ room: sink Stacks[1], _ job: sink F
+    ) -> Child[S, A, throws (E)] {
+        comptime { assert(Type.of(Join[A, throws (E)]).alignment <= 16, "result needs more than block alignment") }
+        let Stacks(sched: sched, blocks: blocks) = room
+        let block = blocks[0]
+        let offset = roundUp(Type.of(Join[A, throws (E)]).size, to: 16)
+        // Safety: the block is ours and large enough, which is checked. The Join
+        // comes first, because its place must be known before the closure is
+        // formed, and only then is the closure's stack need known.
+        with RawMemory {
+            let out = block.cast[Join[A, throws (E)]]()
+            let rec = block.byteOffset(by: offset).cast[Record]()
+            let body: some linear () using Suspend -> Unit = {
+                let r = job()
+                deliver(rec, out, r)
+            }
+            if offset + HEADER + stackSize(of: body) > sched.load().blockSize {
+                panic("fiber stack too small")
+            }
+            out.initialize(Join(out: nil))
+            newRecord(sched, block, rec, group: self.group, held: true)
+            let fiber = Fiber.start(block.byteOffset(by: offset + HEADER), body)
+            var r = MutSpan.raw(rec, count: 1)
+            r[0].fiber.put(fiber)
+            var g = MutSpan.raw(self.group, count: 1)
+            g[0].left += 1
+            push(rec)
+            Child(rec: rec, out: out)
+        }
+    }
+}
+
+func deliver[A: Discardable, throws E: Discardable](
+    _ rec: MutPtr[Record], _ out: MutPtr[Join[A, throws (E)]], _ r: sink Result[A, E]
+) {
+    // Safety: runs on the fiber `rec` belongs to, whose block is not freed.
+    with RawMemory {
+        if Span.raw(rec, count: 1)[0].held {
+            var j = MutSpan.raw(out, count: 1)
+            j[0].out = r
+        }
+    }
+}
+
+public unique struct Child[S, A: Sendable & Escapable & Discardable,
+                           throws E: Sendable & Escapable & Discardable] {
+    private let rec: MutPtr[Record]
+    private let out: MutPtr[Join[A, throws (E)]]
+
+    /// Waits for the result. If the waiting fiber is interrupted, so is this one.
+    public sink func join() using Suspend throws(E | Cancelled) -> A {
+        let me = current()
+        while !isDone(self.rec) {
+            // Leaving here drops `self`, whose deinit interrupts the fiber.
+            if isInterrupted(me) { throw Cancelled() }
+            setJoiner(self.rec, me)
+            Fiber.pause()
+        }
+        let Child(rec: rec, out: out) = self      // ends it without the deinit
+        // Safety: the fiber is done and stored its result, since we held it.
+        let r = with RawMemory { out.take() }
+        release(rec)
+        let Join(out: slot) = r
+        if let v = sink slot { return try v }
+        panic("a fiber ended without a result")
+    }
+
+    deinit {
+        // Safety: while we hold it, the block is not freed.
+        with RawMemory {
+            if isDone(self.rec) {
+                let gone = self.out.take()
+                release(self.rec)
+            } else {
+                var r = MutSpan.raw(self.rec, count: 1)
+                r[0].held = false
+                r[0].joiner = nil
+                interrupt(self.rec)
+            }
+        }
+    }
+}
+
+func isDone(_ p: MutPtr[Record]) -> Bool {
+    // Safety: a held record is not freed.
+    with RawMemory { Span.raw(p, count: 1)[0].done }
+}
+
+func setJoiner(_ p: MutPtr[Record], _ who: MutPtr[Record]) {
+    // Safety: as above.
+    with RawMemory {
+        var r = MutSpan.raw(p, count: 1)
+        r[0].joiner = who
+    }
+}
+
+/// Every fiber forked in `body` has ended when this returns.
+public func withScope[R: Escapable, using C, throws E](
+    _ body: sink nonescaping linear [S](Scope[S]) using Suspend, C throws(E) -> R
+) using Suspend, C throws(E) -> R {
+    let cell = RawCell(Group(left: 0, first: 0, kids: [nil, nil], parent: current()))
+    let g = cell.ptr()
+    let r = body(Scope(group: g))
+    while leftIn(g) > 0 { Fiber.pause() }
+    try r
+}

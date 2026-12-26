@@ -1,0 +1,27 @@
+// F6: suspending cleanup that also runs when the fiber is interrupted
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+linear struct Conn { let id: Int }
+
+func open(_ id: Int) using Suspend throws(fx.Cancelled) -> Conn {
+    try fx.checkpoint()
+    Conn(id: id)
+}
+
+func close(_ c: sink Conn) using Suspend {
+    let Conn(id: _) = c
+    do { try fx.checkpoint() } catch { }      // a Result may not be discarded with `_ =`
+}
+
+func query(_ c: Conn) using Suspend throws(fx.Cancelled) -> Int {
+    try fx.checkpoint()
+    c.id
+}
+
+func once() using Suspend throws(fx.Cancelled) -> Int {
+    let c = try open(3)
+    defer { fx.uninterruptible({ close(c) }) }
+    try query(c)
+}

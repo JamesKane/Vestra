@@ -1,0 +1,15 @@
+// F7: one fiber waits for a value another one sends
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+func meet() using Suspend throws(fx.Cancelled | fx.NoStacks) -> Int {
+    let box = fx.Mailbox[Int].new()
+    defer { box.close() }
+    let (got, _) = try fx.zipPar(try fx.reserve[2](),
+        { try box.wait() },
+        {
+            while !box.send(42) { try fx.checkpoint() }
+        })
+    got
+}

@@ -1,0 +1,16 @@
+// R27: reserve room for one fiber and start two
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+func work(_ n: Int) using Suspend throws(fx.Cancelled) -> Int {
+    try fx.checkpoint()
+    n
+}
+
+func sum() using Suspend throws(fx.Cancelled | fx.NoStacks) -> Int {
+    let room = try fx.reserve[2]() // @ok
+    let room = try fx.reserve[1]() // @bad
+    let (a, b) = try fx.zipPar(room, { try work(1) }, { try work(2) })
+    a + b
+}

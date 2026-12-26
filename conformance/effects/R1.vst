@@ -1,0 +1,14 @@
+// R1: give two fibers the same mutable capability
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+protocol Rng: Shareable { inout func next() -> UInt32 }
+protocol Seed: Shareable { func value() -> UInt32 }
+
+func roll() using Suspend, Seed throws(fx.Cancelled | fx.NoStacks) -> (UInt32, UInt32) { // @ok
+    try fx.zipPar(try fx.reserve[2](), { Seed.value() }, { Seed.value() }) // @ok
+} // @ok
+func roll() using Suspend, inout Rng throws(fx.Cancelled | fx.NoStacks) -> (UInt32, UInt32) { // @bad
+    try fx.zipPar(try fx.reserve[2](), { Rng.next() }, { Rng.next() }) // @bad
+} // @bad

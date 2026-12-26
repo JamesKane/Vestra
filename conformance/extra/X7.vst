@@ -1,0 +1,31 @@
+// X7: infer a closure row, write one, and pass a smaller row
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+capability struct Db {
+    private let seal: UInt8
+}
+
+capability struct Log {
+    private let seal: UInt8
+}
+
+func find() using Db -> Int { 1 }
+func note() using Log {}
+
+func run[using C](_ body: nonescaping () using C -> Int) using C -> Int { body() }
+
+func both(_ body: nonescaping () using Db, Log -> Int) using Db, Log -> Int { body() }
+
+func inferred() using Db, Log -> Int {
+    run({
+        note()
+        find()
+    })
+}
+
+func written() using Db, Log -> Int { run[using (Db, Log)](find) }
+func smaller() using Db, Log -> Int { both(find) }
+
+public func caseBody(_ given: sink model.Grants) {}

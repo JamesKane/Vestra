@@ -1,0 +1,24 @@
+// A38: hide a capability in a stored closure whose type omits it
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+capability struct Db {
+    private let seal: UInt8
+}
+
+capability struct Log {
+    private let seal: UInt8
+}
+
+func find() using Db -> Int { 1 }
+func note() using Log {}
+
+struct Hold[F: () using Db -> Int] { // @ok
+struct Hold[F: () -> Int] { // @bad
+    let body: F
+}
+
+func keep() using Db { _ = Hold(body: { find() }) }
+
+public func caseBody(_ given: sink model.Grants) {}

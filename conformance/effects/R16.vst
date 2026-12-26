@@ -1,0 +1,15 @@
+// R16: let two fibers read a value that is not shareable
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+struct Tally { let n: Int }
+struct CellTally { let n: RawCell[Int] }
+
+func look(_ t: Tally) using Suspend throws(fx.Cancelled | fx.NoStacks) { // @ok
+func look(_ t: CellTally) using Suspend throws(fx.Cancelled | fx.NoStacks) { // @bad
+    let r = try fx.zipPar(try fx.reserve[2](), { poke(t) }, { poke(t) })
+}
+
+func poke(_ t: Tally) {} // @ok
+func poke(_ t: CellTally) {} // @bad

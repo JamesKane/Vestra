@@ -1,0 +1,13 @@
+// X8: move a loan into a linear closure that retires it
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+func runLater[F: linear () -> Unit](_ job: sink F) { job() }
+
+public func caseBody(_ given: sink model.Grants) {
+    var g = given
+    let lease = g.dpu4.power()
+    let loan = lease.scanout(g.buf.clean())
+    runLater({ _ = loan.retire() })
+}

@@ -1,0 +1,27 @@
+// X5: return nil as an optional view, with and without @bounded
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+func nothing(_ n: Int) -> Span[UInt8]? { nil }
+
+nonescaping struct Once {
+    var rest: Span[UInt8]?
+
+    @bounded(through: self)
+    inout func next() -> Span[UInt8]? {
+        self.rest.take()
+    }
+
+    @bounded(through: self)
+    func none() -> Span[UInt8]? { nil }
+}
+
+public func caseBody(_ given: sink model.Grants) {
+    var data: [4]UInt8 = [0; 4]
+    var once = Once(rest: data.span())
+    let first = once.next()
+    let second = once.next()
+    let third = once.none()
+    let fourth = nothing(1)
+}

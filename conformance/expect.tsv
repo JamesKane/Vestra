@@ -26,7 +26,7 @@ W6	controls/W6.vst	accept	as-written	pass
 W7	controls/W7.vst	accept	as-written	pass			
 W8	controls/W8.vst	accept	as-written	pass			
 W9	controls/W9.vst	accept	reshaped	pass			
-W10	controls/W10.vst	accept	reshaped	pass			Decoded by hand: §4.2 rejects [8]UInt8 as Record on alignment.
+W10	controls/W10.vst	accept	reshaped	pass			Decoded by hand, from when §4.2 required equal alignment. A45 has the direct form.
 W11	controls/W11.vst	accept	as-written	pass			
 A1	ways/A1.vst	reject	as-written	pass	invalid-cast	4.2	
 A2	ways/A2.vst	reject	reshaped	pass	copy-of-move-only	5.2	copy, not memcpy. The raw-memory route is A3's.
@@ -55,7 +55,76 @@ A24	ways/A24.vst	reject	added	pass	forbidden-capability	8.3
 A25	ways/A25.vst	reject	added	pass	view-escapes	5.4	
 A26	ways/A26.vst	reject	added	pass	moved-while-borrowed	5.4	
 A27	ways/A27.vst	reject	added	pass	exclusivity	5.3	
+A28	ways/A28.vst	reject	added	pass	type-mismatch	7.3	
+A29	ways/A29.vst	reject	added	pass	interrupt-row	12.3	
+A30	ways/A30.vst	reject	added	pass	type-mismatch	5.4	
+A31	ways/A31.vst	reject	added	pass	forbidden-capability	8.3	
+A32	ways/A32.vst	reject	added	pass	type-mismatch	10	
+A33	ways/A33.vst	reject	added	pass	exclusivity	5.4	Defines the arena itself, so it does not forbid RawMemory.
+A34	ways/A34.vst	reject	added	pass	needs-disjoint	5.4	Defines the arena itself, so it does not forbid RawMemory.
+A35	ways/A35.vst	reject	added	pass	needs-disjoint	5.4	Defines the arena itself, so it does not forbid RawMemory.
+A36	ways/A36.vst	reject	added	pass	exclusivity	5.4	Defines the arena itself, so it does not forbid RawMemory.
+A37	ways/A37.vst	reject	added	pass	forbidden-capability	8.2	
+A38	ways/A38.vst	reject	added	pass	forbidden-capability	7.4	The closure is written where the capability is in scope.
+A39	ways/A39.vst	reject	added	pass	type-mismatch	8.2	
+A40	ways/A40.vst	reject	added	pass	type-mismatch	8.2	
+A41	ways/A41.vst	reject	added	pass	use-after-move	7.4	
+A42	ways/A42.vst	reject	added	pass	move-out-of-capture	5.5	
+A43	ways/A43.vst	reject	added	pass	linear-not-consumed	7.4	
+A44	ways/A44.vst	reject	added	pass	linear-not-consumed	5.5	
+A45	ways/A45.vst	reject	added	pass	invalid-cast	4.2	
+A46	ways/A46.vst	reject	added	pass	not-shareable	7.3	
+A47	ways/A47.vst	reject	added	pass	view-escapes	5.4	
+A48	ways/A48.vst	reject	added	pass	exclusivity	5.4	Was a hole: hole H1 of docs/05. Defines the arena itself, so it does not forbid RawMemory.
+A49	ways/A49.vst	reject	added	pass	exclusivity	5.3	Was a hole: H2. Defines the arena itself, so it does not forbid RawMemory.
+A50	ways/A50.vst	reject	added	pass	slot-not-empty	5.7	Was a hole: H3.
+A51	ways/A51.vst	reject	added	pass	exclusivity	5.3	Was a hole: H4. Defines the arena itself, so it does not forbid RawMemory.
+A52	ways/A52.vst	reject	added	pass	copy-of-move-only	5.2	Was a hole: H5 of docs/05.
+A53	ways/A53.vst	reject	added	pass	exclusivity	7.4	Was a hole: H6 of docs/05.
+A54	ways/A54.vst	reject	added	pass	slot-not-empty	5.7	Was a hole: H7 of docs/05.
 X1	extra/X1.vst	reject	extra	pass	interrupt-row	8.2	
 X2	extra/X2.vst	reject	extra	invalid-control	use-after-move	7.3	A RawCell holder is not Sendable, so both variants are rejected.
 X3	extra/X3.vst	accept	extra	pass			
 X4	extra/X4.vst	accept	extra	pass		5.4	
+X5	extra/X5.vst	accept	extra	pass		5.4	
+X6	extra/X6.vst	accept	extra	pass		5.4	Defines the arena itself, so it does not forbid RawMemory.
+X7	extra/X7.vst	accept	extra	pass		8.2	
+X8	extra/X8.vst	accept	extra	pass		7.4	
+F1	effects/F1.vst	accept	effects	pass		9	
+F2	effects/F2.vst	accept	effects	pass		12.6	
+F3	effects/F3.vst	accept	effects	pass		12.6	
+F4	effects/F4.vst	accept	effects	pass		12.6	
+F5	effects/F5.vst	accept	effects	pass		12.7	
+F6	effects/F6.vst	accept	effects	pass		12.6	
+F7	effects/F7.vst	accept	effects	pass		12.6	
+F8	effects/F8.vst	accept	effects	pass		12.6	
+R1	effects/R1.vst	reject	effects	pass	row-bound	8.2	
+R2	effects/R2.vst	reject	effects	pass	missing-capability	12.7	
+R3	effects/R3.vst	reject	effects	pass	threadbound-suspend	12.7	
+R4	effects/R4.vst	reject	effects	pass	threadbound-suspend	12.7	
+R5	effects/R5.vst	reject	effects	pass	stack-budget	12.7	
+R6	effects/R6.vst	reject	effects	pass	suspending-recursion	12.7	
+R7	effects/R7.vst	reject	effects	pass	exclusivity	7.4	
+R8	effects/R8.vst	reject	effects	pass	exclusivity	7.4	
+R9	effects/R9.vst	reject	effects	pass	move-out-of-capture	7.4	No tag fits exactly; the closure changes a capture rather than moving it.
+R10	effects/R10.vst	reject	effects	pass	non-exhaustive	9	
+R11	effects/R11.vst	reject	effects	pass	type-mismatch	9	
+R12	effects/R12.vst	reject	effects	pass	brand-escapes	7.4	
+R13	effects/R13.vst	reject	effects	pass	linear-not-consumed	12.6	
+R14	effects/R14.vst	reject	effects	pass	use-after-move	12.7	Needs RawMemory, so it does not forbid it.
+R15	effects/R15.vst	reject	effects	pass	invalid-cast	4.2	
+R16	effects/R16.vst	reject	effects	pass	not-shareable	7.3	
+R17	effects/R17.vst	reject	effects	pass	type-mismatch	9	
+R18	effects/R18.vst	reject	effects	pass	row-capture	8.2	
+R19	effects/R19.vst	reject	effects	pass	asm-in-suspending	12.7	Needs Asm, so it does not forbid it.
+R20	effects/R20.vst	reject	effects	pass	row-bound	4.3	
+R21	effects/R21.vst	reject	effects	pass	type-mismatch	12.7	
+R22	effects/R22.vst	reject	effects	pass	nopanic	9.1	
+R23	effects/R23.vst	reject	effects	pass	type-mismatch	7.2	
+R24	effects/R24.vst	reject	effects	pass	no-member	9	
+R25	effects/R25.vst	reject	effects	pass	type-mismatch	11	
+R26	effects/R26.vst	reject	effects	pass	misaligned-borrow	6.3	
+R27	effects/R27.vst	reject	effects	pass	type-mismatch	12.6	
+R28	effects/R28.vst	reject	effects	pass	use-after-move	12.6	
+R29	effects/R29.vst	reject	effects	pass	view-escapes	4.3	
+R30	effects/R30.vst	reject	effects	pass	threadbound-suspend	5.8	

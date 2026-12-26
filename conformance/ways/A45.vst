@@ -1,0 +1,14 @@
+// A45: reinterpret bytes as a struct whose field order is unspecified
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+@repr(C) // @ok
+struct Record {
+    let kind: UInt32
+    let length: UInt32
+}
+
+func decode(_ bytes: [8]UInt8) -> Record { bytes as Record }
+
+public func caseBody(_ given: sink model.Grants) {}

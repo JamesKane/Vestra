@@ -1,0 +1,19 @@
+// A54: overwrite a captured slot that was nil outside, in a closure that runs twice
+module probe.driver
+import probe.model
+
+func twice(_ f: nonescaping () -> Unit) {
+    f()
+    f()
+}
+
+public func caseBody(_ given: sink model.Grants) {
+    var g = given
+    var slot: model.LockGuard? = nil
+    twice({
+        if let h = slot.take() { g.lock.unlock(h) } // @ok
+        slot = nil // @bad
+        slot.put(g.lock.guarded())
+    })
+    if let h = sink slot { g.lock.unlock(h) }
+}

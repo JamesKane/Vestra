@@ -99,9 +99,10 @@ All canonical semantic types are interned into `TypeTable` and referenced by `Ty
 ### Bidirectional Type Checking
 - **Typed literals (§4.1):** Unannotated integer and float literals carry a `LiteralKind` and adopt their expected type top-down (across binary ops, shifts, `if`/`match` arms, call arguments, and `let` annotations). Unconstrained literals default to `Int` / `Float64`. Out-of-range literals for the adopted type are immediate compile errors.
 - **Optional promotion (§9):** The single implicit conversion `T` → `T?` is applied when the expected type is `Optional[T]` and the expression has type `T`.
+- **Function values (§7.4):** a `nonescaping` one that is not `@shareable` is move-only, and using one held in a field, element or payload needs an `inout` borrow of that place. The body of a closure that is not `linear` starts with no captured place known to be `nil` (§5.7).
 - **Closure capture classification (§7.4):** Determined purely by the expected function type:
   - Expected `nonescaping` function parameter → borrow captures (`read` if only read; `inout` if assigned, passed `&`, or `inout` method receiver).
-  - Otherwise → escaping closure, capturing by value (copying implicitly copyable values, moving others; rejecting `nonescaping` and `linear` captures).
+  - Otherwise → escaping closure, capturing by value (copying implicitly copyable values, moving others; rejecting `nonescaping` captures, and `linear` ones unless the expected type is a `linear` function type).
 
 ### "Holds By Value" Relation & Marker Derivation (§5.8, §7.3)
 A single recursive helper `holdsByValue(_ type: TypeID)` traverses:
@@ -121,7 +122,7 @@ All six compiler-known marker protocols are derived directly from `holdsByValue`
 `x as T` runs six explicit checks in order (emitting `error[invalid-cast]` on failure):
 1. Both `src` and `dst` are `Trivial`.
 2. Neither `src` nor `dst` mentions any `TypeParam` or `BrandSkolem`.
-3. `layout(src).size == layout(dst).size` and `layout(src).alignment == layout(dst).alignment` *(note: if spec updates to equal-size-only per W10, this check is a single isolated predicate)*.
+3. `layout(src).size == layout(dst).size`, and both layouts are fixed by the spec: no tuple of two or more elements, enum without a raw type, or multi-field struct without `@repr(C)`/`@repr(packed)`, at any depth. *(The spec dropped equal alignment on 2026-12-26; the compiler still checks it.)*
 4. Every bit pattern of `src` is valid for `dst` (rejects `Bool`, `enum`, `Optional`, `Ptr`, `MutPtr`, `StrConst` anywhere in `dst`).
 5. `src` has zero padding bytes (`layout(src).hasPadding == false`).
 6. For every `struct` reachable via `holdsByValue` in `src` or `dst`, **every** field is visible at the call site (blocking A1 and A12).
@@ -235,6 +236,7 @@ Each function body is lowered from `TypedAST` into a `VILFunction` consisting of
 - **Path disjointness:** Two places conflict iff one is a prefix of the other, or both index the same array with at least one dynamic index. Distinct struct fields and distinct constant indices are disjoint.
 - **Transitive `MutSpan` downgrade:** Accessing a `MutSpan` field through a `read` place yields a `Span` (read-only) in VIL.
 - **Disjoint splits:** `MutSpan.split(at:)` and `MutSpan.chunks(n)` consume/reborrow the parent `MutSpan` and yield disjoint child `MutSpan` values.
+- **Results that can write (§5.4):** A signature whose result or error holds a `MutSpan` needs an `inout` source or a `sink` one that can write, or `@disjoint`; otherwise `error[needs-disjoint]`. This is checked on the declaration, before any body.
 - **`RawCell` & `Atomic`:** Exempt from exclusivity conflicts; only their own methods touch their contents.
 
 #### Pass 4: Non-Escaping View Bounds & Clean Release (§5.4)

@@ -1,0 +1,691 @@
+# A Primer on Vestra 2
+
+*A plain-English guide to Vestra 2 for programmers coming from C, C++, Go, Swift, or Rust. No type-theory jargon — just what the language does, why it works that way, and how to read and write it.*
+
+> **Note on status:** Vestra 2 is a language specification under active development. The authoritative rules live in [SPEC.md](SPEC.md), and the compiler in `compiler/` does not yet implement everything shown here.
+
+---
+
+## 1. The 60-Second Pitch
+
+Vestra 2 is a systems programming language built first for **operating systems, drivers, and embedded or performance-critical software**.
+
+Its syntax looks a lot like Swift or Scala, and its safety guarantees feel a lot like Rust, but it makes a different set of trade-offs so you can **hold the whole language in your head**:
+
+- **No garbage collector and no hidden reference counting.** Memory is owned directly, like C++ or Rust.
+- **No `null`, no exceptions, no classes, no macros, no preprocessor.**
+- **No `&T` / `&mut T` references and no `'a` lifetime annotations.** Instead of annotating lifetimes everywhere, functions say whether they read, edit, or take ownership of each argument.
+- **No single `unsafe` keyword.** Dangerous low-level operations are split into four explicit permissions (`RawMemory`, `Mmio`, `Asm`, `Extern`), which you can ban for entire modules.
+- **No hidden globals or magic runtime.** Everything from allocators to loggers to fibers is explicit, and `Box`, `Vec`, `String`, `Mutex`, and schedulers are ordinary library code.
+
+### The One Golden Rule
+
+> **What a function needs from its caller is in its signature. What it does on its own authority is written in its body, at a `with`.**
+
+Pick almost any line of Vestra 2 code and you can answer five practical questions without hunting through other files:
+
+1. **Can this allocate?** Look for `Alloc` in the function's `using` list, or a type that carries an allocator like `Vec[T, A]`. If a function is marked `@without(Alloc)`, the compiler guarantees it never allocates or frees through `Alloc`, no matter how deep its calls go.
+2. **Does this copy a big value?** Only where you see the word `copy`. Plain values of 64 bytes or less copy automatically; anything bigger or resource-owning never copies silently.
+3. **Is this a direct call or an indirect (dynamic) call?** Everything is a direct call unless you see `dyn Protocol`, a function value, or a protocol capability in `using`.
+4. **Can this fail?** Recoverable errors are always marked `throws(...)` and handled with `try` / `catch`. Sudden crashes (traps like divide-by-zero) are a short, fixed list — and `@nopanic` guarantees a function cannot hit any of them.
+5. **What permissions does this need from its caller?** They are listed right in `using ...`.
+
+---
+
+## 2. The Basics: Familiar Syntax, No Surprises
+
+A Vestra 2 file starts with its module name, optional `forbid` and `import` lines, and declarations in any order. Blocks always use `{ }`. Newlines end statements, so semicolons are optional.
+
+```vestra
+module app.math
+
+func clamp(_ value: Int, min lo: Int, max hi: Int) -> Int {
+    if value < lo {
+        lo
+    } else if value > hi {
+        hi
+    } else {
+        value
+    }
+}
+```
+
+A few things to notice right away:
+
+- **Blocks return their last expression.** Use `return` only when exiting early. `if` and `match` are expressions too.
+- **Argument labels are on by default** (like Swift). Write `_` to omit a label at the call site: `clamp(x, min: 0, max: 100)`.
+- **Square brackets `[T]` are used for generics**, so `<` and `>` are always comparisons.
+- **Bindings:**
+  - `let x = 10` — immutable local variable.
+  - `var x = 10` — mutable local variable.
+  - `const LIMIT: Int = 64` — compile-time constant.
+  - `static COUNTER: Atomic[Int] = Atomic(0)` — fixed-address global storage, always initialized at compile time (never with hidden startup code). Plain mutable globals do not exist.
+
+### Numbers That Don't Lie
+
+Vestra 2 has `Int8`..`Int128`, `UInt8`..`UInt128`, pointer-sized `Int`/`UInt`, `Float32`, `Float64`, and `Bool`.
+
+- **Overflow always stops the program — in debug *and* release builds.** `+`, `-`, `*`, division by zero, and out-of-range shifts trap consistently in every build profile. The program you test is the program you ship.
+- **Want wrap-around math?** Ask for it explicitly with `&+`, `&-`, `&*`, and `.shiftedWrapping(left: n)`. You can also use `.addingChecked` (returns `(value, didOverflow)`) or `.addingSaturating` (clamps at min/max).
+- **No surprise conversions.** Integers never silently widen, truncate, or change sign:
+  - `x.to[UInt32]()` — converts, trapping if `x` doesn't fit.
+  - `x.toChecked[UInt32]()` — returns `UInt32?` (`nil` if out of range).
+  - `x.toWrapping[UInt32]()` — truncates or extends without trapping.
+  - `x.toSaturating[UInt32]()` — clamps to the target range.
+- **Literals adopt their context type.** `let mask: UInt64 = 1 << 32` computes in `UInt64`, not 32-bit `Int`.
+
+### No `null` — Only `Optional` (`T?`)
+
+Absence is always written `T?`:
+
+```vestra
+func firstByte(_ data: Span[UInt8]) -> UInt8 {
+    if let b = data.get(0) {
+        b
+    } else {
+        0
+    }
+}
+
+// Or even shorter with the fallback operator `??`:
+func firstByteShort(_ data: Span[UInt8]) -> UInt8 {
+    data.get(0) ?? 0
+}
+```
+
+You also get optional chaining (`header?.length`) and force-unwrap (`opt!`, which traps on `nil`). And a nullable pointer `Ptr[T]?` is guaranteed to be a single machine word (where `0` means `nil`), matching C's `T*`.
+
+### Text
+
+Vestra 2 does not bake a heap-allocated `String` into the language:
+
+- `"hello"` has type `StrConst` — a validated UTF-8 string baked into read-only static memory. It copies cheaply and can be stored anywhere.
+- `Str` is a borrowed UTF-8 view over any bytes (like a slice of a buffer). A string literal works wherever a `Str` is expected.
+- `b"PING"` is a fixed byte array `[4]UInt8`; `b'A'` is a `UInt8`.
+- Growable heap `String`s live in the standard library so bare-metal code never pays for them.
+
+---
+
+## 3. Structs, Enums, and Pattern Matching
+
+Vestra 2 has **no classes and no inheritance**. You model data with `struct` and `enum`, and shared behavior with `protocol` and `extension`.
+
+### Structs and Visibility
+
+```vestra
+public struct Handle {
+    private var id: UInt32
+    public const INVALID: UInt32 = 0xFFFF_FFFF
+
+    public func raw() -> UInt32 { self.id }
+}
+```
+
+Visibility has four levels:
+- `private` — **only this file** (even an `extension` in another file cannot peek inside).
+- `internal` — this module (the default). Modules are closed: an outside file cannot declare itself part of your module.
+- `package` — this package.
+- `public` — anywhere.
+
+Two rules make this much stronger than in C++:
+1. A struct's auto-generated initializer `Handle(id: ...)` is only as visible as its **most private field**. Because `id` is `private`, no code outside `Handle`'s own file can construct a `Handle` out of thin air.
+2. Bit-casting (`bytes as Handle`) is also rejected if any field inside the target is `private` to you. You cannot forge a handle or permission token by casting raw bytes.
+
+Inside a struct, a `let` field cannot be modified individually after creation (though you can replace the whole struct if the variable holding it is `var`). A `var` field can be mutated in place.
+
+### Enums and `match`
+
+Enums come in two flavours:
+
+```vestra
+// 1. Hardware / ABI constants with a backing integer
+public enum Status: UInt32 {
+    case ok        = 0
+    case badHandle = 1
+    case revoked   = 2
+}
+// Status.ok.rawValue -> 0
+// Status.from(raw: 99) -> nil
+
+// 2. Choices that carry data
+public enum Request {
+    case read(offset: UInt64, count: Int)
+    case flush
+    case close(handle: UInt32)
+}
+```
+
+`match` must cover every case — missing one is a compile error:
+
+```vestra
+func describe(_ req: Request) -> StrConst {
+    match req {
+        case .read(_, let n) where n == 0: "empty read"
+        case .read(_, _):                  "read"
+        case .flush:                       "flush"
+        case .close(_):                    "close"
+    }
+}
+```
+
+---
+
+## 4. Ownership Without `&T` or `'a`: Three Parameter Modes
+
+If you have used Rust, you are used to writing `&T`, `&mut T`, and `'a` everywhere. If you have used C++, you are used to worrying about dangling pointers and accidental deep copies.
+
+Vestra 2 replaces references with **parameter modes** on functions and methods:
+
+| Mode | Meaning | How you pass it | On a method |
+|---|---|---|---|
+| `read` *(default — usually omitted)* | Borrow read-only. Zero-copy. Caller keeps it. | `inspect(pkt)` | `func inspect()` |
+| `inout` | Borrow exclusively to edit in place. Caller keeps it. | `update(&pkt)` | `inout func update()` |
+| `sink` | Hand over ownership. Caller can no longer use it. | `send(pkt)` | `sink func close()` |
+
+```vestra
+struct Packet {
+    var length: Int
+    var payload: [128]UInt8
+}
+
+func size(of p: Packet) -> Int { p.length }              // read (default)
+func reset(_ p: inout Packet) { p.length = 0 }           // inout (edits caller's value)
+func transmit(_ p: sink Packet) { /* now owns p */ }     // sink (takes ownership)
+
+func demo() {
+    var pkt = Packet(length: 4, payload: [0; 128])
+    let n = size(of: pkt)     // pkt is still ours
+    reset(&pkt)               // & marks the mutation clearly at the call site
+    transmit(pkt)             // ownership moves into transmit
+    // let m = pkt.length     // Compile error: `pkt` was already moved!
+}
+```
+
+### When Does Something Copy vs. Move?
+
+- **Small plain values copy automatically:** numbers, `Bool`, pointers, `StrConst`, and plain structs/arrays made of them — **as long as they are 64 bytes or smaller**.
+- **Big plain values (`[4096]UInt8`) and non-trivial copyable values require the word `copy`:** e.g., `let backup = copy bigArray`. You will never accidentally trigger a 4 KB `memcpy` by forgetting a `&`.
+- **Move-only values cannot be copied at all:**
+  - `unique struct` (for handles, streams, tokens that must only ever have one owner)
+  - Any struct with a `deinit` (destructor)
+  - `linear` types, `MutSpan[T]`, `Atomic[T]`, `RawCell[T]`
+
+### One Writer *or* Many Readers (Exclusivity)
+
+While a variable is borrowed `inout`, nothing else can read or write it — so `swap(&a, &a)` or `add(&list, list.count)` is caught at compile time.
+
+Distinct struct fields are independent (`bump(&stats.hits)` doesn't conflict with reading `stats.misses`). And if a struct contains a writable `MutSpan[T]` field, reading the struct through `read` automatically downgrades that field to a read-only `Span[T]`. You can't sneak a write through a `read` parameter.
+
+### Predictable Cleanup: `deinit` and `defer`
+
+- A struct or enum can declare a `deinit { ... }` block that runs automatically when the value leaves scope, **always in reverse declaration order** (never shortened early, never delayed by a GC).
+- Need cleanup for something that isn't a custom struct? Use `defer { ... }`, which runs whenever control leaves the current block — whether by falling off the end, `return`, `break`, or `try` returning an error:
+
+```vestra
+let guard = lock.acquire()
+defer { guard.release() }
+try updateSharedState(guard)
+```
+
+- Want to mutate an enum payload in place without moving it out? Use `match inout`, `if inout`, or `for inout`:
+
+```vestra
+for inout item in items {
+    item += 1
+}
+```
+
+---
+
+## 5. Values You Cannot Forget to Finish (`linear`)
+
+Ordinary destructors (`deinit`) are great for freeing memory, because freeing memory can't fail and doesn't need extra arguments.
+
+Systems code often has resources that **cannot** just be silently dropped:
+- A **DMA buffer lent to hardware** must be explicitly retired before you reuse the memory.
+- A **waiting fiber's wake-up handle** must be woken or cancelled — silently dropping it hangs the caller forever.
+- A **database transaction** must be explicitly committed or rolled back.
+
+In Vestra 2, you mark such a type `linear`:
+
+```vestra
+public linear struct Loan {
+    private var buffer: BufferClean
+
+    public sink func retire() -> BufferClean {
+        // Destructuring `self` consumes the linear value;
+        // because `buffer` is `private`, only this file can do it!
+        let Loan(buffer: buf) = self
+        buf
+    }
+}
+```
+
+The rule for a `linear` value is simple and strict: **you must finish it on every single path out of the function** — normal return, early `return`, `if`/`else`, `throw`, and the error branch of every `try`. Letting it fall out of scope is a compile error.
+
+There are only three ways to satisfy the compiler:
+1. **Hand it off** (return it, or pass it to a `sink` parameter like `loan.retire()`).
+2. **Take it apart** with a pattern (`let Loan(buffer: buf) = self`) — which only works where all fields are visible, so the defining file controls the only legal exit!
+3. **Prove an optional slot is empty** (`nil`).
+
+### Storing Linear Values in a Table
+
+You can even keep `linear` values in a fixed array of optionals (`[8]Loan?`) without any runtime leak tricks:
+
+```vestra
+var table: [4]Loan? = [nil, nil, nil, nil]
+
+// Put a loan in slot 0 (allowed because the compiler knows slot 0 is `nil`)
+table[0] = device.startDma(buffer)
+
+// Move it out with `.take()` (leaves slot 0 as `nil`)
+if let loan = table[0].take() {
+    let clean = loan.retire()
+}
+
+// Drain whatever is left at the end with a consuming loop:
+for slot in sink table {
+    if let loan = sink slot {
+        _ = loan.retire()
+    }
+}
+```
+
+If you try to assign over a slot that might already hold a `Loan`, the compiler stops you. Use `slot.put(loan)` (traps if occupied) or `slot.replace(loan)` (returns the old `Loan?` so you must retire it).
+
+---
+
+## 6. Views: Borrowing Data Without Lifetime Syntax
+
+Because Vestra 2 has no `&T` pointers, how do you pass around a slice of an array, a piece of a string, or a handle to a device's registers without copying?
+
+You use a **view** (`nonescaping` type):
+
+- `Span[T]` — read-only slice (pointer + length). Cheap to copy.
+- `MutSpan[T]` — exclusive writable slice. Cannot be copied.
+- `Str` — read-only UTF-8 string view.
+- **Your own `nonescaping struct`** — any library type that borrows from something else.
+
+```vestra
+public nonescaping struct RegisterView {
+    private var base: UInt64
+    public func readStatus() -> UInt32 { ... }
+}
+
+func regs(of lease: Lease) -> RegisterView { ... }
+```
+
+### How It Works Without `'a` Annotations
+
+You only need four plain rules to understand views:
+
+1. **A view remembers what it came from.** `let s = buf.span()` remembers `buf`. `let r = regs(of: lease)` remembers `lease`.
+2. **You can't outlive or disturb the source while the view is still in use.** You can't return `buf.span()` from the function that created `buf`, and you can't retire `lease` while you still plan to call `r.readStatus()`.
+   A *writable* view goes further: while `buf.mutSpan()` is in use, nobody else may even read `buf`.
+3. **As soon as you finish using the view, the source is unlocked again.** Once `r` has no more uses left in the function, `lease.end()` compiles cleanly.
+4. **Views stay on the stack.** You can't store a view in a global `static`, behind a raw pointer, or inside a heap container like `Box` or `Vec`.
+
+### Splitting Mutable Buffers
+
+Need two writable halves of one buffer at the same time? Use the built-in `split` or `chunks`:
+
+```vestra
+var (left, right) = buf.mutSpan().split(at: mid)
+fillHeader(&left)
+fillPayload(&right)   // Both `left` and `right` are safely disjoint!
+```
+
+You can wrap `split` in a function of your own and use both returned pieces together, too. `buf` stays locked until you are done with both.
+
+### Handing Out Writable Views
+
+If you write a function that returns a `MutSpan`, one rule applies, and the compiler checks it from the signature alone: **to hand out write access, you must have been given write access.** That means an `inout` parameter, or a `sink` parameter that holds a writable view:
+
+```vestra
+inout func whole() -> MutSpan[UInt8] { ... }   // OK: locks `self` while the view is in use
+func whole() -> MutSpan[UInt8] { ... }         // Compile error: `self` is only borrowed `read`
+```
+
+Why? If the second one were legal, a caller could pass both the object and the view into one function, and that function would have no way of knowing that the two overlap.
+
+The one exception is `@disjoint`, described next.
+
+### Two Annotations You'll See in Libraries
+
+By default, if a function returns a view, the compiler assumes it might depend on *every* non-number argument you passed in. That's safe, and usually invisible. Two small attributes let library authors be more precise when needed:
+
+- **`@bounded(by: ...)` / `@bounded(through: self)`** — tells the caller *which* input a returned view actually came from. For example, a tokenizer takes `(input: Str, pos: inout Int)` and marks `@bounded(by: input)` so the caller can keep updating `pos` while holding the returned token. An iterator over a `Str` marks `@bounded(through: self)` on `next()` so you can call `iter.next()` again while keeping the previous token.
+- **`@disjoint`** — a promise by the library author that each returned `MutSpan` covers storage nothing else is using. Region allocators (like an `Arena`) need it, because `alloc()` hands out writable memory while only borrowing the arena `read`. In return, you can edit any number of allocations at the same time, and the compiler still blocks `arena.reset()` until all of them are done. The promise is backed by the allocator's own `with RawMemory` block and its `// Safety:` comment; ordinary code can only pass along what a `@disjoint` function gave it.
+
+---
+
+## 7. Errors Without Exceptions (`throws` and `Result`)
+
+Vestra 2 has **no stack unwinding and no untyped exceptions**. Errors are ordinary values returned inside `Result[T, E]`.
+
+`throws(E)` is just clean syntax for returning `Result[T, E]`:
+
+```vestra
+struct ParseError { let line: Int }
+
+func parsePort(_ text: Str) throws(ParseError) -> UInt16 {
+    // ...
+    if bad { throw ParseError(line: 1) }
+    8080
+}
+```
+
+- **Propagate with `try`:** `let port = try parsePort(input)` returns the error to your caller if it fails.
+  *(Heads up: `try` covers the whole expression to its right, so write `(try fetch()).size` when accessing a field on the result.)*
+- **Handle inline with `do` / `catch`:**
+
+```vestra
+let port = do {
+    try parsePort(input)
+} catch ParseError(let err) {
+    logBadLine(err.line)
+    80
+}
+```
+
+- **Inspect directly without `try`:** Calling `let res = parsePort(input)` without `try` gives you the `Result[UInt16, ParseError]` value directly (cases `.ok(value)` and `.err(error)`). You cannot silently ignore a `Result`.
+- **Shortcuts:** `try? expr` turns an error into `nil` (`T?`); `try! expr` panics on error.
+
+### Multiple Error Types Without Boilerplate
+
+A function can list several error types separated by `|`:
+
+```vestra
+func loadProfile(_ id: Int) throws(DbError | Timeout) -> Profile {
+    let user = try fetchUser(id)     // throws(DbError) — widens automatically!
+    let avatar = try fetchAvatar(id) // throws(Timeout) — widens automatically!
+    Profile(user: user, avatar: avatar)
+}
+```
+
+When you catch one error, the compiler narrows what's left for the next `catch`:
+
+```vestra
+do {
+    try loadProfile(7)
+} catch Timeout(_) {
+    cachedProfile(7)
+} catch let err {
+    throw err    // The compiler knows `err` can only be `DbError` now!
+}
+```
+
+### Recoverable Errors vs. Panics (`@nopanic`)
+
+Bugs like integer overflow, out-of-bounds indexing, or `opt!` trigger a **trap** (`panic`), which immediately stops the program (calling your `@panic_handler` on bare metal) without unwinding.
+
+For code that **must never crash** — panic handlers, audio callbacks, critical kernel paths — mark the function `@nopanic`. The compiler verifies that nothing in its body (or anything it calls or destroys) can panic or trap, guiding you toward non-trapping alternatives like `span.get(i)`, `&+`, `.toChecked`, and `for x in span`.
+
+---
+
+## 8. Capabilities (`using` and `with`): Explicit Authority
+
+Instead of ambient globals (a global allocator, a global logger, global I/O) or a single coarse `unsafe { ... }` block, Vestra 2 routes all permissions through one mechanism: **`using` and `with`**.
+
+A function asks for permissions in its signature with `using`:
+
+```vestra
+func parseConfig(_ bytes: Span[UInt8]) using Alloc, Log throws(ParseError) -> Config {
+    Log.info("parsing config")
+    // ...
+}
+```
+
+A caller supplies them for a block with `with`:
+
+```vestra
+with Alloc = myArena, Log = serialLog {
+    let cfg = try parseConfig(rawBytes)
+}
+```
+
+Inside `parseConfig`, `Alloc` and `Log` are in scope automatically — no threading them manually through 15 layers of function parameters, yet every function in the chain still declares honestly what it uses.
+
+### The Four Built-In Unsafe Capabilities
+
+There is no `unsafe` keyword. Low-level power is split into four fine-grained capabilities:
+
+| Capability | Allows |
+|---|---|
+| `RawMemory` | Dereferencing `Ptr`/`MutPtr`, pointer arithmetic, `Span.raw`/`MutSpan.raw`, reading unions |
+| `Mmio` | Volatile hardware loads and stores (`volatileLoad`, `volatileStore`) |
+| `Asm` | Inline assembly (`asm { ... }`) and `@naked` functions |
+| `Extern` | Calling `@extern` C functions and controlling linker symbols |
+
+To use one, you discharge it explicitly in your body with a required `// Safety:` comment explaining why it is sound:
+
+```vestra
+func readStatusReg(_ base: UInt) -> UInt32 {
+    // Safety: `base` is the mapped UART MMIO base address.
+    with RawMemory, Mmio {
+        volatileLoad(Ptr[UInt32].fromAddress(base + 0x18))
+    }
+}
+```
+
+Even better, any module or package can ban them at the top of the file:
+
+```vestra
+module driver.net
+forbid RawMemory, Mmio, Asm, Extern
+```
+
+In a `forbid` module, you can neither open a `with RawMemory` block nor even accept `RawMemory` from a caller — and `vestra audit --unsafe` lists every discharge across the whole codebase.
+
+### Your Own Capabilities & Mutable Capabilities
+
+- **Token capabilities (`capability struct`):** Great for phase or context restrictions. A `capability struct` can never be stored in a `static` or `const`. For example, if boot code creates a private `capability struct BootPhase` inside `with BootPhase = BootPhase(...) { earlyInit() }`, once that block ends, **nothing in the program can ever call a `using BootPhase` function again**.
+- **Service capabilities (`protocol`):** Define `protocol Log { func info(_ msg: Str) }`, bind a real logger in production and a fake logger in tests.
+- **Stateful capabilities (`using inout`):** Need a mutable PRNG or an in-memory test log without resorting to raw pointers? Declare `using inout Rng` and bind it with `with Rng = &prng { ... }`.
+
+### Guaranteeing Absence: `@without(Cap)`
+
+While `using Alloc` tells you a function asks its caller for an allocator, a function could still create or hold its own allocator internally. When you need a **hard guarantee** that a call tree never touches a capability — for example, a real-time audio callback — mark it `@without(Alloc)`. The compiler rejects any call, `with`, or destructor (`Box` drop) anywhere beneath it that could use `Alloc`.
+
+---
+
+## 9. Generics, Protocols, and Closures
+
+### Protocols: Three Ways to Use Them, Three Clear Costs
+
+Define an interface with `protocol` and implement it with `extension`:
+
+```vestra
+protocol Hasher {
+    inout func write(_ bytes: Span[UInt8])
+    func finish() -> UInt64
+}
+
+struct Fnv1a { var state: UInt64 }
+
+extension Fnv1a: Hasher {
+    inout func write(_ bytes: Span[UInt8]) {
+        for b in bytes {
+            self.state = (self.state ^ b.to[UInt64]()) &* 0x100000001b3
+        }
+    }
+    func finish() -> UInt64 { self.state }
+}
+```
+
+When using a protocol, you choose the exact performance trade-off:
+
+1. **`[T: Hasher]` (Generic parameter):** The compiler generates a specialized version for each concrete type. Direct calls, zero overhead.
+2. **`some Hasher` (Opaque return type):** Return a specific concrete type without naming it in your public API. Still zero overhead.
+3. **`dyn Hasher` (Borrowed interface view):** Two machine words (pointer to the value + method table). Calls go through the table, **never allocates**, and borrows the value in place (it is a `nonescaping` view).
+
+You can also pass compile-time constants as generic parameters (`struct Ring[T, const N: Int] where N > 0`) and validate invariants with `where` clauses.
+
+### Closures
+
+Closures are written `{ params => body }`. How they capture outer variables is decided automatically by how they are used:
+
+- **Non-escaping closures** (passed to a `nonescaping` parameter, like `forEach` or `withLock`): capture local variables by borrow — read-only if only read, `inout` if modified — with zero heap allocation:
+  ```vestra
+  var total = 0
+  forEach(scores.span(), { x => total += x })
+  ```
+  Because such a closure may change what it borrowed, it must never run inside itself. So if a function receives one, it can call it as often as it likes, but it cannot `copy` it. If you store one in a struct, you need `inout` access to the struct to call it. (Closures marked `@shareable` change nothing, so neither limit applies to them.)
+- **Escaping closures** (stored in a struct, returned, or sent to another thread): copy or move their captures into their own inline value. Because each closure keeps its own concrete size, you never get a surprise heap allocation; functions accept them via a generic bound like `func later[F: linear () -> Unit](_ job: sink F)`.
+- **Once-only closures (`linear`):** Guaranteed to run exactly once, so they can consume `linear` values (like retiring a `Loan` inside a `withLock` callback or a scheduled job).
+- **Plain function pointers (`fn(Int) -> Int`):** Just a single code address with no captures — compatible with C callbacks when marked `@extern("C")`.
+
+### Keeping Handles From Two Devices Separate (`[Brand]`)
+
+Sometimes you discover two identical devices at runtime — they have the exact same type, so normal type checking can't stop you from accidentally submitting Device A's queue to Device B.
+
+Vestra 2 solves this with zero runtime cost using a tagged callback parameter:
+
+```vestra
+withDevice(rawA, { [Brand] devA =>
+    let qA = devA.makeQueue()          // Queue[Brand]
+    withDevice(rawB, { [Brand2] devB =>
+        // devB.submit(qA)             // Compile error: Brand != Brand2!
+        devA.submit(qA)                // OK
+    })
+})
+```
+
+Each call to `withDevice` invents a fresh, unnameable tag for `Brand`, and nothing tagged with `Brand` can escape the block.
+
+### Reusable Helpers That Forward Capabilities and Errors
+
+Suppose you want one `retry` helper that works whether the code inside it uses a database, a logger, fails with `DbError`, fails with `Timeout`, or doesn't fail at all. You abstract over the caller's permissions with `using C` and errors with `throws E`:
+
+```vestra
+func retry[A, using C, throws E: Discardable](
+    _ times: Int,
+    _ body: nonescaping () using C throws(E) -> A
+) using C throws(E) -> A {
+    var left = times
+    while left > 0 {
+        do { return try body() }
+        catch { left -= 1 }
+    }
+    try body()
+}
+
+// Works with any capabilities and errors — inferred automatically from the closure!
+let user = try retry(3, { try Db.findUser(7) })
+let seven = retry(3, { 7 })   // No `try` needed when the closure can't fail!
+```
+
+---
+
+## 10. Concurrency: Threads, Safety Markers, and Lightweight Fibers
+
+Vestra 2 does **not** put `async`/`await`, `spawn`, or channels into the grammar. Concurrency is built in libraries on top of a few compiler-checked rules.
+
+### Thread-Safety Markers (Derived Automatically)
+
+The compiler checks two thread-safety properties automatically from a type's fields:
+
+- **`Sendable`** — safe to **move** sole ownership to another thread or CPU core.
+- **`Shareable`** — safe to **read concurrently** from multiple cores at once (required for `static` globals and shared `Arc[T]`).
+
+Why split them? A single-threaded arena or `RawCell[T]` is safe to hand off to one other core (`Sendable`), even though two cores must never read it at the same time (not `Shareable`). Raw pointers (`Ptr`, `MutPtr`) are neither unless a library author explicitly writes `@asserted extension ...` with a `// Safety:` comment (audited by `vestra audit --unsafe`).
+
+Cross-core shared mutation always goes through `Atomic[T]` (using the standard C++20 memory orders: `.relaxed`, `.acquire`, `.release`, `.acqRel`, `.seqCst`) or a library lock built on `Atomic[T]` and `RawCell[T]`.
+
+### Pausable Functions and Fibers (`Suspend`)
+
+If you want thousands of concurrent tasks (like Go goroutines or ZIO fibers) without `async`/`await` coloring every combinator:
+
+- Functions that may pause simply list `using Suspend` in their signature.
+- Helpers like `retry` pass `Suspend` through their `[using C]` parameter automatically — **no separate async version needed**.
+- While a fiber runs, only suspending functions live on the fiber's tiny stack; ordinary functions run on the worker thread's stack. The compiler computes each fiber's exact stack size ahead of time — no 16 KB guard pages per sleeping fiber.
+- Values tied to a specific OS thread or CPU core (like a spinlock guard or per-core pointer) are marked `@threadbound`, and the compiler refuses to let you hold one across a suspension point.
+- Structured concurrency (`zipPar`, `race`, `withScope`) and cancellation (`Cancelled` error) are ordinary library code on top of `Suspend` and `Fiber`:
+
+```vestra
+func loadPage(_ id: Int) using Suspend, Db, Http throws(DbError | HttpError | Cancelled | NoStacks) -> Page {
+    let (user, posts) = try zipPar(
+        try reserve[2](),
+        { try retry(3, { try Db.user(id) }) },
+        { try Http.posts(id) }
+    )
+    Page(user: user, posts: posts)
+}
+```
+
+If you are writing a kernel or single-threaded tool that doesn't use fibers, you never need to touch `Suspend` at all.
+
+---
+
+## 11. Compile-Time Code and Bare-Metal Control
+
+### `comptime`: No Macros, No Preprocessor
+
+Instead of `#ifdef` or token-generating macros, Vestra 2 runs pure, sandboxed Vestra functions at compile time using the **target machine's** exact integer sizes and layout:
+
+```vestra
+comptime func alignUp(_ n: Int, to a: Int) -> Int {
+    (n + a - 1) / a * a
+}
+
+const PAGE_ALIGNED: Int = alignUp(5000, to: 4096)
+```
+
+- **Compile-time checks that always run:** `comptime { assert(Type.of(Regs).field("ctrl").offset == 0x10, "bad layout") }` checks struct layouts, constant ranges, or even walks a message type's fields with `Type.of(T)` to prove it contains no pointers before sending it across address spaces.
+- **`derive`:** `derive(Eq, Hash, Clone) for Config` generates standard implementations without macros — and respects `private` fields, so outsiders cannot derive `Clone` on your handle type.
+- **Conditional compilation that doesn't rot:**
+  ```vestra
+  comptime if cfg.arch == .aarch64 {
+      aarch64Flush()
+  } else if cfg.arch == .x86_64 {
+      x86Flush()
+  }
+  ```
+  Unlike C's `#ifdef` or Rust's `#[cfg]`, **every branch is parsed and type-checked** against a matching target configuration from your manifest, so code for other architectures doesn't silently break while you work on your own machine.
+- **Embedding binary assets:** `static FONT: [embedSize("font.bin")]UInt8 = embedBytes("font.bin")`.
+
+### Hardware Layout, SIMD, MMIO, Assembly, and C FFI
+
+- **Fixed arrays & portable SIMD (`[N]T`):** Always laid out contiguously like a C array. Numeric arrays support lane-wise wrapping math (`&+`, `&-`, `&*`), comparisons (`a.laneEq(b)`), branch-free `select(mask, a, b)`, and reductions (`.sum()`, `.min()`, `.max()`). Plain `a == b` compares whole arrays and returns a `Bool`.
+- **Exact layouts:** `@repr(C)`, `@repr(packed)`, `@repr(packed(N))`, `@repr(align(N))`, `@repr(union)`, and bitfields with `@bits(N)`. Misaligned packed fields cannot be borrowed by address — you read or assign them by value, preventing hardware alignment faults.
+- **Safe byte parsing:** `bytes.loadAs[Header](at: offset)` decodes fixed-layout plain structs from any `Span[UInt8]` without needing `RawMemory` or alignment guarantees.
+- **Inline assembly (`Asm`):**
+  ```vestra
+  func readCycleCounter() using Asm -> UInt64 {
+      var out: UInt64
+      asm(out: [r: &out], options: [nomem, preservesFlags]) {
+          "mrs {r}, cntvct_el0"
+      }
+      out
+  }
+  ```
+- **Interrupt handlers & no-FP builds:** `@interrupt func irqHandler()`, `@nofp` (forbids floating-point and vector registers — even for `memcpy`), and `@cpu("avx2")` (gated on `Asm` so callers must check CPU support first).
+- **C interop (`Extern`):** `@extern("C") func write(_ fd: Int32, _ buf: Ptr[UInt8], _ n: UInt) -> Int` (plus `"sysv64"`, `"win64"`, `"aapcs"`, `"aapcs64"`, and `"efiapi"`).
+
+---
+
+## 12. Quick Map: Coming from Another Language
+
+| Concept | C / C++ | Rust | Swift | Vestra 2 |
+|---|---|---|---|---|
+| Read-only borrow | `const T&` | `&T` | `borrowing` | `read` *(default)* |
+| Mutable borrow | `T&` | `&mut T` | `inout` | `inout` (`&x` at call site) |
+| Move ownership | `std::move(x)` | by value | `consuming` | `sink` |
+| Slice / borrowed view | `std::span<T>` | `&[T]` / `&mut [T]` | `Span<T>` | `Span[T]` / `MutSpan[T]` |
+| Must-consume handle | *(none)* | *(none; `Drop` only)* | `~Copyable` *(optional)* | `linear struct` |
+| Nullable value | `T*` / `optional` | `Option<T>` | `T?` | `T?` (`Optional[T]`) |
+| Error handling | errno / exceptions | `Result<T, E>` + `?` | typed `throws` | `throws(E)` + `try` / `Result` |
+| Interfaces / traits | virtual / concepts | `trait` / `dyn Trait` | `protocol` / `any P` | `protocol` / `[T: P]` / `dyn P` |
+| Unsafe boundary | none | `unsafe { ... }` | `UnsafePointer` | `with RawMemory` / `Mmio` / `Asm` / `Extern` + `forbid` |
+| Conditional compile | `#ifdef` | `#[cfg(...)]` | `#if` | `comptime if cfg...` (all branches checked) |
+| Audit trail | external tools | `grep unsafe` | manual | `vestra audit --unsafe / --asm / --capabilities / --stack` |
+
+---
+
+## Where to Go Next
+
+- **[SPEC.md](SPEC.md)** — The complete, exact language specification and grammar.
+- **[ENFORCEMENT.md](ENFORCEMENT.md)** — How Vestra 2 catches 18 real OS/driver safety bugs (forged handles, dropped DMA loans, wrong-device queues, raw MMIO bypasses) at compile time.
+- **[conformance/effects/](conformance/effects/)** — Worked examples of capabilities, error sets, and lightweight fibers (`F1`–`F8` for valid programs, `R1`–`R30` for mistakes the compiler rejects).
+- **[docs/05-core-calculus.md](docs/05-core-calculus.md)** — A small, tested model of the borrowing rules in sections 4–6, and the holes it found.
+- **[conformance/controls/](conformance/controls/)** — Short, idiomatic examples of valid ownership, linear tables, and view patterns (`W1`–`W11`).

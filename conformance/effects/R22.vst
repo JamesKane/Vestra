@@ -1,0 +1,16 @@
+// R22: trap in a destructor that an assignment runs
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+unique struct Loud {
+    let n: Int
+    deinit { if self.n == 0 { panic("zero") } }
+}
+unique struct Calm {
+    let n: Int
+    @nopanic deinit {}
+}
+
+@nopanic func swap(_ slot: inout Calm, _ v: sink Calm) { slot = v } // @ok
+@nopanic func swap(_ slot: inout Loud, _ v: sink Loud) { slot = v } // @bad

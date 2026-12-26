@@ -1,0 +1,7 @@
+// R2: suspend without saying so
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+func quiet() using Suspend throws(fx.Cancelled) { try fx.checkpoint() } // @ok
+func quiet() throws(fx.Cancelled) { try fx.checkpoint() } // @bad

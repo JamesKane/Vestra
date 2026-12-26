@@ -1,0 +1,28 @@
+// A40: store a function value under a larger row without a wrapper
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.model
+
+capability struct Db {
+    private let seal: UInt8
+}
+
+capability struct Log {
+    private let seal: UInt8
+}
+
+func find() using Db -> Int { 1 }
+func note() using Log {}
+
+struct Hold {
+    let body: fn() using Db -> Int
+}
+
+func one() -> Int { 1 }
+
+func keep(_ f: fn() -> Int) -> Hold {
+    Hold(body: one) // @ok
+    Hold(body: f) // @bad
+}
+
+public func caseBody(_ given: sink model.Grants) {}

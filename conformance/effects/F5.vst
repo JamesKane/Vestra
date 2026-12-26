@@ -1,0 +1,11 @@
+// F5: a recursive walk that gives each level its own fibers
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+func walk(_ depth: Int) using Suspend throws(fx.Cancelled | fx.NoStacks) -> Int {
+    try fx.checkpoint()
+    if depth <= 0 { return 1 }
+    let (l, r) = try fx.zipPar(try fx.reserve[2](), { try walk(depth - 1) }, { try walk(depth - 1) })
+    l + r
+}

@@ -1,0 +1,20 @@
+// R5: a method needs more stack than its requirement declares
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+func tick() using Suspend throws(fx.Cancelled) { try fx.checkpoint() }
+
+protocol Store { @stack(max: 256) func save() using Suspend throws(fx.Cancelled) -> UInt8 }
+struct Disk {}
+
+extension Disk: Store {
+    func save() using Suspend throws(fx.Cancelled) -> UInt8 {
+        try tick() // @ok
+        var buffer: [4096]UInt8 = [0; 4096] // @bad
+        try tick() // @bad
+        buffer[0] = 1 // @bad
+        buffer[9] // @bad
+        1 // @ok
+    }
+}

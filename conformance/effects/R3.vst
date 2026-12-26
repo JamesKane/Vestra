@@ -1,0 +1,18 @@
+// R3: hold a thread-bound guard across a suspension
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+func tick() using Suspend throws(fx.Cancelled) { try fx.checkpoint() }
+
+@threadbound unique struct Guard {
+    private let seal: UInt8
+    deinit {}
+}
+func lock() -> Guard { Guard(seal: 0) }
+
+func work() using Suspend throws(fx.Cancelled) {
+    if true { let g = lock() } // @ok
+    let g = lock() // @bad
+    try tick()
+}

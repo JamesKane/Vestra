@@ -2,7 +2,7 @@
 
 This document maps **Vestra 2** ([SPEC.md](SPEC.md)) onto the 18-hazard benchmark established in `Vectra-OS` (`docs/kernel/03-language.md`, `experiments/enforce`) and extended with controls and bypasses in `VectraOS-C23` (`spikes/S-01/spike.md`).
 
-> **Status: by design, only partly measured. Three blind reviews have each found unsound rules; the latest rules are unreviewed.** A partial compiler (2026-12-04 snapshot) rejects 9 of the 18 hazards for the predicted reason; see [conformance/](conformance/README.md).  The other rows in the table below were scored by compiling each case: a row counts only if the control compiles, the bad variant does not, and the diagnostic is about the mistake. No complete Vestra 2 compiler exists yet, so its row states what the specification requires a conforming compiler to reject. The cases are now ported to source in [conformance/](conformance/README.md); they become a measurement when a compiler runs them. **Porting them showed that the specification does not yet deliver this table**: see §4.
+> **Status: by design, only partly measured. Four blind reviews have each found unsound rules; the latest fixes are unreviewed.** A checker without code generation (2026-12-05 snapshot) rejects all 18 hazards as ported, but still accepts other mistakes against the same rules; see [conformance/](conformance/README.md).  The other rows in the table below were scored by compiling each case: a row counts only if the control compiles, the bad variant does not, and the diagnostic is about the mistake. No complete Vestra 2 compiler exists yet, so its row states what the specification requires a conforming compiler to reject. The cases are now ported to source in [conformance/](conformance/README.md); they become a measurement when a compiler runs them. **Porting them showed that the specification does not yet deliver this table**: see §4.
 
 ## Summary Comparison (Compile-Time Rejection Without External Analyzers)
 
@@ -11,7 +11,7 @@ This document maps **Vestra 2** ([SPEC.md](SPEC.md)) onto the 18-hazard benchmar
 | **VectraOS-C23** (C++23 types only) | 10 / 18 | Reaches 14/18 only by adding `clang --analyze`, `clang-tidy`, and custom AST checker; misses E03, E06, E07, E17 at build time; 4 bypasses (A8–A11) get through |
 | **Embedded Swift 6.4** | 13 / 18 | Misses E07, E11, E15, E17, E18; E06 needs experimental `Lifetimes` (and blocks consuming the lease after) |
 | **Rust 1.99** | 18 / 18* | *E07 relied on a `Drop` `const { panic!() }` trick that broke table-draining (W4) and was dropped from the kernel design (`17/18` in practice) |
-| **Vestra 2** *(by design)* | **18 / 18** | Each mistake, as written in the ported case, is rejected on reading (confirmed by the third review for E06). Other routes defeat the purpose of some rows (§4). Unmeasured: see status above |
+| **Vestra 2** *(by design)* | **18 / 18** | Each mistake, as written in the ported case, is rejected on reading (confirmed by the third review for E06). Other routes defeat the purpose of some rows (§4). Measured only by an early checker: see status above |
 
 ---
 
@@ -52,7 +52,7 @@ In `VectraOS-C23/spikes/S-01`, Clang's `-Wthread-safety` was not adopted because
 - **W6** (pass capability by `read`/`inout` through two calls): Non-consuming borrow modes keep caller ownership intact (§5.1).
 - **W7** (consume on both branches): Both paths end consumed; join state is consumed (§5.2).
 - **W8** (hold a `Lease` across a helper that reads registers): Helper takes `read Lease`, creates local `nonescaping RegisterView`, returns; `Lease` remains live and unborrowed afterward (§5.4).
-- **W9 / W10** (copy payload bytes / decode into plain record): both need no unsafe capability. W9 loops over spans (§5.3). W10 is decoded byte by byte, because `[8]UInt8 as Record` fails the equal-alignment rule (§4.2).
+- **W9 / W10** (copy payload bytes / decode into plain record): both need no unsafe capability. W9 loops over spans (§5.3). W10 is decoded byte by byte. Since 2026-12-26 `[8]UInt8 as Record` is also legal for a `@repr(C)` record (§4.2).
 - **W11** (conditional acquire and conditional release on same condition): the port keeps the donor's plain `acquire()`/`release()`, which no rule restricts. The stronger linear-guard form (`extra/X3`) is also legal: `var guard: LockGuard? = nil`, then `if c { guard = acquire() }` (legal because `guard` is known `nil` on entering the branch, §5.7), then `if let g = guard.take() { release(g) }`, after which the slot is proven `nil` on both paths (§5.5). This is a different program from the donor's, so it is scored as an extra.
 
 ---
