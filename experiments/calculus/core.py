@@ -1,0 +1,989 @@
+"""An executable core of SPEC.md §5.3-§5.5: a checker and an interpreter.
+
+The checker transcribes the static rules. The interpreter runs a program and
+raises Stuck where memory safety is really broken. A program the checker accepts
+and the interpreter gets stuck on is a counterexample to the rules.
+docs/05-core-calculus.md explains both. Standard library only.
+"""
+import copy
+import itertools
+import random
+
+# ---- types -------------------------------------------------------------------
+INT = ("int",)
+ARENA = ("arena",)                                  # hands out storage, like §12.5
+def View(m, t): return ("view", m, t)               # Span.of / MutSpan.of: one element
+def Opt(t): return ("opt", t)
+def Cell(t): return ("cell", t)                     # RawCell behind a safe wrapper
+def St(n): return ("st", n)
+def Fun(params, ret, how=""):                       # nonescaping (T) -> U; how: "", "linear" or "shareable"
+    return ("fun", tuple(params), ret, how)
+
+R, W = View("r", INT), View("w", INT)
+STRUCTS = {                                         # name: (fields, flags)
+    "S": ({"a": INT, "b": INT}, ""),
+    "L": ({"id": INT}, "linear"),
+    "U": ({"id": INT}, "unique"),
+    "P": ({"x": W, "y": W}, ""),
+    "Q": ({"r": R, "w": W}, ""),
+    "C": ({"rest": R, "n": INT}, ""),
+    "G": ({"w": W}, "linear"),                      # a guard: linear and nonescaping
+    "H": ({"own": INT, "rest": R}, ""),
+    "K": ({"f": Fun([], INT)}, ""),                  # structs that store a function value
+    "J": ({"g": Fun([("read", Fun([], INT))], INT)}, ""),
+}
+
+def parts(t):
+    if t[0] == "st": return list(STRUCTS[t[1]][0].values())
+    if t[0] in ("opt", "cell"): return [t[1]]
+    return []
+def holds(t, f): return f(t) or any(holds(p, f) for p in parts(t))
+def nonescaping(t): return holds(t, lambda u: u[0] in ("view", "fun"))
+def can_write(t): return holds(t, lambda u: u[0] == "view" and u[1] == "w")
+def linear(t): return holds(t, lambda u: u[0] == "st" and STRUCTS[u[1]][1] == "linear" or u[0] == "fun" and u[3] == "linear")
+def copyable(t, funs=False):
+    return not holds(t, lambda u: u[0] in ("arena", "cell") or u[0] == "view" and u[1] == "w"
+                     or u[0] == "fun" and u[3] != "shareable" and not (funs and u[3] == "")
+                     or u[0] == "st" and STRUCTS[u[1]][1] != "")
+
+# ---- syntax ------------------------------------------------------------------
+# path:  (root, step, ...)            a step is a field name or "*" (through a view)
+# expr:  ("int",) ("nil",T) ("move",p) ("copy",p) ("borrow",m,p) ("make",S,[expr])
+#        ("call",f,[arg]) ("take",p) ("unwrap",expr) ("new",T)     T: arena or cell
+#        ("callv",p,[arg])                                          calls a function value
+# arg:   ("read",p) ("inout",p) ("sink",expr) ("fn",type,[x],body)    a closure literal
+# stmt:  ("let",x,expr) ("assign",p,expr) ("put",p,expr) ("eval",expr)
+#        ("destructure",[x],p) ("if",cond,A,B) ("while",A) ("return",expr)
+#        cond: None (either way) or ("isnil",p)
+
+class Fn:
+    def __init__(self, name, params, ret, body=None, bounded=None, disjoint=False):
+        self.name, self.params, self.ret, self.body = name, params, ret, body
+        self.bounded, self.disjoint = bounded, disjoint     # bounded: [("by"|"through", param)]
+
+BUILTIN = {
+    "alloc": Fn("alloc", [("self", "read", ARENA)], W, None, [("by", "self")], True),
+    # Two pieces of one view, like split.
+    "split": Fn("split", [("self", "inout", View("w", St("S")))], St("P")),
+    # An ordinary writable view minted from a `read` receiver, as in A34-A36.
+    "whole": Fn("whole", [("self", "read", ARENA)], W, None, [("by", "self")]),
+    "mint": Fn("mint", [("self", "read", Cell(Opt(St("L"))))], View("w", Opt(St("L"))), None, [("by", "self")]),
+    "get_mut": Fn("get_mut", [("self", "inout", Cell(Opt(St("L"))))], View("w", Opt(St("L")))),
+    "uncell": Fn("uncell", [("self", "sink", Cell(Opt(St("L"))))], Opt(St("L"))),
+}
+
+class Rules:
+    """Which rules are on. AS_WRITTEN is SPEC.md before the change of 2026-12-26; REPAIRED is SPEC.md since."""
+    def __init__(self, **kw):
+        self.turns = False              # the former §5.3 rule 6: views that share a source take turns, by age
+        self.any_access_is_use = True   # rule 6 counts borrowing or assigning into a holder as a use
+        self.merge_check = True         # one value may not gather views that should take turns
+        self.args_take_turns = True     # rule 6 counts an argument's place as a view of it
+        self.nil_by_alias = True        # known-nil ends when any view sharing a source may write
+        self.writable_needs_right = True  # a writable result needs a writable source, or @disjoint
+        self.fun_copy = False           # a nonescaping function value may be copied
+        self.fun_through_read = False   # one stored in a struct may be called through `read`
+        self.nil_in_capture = False     # a closure body starts with what was known to be nil outside
+        self.off = frozenset()          # mutations: rules deliberately broken, to test the search
+        self.__dict__.update(kw)
+
+AS_WRITTEN = Rules(turns=True, any_access_is_use=False, merge_check=False, nil_by_alias=False, args_take_turns=False,
+                   writable_needs_right=False)
+PATCHED = Rules(turns=True, writable_needs_right=False, args_take_turns=False)    # rule 6 kept, its wording tightened
+CLOSURES_AS_WRITTEN = Rules(fun_copy=True, fun_through_read=True, nil_in_capture=True)
+REPAIRED = Rules()
+
+class Reject(Exception):
+    def __init__(self, tag, msg=""):
+        super().__init__(f"{tag}: {msg}")
+        self.tag = tag
+
+def overlap(p, q):
+    n = min(len(p), len(q))
+    return p[:n] == q[:n]
+
+def type_at(t, steps):
+    """The type at a path, and whether every view on the way is writable."""
+    w = True
+    for s in steps:
+        if s == "*":
+            if t[0] != "view": raise Reject("type", "deref")
+            w = w and t[1] == "w"
+            t = t[2]
+        else:
+            if t[0] != "st" or s not in STRUCTS[t[1]][0]: raise Reject("type", s)
+            t = STRUCTS[t[1]][0][s]
+    return t, w
+
+# ---- the checker ---------------------------------------------------------------
+class Var:
+    def __init__(self, t, mode="local", bound=frozenset()):
+        self.t, self.mode, self.bound = t, mode, bound
+        self.poison = None                       # why its views may no longer be used
+        self.maybe, self.moved = set(), set()    # paths moved out: on some path / on every path
+        self.nil = set()                         # paths known to be nil
+        self.cap = False                         # captured by borrow by the closure being checked
+
+# A source is (kind, key, access, anchor):
+#   ("place", path, "r"|"w", anchor), ("own", param, "r"|"w", anchor), ("fresh", label, "w", False)
+
+class Checker:
+    def __init__(self, fns, rules=REPAIRED):
+        self.fns, self.rules = {**BUILTIN, **fns}, rules
+        self.types, self.outer, self.log = {}, (), {}
+
+    def check(self, fn, partial=False):
+        self.fn, self.n = fn, itertools.count()
+        self.vars, self.older, self.scopes, self.dead = {}, set(), [[]], False
+        self.check_signature(fn)
+        for x, mode, t in fn.params:
+            b = {("own", x, "w" if can_write(t) else "r", False)} if nonescaping(t) else set()
+            self.vars[x] = Var(t, mode, frozenset(b))
+        self.stmts(fn.body)
+        if partial or self.dead: return self
+        if fn.ret != INT: raise Reject("no-return")
+        self.leave(None)
+        return self
+
+    def check_signature(self, fn):
+        if not (self.rules.writable_needs_right and can_write(fn.ret)) or fn.disjoint: return
+        for x, mode, t, by in contributions(fn):
+            if by and mode == "inout" or nonescaping(t) and can_write(t) and mode != "read": return
+        raise Reject("needs-disjoint", fn.name)
+
+    # -- state helpers
+    def temp(self, t, bound=frozenset()):
+        x = f"%{next(self.n)}"
+        self.vars[x] = Var(t, "temp", frozenset(bound))
+        return x
+
+    def shares(self, u, v):
+        """Do two holders share a source that is not merely an anchor of both?"""
+        a = {}
+        for s in self.vars[u].bound: a[s[:2]] = a.get(s[:2], True) and s[3]
+        return any(s[:2] in a and not (s[3] and a[s[:2]]) for s in self.vars[v].bound)
+
+    def born(self, v):
+        """`v` holds a view made just now: every other holder is older."""
+        for u in self.vars:
+            if u != v and self.vars[u].bound: self.older.add((u, v))
+
+    def inherit(self, v, u):
+        """`v` now holds what `u` holds: it takes u's place in the order of ages."""
+        for a, b in list(self.older):
+            if a == u and b != v: self.older.add((v, b))
+            if b == u and a != v: self.older.add((a, v))
+
+    def spoil(self, v, why):
+        if self.vars[v].poison is None: self.vars[v].poison = why
+
+    def used(self, x):
+        if self.vars[x].poison and "poison" not in self.rules.off:
+            raise Reject("exclusivity", f"{x}: {self.vars[x].poison}")
+
+    # -- the central judgement: an access to a place
+    def access(self, p, k, overwrite=False, borrow=False):
+        """k is "r" or "w". Moving, assigning, dropping and inout are all "w"."""
+        x = p[0]
+        if x not in self.vars: raise Reject("scope", x)
+        v = self.vars[x]
+        if x in self.outer: self.log[p] = max(k, self.log.get(p, "r"))      # "w" > "r"
+        whole = overwrite and len(p) == 1
+        if not whole:
+            self.used(x)
+            for m in v.maybe:
+                if p[:len(m)] == m and not (overwrite and m == p) or m[:len(p)] == p and not overwrite:
+                    raise Reject("use-after-move", str(m))
+        for y, o in self.vars.items():                       # §5.4: a live view holds its sources
+            for kind, q, m, _ in o.bound:
+                if kind == "place" and overlap(p, q) and (k == "w" or m == "w"):
+                    self.spoil(y, f"{'.'.join(p)} was {'changed' if k == 'w' else 'read'}")
+        if self.rules.turns and not whole and (self.rules.any_access_is_use or "*" in p or len(p) == 1 and not borrow):
+            self.turn(x, k)
+        if k == "w":
+            v.nil = {n for n in v.nil if not overlap(n, p)}
+            if self.rules.nil_by_alias and self.rules.turns:
+                for y, o in self.vars.items():
+                    if y != x and self.shares(x, y): o.nil = {n for n in o.nil if "*" not in n}
+
+    def turn(self, u, k):
+        """§5.3 rule 6: using the older of two views ends the younger."""
+        cu = can_write(self.vars[u].t) and k == "w"
+        for a, b in self.older:
+            if a == u and b in self.vars and (cu or can_write(self.vars[b].t)) and self.shares(a, b):
+                self.spoil(b, f"the older {u} was used")
+
+    def together(self, xs):
+        """Values used at the same time: none spoiled, and none that must take turns."""
+        for x in xs: self.used(x)
+        if self.rules.turns and self.rules.merge_check:
+            for a in xs:
+                for b in xs:
+                    if (a, b) in self.older and (can_write(self.vars[a].t) or can_write(self.vars[b].t)) and self.shares(a, b):
+                        raise Reject("exclusivity", f"{a} and {b} must take turns")
+
+    def held(self, p, m, t):
+        """The bound of a borrow of `p`: the place, and what the way there or the value itself views."""
+        x = p[0]
+        first, w = type_at(self.vars[x].t, p[1:p.index("*") + 1])if "*" in p else (None, True)
+        b = set() if not w else {("place", p, m, False)}
+        if "*" in p or nonescaping(t): b |= self.vars[x].bound
+        return b
+
+    # -- expressions: each yields a fresh temporary
+    def expr(self, e):
+        k = e[0]
+        if k == "int": return self.temp(INT)
+        if k == "new":
+            return self.temp(e[1])
+        if k == "nil":
+            x = self.temp(Opt(e[1])); self.vars[x].nil.add((x,)); return x
+        if k in ("move", "copy"):
+            p = e[1]; v = self.need(p[0]); t, _ = type_at(v.t, p[1:])
+            if k == "copy":
+                if not copyable(t, self.rules.fun_copy): raise Reject("copy-of-move-only")
+                self.access(p, "r")
+            else:
+                if "*" in p or v.mode == "read": raise Reject("move-out-of-borrow")
+                if v.cap: raise Reject("move-out-of-capture", p[0])
+                if any(STRUCTS[type_at(v.t, p[1:i])[0][1]][1] == "linear" for i in range(1, len(p))):
+                    raise Reject("linear-not-consumed", "partial move")
+                self.access(p, "w")
+            x = self.temp(t, v.bound if nonescaping(t) else ())
+            if v.bound: self.inherit(x, p[0])
+            for n in v.nil:
+                if n[:len(p)] == p: self.vars[x].nil.add((x,) + n[len(p):])
+            if k == "move":
+                v.nil = {n for n in v.nil if not overlap(n, p)}
+                for s in (v.maybe, v.moved): s.add(p)
+            return x
+        if k == "borrow":
+            _, m, p = e; v = self.need(p[0]); t, w = type_at(v.t, p[1:])
+            if m == "w": self.writable(p)
+            b = self.held(p, m, t)
+            self.access(p, m, borrow=True)
+            x = self.temp(View(m, t), b); self.born(x); return x
+        if k == "make":
+            xs = [self.expr(a) for a in e[2]]
+            want = list(STRUCTS[e[1]][0].values())
+            if [self.vars[x].t for x in xs] != want: raise Reject("type", "make")
+            self.together(xs)
+            t = self.temp(St(e[1]), frozenset().union(*(self.vars[x].bound for x in xs)))
+            for x in xs: self.inherit(t, x); del self.vars[x]
+            return t
+        if k == "take":
+            p = e[1]; v = self.need(p[0]); t, _ = type_at(v.t, p[1:])
+            if t[0] != "opt": raise Reject("type", "take")
+            self.writable(p); self.access(p, "w")
+            x = self.temp(t, v.bound if nonescaping(t) else ())
+            if v.bound: self.inherit(x, p[0])
+            v.nil.add(p); return x
+        if k == "unwrap":
+            y = self.expr(e[1]); v = self.vars[y]
+            if v.t[0] != "opt": raise Reject("type", "unwrap")
+            v.t = v.t[1]; v.nil = set(); return y
+        if k == "call": return self.call(e)
+        if k == "callv":
+            p = e[1]; v = self.need(p[0]); ft, _ = type_at(v.t, p[1:])
+            if ft[0] != "fun": raise Reject("type", "callv")
+            if ft[3] == "linear": callee = self.expr(("move", p))       # the call consumes it
+            else: callee, _, _ = self.lend(p, ft)
+            f = Fn("a function value", [(f"p{i}", m, t) for i, (m, t) in enumerate(ft[1])], ft[2])
+            return self.call(("call", f, e[2]), [callee])
+        raise ValueError(e)
+
+    def lend(self, p, ft):
+        """§7.4: calling, passing or capturing a nonescaping function value is an `inout` access
+        to its place, though the parameter that holds it is `read`."""
+        k = "r" if ft[3] == "shareable" or "exclusive" in self.rules.off else "w"
+        if ft[3] == "linear": raise Reject("linear-not-consumed", "lent, not called")
+        if k == "w" and len(p) > 1 and not self.rules.fun_through_read: self.writable(p)
+        b = self.held(p, k, ft)
+        self.access(p, k)
+        return self.temp(View(k, ft), b), set(b), set()
+
+    def closure(self, a, want):
+        """A closure literal. The body is checked alone, over a copy of the state; what it did to the
+        variables around it is then one access to each, all held by the closure value."""
+        _, ft, names, body = a
+        if want not in (None, ft): raise Reject("type", "closure")
+        gone = {x for x in self.vars if x in (m := moves(body)) or ("called", x) in m and linear(self.vars[x].t)}
+        moved = sorted(gone) if ft[3] == "linear" else []
+        c = type(self)({}, self.rules)
+        c.fns, c.n, c.types, c.older, c.dead = self.fns, self.n, self.types, set(), False
+        c.fn = Fn("closure", [(x, m, t) for x, (m, t) in zip(names, ft[1])], ft[2], body)
+        c.vars = {x: copy.deepcopy(v) for x, v in self.vars.items() if x[0] != "%"}
+        for x, v in c.vars.items():
+            if x not in moved:
+                v.cap = True
+                if not self.rules.nil_in_capture: v.nil = set()          # an earlier run may have filled it
+            elif v.mode == "read": raise Reject("move-out-of-borrow", x)
+            elif v.cap: raise Reject("move-out-of-capture", x)
+            else: v.mode = "local"
+        c.outer = {x for x in c.vars if x not in moved}
+        c.scopes = [list(moved)]
+        for x, m, t in c.fn.params:
+            if x in c.vars: raise Reject("scope", "name reused")
+            c.vars[x] = Var(t, m, frozenset({("own", x, "w" if can_write(t) else "r", False)} if nonescaping(t) else ()))
+        c.stmts(body)
+        if not c.dead:
+            if ft[2] != INT: raise Reject("no-return")
+            c.leave(None)
+        caps = []                                                        # overlapping captures are one
+        for p in sorted(c.log, key=len):
+            k = c.log[p]
+            i = next((i for i, (q, _) in enumerate(caps) if p[:len(q)] == q), None)
+            if i is None: caps.append((p, k))
+            else: caps[i] = (caps[i][0], max(k, caps[i][1]))
+        if ft[3] == "shareable" and any(k == "w" for _, k in caps): raise Reject("not-shareable")
+        b = set()
+        for p, k in caps:
+            b |= self.held(p, k, type_at(self.vars[p[0]].t, p[1:])[0]); self.access(p, k)
+        for x in moved:
+            self.access((x,), "w"); v = self.vars[x]
+            if nonescaping(v.t): b |= v.bound
+        for x in moved + [p[0] for p, _ in caps]:                       # they must not disturb each other
+            if nonescaping(self.vars[x].t): self.used(x)
+        for x in moved:
+            v = self.vars[x]; v.nil = set(); v.maybe.add((x,)); v.moved.add((x,))
+        self.types[id(a)] = (caps, [(x, self.vars[x].t) for x in moved])
+        return self.temp(ft, b)
+
+    def need(self, x):
+        if x not in self.vars: raise Reject("scope", x)
+        return self.vars[x]
+
+    def writable(self, p):
+        v = self.need(p[0]); _, w = type_at(v.t, p[1:])
+        if not w or v.mode == "read": raise Reject("not-writable", ".".join(p))
+
+    def call(self, e, temps=()):
+        _, name, args = e
+        if name == "touch":                                   # any callee at all, §5 of the document
+            params = []
+            for i, a in enumerate(args):
+                t = None if a[0] == "sink" else a[1] if a[0] == "fn" else type_at(self.need(a[1][0]).t, a[1][1:])[0]
+                params.append((f"p{i}", "sink" if a[0] == "fn" else a[0], t))
+            f = Fn("touch", params, INT)
+        else: f = name if isinstance(name, Fn) else self.fns[name]
+        if name in ("whole", "mint") and self.rules.writable_needs_right: raise Reject("needs-disjoint", name)
+        if len(args) != len(f.params): raise Reject("type", "arity")
+        temps, given = list(temps), {}
+        for a, (x, mode, t) in zip(args, f.params):
+            if a[0] == "fn":
+                if t[0] != "fun" or mode == "inout" or t[3] == "linear" and mode != "sink": raise Reject("type", "closure")
+                y = self.closure(a, t); own = self.vars[y].bound; place = set()
+            elif a[0] != mode: raise Reject("type", "mode")
+            elif mode == "read" and type_at(self.need(a[1][0]).t, a[1][1:])[0][0] == "fun":
+                ft = type_at(self.vars[a[1][0]].t, a[1][1:])[0]
+                if t != ft: raise Reject("type", "arg")
+                y, own, place = self.lend(a[1], ft)
+            elif mode == "sink":
+                y = self.expr(a[1])
+                own = self.vars[y].bound; place = set()
+                if t is not None and self.vars[y].t != t: raise Reject("type", "arg")
+            else:
+                p = a[1]; v = self.need(p[0]); pt, _ = type_at(v.t, p[1:])
+                if t is not None and pt != t: raise Reject("type", "arg")
+                m = "w" if mode == "inout" else "r"
+                if m == "w": self.writable(p)
+                b = self.held(p, m, pt)
+                self.access(p, m)
+                y = self.temp(View(m, pt), b)
+                if self.rules.args_take_turns: self.born(y)
+                elif v.bound and len(b) > 1: self.inherit(y, p[0])      # it stands for the view it came through
+                own = v.bound if nonescaping(pt) else frozenset()
+                place = b - own
+            temps.append(y); given[x] = (own, place)
+        self.together(temps)
+        bound = set()
+        if nonescaping(f.ret):
+            for x, mode, t, by in contributions(f):
+                own, place = given[x]
+                bound |= own
+                if by and mode != "sink" and not (mode == "read" and t[:2] == ("view", "r")): bound |= place
+            if f.disjoint:
+                bound = {(k, q, "r", True) for k, q, _, _ in bound} | {("fresh", id(e), "w", False)}
+        for y in temps: del self.vars[y]
+        r = self.temp(f.ret, bound)
+        if bound: self.born(r)
+        return r
+
+    # -- statements
+    def stmts(self, body):
+        for s in body:
+            if self.dead: raise Reject("unreachable")
+            self.stmt(s)
+            for x in [x for x in self.vars if x[0] == "%"]: self.drop(x)
+
+    def bind(self, x, t):
+        """Give the temporary `t` a name."""
+        if x in self.vars: raise Reject("scope", "name reused")
+        v = self.vars.pop(t); v.mode = "local"
+        v.nil = {(x,) + n[1:] for n in v.nil}
+        self.vars[x] = v
+        self.older = {(x if a == t else a, x if b == t else b) for a, b in self.older}
+        self.scopes[-1].append(x)
+
+    def stmt(self, s):
+        k = s[0]
+        if k == "let":
+            t = self.expr(s[2]); self.used(t); self.bind(s[1], t)
+        elif k == "eval":
+            self.used(self.expr(s[1]))
+        elif k in ("assign", "put"):
+            self.store(s[1], s[2], k == "put")
+        elif k == "destructure":
+            t = self.expr(("move", s[2])); v = self.vars[t]
+            if v.t[0] != "st" or len(s[1]) != len(STRUCTS[v.t[1]][0]): raise Reject("type", "pattern")
+            ys = []
+            for ft in STRUCTS[v.t[1]][0].values():
+                y = self.temp(ft, v.bound if nonescaping(ft) else ()); self.inherit(y, t); ys.append(y)
+            del self.vars[t]
+            for x, y in zip(s[1], ys): self.bind(x, y)
+        elif k == "if":
+            if s[1]: self.access(s[1][1], "r")
+            if s[1] and type_at(self.vars[s[1][1][0]].t, s[1][1][1:])[0][0] != "opt": raise Reject("type")
+            start = self.save()
+            if s[1]: self.vars[s[1][1][0]].nil.add(s[1][1])
+            self.block(s[2]); a = self.save()
+            self.load(start); self.block(s[3])
+            self.join(a)
+        elif k == "while":
+            for _ in range(20):
+                before = self.save(); self.block(s[1]); self.join(before)
+                if self.same(before): break
+            else: raise Reject("no-fixpoint")
+        elif k == "return":
+            t = self.expr(s[1])
+            if self.vars[t].t != self.fn.ret: raise Reject("type", "return")
+            self.leave(t); self.dead = True
+        else: raise ValueError(s)
+
+    def store(self, p, e, put):
+        t = self.expr(e); v = self.need(p[0]); pt, _ = type_at(v.t, p[1:])
+        if put:
+            if pt != Opt(self.vars[t].t): raise Reject("type", "put")
+        elif pt != self.vars[t].t: raise Reject("type", "assign")
+        self.writable(p) if v.mode != "local" or len(p) > 1 else None
+        if v.mode == "sink" and len(p) == 1: raise Reject("not-writable")
+        if len(p) > 1 or not put: pass
+        if not put and linear(pt) and not self.consumed(v, p, pt): raise Reject("slot-not-empty", ".".join(p))
+        tnil = {n[1:] for n in self.vars[t].nil}
+        self.access(p, "w", overwrite=not put)
+        self.used(t)
+        b = self.vars[t].bound
+        if nonescaping(pt):
+            if len(p) == 1 and not put and v.mode == "local" and not v.cap:          # replaces everything
+                v.bound, v.poison = b, None
+                self.older = {(x, y) for x, y in self.older if p[0] not in (x, y)}
+                self.inherit(p[0], t)
+            else:
+                if self.rules.turns and self.rules.merge_check and len(p) > 1: self.together_with(p[0], t)
+                for d in self.destinations(p):
+                    self.may_store(d, b)
+                    if "self" not in self.rules.off and any(s[0] == "place" and s[1][0] == d for s in b):
+                        raise Reject("view-escapes", f"{d} would hold a view of itself")
+                    if d in self.vars:
+                        self.vars[d].bound |= b; self.inherit(d, t)
+        for s in (v.maybe, v.moved):
+            for m in [m for m in s if m[:len(p)] == p]: s.discard(m)
+        if not put:
+            for n in tnil: v.nil.add(p + n)
+        del self.vars[t]
+
+    def together_with(self, x, t):
+        if ((x, t) in self.older or (t, x) in self.older) and self.shares(x, t) and (can_write(self.vars[x].t) or can_write(self.vars[t].t)):
+            raise Reject("exclusivity", f"storing into {x} what must take turns with it")
+
+    def destinations(self, p):
+        """§5.4: a store through a view is a store into that view's sources, and into the view."""
+        out = [p[0]]
+        if "*" in p:
+            for kind, q, _, _ in self.vars[p[0]].bound:
+                d = q[0] if kind == "place" else ("own", q) if kind == "own" else None
+                if d in self.vars and not nonescaping(self.vars[d].t): continue
+                if d and d not in out: out.append(d)
+        return out
+
+    def may_store(self, d, b):
+        if "store" in self.rules.off: return
+        if isinstance(d, tuple): ok = {("own", d[1])}
+        elif self.vars[d].cap:
+            if "capture" in self.rules.off: return
+            ok = {s[:2] for s in self.vars[d].bound if not (s[0] == "place" and s[1][0] == d)}
+        elif self.vars[d].mode in ("local", "temp", "sink"): return
+        else: ok = {("own", d)}
+        for s in b:
+            if s[:2] not in ok: raise Reject("view-escapes", f"stored where the caller sees it: {s}")
+
+    def consumed(self, v, p, t):
+        if not linear(t): return True
+        if any(p[:len(m)] == m for m in v.moved): return True
+        if t[0] == "opt" and p in v.nil: return True
+        if t[0] == "st" and STRUCTS[t[1]][1] != "linear":
+            return all(self.consumed(v, p + (f,), ft) for f, ft in STRUCTS[t[1]][0].items())
+        return False
+
+    def drop(self, x):
+        v = self.vars[x]
+        if "linear" not in self.rules.off and not self.consumed(v, (x,), v.t): raise Reject("linear-not-consumed", x)
+        for y, o in self.vars.items():
+            if any(s[0] == "place" and s[1][0] == x for s in o.bound): self.spoil(y, f"{x} is gone")
+        del self.vars[x]
+        self.older = {(a, b) for a, b in self.older if x not in (a, b)}
+
+    def block(self, body):
+        self.scopes.append([])
+        self.stmts(body)
+        names = self.scopes.pop()
+        if not self.dead:
+            for x in reversed(names): self.drop(x)
+
+    def leave(self, ret):
+        for x in [x for sc in reversed(self.scopes) for x in reversed(sc)] + [x for x, m, _ in self.fn.params if m == "sink"]:
+            self.drop(x)
+        for x, mode, t in self.fn.params:
+            if mode == "inout":
+                if self.vars[x].maybe: raise Reject("use-after-move", f"{x} not whole at exit")
+                if nonescaping(t): self.used(x)
+        if ret is None: return
+        self.used(ret)
+        ok, some = set(), False
+        for x, mode, t, by in contributions(self.fn):
+            some = True
+            ok.add(("own", x))
+            if by and mode != "sink" and not (mode == "read" and t[:2] == ("view", "r")): ok.add(("place", x))
+        for kind, q, _, anchor in self.vars[ret].bound:
+            if "return" in self.rules.off: break
+            if kind == "fresh": fine = some
+            elif self.fn.disjoint and not anchor and "anchor" not in self.rules.off: fine = False
+            else: fine = (kind, q[0] if kind == "place" else q) in ok
+            if "returned" in self.rules.off and kind == "place" and q[0] in self.outer: fine = True
+            if not fine: raise Reject("view-escapes", f"returned {kind} {q}")
+
+    # -- control flow
+    def save(self): return copy.deepcopy((self.vars, self.older, self.dead))
+    def load(self, s): self.vars, self.older, self.dead = copy.deepcopy(s)
+    def join(self, other):
+        vars_, older, dead = other
+        if dead: return
+        if self.dead: self.load(other); return
+        for x, v in self.vars.items():
+            o = vars_[x]
+            v.bound |= o.bound; v.poison = v.poison or o.poison
+            v.maybe |= o.maybe; v.moved = {m for m in v.moved if any(m[:len(n)] == n for n in o.moved)} | {m for m in o.moved if any(m[:len(n)] == n for n in v.moved)}
+            v.nil &= o.nil
+        self.older |= older
+    def same(self, s):
+        return self.older == s[1] and all(vars(v) == vars(s[0][x]) for x, v in self.vars.items())
+
+def moves(x):
+    """The variables a closure body moves out of, whole or in part, nested closures included."""
+    if not isinstance(x, (tuple, list)): return set()
+    if x and x[0] == "move": return {x[1][0]}
+    if x and x[0] == "destructure": return {x[2][0]}
+    if x and x[0] == "callv": return moves(x[2]) | {("called", x[1][0])}      # a move if it is linear
+    return set().union(*(moves(y) for y in x)) if x else set()
+
+def contributions(f):
+    """The parameters that give a result its sources: (name, mode, type, whether its place counts)."""
+    for x, mode, t in f.params:
+        entry = None if f.bounded is None else next((b for b, y in f.bounded if y == x), "no")
+        if entry == "no" or mode == "read" and t == INT or mode == "sink" and not nonescaping(t): continue
+        yield x, mode, t, entry != "through"
+
+def bad_attribute(f):
+    ts = {x: (m, t) for x, m, t in f.params}
+    for b, x in f.bounded or []:
+        m, t = ts[x]
+        if m == "read" and t == INT or m == "sink" and not nonescaping(t): return True
+        if b == "through" and not (nonescaping(t) and copyable(t) and copyable(f.ret)): return True
+    if f.bounded == []: return True
+    if f.disjoint:
+        cs = list(contributions(f))
+        return not cs or any(m != "read" for _, m, _, _ in cs)
+    return False
+
+def check_program(prog, rules=REPAIRED):
+    fns = {f.name: f for f in prog}
+    for f in prog:
+        if bad_attribute(f): raise Reject("attribute", f.name)
+        Checker(fns, rules).check(f)
+
+# ---- the interpreter --------------------------------------------------------------
+class Stuck(Exception): pass
+class Trap(Exception): pass
+class Ret(Exception):
+    def __init__(self, v): self.v = v
+
+class Clo:
+    hook = None
+    """A closure at run time: captured places with their own borrows, and moved-in values."""
+    def __init__(self, a, caps, owned): self.ft, self.names, self.body, self.caps, self.owned, self.busy = a[1], a[2], a[3], caps, owned, False
+    def writes(self): return any(t.m == "w" for _, _, t in self.caps)
+
+class Tag:
+    """One borrow. It dies when something it excludes touches its storage."""
+    clock = itertools.count()
+    def __init__(self, parent, m): self.parent, self.m, self.live, self.guard, self.at = parent, m, True, False, next(Tag.clock)
+    def under(self, u):
+        t = self
+        while t: 
+            if t is u: return True
+            t = t.parent
+        return False
+
+class Node:
+    def __init__(self, t, up=None): self.t, self.up, self.alive, self.tags, self.v = t, up, True, [], None
+    def kids(self):
+        if self.t[0] == "st" and self.v: return list(self.v.values())
+        if self.t[0] == "opt" and self.v: return self.v
+        return []
+    def inner(self):
+        if self.t[0] == "cell" and self.v: return self.v
+        if self.t[0] == "arena" and self.v: return self.v["all"]
+        return []
+
+class Run:
+    inside = None                                 # while a callee runs: use everything else it was given
+    def __init__(self, prog, seed, strict):
+        self.fns, self.rng, self.strict, self.fuel = {f.name: f for f in prog}, random.Random(seed), strict, 4000
+        self.linears = 0
+
+    def main(self, f):
+        try: self.invoke(f, [])
+        except Trap: pass
+
+    # -- storage
+    def write(self, n, v):
+        """Put a value (a plain tree) into an empty node."""
+        k = n.t[0]
+        if k == "st": n.v = {f: self.new(t, v[f], n) for f, t in STRUCTS[n.t[1]][0].items()}
+        elif k == "opt": n.v = [] if v is None else [self.new(n.t[1], v, n)]
+        elif k == "cell": n.v = [self.new(n.t[1], v, n)]
+        elif k == "arena": n.v = {"whole": Node(INT, n), "all": []}; n.v["whole"].v = 0; n.v["all"].append(n.v["whole"])
+        else: n.v = v
+    def new(self, t, v, up=None):
+        n = Node(t, up); self.write(n, v); return n
+    def read(self, n):
+        k = n.t[0]
+        if n.v is None: raise Stuck("read of an uninitialized place")
+        if k == "st": return {f: self.read(c) for f, c in n.v.items()}
+        if k == "opt": return self.read(n.v[0]) if n.v else None
+        if k == "cell": return self.read(n.v[0])
+        return 0 if k == "arena" else n.v
+    def bury(self, n):
+        for c in n.kids() + n.inner():
+            self.bury(c); c.alive = False
+        n.v = None
+    def leaks(self, n):
+        if n.v is None: return False
+        if n.t[0] == "st" and STRUCTS[n.t[1]][1] == "linear" or n.t[0] == "fun" and n.t[3] == "linear": return True
+        return any(self.leaks(c) for c in n.kids() + (n.inner() if n.t[0] == "cell" else []))
+
+    def region(self, n, k):
+        out, up = [n], n.up
+        while up: out.append(up); up = up.up
+        def down(m):
+            for c in m.kids() + (m.inner() if k == "w" else []): out.append(c); down(c)
+        down(n)
+        if n.up and n.up.t[0] == "arena":                    # `whole` covers every allocation
+            out += n.up.v["all"] if n is n.up.v["whole"] else [n.up.v["whole"]]
+        # Contents of a cell or arena are outside the exclusivity of the owner: stop there.
+        if any(m.t[0] in ("cell", "arena") for m in out[1:]) and n.t[0] not in ("cell", "arena"):
+            inside = []; m = n
+            while m and m.t[0] not in ("cell", "arena"): inside.append(m); m = m.up
+            if m: out = [o for o in out if o in inside or o not in ancestors(n)]
+        return out
+
+    def touch(self, n, tag, k):
+        if not n.alive: raise Stuck("access to storage that is gone")
+        if tag and not tag.live: raise Stuck("use of a view after a conflicting access")
+        for m in self.region(n, k):
+            for u in m.tags:
+                if not u.live or k != "w" and u.m != "w" or tag and tag.under(u): continue
+                if not self.strict and tag and tag.at > u.at: continue      # the younger may interrupt
+                if u.guard: raise Stuck("a parameter's storage was accessed behind its back")
+                u.live = False
+
+    def at(self, env, p, k):
+        if p[0] in env: (n, tag), rest = env[p[0]], p[1:]
+        else:
+            n, tag, rest = next((n, t, p[len(q):]) for q, n, t in env["captures"] if p[:len(q)] == q)
+        for s in rest:
+            if n.v is None: raise Stuck("path through an uninitialized place")
+            if s == "*":
+                self.touch(n, tag, "r"); n, tag = n.v
+                if not tag.live: raise Stuck("use of a view after a conflicting access")
+            else: n = n.v[s]
+        self.touch(n, tag, k)
+        return n, tag
+
+    def view(self, n, tag, m):
+        t = Tag(tag, m); n.tags.append(t); return (n, t)
+
+    # -- evaluation
+    def expr(self, env, e):
+        self.fuel -= 1
+        if self.fuel < 0: raise Trap()
+        k = e[0]
+        if k == "int": return 1
+        if k == "new":
+            return None if e[1][0] == "cell" else 0
+        if k == "nil": return None
+        if k == "copy": return self.read(self.at(env, e[1], "r")[0])
+        if k == "move":
+            n, _ = self.at(env, e[1], "w"); v = self.read(n); self.bury(n); return v
+        if k == "borrow":
+            n, tag = self.at(env, e[2], e[1])
+            if n.v is None: raise Stuck("borrow of an uninitialized place")
+            return self.view(n, tag, e[1])
+        if k == "make": return dict(zip(STRUCTS[e[1]][0], [self.expr(env, a) for a in e[2]]))
+        if k == "take":
+            n, _ = self.at(env, e[1], "w"); v = self.read(n); self.bury(n); n.v = []; return v
+        if k == "unwrap":
+            v = self.expr(env, e[1])
+            if v is None: raise Trap()
+            return v
+        if k == "call":
+            return self.with_args(env, e[2], self.fns[e[1]].params if e[1] in self.fns else None,
+                                  lambda args: self.builtin(e[1], args) if e[1] in BUILTIN or e[1] == "touch" else self.invoke(self.fns[e[1]], args))
+        if k == "callv":
+            n, _ = self.at(env, e[1], "r"); f = n.v
+            if f is None: raise Stuck("call of a function value that is gone")
+            if f.ft[3] == "linear": n.v = None
+            return self.with_args(env, e[2], [(x, m, t) for x, (m, t) in zip(f.names, f.ft[1])], lambda args: self.run_closure(f, args))
+
+    def closure(self, env, a):
+        caps, moved = self.types[id(a)]
+        c = [(p,) + self.at(env, p, k) + (k,) for p, k in caps]
+        owned = []
+        for x, t in moved:
+            n, _ = self.at(env, (x,), "w"); owned.append((x, t, self.read(n))); self.bury(n)
+        return Clo(a, [(p, *self.view(n, tag, k)) for p, n, tag, k in c], owned)
+
+    def run_closure(self, f, args):
+        if f.busy and f.writes(): raise Stuck("a closure was entered again while running")
+        busy, f.busy = f.busy, True
+        try:
+            if f.hook: f.hook()
+            return self.invoke(Fn("closure", [(x, m, t) for x, (m, t) in zip(f.names, f.ft[1])], f.ft[2], f.body), args, f)
+        finally: f.busy = busy
+
+    def with_args(self, env, given, params, body):
+        args = []
+        for i, a in enumerate(given):
+            if a[0] == "fn":
+                f = self.closure(env, a)
+                if params is None or params[i][1] == "sink": args.append(("sink", f))
+                else: n = self.new(a[1], f); args.append(("read",) + self.view(n, None, "r"))
+            elif a[0] == "sink": args.append(("sink", self.expr(env, a[1])))
+            else:
+                m = "w" if a[0] == "inout" else "r"
+                n, tag = self.at(env, a[1], m)
+                if n.v is None: raise Stuck("argument is uninitialized")
+                args.append((a[0],) + self.view(n, tag, m))
+        guards = [a[2] for a in args if a[0] != "sink"]
+        for a in args:
+            if a[0] != "sink" and not a[2].live: raise Stuck("arguments conflict")
+        for g in guards: g.guard = True
+        try: return body(args)
+        finally:
+            for g in guards: g.guard = False
+
+    def builtin(self, f, args):
+        if f == "uncell": return args[0][1]
+        if f == "touch":                          # a callee that uses everything it was given, twice
+            def use(a):
+                if a[0] == "sink": self.deep_value(a[1])
+                elif a[0] == "read" and a[1].t[0] == "fun": self.touch(a[1], a[2], "r"); self.poke(a[1].v)      # a call writes nothing there
+                else: self.deep(a[1], a[2], "w" if a[0] == "inout" else "r")
+            def others(i):                        # what a closure written in the callee may capture and use
+                for j, a in enumerate(args):
+                    if j != i and not (a[0] == "sink" and self.has_linear(a[1])): use(a)
+            for _ in range(2):
+                for i, a in enumerate(args):
+                    keep, self.inside = self.inside, lambda i=i: others(i)
+                    try: use(a)
+                    finally: self.inside = keep
+            return 1
+        n, tag = args[0][1:]
+        if f == "alloc":
+            c = Node(INT, n); c.v = 0; n.v["all"].append(c); return self.view(c, None, "w")
+        if f == "whole": return self.view(n.v["whole"], None, "w")
+        if f == "mint": return self.view(n.v[0], None, "w")
+        if f == "get_mut": return self.view(n.v[0], tag, "w")
+        if f == "split":
+            self.touch(n, tag, "r"); s, st = n.v
+            self.touch(s, st, "w")
+            return {"x": self.view(s.v["a"], st, "w"), "y": self.view(s.v["b"], st, "w")}
+
+    def deep(self, n, tag, k):
+        self.touch(n, tag, k)
+        if n.v is None: raise Stuck("read of an uninitialized place")
+        if n.t[0] == "view":
+            m, t = n.v; self.deep(m, t, "w" if k == "w" and n.t[1] == "w" else "r")
+        if n.t[0] == "fun" and n.t[3] != "linear" and (k == "w" or n.t[3] == "shareable" or self.rules.fun_through_read): self.poke(n.v)
+        for c in n.kids(): self.deep(c, tag, k)
+    def poke(self, f):
+        """Call a function value with made-up arguments. A closure among them uses whatever else
+        the callee was given, so two of them that reach one closure are found out."""
+        inside, self.inside, args = self.inside, None, []
+        def hook():
+            keep, self.inside = self.inside, None
+            try: inside()
+            finally: self.inside = keep
+        for m, t in f.ft[1]:
+            if m == "sink": args.append(("sink", default(t)))
+            else: args.append((m,) + self.view(self.new(t, self.some_view(t)), None, "w" if m == "inout" else "r"))
+            v = args[-1][1].v if m != "sink" else args[-1][1]
+            if inside and isinstance(v, Clo): v.hook = hook
+        try: self.run_closure(f, args)
+        finally: self.inside = inside
+    def has_linear(self, v):
+        if isinstance(v, Clo): return v.ft[3] == "linear"
+        return isinstance(v, dict) and ("id" in v or any(self.has_linear(c) for c in v.values()))
+    def some_view(self, t):
+        return self.view(self.new(t[2], self.some_view(t[2])), None, t[1]) if t[0] == "view" else default(t)
+    def deep_value(self, v):
+        if isinstance(v, Clo):
+            if v.ft[3] != "linear" or v.body is not None: self.poke(v)
+            if v.ft[3] == "linear": v.body = None
+        if isinstance(v, tuple): self.deep(v[0], v[1], v[1].m)
+        elif isinstance(v, dict):
+            for c in v.values(): self.deep_value(c)
+
+    def invoke(self, f, args, closure=None):
+        self.fuel -= 1
+        if self.fuel < 0: raise Trap()
+        env, locals_ = {"captures": closure.caps if closure else []}, []
+        for x, t, v in closure.owned if closure else []:
+            env[x] = (self.new(t, v), None); locals_.append(x)
+        for (x, mode, t), a in zip(f.params, args):
+            if a[0] == "sink": env[x] = (self.new(t, a[1]), None); locals_.append(x)
+            else: env[x] = a[1:]
+        ret = 1
+        try: self.block(env, f.body)
+        except Ret as r: ret = r.v
+        for x in locals_: self.kill(env, x)
+        for (x, mode, t), a in zip(f.params, args):
+            if mode == "inout" and self.hole(a[1]): raise Stuck("inout argument left uninitialized")
+        return ret
+    def hole(self, n): return n.v is None or any(self.hole(c) for c in n.kids())
+
+    def kill(self, env, x):
+        n, _ = env.pop(x)
+        if self.leaks(n): raise Stuck(f"linear value lost in {x}")
+        self.touch(n, None, "w"); self.bury(n); n.alive = False
+
+    def block(self, env, body):
+        mine = []
+        def bind(x, t, v): env[x] = (self.new(t, v), None); mine.append(x)
+        def close():
+            for x in reversed(mine): self.kill(env, x)
+        try:
+            for s in body: self.stmt(env, s, bind)
+        except Ret: close(); raise
+        close()
+
+    def stmt(self, env, s, bind):
+        k = s[0]
+        if k == "let": bind(s[1], self.types[id(s)], self.expr(env, s[2]))
+        elif k == "eval":
+            v = self.expr(env, s[1]); t = self.types[id(s)]
+            if self.leaks(self.new(t, v)): raise Stuck("linear value discarded")
+        elif k in ("assign", "put"):
+            v = self.expr(env, s[2])
+            n, _ = self.at(env, s[1], "w")
+            if k == "put" and n.v: raise Trap()
+            if self.leaks(n): raise Stuck("linear value overwritten")
+            self.bury(n); self.write(n, v)
+        elif k == "destructure":
+            v = self.expr(env, ("move", s[2])); t = self.types[id(s)]
+            for x, (f, ft) in zip(s[1], STRUCTS[t[1]][0].items()): bind(x, ft, v[f])
+        elif k == "if":
+            if s[1]: c = not self.at(env, s[1][1], "r")[0].v
+            else: c = self.rng.random() < .5
+            self.block(env, s[2] if c else s[3])
+        elif k == "while":
+            for _ in range(self.rng.randrange(3)): self.block(env, s[1])
+        elif k == "return": raise Ret(self.expr(env, s[1]))
+
+def default(t):
+    if t[0] == "st": return {f: default(ft) for f, ft in STRUCTS[t[1]][0].items()}
+    if t[0] == "fun": return Clo(("fn", t, [f"q{i}" for i in range(len(t[1]))], []), [], [])
+    return 1 if t[0] == "int" else None
+
+def ancestors(n):
+    out = []
+    while n.up: n = n.up; out.append(n)
+    return out
+
+class Typed(Checker):
+    """Records the types the interpreter needs. Runs with every safety rule as given."""
+    def check(self, fn, types):
+        self.types = types; return super().check(fn)
+    def stmt(self, s):
+        if s[0] == "let":
+            super().stmt(s)
+            self.types[id(s)] = self.vars[s[1]].t
+        elif s[0] == "eval":
+            t = self.expr(s[1]); self.used(t); self.types[id(s)] = self.vars[t].t
+        else:
+            if s[0] == "destructure": self.types[id(s)] = type_at(self.vars[s[2][0]].t, s[2][1:])[0]
+            super().stmt(s)
+
+def execute(prog, rules, seeds=range(6), strict=False):
+    """Run an accepted program. Returns None, or what went wrong and with which seed."""
+    fns, types = {f.name: f for f in prog}, {}
+    for f in prog: Typed(fns, rules).check(f, types)
+    for seed in seeds:
+        run = Run(prog, seed, strict); run.types, run.rules = types, rules
+        try: run.main(prog[-1])
+        except Stuck as x: return str(x), seed
+    return None
+
+# ---- printing, in Vestra's syntax where there is one ---------------------------------
+def show_t(t):
+    if t[0] == "fun":
+        how = {"": "nonescaping ", "linear": "nonescaping linear ", "shareable": "@shareable nonescaping "}[t[3]]
+        return how + "(" + ", ".join(("" if m == "read" else m + " ") + show_t(u) for m, u in t[1]) + ") -> " + ("Unit" if t[2] == INT else show_t(t[2]))
+    if t[0] == "view": return ("MutSpan[" if t[1] == "w" else "Span[") + show_t(t[2]) + "]"
+    return {"int": lambda: "Int", "arena": lambda: "Arena", "opt": lambda: show_t(t[1]) + "?",
+            "cell": lambda: f"Cell[{show_t(t[1])}]", "st": lambda: t[1]}[t[0]]()
+def show_p(p):
+    return p[0] + "".join("[0]" if s == "*" else "." + s for s in p[1:])
+def show_e(e):
+    k = e[0]
+    if k == "int": return "1"
+    if k == "new": return show_t(e[1]) + ".new()"
+    if k == "nil": return "nil"
+    if k == "move": return show_p(e[1])
+    if k == "copy": return "copy " + show_p(e[1])
+    if k == "borrow": return ("MutSpan.of(&" if e[1] == "w" else "Span.of(") + show_p(e[2]) + ")"
+    if k == "make": return e[1] + "(" + ", ".join(f"{f}: {show_e(a)}" for f, a in zip(STRUCTS[e[1]][0], e[2])) + ")"
+    if k == "take": return show_p(e[1]) + ".take()"
+    if k == "unwrap": return show_e(e[1]) + "!"
+    a = ["{ " + (", ".join(x[2]) + " => " if x[2] else "") + "; ".join(show_s(s, 0).strip() for s in x[3]) + " }" if x[0] == "fn" else "&" + show_p(x[1]) if x[0] == "inout" else show_e(x[1]) if x[0] == "sink" else show_p(x[1]) for x in e[2]]
+    return f"{show_p(e[1]) if k == 'callv' else e[1]}({', '.join(a)})"
+def show_s(s, d=1):
+    i, k = "    " * d, s[0]
+    if k == "let": return f"{i}var {s[1]} = {show_e(s[2])}\n"
+    if k == "eval": return f"{i}_ = {show_e(s[1])}\n" if s[1][0] not in ("call", "callv") or s[1][1] in BUILTIN else f"{i}{show_e(s[1])}\n"
+    if k == "assign": return f"{i}{show_p(s[1])} = {show_e(s[2])}\n"
+    if k == "put": return f"{i}{show_p(s[1])}.put({show_e(s[2])})\n"
+    if k == "destructure": return f"{i}var ({', '.join(s[1])}) = {show_p(s[2])}      // destructured\n"
+    if k == "return": return f"{i}return {show_e(s[1])}\n"
+    if k == "while": return f"{i}while maybe() {{\n" + "".join(show_s(x, d + 1) for x in s[1]) + i + "}\n"
+    c = f"{show_p(s[1][1])} == nil" if s[1] else "maybe()"
+    return f"{i}if {c} {{\n" + "".join(show_s(x, d + 1) for x in s[2]) + (f"{i}}} else {{\n" + "".join(show_s(x, d + 1) for x in s[3]) if s[3] else "") + i + "}\n"
+def show(prog):
+    out = ""
+    for f in prog:
+        if f.bounded: out += "@bounded(" + ", ".join(f"{b}: {x}" for b, x in f.bounded) + ") "
+        if f.disjoint: out += "@disjoint "
+        ps = ", ".join(f"_ {x}: {'' if m == 'read' else m + ' '}{show_t(t)}" for x, m, t in f.params)
+        out += f"func {f.name}({ps})" + (f" -> {show_t(f.ret)}" if f.ret != INT else "") + " {\n"
+        out += "".join(show_s(s) for s in f.body) + "}\n"
+    return out
