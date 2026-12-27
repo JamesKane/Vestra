@@ -1584,7 +1584,14 @@ public final class ComptimeEvaluator {
 
         // 7. User `comptime func` call (including generic functions like `model.machineOk(WINDOWS)` and recursive `isPlain`)
         if let (fnSym, explicitArgs, receiverVal) = try resolveComptimeFuncCall(calleeExpr: calleeExpr, frame: frame) {
+            // What `Self` stands for in the callee: the type it is called on.
+            var owner: TypeID? = nil
+            if case .member(let base, _) = frame.ast.arena[calleeExpr].kind, let baseTy = program.exprTypes[frame.fileID]?[base] {
+                if case .metatype(let inner) = program.types[baseTy] { owner = substitute(inner, frame: frame) }
+            }
+            if case .struct(let typeID, _) = receiverVal { owner = typeID }
             return try invokeComptimeFunc(
+                selfType: owner,
                 fnSym: fnSym,
                 explicitTypeArgs: explicitArgs,
                 receiver: receiverVal,
@@ -1641,6 +1648,7 @@ public final class ComptimeEvaluator {
     }
 
     private func invokeComptimeFunc(
+        selfType: TypeID? = nil,
         fnSym: SymbolID,
         explicitTypeArgs: [TypeArg],
         receiver: ComptimeValue?,
@@ -1678,7 +1686,7 @@ public final class ComptimeEvaluator {
             ast: declAST,
             moduleID: fSym.declModuleID,
             typeSubst: calleeSubst,
-            selfType: callerFrame.selfType,
+            selfType: selfType ?? callerFrame.selfType,
             instantiationLabel: callerFrame.instantiationLabel
         )
         if let receiver {

@@ -43,6 +43,23 @@ struct ComptimeTests {
         return nil
     }
 
+    @Test("`comptime` evaluation runs an adopted reflective constructor")
+    func adoptedConstructor() {
+        func failed(_ expected: Int) -> Bool {
+            let src = """
+            module m
+            protocol Zero { comptime static func zero() -> Self { Self.make({ f => 0 }) } }
+            struct P { let a: Int }
+            derive(Zero) for P
+            const X: P = P.zero()
+            comptime { assert(X.a == \(expected), "zero") }
+            """
+            return checkAndRun(sources: [("m.vst", src)]).2.hasErrors
+        }
+        #expect(!failed(0))
+        #expect(failed(1))
+    }
+
     @Test("assertions run for instantiations reached through other generics")
     func transitiveInstantiations() {
         let src = """
