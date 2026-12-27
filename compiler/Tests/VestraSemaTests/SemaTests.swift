@@ -1400,3 +1400,11 @@ struct Guard { var n: Int
     let (_, bad, _) = checkSources(files: [("bad.vst", "module bad\n@naked func f() { let x = 1 }")])
     #expect(bad.hasErrors)
 }
+
+@Test func cpuFeatureFunctionsNeedAsm() {
+    let prelude = "module m\n@cpu(\"avx2\") func wide() {}\n"
+    let (_, ok, sm) = checkSources(files: [("ok.vst", prelude + "@cpu(\"avx2\") func f() { wide() }\nfunc g() {\n // Safety: checked at start-up\n with Asm { wide() } }")])
+    #expect(!ok.hasErrors, "\(ok.renderAll(using: sm))")
+    let (_, bad, _) = checkSources(files: [("bad.vst", prelude + "func f() { wide() }")])
+    #expect(bad.hasErrors)
+}

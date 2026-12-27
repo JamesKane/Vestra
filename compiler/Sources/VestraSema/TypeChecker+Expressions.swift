@@ -690,6 +690,7 @@ extension TypeChecker {
             return types.metatype(types.intern(.nominal(sym, [])))
         case .func(let f):
             calleeFuncSymbol[exprID] = sym
+            requireFeatures(of: f, at: currentAST.arena[exprID].span)
             if sym == symbols.volatileLoadSym {
                 pendingBuiltinCalls[exprID] = .volatileLoad(explicitType: nil)
             } else if sym == symbols.volatileStoreSym {

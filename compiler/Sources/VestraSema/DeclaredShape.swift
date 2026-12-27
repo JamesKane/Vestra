@@ -36,6 +36,21 @@ extension TypeChecker {
         }
     }
 
+    func namedFeatures(_ attributes: [Attribute], in ast: SourceFileAST) -> Set<String> {
+        Set(attributes.filter { $0.name == "cpu" }.flatMap(\.args).compactMap { argument in
+            if case .stringLiteral(let text) = ast.arena[argument.expr].kind { return text }
+            return nil
+        })
+    }
+
+    /// Calling or naming a `@cpu` function needs `Asm`, except where the same features
+    /// are already on (§12.3).
+    func requireFeatures(of f: FuncSymbol, at span: SourceSpan) {
+        guard f.attributes.contains(where: { $0.name == "cpu" }), let ast = allASTs[f.declFileID],
+              !namedFeatures(f.attributes, in: ast).isSubset(of: cpuFeatures) else { return }
+        requireBuiltinCapability(["Asm"], operation: "using `@cpu` function `\(f.name)`", at: span)
+    }
+
     private func isOneAsmBlock(_ body: Block) -> Bool {
         var block = body
         // The `with` may be a statement or the block's value.

@@ -298,6 +298,9 @@ extension TypeChecker {
         currentThrowsType = fSym.throwsType
         isInStaticMethod = fn.isStatic
         isInInterruptHandler = fn.attributes.contains { $0.name == "interrupt" }
+        let savedFeatures = cpuFeatures
+        defer { cpuFeatures = savedFeatures }
+        cpuFeatures = namedFeatures(fn.attributes, in: currentAST)
         isInComptimeContext = fn.isComptime || savedComptime
         currentReceiverMode = fn.receiverMode
         loopStack = []

@@ -1537,10 +1537,10 @@ extension TypeChecker {
         }
         if let asmSym = symbols.builtinCapabilities["Asm"],
            isCapabilityForbidden(types.intern(.nominal(asmSym, []))) {
-            for attr in attrs where attr.name == "naked" {
+            for attr in attrs where attr.name == "naked" || attr.name == "cpu" {
                 diagnostics.error(
                     .forbiddenCapability,
-                    "`@naked` is forbidden in this module (`forbid Asm`)",
+                    "`@\(attr.name)` is forbidden in this module (`forbid Asm`)",
                     at: attr.span
                 )
             }

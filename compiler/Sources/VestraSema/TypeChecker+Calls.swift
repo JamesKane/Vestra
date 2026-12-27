@@ -170,6 +170,7 @@ extension TypeChecker {
         let funcInfo: FuncSymbol?
         if let sym = calleeFuncSymbol[calleeExpr], case .func(let f) = symbols[sym] {
             funcInfo = f
+            if f.ownerType != nil { requireFeatures(of: f, at: span) }
             if f.attributes.contains(where: { $0.name == "extern" }) {
                 requireBuiltinCapability(["Extern"], operation: "calling `@extern` function `\(f.name)`", at: span)
             }

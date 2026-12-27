@@ -40,6 +40,8 @@ public final class TypeChecker {
     var currentReceiverMode: ParamMode? = nil
     var isInStaticMethod: Bool = false
     var isInInterruptHandler: Bool = false
+    /// The `@cpu` features of the function being checked.
+    var cpuFeatures: Set<String> = []
     var isInComptimeContext: Bool = false
     var isInReflectiveDefault: Bool = false
     var currentReturnType: TypeID
