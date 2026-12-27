@@ -501,6 +501,8 @@ public struct ASTPrinter {
             return path.joined
         case .inoutBinding(let inner):
             return "(inout \(formatPattern(inner)))"
+        case .optionalSome(let inner):
+            return "(\(formatPattern(inner))?)"
         case .typedMember(let path, _, let sub):
             return "\(path.joined)(\(formatPattern(sub)))"
         }

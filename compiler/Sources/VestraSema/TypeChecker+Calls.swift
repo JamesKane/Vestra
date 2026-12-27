@@ -218,7 +218,16 @@ extension TypeChecker {
                 diagnostics.error(.typeMismatch, "missing the argument for `\(param.label.map { "\($0):" } ?? param.name)`", at: span)
             }
         }
-        let order = args.indices.sorted { !isClosureLiteral(args[$0].expr) && isClosureLiteral(args[$1].expr) }
+        // A numeric literal waits for the other arguments that are not closures.
+        func rank(_ i: Int) -> Int {
+            var expr = args[i].expr
+            if case .unary(.negate, let operand) = currentAST.arena[expr].kind { expr = operand }
+            switch currentAST.arena[expr].kind {
+            case .intLiteral, .floatLiteral: return 1
+            default: return isClosureLiteral(args[i].expr) ? 2 : 0
+            }
+        }
+        let order = args.indices.sorted { (rank($0), $0) < (rank($1), $1) }
         for i in order {
             let arg = args[i]
             let slot = slots[i]
@@ -652,8 +661,9 @@ extension TypeChecker {
             let param = params[next]
             let got = checkExpr(arg.expr, expected: param.type)
             checkAssignable(from: got, to: param.type, at: arg.span)
-            if let label = param.label, case .implicitMember(let order) = currentAST.arena[arg.expr].kind {
+            if let label = param.label, let order = constantOrdering(arg.expr, in: currentAST) {
                 orders[label] = order
+                constantOrderings[currentFile, default: []].insert(arg.expr)
             }
             next += 1
         }
@@ -663,10 +673,31 @@ extension TypeChecker {
         checkOrderings(name: name, orders: orders, at: span)
     }
 
-    /// Orderings written as literals that the operation does not allow (SPEC §12.2).
+    private func constantOrdering(_ expr: ExprID, in ast: SourceFileAST, _ depth: Int = 0) -> String? {
+        switch ast.arena[expr].kind {
+        case .implicitMember(let name):
+            return name
+        case .member(let base, let name):
+            if case .ident("MemoryOrder") = ast.arena[base].kind { return name }
+            return nil
+        case .ident(let name) where depth < 8 && lookupLocal(name) == nil:
+            guard let sym = symbols[currentModule].members[name], case .const(let c) = symbols[sym],
+                  let declAST = allASTs[c.declFileID] else { return nil }
+            for (declID, id) in declSymbols[c.declFileID] ?? [:] where id == sym {
+                if case .const(let decl) = declAST.arena[declID].kind {
+                    return constantOrdering(decl.value, in: declAST, depth + 1)
+                }
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    /// Constant orderings that the operation does not allow (SPEC §12.2).
     private func checkOrderings(name: String, orders: [String: String], at span: SourceSpan) {
         func invalid(_ message: String) {
-            diagnostics.error(.typeMismatch, message, at: span)
+            diagnostics.error(.invalidOrdering, message, at: span)
         }
         if name == "load", let o = orders["order"], o == "release" || o == "acqRel" {
             invalid("`load` cannot take `.\(o)`")

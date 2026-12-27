@@ -209,6 +209,8 @@ public struct FuncSymbol: Sendable {
     /// The `@stack(max:)` of a protocol requirement (§12.7).
     public var stackBudget: UInt64? = nil
     public var isVariadic: Bool = false
+    /// `@extern` and declared without a body: calling it needs `Extern` (§12).
+    public var isForeign: Bool = false
     /// The bounds the generic `extension` that declares a method adds to the
     /// target's parameters, which hold in its body and are asked of a caller.
     public var extensionBounds: [SymbolID: [TypeID]] = [:]

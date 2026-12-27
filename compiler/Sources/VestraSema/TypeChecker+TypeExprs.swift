@@ -382,6 +382,9 @@ extension TypeChecker {
                 }
                 return nil
             }
+            if case .ident("cfg") = currentAST.arena[base].kind, name == "pointerBits" {
+                return .int(Int64(target.pointerBits))
+            }
             if case .ident(let modName) = currentAST.arena[base].kind,
                let modID = fileImports[currentFile]?[modName],
                let sym = symbols[modID].members[name],
@@ -399,6 +402,12 @@ extension TypeChecker {
             let rv = evalConstExpr(rhs)
             if case .int(let l) = lv, case .int(let r) = rv {
                 switch op {
+                case .eq: return .bool(l == r)
+                case .neq: return .bool(l != r)
+                case .lt: return .bool(l < r)
+                case .lte: return .bool(l <= r)
+                case .gt: return .bool(l > r)
+                case .gte: return .bool(l >= r)
                 case .add, .wrapAdd: return .int(l &+ r)
                 case .sub, .wrapSub: return .int(l &- r)
                 case .mul, .wrapMul: return .int(l &* r)

@@ -136,6 +136,7 @@ extension TypeChecker {
                 returnType: types.unitType
             )
             sym.isVariadic = fn.isVariadic
+            sym.isForeign = fn.body == nil && fn.attributes.contains { $0.name == "extern" }
             sym.genericParams = collectGenericParamSymbols(fn.generics)
             let id = symbols.addSymbol(.func(sym))
             registerTopLevel(id, named: fn.name, in: moduleID, attrs: fn.attributes, at: fn.span)
@@ -909,6 +910,13 @@ extension TypeChecker {
             typeParamBounds = savedBounds
         }
         let targetTy = resolveType(d.targetType)
+        switch types[targetTy] {
+        case .array, .tuple:
+            diagnostics.error(.duplicateConformance, "`\(types.format(targetTy, symbols: symbols))` is `Eq`, `Hash` and `Clone` whenever its elements are: no `derive` is written for it (§10)", at: d.span)
+            return
+        default:
+            break
+        }
         var needs: [AssertedNeed] = []
         if !d.generics.isEmpty {
             for (param, bounds) in extensionBounds(d.generics, of: d.targetType, where: d.whereClause, at: d.span) {
@@ -1136,6 +1144,9 @@ extension TypeChecker {
             return
         }
         for (rp, ip) in zip(reqFn.params, implFn.params) {
+            if rp.label != ip.label {
+                diagnostics.error(.typeMismatch, "`\(implFn.name)` writes the label `\(ip.label ?? "_")` where its requirement in `\(protoName)` writes `\(rp.label ?? "_")` (§7.3)", at: span)
+            }
             let expectedParamTy = replaceProtocolSelf(rp.type, protoSelf: protoSelf, with: targetTy)
             if rp.mode != ip.mode || !isAssignable(from: expectedParamTy, to: ip.type) || !isAssignable(from: ip.type, to: expectedParamTy) {
                 diagnostics.error(
@@ -1202,6 +1213,7 @@ extension TypeChecker {
             returnType: types.unitType
         )
         sym.isVariadic = fn.isVariadic
+        sym.isForeign = fn.body == nil && fn.attributes.contains { $0.name == "extern" }
         sym.genericParams = collectGenericParamSymbols(fn.generics)
         let id = symbols.addSymbol(.func(sym))
         resolveFuncSignature(fn, symID: id, ownerType: ownerType)
@@ -1231,6 +1243,7 @@ extension TypeChecker {
         }
         sym.throwsType = resolveThrows(fn.effects.throwsType)
         sym.returnType = fn.returnType.map { resolveType($0) } ?? types.unitType
+        checkPanicHandler(sym, at: fn.span)
 
         // Record any struct capabilities named in `using` rows (§8.3) and check `forbid` (§8.4).
         for (capExpr, capTy) in zip(fn.effects.capabilities, fn.effects.capabilities.map { resolveType($0) }) {
@@ -1372,6 +1385,19 @@ extension TypeChecker {
         if case .nominal(let s, _) = types[type], s == symbols.mutSpanSym { return true }
         if case .nominal(let s, _) = types[type], s == symbols.spanSym { return false }
         return rules.directHeldTypes(of: type).contains { holdsWritableView($0, seen.union([type])) }
+    }
+
+    /// `@panic_handler @nopanic func f(_: StrConst, _: UInt32) -> Never` (§9).
+    func checkPanicHandler(_ sym: FuncSymbol, at span: SourceSpan) {
+        guard sym.attributes.contains(where: { $0.name == "panic_handler" }) else { return }
+        let fits = sym.attributes.contains { $0.name == "nopanic" }
+            && sym.params.count == 2 && sym.params.allSatisfy { $0.label == nil && $0.mode == .read }
+            && sym.params[0].type == types.strConstType && types.format(sym.params[1].type, symbols: symbols) == "UInt32"
+            && sym.returnType == types.neverType && sym.throwsType == nil && sym.capabilities.isEmpty
+            && sym.genericParams.isEmpty && sym.ownerType == nil
+        if !fits {
+            diagnostics.error(.typeMismatch, "a `@panic_handler` is written `@nopanic func f(_ file: StrConst, _ line: UInt32) -> Never` (§9)", at: span)
+        }
     }
 
     func checkLinkageForbids(attrs: [Attribute], at span: SourceSpan) {

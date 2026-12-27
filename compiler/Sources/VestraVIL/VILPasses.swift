@@ -611,6 +611,9 @@ public final class VILVerifier {
                         if case .optional = program.types[info.type], st.nilMap[place] == .knownNil {
                             continue
                         }
+                        if initSt == .initialized && isEmptied(place, type: info.type, state: st, fn: fn) {
+                            continue
+                        }
                         // Fixed array of Optional[Linear] where every element is known nil is consumed!
                         if case .array(let elem, let count) = program.types[info.type],
                            case .optional = program.types[elem],
@@ -633,6 +636,28 @@ public final class VILVerifier {
                     break
                 }
             }
+        }
+    }
+
+    /// §5.5: a struct or tuple that is linear only through what it holds is consumed
+    /// once every linear part has been moved out of it.
+    private func isEmptied(_ place: Place, type: TypeID, state: DataflowState, fn: VILFunction) -> Bool {
+        let parts: [(String, Int, TypeID)]
+        switch program.types[type] {
+        case .nominal(let sym, let args):
+            guard case .struct(let s) = program.symbols[sym], !s.modifiers.contains(.linear), !s.hasDeinit else { return false }
+            let subst = program.rules.buildSubstitution(params: s.genericParams, args: args)
+            parts = s.fields.enumerated().map { ($1.name, $0, program.rules.substitute($1.type, with: subst)) }
+        case .tuple(let elements):
+            parts = elements.enumerated().map { ("\($0)", $0, $1) }
+        default:
+            return false
+        }
+        return parts.allSatisfy { name, index, partType in
+            if program.rules.conforms(partType, to: program.symbols.discardableProtoSym, typeParamBounds: fn.typeParamBounds) { return true }
+            let part = place.appending(.field(name: name, index: index))
+            if case .moved = state.initState(of: part) { return true }
+            return isEmptied(part, type: partType, state: state, fn: fn)
         }
     }
 

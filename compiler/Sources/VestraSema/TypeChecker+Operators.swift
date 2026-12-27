@@ -45,7 +45,8 @@ extension TypeChecker {
             let r = checkExpr(rhs, expected: rExpected)
             if l == types.intLiteralType || l == types.floatLiteralType {
                 if r != types.intLiteralType && r != types.floatLiteralType {
-                    checkAssignable(from: l, to: r, at: currentAST.arena[lhs].span)
+                    let adopted = l == types.intLiteralType && types.isFloat(r) ? checkExpr(lhs, expected: r) : l
+                    checkAssignable(from: adopted, to: r, at: currentAST.arena[lhs].span)
                 }
             } else {
                 checkAssignable(from: r, to: l, at: currentAST.arena[rhs].span)
@@ -103,6 +104,7 @@ extension TypeChecker {
             let result: TypeID
             if l == types.intLiteralType && types.isInteger(r) { result = r }
             else if l == types.floatLiteralType && types.isFloat(r) { result = r }
+            else if l == types.intLiteralType && types.isFloat(r) { result = checkExpr(lhs, expected: r) }
             else { result = l }
             checkConstantOperand(op, result, rhs)
             if result != types.errorType && !types.isNumeric(result) {

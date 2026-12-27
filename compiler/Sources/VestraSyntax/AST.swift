@@ -626,6 +626,8 @@ public enum PatternKind: Equatable, Sendable {
     case inoutBinding(PatternID)
     case path(DottedName) // `Type.CONST` or `Enum.case`
     case typedMember(path: DottedName, genericArgs: [GenericArg], subpattern: PatternID)
+    /// `p?`: an Optional that holds a match of `p`.
+    case optionalSome(PatternID)
 }
 
 public struct PatternNode: Equatable, Sendable {
@@ -815,7 +817,7 @@ public struct SourceFileAST: Sendable {
     public let moduleName: DottedName?
     public let forbids: [ForbidDecl]
     public let imports: [ImportDecl]
-    public let declarations: [DeclID]
+    public var declarations: [DeclID]
     public let arena: ASTArena
     /// Every attribute written in the file, wherever it stands.
     public let allAttributes: [Attribute]
@@ -847,6 +849,8 @@ public struct ASTArena: Sendable {
     public private(set) var types: ContiguousArray<TypeExprNode> = []
     public private(set) var patterns: ContiguousArray<PatternNode> = []
     public var closureHeads: [ExprID: ClosureHead] = [:]
+    /// The `@when` of each module-level `comptime` block and `asm` that has one.
+    public var gates: [DeclID: [Attribute]] = [:]
     /// `match inout e` expressions.
     public var inoutMatches: Set<ExprID> = []
 

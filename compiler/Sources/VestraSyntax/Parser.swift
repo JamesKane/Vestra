@@ -279,8 +279,9 @@ public struct Parser {
         let attrs = parseAttributes()
         let written = [.kwPrivate, .kwInternal, .kwPackage, .kwPublic].contains(current.kind)
         let vis = parseVisibility()
-        if (written || !attrs.isEmpty) && (current.kind == .kwComptime && peek().kind == .lBrace || current.kind == .ident && isAsmStart) {
-            diagnostics.error(.syntax, "a module-scope `comptime` block or `asm` takes no attribute or visibility", at: startSpan)
+        let isBlock = current.kind == .kwComptime && peek().kind == .lBrace || current.kind == .ident && isAsmStart
+        if isBlock && (written || attrs.contains { $0.name != "when" }) {
+            diagnostics.error(.syntax, "a module-scope `comptime` block or `asm` takes only `@when`", at: startSpan)
         }
 
         switch current.kind {
@@ -288,7 +289,9 @@ public struct Parser {
             if peek().kind == .lBrace {
                 advance()
                 let block = parseBlock()
-                return arena.addDecl(DeclNode(kind: .comptimeBlock(block), span: startSpan.merged(with: block.span)))
+                let decl = arena.addDecl(DeclNode(kind: .comptimeBlock(block), span: startSpan.merged(with: block.span)))
+                arena.gates[decl] = attrs
+                return decl
             }
             return parseFuncDecl(attrs: attrs, vis: vis, safetyComment: safetyComment, startSpan: startSpan)
 
@@ -322,7 +325,9 @@ public struct Parser {
 
         case .ident where isAsmStart:
             let stmt = parseAsmStmt(startSpan: startSpan)
-            return arena.addDecl(DeclNode(kind: .moduleAsm(stmt), span: arena[stmt].span))
+            let decl = arena.addDecl(DeclNode(kind: .moduleAsm(stmt), span: arena[stmt].span))
+                arena.gates[decl] = attrs
+                return decl
 
         default:
             if !attrs.isEmpty {
@@ -2293,9 +2298,27 @@ public struct Parser {
 
     // MARK: - Patterns (§14)
 
+    /// A pattern, then any `?` that opens an Optional (§9).
     private mutating func parsePattern(inCase: Bool) -> PatternID {
         let start = current.span
+        var pattern = parsePrimaryPattern(inCase: inCase)
+        while (current.kind == .question || current.kind == .questionQuestion) && !current.hasLeadingNewline {
+            let levels = current.kind == .questionQuestion ? 2 : 1
+            let end = advance().span
+            for _ in 0..<levels {
+                pattern = arena.addPattern(PatternNode(kind: .optionalSome(pattern), span: start.merged(with: end)))
+            }
+        }
+        return pattern
+    }
+
+    private mutating func parsePrimaryPattern(inCase: Bool) -> PatternID {
+        let start = current.span
         switch current.kind {
+        case .minus where peek().kind == .floatLiteral:
+            advance()
+            let tok = advance()
+            return arena.addPattern(PatternNode(kind: .floatLiteral("-" + text(of: tok)), span: start.merged(with: tok.span)))
         case .minus where peek().kind == .intLiteral:
             advance()
             let tok = advance()
@@ -2323,7 +2346,8 @@ public struct Parser {
             return arena.addPattern(PatternNode(kind: .nilLiteral, span: tok.span))
         case .kwInout:
             advance()
-            let inner = parsePattern(inCase: inCase)
+            // `inout v?` is `(inout v)?`: the `?` stands outside.
+            let inner = parsePrimaryPattern(inCase: inCase)
             return arena.addPattern(PatternNode(kind: .inoutBinding(inner), span: start.merged(with: previous.span)))
 
         case .kwLet:

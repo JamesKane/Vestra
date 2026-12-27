@@ -160,7 +160,7 @@ public final class VILBuilder {
         let ctx = FnLowerCtx(
             builder: self, fn: vilFn, ast: ast, fileID: fileID, moduleID: moduleID,
             typeParamBounds: typeParamBounds, outerScopes: nil)
-        let selfLocal = ctx.declareLocal(name: "self", type: selfType, isMutable: false, kind: .param(mode: .read), span: span)
+        let selfLocal = ctx.declareLocal(name: "self", type: selfType, isMutable: true, kind: .param(mode: .inout), span: span)
         ctx.emit(.initPlace(Place(root: selfLocal), value: .constant("param"), isNilInit: false, span: span))
         _ = ctx.lowerBlock(body, expectedResult: false, resultIsDynBorrow: false)
         if !ctx.currentBlockTerminated {
@@ -1544,9 +1544,8 @@ private final class FnLowerCtx {
                     _ = lowerExpr(a.expr, mode: .read)
                     let aTy = exprType(a.expr)
                     if case .nominal(let aSym, _) = builder.program.types[aTy], aSym == builder.program.symbols.memoryOrderSym {
-                        if case .implicitMember = ast.arena[a.expr].kind {
-                            // Literal ordering is compile-time checked
-                        } else {
+                        // A constant ordering is checked at compile time.
+                        if builder.program.constantOrderings[fileID]?.contains(a.expr) != true {
                             isDynOrder = true
                         }
                     }
@@ -2094,6 +2093,12 @@ private final class FnLowerCtx {
         switch pat.kind {
         case .inoutBinding(let inner):
             bindPattern(inner, value: value, isMutable: isMutable, isBorrowed: isBorrowed, borrowSource: borrowSource, span: span, holder: holder, isInout: holder != nil)
+
+        case .optionalSome(let inner):
+            var wrapped = builder.program.types.errorType
+            if case .optional(let w) = builder.program.types[value.type] { wrapped = w }
+            let subVal = LoweredValue(operand: .constant("unwrapped"), type: wrapped, carried: value.loanFrom)
+            bindPattern(inner, value: subVal, isMutable: isMutable, isBorrowed: isBorrowed, borrowSource: borrowSource, span: pat.span, holder: holder, isInout: isInout)
 
         case .typedMember(_, _, let sub):
             bindPattern(sub, value: value, isMutable: isMutable, isBorrowed: isBorrowed, borrowSource: borrowSource, span: span, holder: holder, isInout: isInout)

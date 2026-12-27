@@ -20,6 +20,14 @@ extension TypeChecker {
             if case .ident = currentAST.arena[inner].kind { inCasePattern = false }
             bindPattern(inner, type: type, isMutable: true)
             inCasePattern = savedCase
+        case .optionalSome(let inner):
+            var wrapped = types.errorType
+            if case .optional(let w) = types[type] {
+                wrapped = w
+            } else if type != types.errorType {
+                diagnostics.error(.typeMismatch, "a `?` pattern requires an Optional scrutinee, found `\(types.format(type, symbols: symbols))`", at: node.span)
+            }
+            bindPattern(inner, type: wrapped, isMutable: isMutable)
         case .typedMember(_, _, let sub):
             unimplemented("an error-set member pattern", at: node.span)
             bindPattern(sub, type: types.errorType, isMutable: isMutable)
@@ -326,8 +334,10 @@ extension TypeChecker {
         case .wildcard:
             return .any
         case .ident, .letBinding:
-            // Over an Optional a name binds what is there, and `nil` is a case of its own.
-            return isOptional ? .constructor("some", [.any]) : .any
+            return .any
+        case .optionalSome(let inner):
+            guard case .optional(let wrapped) = types[type] else { return .literal }
+            return .constructor("some", [shape(of: inner, type: wrapped)])
         case .inoutBinding(let inner):
             if case .ident = currentAST.arena[inner].kind { return .any }
             return shape(of: inner, type: type)

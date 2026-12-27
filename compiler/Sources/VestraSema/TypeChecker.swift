@@ -45,6 +45,8 @@ public final class TypeChecker {
     var currentReturnType: TypeID
     /// The aliases being expanded, to catch one defined in terms of itself.
     var expandingAliases: Set<SymbolID> = []
+    /// The atomic orderings that are constants, however written (§12.2).
+    var constantOrderings: [FileID: Set<ExprID>] = [:]
     /// Names that are read as types: a callee, or the base of a static member.
     var typeNames: Set<ExprID> = []
     /// The literal about to be negated, and the place about to be assigned.
@@ -167,7 +169,7 @@ public final class TypeChecker {
             registerFile(ast, isLibrary: false)
         }
 
-        let allFiles = libFiles + sourceFiles
+        var allFiles = libFiles + sourceFiles
         for ast in allFiles {
             allASTs[ast.fileID] = ast
         }
@@ -175,6 +177,19 @@ public final class TypeChecker {
         // Pass 2a: Resolve imports for every file.
         for ast in allFiles {
             resolveImports(for: ast)
+        }
+        // A module-level block or `asm` whose `@when` is false is not there.
+        for index in allFiles.indices where !allFiles[index].arena.gates.isEmpty {
+            let ast = allFiles[index]
+            currentFile = ast.fileID
+            currentModule = fileModules[ast.fileID]!
+            currentAST = ast
+            allFiles[index].declarations.removeAll { decl in
+                let gates = ast.arena.gates[decl] ?? []
+                validateWhenAttributes(gates)
+                return gates.contains { $0.args.count == 1 && evalConstExpr($0.args[0].expr) == .bool(false) }
+            }
+            allASTs[ast.fileID] = allFiles[index]
         }
 
         // Pass 2b: Resolve consts, nominal fields/cases, function signatures, and extensions.
@@ -202,10 +217,10 @@ public final class TypeChecker {
             }
         }
 
-        checkUnhandledWithout(libFiles + sourceFiles)
-        checkStackPlacement(libFiles + sourceFiles)
-        checkThreadboundPlacement(libFiles + sourceFiles)
-        checkWritableResults(libFiles + sourceFiles)
+        checkUnhandledWithout(allFiles)
+        checkStackPlacement(allFiles)
+        checkThreadboundPlacement(allFiles)
+        checkWritableResults(allFiles)
         checkSuspendingRequirementsHaveBudgets()
         checkSuspendingRecursion()
 
@@ -222,6 +237,7 @@ public final class TypeChecker {
             symbolDecls: symbolDecls,
             exprTypes: exprTypes,
             constantNames: constantNames,
+            constantOrderings: constantOrderings,
             declaredTypes: declaredTypes,
             catchTypes: catchTypes,
             calleeFuncSymbols: allCalleeFuncSymbols,

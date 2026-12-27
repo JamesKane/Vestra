@@ -46,6 +46,12 @@ extension TypeChecker {
                     }
                     return target
                 }
+                if case .primitive(let p) = types[target], types.isFloat(target) {
+                    if case .intLiteral(let raw) = node.kind, !floatHolds(raw, p) {
+                        diagnostics.error(.typeMismatch, "`\(types.format(target, symbols: symbols))` cannot hold `\(raw)` exactly (§4.1)", at: node.span)
+                    }
+                    return target
+                }
             }
             return types.intLiteralType
 

@@ -36,7 +36,7 @@ extension TypeChecker {
             diagnostics.error(.linearNotConsumed, "`\(owner)` holds a `linear` value, so it may not declare a `deinit` (§5.5)", at: span)
         }
         let savedMode = currentReceiverMode
-        currentReceiverMode = .read
+        currentReceiverMode = .inout
         checkBlockInFreshScope(body, expected: types.unitType)
         currentReceiverMode = savedMode
     }
@@ -149,6 +149,19 @@ extension TypeChecker {
         if magnitude.map({ $0 > largest }) ?? true {
             diagnostics.error(.typeMismatch, "`\(negated ? "-" : "")\(raw)` does not fit `\(name)`", at: span)
         }
+    }
+
+    /// Whether an integer literal is exactly a value of the float type.
+    func floatHolds(_ raw: String, _ type: PrimitiveKind) -> Bool {
+        let value: UInt64
+        switch parseIntConstValue(raw) {
+        case .int(let v): value = v.magnitude
+        case .uint(let v): value = v
+        default: return false
+        }
+        if value == 0 { return true }
+        let significant = 64 - value.leadingZeroBitCount - value.trailingZeroBitCount
+        return significant <= (type.rawValue.hasSuffix("32") ? 24 : type.rawValue.hasSuffix("16") ? 11 : 53)
     }
 
     /// A shift by an amount out of range, or a division by zero, written out.
