@@ -248,6 +248,18 @@ struct LoanAnalysis {
             // A store through a view is a store into what that view views.
             var destinations: [LocalID] = [dest.root]
             if goesThroughView(dest) {
+                // An element taken out of a piece is held on the piece's storage
+                // too, which a view of this type cannot be looking at.
+                if let value, cannotView(fn.locals[value.rawValue].type, elementsOf: fn.locals[dest.root.rawValue].type) {
+                    let owned = Set(bound.compactMap { held -> LocalID? in
+                        if case .own(let param) = held.source { return param }
+                        return nil
+                    })
+                    bound = bound.filter {
+                        if case .place(let q) = $0.source { return !owned.contains(q.root) }
+                        return true
+                    }
+                }
                 for held in state.locals[dest.root]?.bound ?? [] {
                     switch held.source {
                     case .own(let param):
@@ -302,6 +314,15 @@ struct LoanAnalysis {
             }
         }
         return result
+    }
+
+    /// A string, or a span of something else: it cannot be a view of the elements
+    /// of the view it is stored through.
+    private func cannotView(_ value: TypeID, elementsOf view: TypeID) -> Bool {
+        guard isMutSpan(view), case .nominal(_, let args) = program.types[view], case .type(let element) = args.first else { return false }
+        if case .primitive(.str) = program.types[value] { return true }
+        guard isSpan(value) || isMutSpan(value), case .nominal(_, let own) = program.types[value], case .type(let viewed) = own.first else { return false }
+        return viewed != element
     }
 
     private func isInoutPattern(_ id: LocalID) -> Bool {

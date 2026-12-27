@@ -325,4 +325,11 @@ struct OwnershipAuditTests {
         #expect(!accepted(head + "case A: 1\ncase \"a\": 2\ndefault: 0 } }"))
         #expect(accepted(head + "case A: 1\ncase \"b\": 2\ndefault: 0 } }"))
     }
+
+    @Test("Elements move between the pieces of a parameter, and nothing shorter goes in")
+    func sortSplit() {
+        #expect(accepted("func w(_ s: inout MutSpan[Str]) { var (l, r) = s.split(at: 1)\n r[0] = l[0] }"))
+        #expect(!accepted("func w(_ s: inout MutSpan[Str], _ t: inout MutSpan[Str]) { var (l, r) = s.split(at: 1)\n r[0] = t[0] }"))
+        #expect(!accepted("func w(_ s: inout MutSpan[Span[Int]]) { var a: [2]Int = [1, 2]\n var (l, r) = s.split(at: 1)\n r[0] = Span.of(a[0]) }"))
+    }
 }
