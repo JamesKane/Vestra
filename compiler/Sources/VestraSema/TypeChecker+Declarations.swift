@@ -477,8 +477,9 @@ extension TypeChecker {
     func resolveStructDecl(_ s: StructDecl, symID: SymbolID) {
         guard case .struct(var sym) = symbols[symID] else { return }
         for attribute in s.attributes where attribute.name == "threadbound" { handledThreadbound.insert(attribute.span) }
-        resolveGenericParamTypes(s.generics, info: &sym.genericParams)
+        // A bound may name its own parameter or a sibling.
         let savedGen = pushGenericScope(sym.genericParams)
+        resolveGenericParamTypes(s.generics, info: &sym.genericParams)
         var outer = EnclosingConstraints()
         sym.wherePredicates = applyWhere(s.whereClause, to: &sym.genericParams, enclosing: &outer, at: s.span)
         let savedSelf = currentSelfType
@@ -621,8 +622,9 @@ extension TypeChecker {
     func resolveEnumDecl(_ e: EnumDecl, symID: SymbolID) {
         guard case .enum(var sym) = symbols[symID] else { return }
         for attribute in e.attributes where attribute.name == "threadbound" { handledThreadbound.insert(attribute.span) }
-        resolveGenericParamTypes(e.generics, info: &sym.genericParams)
+        // A bound may name its own parameter or a sibling.
         let savedGen = pushGenericScope(sym.genericParams)
+        resolveGenericParamTypes(e.generics, info: &sym.genericParams)
         var outer = EnclosingConstraints()
         sym.wherePredicates = applyWhere(e.whereClause, to: &sym.genericParams, enclosing: &outer, at: e.span)
         let savedSelf = currentSelfType
@@ -1122,6 +1124,19 @@ extension TypeChecker {
                 afterDeclarations { [unowned self] in
                     guard case .protocol(let proto) = symbols[protoSym], !proto.isBuiltin else { return }
                     checkSuperConformances(of: proto, written, targetTy, at: conformanceSpan)
+                    // A parameter passed on as a protocol's argument meets its bounds
+                    // too, or generic code could not rely on them (§7.2).
+                    for (param, argument) in zip(proto.genericParams, written) {
+                        guard case .type(let bounds) = param.kind, case .type(let given) = argument,
+                              !isConcreteTypeArgs([argument]) else { continue }
+                        for case .nominal(let wanted, _) in bounds.map({ types[$0] })
+                        where !rules.conforms(given, to: wanted, typeParamBounds: typeParamBounds) {
+                            diagnostics.error(
+                                .typeMismatch,
+                                "`\(types.format(given, symbols: symbols))` does not conform to `\(symbols.name(of: wanted))`, which `\(proto.name)` needs of `\(param.name)` (§7.2)",
+                                at: conformanceSpan)
+                        }
+                    }
                                     for (reqAssoc, reqBounds) in proto.assocTypes {
                         guard let boundTy = bindings[reqAssoc] else {
                             diagnostics.error(

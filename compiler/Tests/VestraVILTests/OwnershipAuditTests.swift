@@ -338,4 +338,12 @@ struct OwnershipAuditTests {
         #expect(accepted("protocol P[T: P[T]] { func f() -> Int }"))
         #expect(accepted("protocol P { func f() -> Int }\nnonescaping struct S { let d: dyn P }\nfunc g(_ s: S) { let t = copy s\n _ = t }"))
     }
+
+    @Test("A conformance gives a protocol only arguments that meet its parameters' bounds")
+    func protocolParameterBounds() {
+        let base = "protocol P[T: Eq] { func get() -> Int }\nstruct B[X] {}\n"
+        #expect(!accepted(base + "extension[X] B[X]: P[X] { func get() -> Int { 1 } }"))
+        #expect(accepted(base + "extension[X: Eq] B[X]: P[X] { func get() -> Int { 1 } }"))
+        #expect(accepted("protocol Q[X] {}\nstruct W[T, S: Q[T]] {}"))
+    }
 }
