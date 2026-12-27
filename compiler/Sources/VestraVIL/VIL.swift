@@ -256,6 +256,16 @@ public enum VILInstruction: Sendable {
     case mintView(dest: LocalID, sources: [ViewSource], isWritable: Bool, isSplitPiece: Bool, splitGroupID: Int?, span: SourceSpan)
     case storeView(destPlace: Place, valueLocal: LocalID, isThroughView: Bool, span: SourceSpan)
 
+    // Loans (`LoanAnalysis`)
+    /// `dest` now views `place`.
+    case loanBorrow(dest: LocalID, place: Place, mode: BorrowMode, span: SourceSpan)
+    /// `dest` now views what the values in `from` view.
+    case loanDerive(dest: LocalID, from: [LocalID], span: SourceSpan)
+    /// A value is stored at `dest`, which may be reached through a view.
+    case loanStore(dest: Place, value: LocalID?, span: SourceSpan)
+    /// The temporaries of a statement end.
+    case tempEnd([LocalID], span: SourceSpan)
+
     // Calls & operations
     case call(
         calleeSym: SymbolID?,
@@ -449,6 +459,10 @@ public enum VILPrinter {
             let sStr = srcs.map(\.description).joined(separator: ", ")
             return "mint_view \(d) [\(sStr)]\(w ? " writable" : "")\(sp ? " split" : "")"
         case .storeView(let dst, let v, let thr, _): return "store_view \(dst) <- \(v)\(thr ? " [through]" : "")"
+        case .loanBorrow(let d, let p, let m, _): return "loan_borrow \(d) = \(m.rawValue) \(p)"
+        case .loanDerive(let d, let from, _): return "loan_derive \(d) <- [\(from.map(\.description).joined(separator: ", "))]"
+        case .loanStore(let d, let v, _): return "loan_store \(d) <- \(v.map(\.description) ?? "-")"
+        case .tempEnd(let ls, _): return "temp_end [\(ls.map(\.description).joined(separator: ", "))]"
         case .call(_, let name, _, _, let args, let d, _):
             let aStr = args.map { "\($0.mode.rawValue) \($0.operand)" }.joined(separator: ", ")
             return "\(d.map { "\($0) = " } ?? "")call \(name)(\(aStr))"

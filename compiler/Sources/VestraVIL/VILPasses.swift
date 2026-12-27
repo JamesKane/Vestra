@@ -27,6 +27,8 @@ public final class VILVerifier {
         runPass2Linearity(fn, stateAtInst: pass1)
         runPass3Exclusivity(fn)
         runPass4ViewLifetimes(fn, stateAtInst: pass1)
+        var loans = LoanAnalysis(fn: fn, program: program, diagnostics: diagnostics, isUnionPlace: { self.isUnionPlace($0, in: fn) })
+        loans.run()
         runPass5NoPanicAndDeinit(fn, stateAtInst: pass1)
 
         for closure in fn.nestedClosures {

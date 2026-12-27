@@ -306,6 +306,10 @@ private struct LoweredValue {
     let viewSources: [ViewSource]
     let isSplitPiece: Bool
     let splitGroupID: Int?
+    /// For a value with no local or place of its own: the locals its views come from.
+    let carried: [LocalID]
+
+    var loanFrom: [LocalID] { localID.map { [$0] } ?? place.map { [$0.root] } ?? carried }
 
     init(
         operand: VILOperand,
@@ -315,7 +319,8 @@ private struct LoweredValue {
         isNilLiteral: Bool = false,
         viewSources: [ViewSource] = [],
         isSplitPiece: Bool = false,
-        splitGroupID: Int? = nil
+        splitGroupID: Int? = nil,
+        carried: [LocalID] = []
     ) {
         self.operand = operand
         self.type = type
@@ -325,6 +330,7 @@ private struct LoweredValue {
         self.viewSources = viewSources
         self.isSplitPiece = isSplitPiece
         self.splitGroupID = splitGroupID
+        self.carried = carried
     }
 }
 
@@ -362,6 +368,8 @@ private final class FnLowerCtx {
     var localSplitGroup: [LocalID: Int] = [:]
     /// Tracks outer names already bound as closure captures in this closure.
     var captureLocals: [String: LocalID] = [:]
+    /// Temporaries that end with the statement being lowered.
+    var pendingTemps: [LocalID] = []
 
     init(
         builder: VILBuilder,
@@ -455,6 +463,7 @@ private final class FnLowerCtx {
             hasDeinit: builder.hasDeinitType(type)
         )
         fn.addLocal(info)
+        if kind == .temp { pendingTemps.append(id) }
         if kind != .temp && kind != .dropFlag {
             scopes[scopes.count - 1][name] = id
             scopeLocals[scopeLocals.count - 1].append(id)
@@ -468,6 +477,12 @@ private final class FnLowerCtx {
 
     func makeTemp(type: TypeID, span: SourceSpan) -> LocalID {
         declareLocal(name: "_tmp\(fn.locals.count)", type: type, isMutable: false, kind: .temp, span: span)
+    }
+
+    /// `dest` takes the views of `values`, if its type can hold any.
+    func derive(_ dest: LocalID?, from values: [LoweredValue], span: SourceSpan) {
+        guard let dest, fn.locals[dest.rawValue].isNonescaping else { return }
+        emit(.loanDerive(dest: dest, from: values.flatMap(\.loanFrom), span: span))
     }
 
     func lookupLocal(_ name: String) -> LocalID? {
@@ -532,6 +547,18 @@ private final class FnLowerCtx {
     }
 
     func lowerStmt(_ stmtID: StmtID, wantResult: Bool, resultIsDynBorrow: Bool = false) -> LoweredValue? {
+        let mark = pendingTemps.count
+        let value = lowerStmtBody(stmtID, wantResult: wantResult, resultIsDynBorrow: resultIsDynBorrow)
+        // A temporary ends with its statement, except the one that is the block's value.
+        let kept = value?.loanFrom ?? []
+        let ended = pendingTemps[mark...].filter { !kept.contains($0) }
+        if !ended.isEmpty { emit(.tempEnd(ended, span: ast.arena[stmtID].span)) }
+        pendingTemps.removeSubrange(mark...)
+        pendingTemps.append(contentsOf: kept.filter { fn.locals[$0.rawValue].kind == .temp })
+        return value
+    }
+
+    private func lowerStmtBody(_ stmtID: StmtID, wantResult: Bool, resultIsDynBorrow: Bool) -> LoweredValue? {
         let node = ast.arena[stmtID]
         switch node.kind {
         case .binding(let isMut, let patID, _, let valExpr):
@@ -564,6 +591,7 @@ private final class FnLowerCtx {
                     emit(.storeView(destPlace: place, valueLocal: valLocal, isThroughView: isThroughView, span: node.span))
                     localViewSources[place.root] = (localViewSources[place.root] ?? []) + rhsVal.viewSources
                 }
+                defer { emit(.loanStore(dest: place, value: rhsVal.loanFrom.first, span: node.span)) }
                 if isThroughView && !place.projections.isEmpty {
                     // Writing through a MutSpan element (`dst[0] = v`) reads/borrows `dst` inout without overwriting `dst` itself.
                     let b = freshBorrow()
@@ -589,6 +617,8 @@ private final class FnLowerCtx {
                 let srcs = val.place.map { [ViewSource.place($0, mode: .read)] } ?? val.viewSources
                 localViewSources[tmp] = srcs
                 emit(.mintView(dest: tmp, sources: srcs, isWritable: false, isSplitPiece: false, splitGroupID: nil, span: node.span))
+                if let p = val.place { emit(.loanBorrow(dest: tmp, place: p, mode: .read, span: node.span)) }
+                else { derive(tmp, from: [val], span: node.span) }
                 return LoweredValue(operand: .local(tmp), type: fn.returnType, localID: tmp, viewSources: srcs)
             }
             return wantResult ? val : nil
@@ -704,7 +734,7 @@ private final class FnLowerCtx {
             switchToBlock(bodyBB)
             pushScope()
             let innerTy = unwrapOptionalType(scrutVal.type)
-            let innerVal = LoweredValue(operand: .constant("unwrapped"), type: innerTy, viewSources: scrutVal.viewSources)
+            let innerVal = LoweredValue(operand: .constant("unwrapped"), type: innerTy, viewSources: scrutVal.viewSources, carried: scrutVal.loanFrom)
             bindPattern(patID, value: innerVal, isMutable: false, isBorrowed: !isSink && scrutVal.place != nil, borrowSource: scrutVal.place, span: span)
             loopStack.append(LoopTargets(label: label, headerBlock: headerBB, exitBlock: exitBB, scopeDepth: scopeDepth, isConsuming: false))
             _ = lowerBlock(body, expectedResult: false)
@@ -807,11 +837,11 @@ private final class FnLowerCtx {
                 return lowerPlaceUse(place, type: ty, mode: mode, span: node.span)
             }
             let baseVal = lowerExpr(baseExpr, mode: .read)
-            return LoweredValue(operand: .constant(".\(fieldName)"), type: ty, viewSources: baseVal.viewSources)
+            return LoweredValue(operand: .constant(".\(fieldName)"), type: ty, viewSources: baseVal.viewSources, carried: baseVal.loanFrom)
 
         case .optionalMember(let baseExpr, let fieldName):
             let baseVal = lowerExpr(baseExpr, mode: .read)
-            return LoweredValue(operand: .constant("?.\(fieldName)"), type: ty, viewSources: baseVal.viewSources)
+            return LoweredValue(operand: .constant("?.\(fieldName)"), type: ty, viewSources: baseVal.viewSources, carried: baseVal.loanFrom)
 
         case .bracketApply(let baseExpr, let args):
             // Check if this is indexing on array/Span/MutSpan
@@ -830,7 +860,7 @@ private final class FnLowerCtx {
                 let baseVal = lowerExpr(baseExpr, mode: .read)
                 for a in args { if case .arg(let ca) = a.kind { _ = lowerExpr(ca.expr, mode: .read) } }
                 emit(.boundsCheck(span: node.span))
-                return LoweredValue(operand: .constant("elem"), type: ty, viewSources: baseVal.viewSources)
+                return LoweredValue(operand: .constant("elem"), type: ty, viewSources: baseVal.viewSources, carried: baseVal.loanFrom)
             }
             return LoweredValue(operand: .constant("inst"), type: ty)
 
@@ -841,6 +871,7 @@ private final class FnLowerCtx {
                 let srcs = viewSourcesOfPlace(place, mode: .read)
                 if builder.isNonescapingType(ty, typeParamBounds: typeParamBounds) {
                     localViewSources[dst] = srcs
+                    emit(.loanDerive(dest: dst, from: [place.root], span: node.span))
                 }
                 return LoweredValue(operand: .local(dst), type: ty, localID: dst, viewSources: srcs)
             }
@@ -855,7 +886,7 @@ private final class FnLowerCtx {
             if op == .negate && builder.program.types.isInteger(ty) {
                 emit(.checkedUnaryNeg(span: node.span))
             }
-            return LoweredValue(operand: .constant("unop"), type: ty, viewSources: v.viewSources)
+            return LoweredValue(operand: .constant("unop"), type: ty, viewSources: v.viewSources, carried: v.loanFrom)
 
         case .binary(let op, let lhs, let rhs):
             _ = lowerExpr(lhs, mode: .read)
@@ -870,7 +901,7 @@ private final class FnLowerCtx {
         case .forceUnwrap(let inner):
             let v = lowerExpr(inner, mode: mode)
             emit(.forceUnwrap(span: node.span))
-            return LoweredValue(operand: .constant("unwrap"), type: ty, viewSources: v.viewSources)
+            return LoweredValue(operand: .constant("unwrap"), type: ty, viewSources: v.viewSources, carried: v.loanFrom)
 
         case .try(let kind, let inner):
             let v = lowerExpr(inner, mode: mode)
@@ -897,15 +928,18 @@ private final class FnLowerCtx {
 
         case .tuple(let elems):
             var allSources: [ViewSource] = []
+            var values: [LoweredValue] = []
             for e in elems {
                 let ev = lowerExpr(e, mode: .sink)
                 allSources.append(contentsOf: ev.viewSources)
+                values.append(ev)
             }
             let tmp = makeTemp(type: ty, span: node.span)
             if builder.isNonescapingType(ty, typeParamBounds: typeParamBounds) {
                 let srcs = allSources.isEmpty ? [.scope(scopeDepth)] : allSources
                 localViewSources[tmp] = srcs
                 emit(.mintView(dest: tmp, sources: srcs, isWritable: builder.isWritableViewType(ty), isSplitPiece: false, splitGroupID: nil, span: node.span))
+                derive(tmp, from: values, span: node.span)
                 return LoweredValue(operand: .local(tmp), type: ty, localID: tmp, viewSources: srcs)
             }
             return LoweredValue(operand: .local(tmp), type: ty, localID: tmp)
@@ -913,8 +947,10 @@ private final class FnLowerCtx {
         case .arrayLiteral(let elems):
             var allSources: [ViewSource] = []
             var elemIsNil: [Bool] = []
+            var values: [LoweredValue] = []
             for e in elems {
                 let ev = lowerExpr(e, mode: .sink)
+                values.append(ev)
                 allSources.append(contentsOf: ev.viewSources)
                 elemIsNil.append(ev.isNilLiteral)
             }
@@ -922,6 +958,7 @@ private final class FnLowerCtx {
             for (idx, isNil) in elemIsNil.enumerated() {
                 emit(.arrayInitElement(Place(root: tmp, projections: [.constIndex(idx)]), isNil: isNil, span: node.span))
             }
+            derive(tmp, from: values, span: node.span)
             return LoweredValue(operand: .local(tmp), type: ty, localID: tmp, viewSources: allSources)
 
         case .arrayRepeat(let valExpr, let countExpr):
@@ -1067,6 +1104,7 @@ private final class FnLowerCtx {
                 if builder.isNonescapingType(type, typeParamBounds: typeParamBounds) {
                     localViewSources[dst] = srcs
                     emit(.mintView(dest: dst, sources: srcs, isWritable: builder.isWritableViewType(type), isSplitPiece: false, splitGroupID: nil, span: span))
+                    emit(.loanDerive(dest: dst, from: [place.root], span: span))
                 }
                 return LoweredValue(operand: .local(dst), type: type, localID: dst, place: place, viewSources: srcs)
             } else {
@@ -1079,6 +1117,7 @@ private final class FnLowerCtx {
                     let splitG = place.projections.isEmpty ? localSplitGroup[place.root] : nil
                     if let sg = splitG { localSplitGroup[dst] = sg }
                     emit(.mintView(dest: dst, sources: srcs, isWritable: builder.isWritableViewType(type), isSplitPiece: splitG != nil, splitGroupID: splitG, span: span))
+                    emit(.loanDerive(dest: dst, from: [place.root], span: span))
                 }
                 _ = rootInfo
                 return LoweredValue(operand: .local(dst), type: type, localID: dst, place: place, viewSources: srcs)
@@ -1144,6 +1183,8 @@ private final class FnLowerCtx {
                 }
                 localViewSources[dst] = srcs
                 emit(.mintView(dest: dst, sources: srcs, isWritable: isMut, isSplitPiece: false, splitGroupID: nil, span: span))
+                if let p = recvVal.place { emit(.loanBorrow(dest: dst, place: p, mode: isMut ? .inoutMut : .read, span: span)) }
+                else { derive(dst, from: [recvVal], span: span) }
                 return LoweredValue(operand: .local(dst), type: resultType, localID: dst, viewSources: srcs)
             }
 
@@ -1167,6 +1208,8 @@ private final class FnLowerCtx {
                 let srcs: [ViewSource] = argVal.place.map { [.place($0, mode: isMut ? .inoutMut : .read)] } ?? [.scope(scopeDepth)]
                 localViewSources[dst] = srcs
                 emit(.mintView(dest: dst, sources: srcs, isWritable: isMut, isSplitPiece: false, splitGroupID: nil, span: span))
+                if let p = argVal.place { emit(.loanBorrow(dest: dst, place: p, mode: isMut ? .inoutMut : .read, span: span)) }
+                else { derive(dst, from: [argVal], span: span) }
                 return LoweredValue(operand: .local(dst), type: resultType, localID: dst, viewSources: srcs)
             }
 
@@ -1259,15 +1302,18 @@ private final class FnLowerCtx {
         let calleeTy = exprType(calleeExpr)
         if case .metatype = builder.program.types[calleeTy] {
             var allSources: [ViewSource] = []
+            var values: [LoweredValue] = []
             for a in args {
                 let av = lowerExpr(a.expr, mode: .sink)
                 allSources.append(contentsOf: av.viewSources)
+                values.append(av)
             }
             let tmp = makeTemp(type: resultType, span: span)
             if builder.isNonescapingType(resultType, typeParamBounds: typeParamBounds) {
                 let srcs = allSources.isEmpty ? [.scope(scopeDepth)] : allSources
                 localViewSources[tmp] = srcs
                 emit(.mintView(dest: tmp, sources: srcs, isWritable: builder.isWritableViewType(resultType), isSplitPiece: false, splitGroupID: nil, span: span))
+                derive(tmp, from: values, span: span)
                 return LoweredValue(operand: .local(tmp), type: resultType, localID: tmp, viewSources: srcs)
             }
             return LoweredValue(operand: .local(tmp), type: resultType, localID: tmp)
@@ -1560,7 +1606,7 @@ private final class FnLowerCtx {
         if let (patID, isSink, scrutVal) = ifLetInfo {
             pushScope()
             let innerTy = unwrapOptionalType(scrutVal.type)
-            let innerVal = LoweredValue(operand: .constant("unwrapped"), type: innerTy, viewSources: scrutVal.viewSources)
+            let innerVal = LoweredValue(operand: .constant("unwrapped"), type: innerTy, viewSources: scrutVal.viewSources, carried: scrutVal.loanFrom)
             bindPattern(patID, value: innerVal, isMutable: false, isBorrowed: !isSink && scrutVal.place != nil, borrowSource: scrutVal.place, span: span)
             if let tv = lowerBlock(thenBlock, expectedResult: wantRes) { mergedSources.append(contentsOf: tv.viewSources) }
             if !currentBlockTerminated { popScope(span: span); terminate(.br(mergeBB)) }
@@ -1826,6 +1872,7 @@ private final class FnLowerCtx {
                 localViewSources[lid] = value.viewSources
                 if let sg = value.splitGroupID { localSplitGroup[lid] = sg }
                 emit(.mintView(dest: lid, sources: value.viewSources, isWritable: builder.isWritableViewType(value.type), isSplitPiece: value.isSplitPiece, splitGroupID: value.splitGroupID, span: pat.span))
+                derive(lid, from: [value], span: pat.span)
             }
 
         case .tuple(let subPats):
@@ -1838,7 +1885,8 @@ private final class FnLowerCtx {
                     type: eTy,
                     viewSources: value.viewSources,
                     isSplitPiece: value.isSplitPiece,
-                    splitGroupID: value.splitGroupID
+                    splitGroupID: value.splitGroupID,
+                    carried: value.loanFrom
                 )
                 bindPattern(sub, value: subVal, isMutable: isMutable, isBorrowed: isBorrowed, borrowSource: borrowSource, span: pat.span)
             }
@@ -1858,7 +1906,7 @@ private final class FnLowerCtx {
             }
             for fp in fieldPats {
                 let fTy = structFields.first(where: { $0.name == fp.name }).map { builder.program.rules.substitute($0.type, with: subst) } ?? builder.program.types.errorType
-                let subVal = LoweredValue(operand: .constant("field.\(fp.name)"), type: fTy, viewSources: value.viewSources)
+                let subVal = LoweredValue(operand: .constant("field.\(fp.name)"), type: fTy, viewSources: value.viewSources, carried: value.loanFrom)
                 bindPattern(fp.pattern, value: subVal, isMutable: isMutable, isBorrowed: isBorrowed, borrowSource: borrowSource, span: fp.span)
             }
 
@@ -1878,7 +1926,7 @@ private final class FnLowerCtx {
             }
             for (i, sub) in subPats.enumerated() {
                 let pTy = i < payloadTypes.count ? payloadTypes[i] : builder.program.types.errorType
-                let subVal = LoweredValue(operand: .constant("payload.\(i)"), type: pTy, viewSources: value.viewSources)
+                let subVal = LoweredValue(operand: .constant("payload.\(i)"), type: pTy, viewSources: value.viewSources, carried: value.loanFrom)
                 bindPattern(sub, value: subVal, isMutable: isMutable, isBorrowed: isBorrowed, borrowSource: borrowSource, span: pat.span)
             }
 

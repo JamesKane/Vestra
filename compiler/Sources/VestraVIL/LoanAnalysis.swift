@@ -1,0 +1,227 @@
+import VestraCore
+import VestraDiagnostics
+import VestraSema
+
+// The forward loan analysis of §5.3-§5.5, after `experiments/calculus/core.py`.
+//
+// Every local that holds a view has a bound: what it views. An access to a place
+// spoils every holder of that place that it conflicts with, and a spoiled value
+// may not be used. Liveness is never computed.
+
+enum LoanSource: Hashable {
+    case place(Place)
+    /// Whatever a parameter already viewed when the function was called.
+    case own(LocalID)
+}
+
+struct Held: Hashable {
+    let source: LoanSource
+    let access: BorrowMode
+}
+
+struct Spoil: Equatable {
+    enum Cause { case read, written, moved, gone }
+    let cause: Cause
+    let place: Place
+    let at: SourceSpan
+}
+
+struct LocalLoans: Equatable {
+    var bound: Set<Held> = []
+    var spoiled: Spoil? = nil
+}
+
+/// What each local holds. A local that is absent holds nothing.
+struct LoanState: Equatable {
+    var locals: [LocalID: LocalLoans] = [:]
+
+    mutating func join(_ other: LoanState) {
+        for (id, loans) in other.locals {
+            var mine = locals[id] ?? LocalLoans()
+            mine.bound.formUnion(loans.bound)
+            mine.spoiled = mine.spoiled ?? loans.spoiled
+            locals[id] = mine
+        }
+    }
+}
+
+struct LoanAnalysis {
+    let fn: VILFunction
+    let program: TypedProgram
+    let diagnostics: DiagnosticEngine
+    let isUnionPlace: (Place) -> Bool
+
+    private var state = LoanState()
+    private var reporting = false
+    private var reported: Set<LocalID> = []
+
+    init(fn: VILFunction, program: TypedProgram, diagnostics: DiagnosticEngine, isUnionPlace: @escaping (Place) -> Bool) {
+        self.fn = fn
+        self.program = program
+        self.diagnostics = diagnostics
+        self.isUnionPlace = isUnionPlace
+    }
+
+    mutating func run() {
+        guard !fn.blocks.isEmpty else { return }
+        var entry = LoanState()
+        for local in fn.locals where local.isNonescaping {
+            switch local.kind {
+            case .param, .closureCapture:
+                let access: BorrowMode = local.isWritableView ? .inoutMut : .read
+                entry.locals[local.id] = LocalLoans(bound: [Held(source: .own(local.id), access: access)])
+            default:
+                break
+            }
+        }
+
+        // The lattice is finite and every transfer is monotone, so this ends.
+        var atEntry: [BlockID: LoanState] = [fn.entryBlock: entry]
+        var work: [BlockID] = [fn.entryBlock]
+        while let id = work.popLast() {
+            let block = fn.blocks[id.rawValue]
+            state = atEntry[id] ?? LoanState()
+            for inst in block.instructions { transfer(inst) }
+            for successor in block.successors {
+                var next = atEntry[successor] ?? LoanState()
+                next.join(state)
+                if atEntry[successor] != next {
+                    atEntry[successor] = next
+                    work.append(successor)
+                }
+            }
+        }
+
+        reporting = true
+        for block in fn.blocks {
+            guard let start = atEntry[block.id] else { continue }
+            state = start
+            for inst in block.instructions { transfer(inst) }
+        }
+    }
+
+    // MARK: - Transfer
+
+    private mutating func transfer(_ inst: VILInstruction) {
+        switch inst {
+        case .readPlace(let p, let span), .copyPlace(let p, _, _, let span):
+            access(p, .read, at: span)
+        case .movePlace(let p, _, let span):
+            access(p, .inoutMut, cause: .moved, at: span)
+        case .destructure(let p, let span), .optTake(let p, _, let span):
+            access(p, .inoutMut, at: span)
+        case .assignPlace(let p, _, _, let span), .optPut(let p, _, let span), .optReplace(let p, _, _, let span):
+            access(p, .inoutMut, overwrite: p.projections.isEmpty, at: span)
+        case .loanBorrow(let dest, let place, let mode, let span):
+            access(place, mode, at: span)
+            state.locals[dest] = LocalLoans(bound: held(place, mode))
+        case .loanDerive(let dest, let from, let span):
+            var bound: Set<Held> = []
+            for source in from {
+                use(source, at: span)
+                bound.formUnion(state.locals[source]?.bound ?? [])
+            }
+            state.locals[dest] = LocalLoans(bound: bound)
+        case .loanStore(let dest, let value, let span):
+            store(dest, value, at: span)
+        case .call(_, _, _, _, let args, _, let span):
+            for arg in args {
+                if case .local(let id) = arg.operand { use(id, at: span) }
+            }
+        case .scopeExit(let locals, let span), .tempEnd(let locals, let span):
+            for id in locals { drop(id, at: span) }
+        default:
+            break
+        }
+    }
+
+    /// An access to a place: every live holder it conflicts with is spoiled.
+    private mutating func access(
+        _ p: Place, _ mode: BorrowMode, overwrite: Bool = false, cause: Spoil.Cause? = nil, at span: SourceSpan
+    ) {
+        if !overwrite { use(p.root, at: span) }
+        for (id, loans) in state.locals where loans.spoiled == nil {
+            let conflicts = loans.bound.contains { held in
+                guard case .place(let q) = held.source else { return false }
+                return (mode == .inoutMut || held.access == .inoutMut) && p.overlaps(q, isUnionAt: isUnionPlace)
+            }
+            if conflicts {
+                let why = cause ?? (mode == .inoutMut ? .written : .read)
+                state.locals[id]?.spoiled = Spoil(cause: why, place: p, at: span)
+            }
+        }
+    }
+
+    /// The bound of a borrow of `p`: the place, and what the value there views.
+    private func held(_ p: Place, _ mode: BorrowMode) -> Set<Held> {
+        let root = fn.locals[p.root.rawValue]
+        var bound: Set<Held> = []
+        // What is reached through a `Span` is copied out of its view, not borrowed from the `Span`.
+        if p.projections.isEmpty || !isSpan(root.type) {
+            bound.insert(Held(source: .place(p), access: mode))
+        }
+        if root.isNonescaping || p.projections.contains(.deref) {
+            bound.formUnion(state.locals[p.root]?.bound ?? [])
+        }
+        return bound
+    }
+
+    private mutating func store(_ dest: Place, _ value: LocalID?, at span: SourceSpan) {
+        let whole = dest.projections.isEmpty
+        access(dest, .inoutMut, overwrite: whole, at: span)
+        var bound: Set<Held> = []
+        if let value {
+            use(value, at: span)
+            bound = state.locals[value]?.bound ?? []
+        }
+        if whole {
+            state.locals[dest.root] = LocalLoans(bound: bound)
+        } else if !bound.isEmpty {
+            state.locals[dest.root, default: LocalLoans()].bound.formUnion(bound)
+        }
+    }
+
+    private mutating func drop(_ id: LocalID, at span: SourceSpan) {
+        let dying = Place(root: id)
+        for (other, loans) in state.locals where loans.spoiled == nil && other != id {
+            let views = loans.bound.contains { held in
+                if case .place(let q) = held.source { return q.root == id }
+                return false
+            }
+            if views { state.locals[other]?.spoiled = Spoil(cause: .gone, place: dying, at: span) }
+        }
+        state.locals[id] = nil
+    }
+
+    private mutating func use(_ id: LocalID, at span: SourceSpan) {
+        guard reporting, let spoil = state.locals[id]?.spoiled, reported.insert(id).inserted else { return }
+        // The passes this one is replacing may have said so already.
+        if diagnostics.diagnostics.contains(where: { $0.primarySpan == span }) { return }
+        let name = displayName(id)
+        let target = displayName(spoil.place.root)
+        let tag: DiagnosticTag
+        let what: String
+        switch spoil.cause {
+        case .read: (tag, what) = (.exclusivity, "`\(target)` was read")
+        case .written: (tag, what) = (.exclusivity, "`\(target)` was changed")
+        case .moved: (tag, what) = (.movedWhileBorrowed, "`\(target)` was moved")
+        case .gone: (tag, what) = (.viewEscapes, "`\(target)` is gone")
+        }
+        diagnostics.error(
+            tag,
+            "cannot use \(name == "" ? "this view" : "`\(name)`"): \(what) while it was viewed (§5.4)",
+            at: span,
+            labels: [DiagnosticLabel(span: spoil.at, message: "\(what) here")]
+        )
+    }
+
+    private func displayName(_ id: LocalID) -> String {
+        let local = fn.locals[id.rawValue]
+        return local.kind == .temp ? "" : local.name
+    }
+
+    private func isSpan(_ ty: TypeID) -> Bool {
+        if case .nominal(let sym, _) = program.types[ty] { return sym == program.symbols.spanSym }
+        return false
+    }
+}
