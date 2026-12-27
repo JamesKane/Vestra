@@ -553,6 +553,22 @@ public enum DeclKind: Equatable, Sendable {
     case comptimeBlock(Block)
     case typeAlias(TypeAliasDecl)
     case moduleAsm(StmtID)
+
+    /// Those written on it. A `comptime` block's and an `asm`'s are in `ASTArena.gates`.
+    public var attributes: [Attribute] {
+        switch self {
+        case .function(let d): return d.attributes
+        case .struct(let d): return d.attributes
+        case .enum(let d): return d.attributes
+        case .protocol(let d): return d.attributes
+        case .extension(let d): return d.attributes
+        case .const(let d): return d.attributes
+        case .static(let d): return d.attributes
+        case .derive(let d): return d.attributes
+        case .typeAlias(let d): return d.attributes
+        case .comptimeBlock, .moduleAsm: return []
+        }
+    }
 }
 
 public struct TypeAliasDecl: Equatable, Sendable {

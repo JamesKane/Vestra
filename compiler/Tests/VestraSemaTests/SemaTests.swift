@@ -1375,3 +1375,11 @@ struct Guard { var n: Int
     let (_, bad, _) = checkSources(files: [("bad.vst", prelude + "func h() { f() }")])
     #expect(bad.hasErrors)
 }
+
+@Test func inactiveDeclarationsAreNotThere() {
+    let source = "module m\n@when(cfg.pointerBits == 32) func f() {}\n@when(cfg.pointerBits == 64) func f() {}\n"
+    let (_, ok, sm) = checkSources(files: [("ok.vst", source + "func g() { f() }")])
+    #expect(!ok.hasErrors, "\(ok.renderAll(using: sm))")
+    let (_, bad, _) = checkSources(files: [("bad.vst", "module m\n@when(cfg.pointerBits == 32) func f() {}\nfunc g() { f() }")])
+    #expect(bad.hasErrors)
+}

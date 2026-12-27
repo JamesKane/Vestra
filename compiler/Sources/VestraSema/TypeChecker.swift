@@ -169,6 +169,24 @@ public final class TypeChecker {
     }
 
     public func check(libFiles: [SourceFileAST], sourceFiles: [SourceFileAST]) -> TypedProgram {
+        // A declaration whose `@when` is false is not there.
+        var libFiles = libFiles, sourceFiles = sourceFiles
+        var gated: [FileID: [[Attribute]]] = [:]
+        func prune(_ ast: inout SourceFileAST) {
+            currentFile = ast.fileID
+            currentModule = symbols.coreModuleID
+            currentAST = ast
+            let arena = ast.arena
+            ast.declarations.removeAll { decl in
+                let gates = (arena.gates[decl] ?? []) + arena[decl].kind.attributes.filter { $0.name == "when" }
+                if gates.isEmpty { return false }
+                gated[currentFile, default: []].append(gates)
+                return gates.contains { $0.args.count == 1 && evalConstExpr($0.args[0].expr) == .bool(false) }
+            }
+        }
+        for index in libFiles.indices { prune(&libFiles[index]) }
+        for index in sourceFiles.indices { prune(&sourceFiles[index]) }
+
         // Pass 1: Register modules (enforcing closed-module boundaries) and collect top-level decls.
         for ast in libFiles {
             registerFile(ast, isLibrary: true)
@@ -177,7 +195,7 @@ public final class TypeChecker {
             registerFile(ast, isLibrary: false)
         }
 
-        var allFiles = libFiles + sourceFiles
+        let allFiles = libFiles + sourceFiles
         for ast in allFiles {
             allASTs[ast.fileID] = ast
         }
@@ -186,18 +204,11 @@ public final class TypeChecker {
         for ast in allFiles {
             resolveImports(for: ast)
         }
-        // A module-level block or `asm` whose `@when` is false is not there.
-        for index in allFiles.indices where !allFiles[index].arena.gates.isEmpty {
-            let ast = allFiles[index]
+        for ast in allFiles {
             currentFile = ast.fileID
             currentModule = fileModules[ast.fileID]!
             currentAST = ast
-            allFiles[index].declarations.removeAll { decl in
-                let gates = ast.arena.gates[decl] ?? []
-                validateWhenAttributes(gates)
-                return gates.contains { $0.args.count == 1 && evalConstExpr($0.args[0].expr) == .bool(false) }
-            }
-            allASTs[ast.fileID] = allFiles[index]
+            for gates in gated[ast.fileID] ?? [] { validateWhenAttributes(gates) }
         }
 
         // Pass 2b: Resolve consts, nominal fields/cases, function signatures, and extensions.
