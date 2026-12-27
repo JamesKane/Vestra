@@ -6,11 +6,13 @@ import VestraSyntax
 extension TypeChecker {
     // MARK: - LValue, Addr & Literal Helpers
 
-    func checkMutableLValue(_ exprID: ExprID, at span: SourceSpan) {
+    /// Whether the place may be written. `throughView` asks only that the `MutSpan`
+    /// in it may be written through (§5.3 rule 3).
+    func checkMutableLValue(_ exprID: ExprID, at span: SourceSpan, throughView: Bool = false) {
         switch currentAST.arena[exprID].kind {
         case .ident(let name):
             if let local = lookupLocal(name) {
-                if !local.isMutable {
+                if !local.isMutable && !(throughView && local.isOwned) {
                     diagnostics.error(.typeMismatch, "cannot mutate immutable binding `\(name)`", at: span)
                 }
                 if !mutatedCaptureStack.isEmpty {
@@ -31,7 +33,7 @@ extension TypeChecker {
             diagnostics.error(.typeMismatch, "cannot assign to non-mutable identifier `\(name)`", at: span)
 
         case .selfLower:
-            if currentReceiverMode != .inout {
+            if currentReceiverMode != .inout && !(throughView && currentReceiverMode == .sink) {
                 diagnostics.error(.typeMismatch, "cannot mutate `self` in a non-`inout` method", at: span)
             }
 
@@ -45,13 +47,14 @@ extension TypeChecker {
                     return
                 }
             }
-            checkMutableLValue(base, at: currentAST.arena[base].span)
+            checkMutableLValue(base, at: currentAST.arena[base].span, throughView: throughView)
 
         case .bracketApply(let base, _):
             if let baseTy = exprTypes[currentFile]?[base] {
                 switch types[baseTy] {
                 case .nominal(let sym, _) where sym == symbols.mutSpanSym:
-                    return // MutSpan elements are always mutable
+                    checkMutableLValue(base, at: currentAST.arena[base].span, throughView: true)
+                    return
                 case .nominal(let sym, _) where sym == symbols.spanSym:
                     diagnostics.error(.typeMismatch, "cannot mutate element through immutable `Span`", at: span)
                     return
@@ -62,6 +65,8 @@ extension TypeChecker {
             checkMutableLValue(base, at: currentAST.arena[base].span)
 
         default:
+            // A view just made is nobody else's.
+            if throughView { return }
             diagnostics.error(.typeMismatch, "expression is not a mutable lvalue", at: span)
         }
     }
@@ -184,10 +189,12 @@ extension TypeChecker {
         _ = scopes.popLast()
     }
 
-    func bindLocal(_ name: String, type: TypeID, isMutable: Bool) {
+    /// `isOwned` marks a `sink` parameter: not assignable, yet a view in it is the
+    /// function's own to write through.
+    func bindLocal(_ name: String, type: TypeID, isMutable: Bool, isOwned: Bool = false) {
         if name == "_" { return }
         if scopes.isEmpty { scopes.append([:]) }
-        scopes[scopes.count - 1][name] = (type, isMutable)
+        scopes[scopes.count - 1][name] = (type, isMutable, isOwned)
     }
 
     func localScopeDepth(of name: String) -> Int? {
@@ -214,7 +221,7 @@ extension TypeChecker {
         }
     }
 
-    func lookupLocal(_ name: String, at span: SourceSpan? = nil) -> (type: TypeID, isMutable: Bool)? {
+    func lookupLocal(_ name: String, at span: SourceSpan? = nil) -> (type: TypeID, isMutable: Bool, isOwned: Bool)? {
         for idx in stride(from: scopes.count - 1, through: 0, by: -1) {
             if let entry = scopes[idx][name] {
                 if let span, !captureStack.isEmpty {

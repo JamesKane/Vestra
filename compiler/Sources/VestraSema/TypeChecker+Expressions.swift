@@ -307,7 +307,7 @@ extension TypeChecker {
                     }
                     mode = written
                 }
-                bindLocal(pName, type: pTy, isMutable: mode == .inout)
+                bindLocal(pName, type: pTy, isMutable: mode == .inout, isOwned: mode == .sink)
                 paramFnTypes.append(FnParamType(mode: mode, type: pTy))
             }
             // The row is that of the type the closure is checked against, never that of

@@ -1061,3 +1061,25 @@ struct Guard { var n: Int
         #expect(diag.hasErrors, "\(bad)")
     }
 }
+
+@Test func viewsAreWrittenOnlyThroughMutablePlaces() {
+    let head = "module m\nstruct R { var slots: MutSpan[Int] }\n"
+    let (_, ok, sm) = checkSources(files: [("ok.vst", head + """
+    func f(_ w: sink MutSpan[Int]) { w[0] = 1 }
+    func g(_ d: inout MutSpan[Int]) { d[0] = 1 }
+    func h() { var a = [1, 2]
+     var s = a.mutSpan()
+     s[0] = 2 }
+    """)])
+    #expect(!ok.hasErrors, "\(ok.renderAll(using: sm))")
+    for bad in [
+        "func f(_ t: R) { t.slots[0] = 1 }",
+        "func f() { var a = [1]\n let s = a.mutSpan()\n s[0] = 2 }",
+        "func f() { let a = [1]\n var s = a.mutSpan() }",
+        "func f(_ o: Int?) { _ = o.take() }",
+        "func f(_ d: MutSpan[Int]) { d[0] = 1 }",
+    ] {
+        let (_, diag, _) = checkSources(files: [("bad.vst", head + bad)])
+        #expect(diag.hasErrors, "\(bad)")
+    }
+}

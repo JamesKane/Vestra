@@ -108,7 +108,7 @@ public final class TypeChecker {
     /// The `while true` statements that no `break` leaves.
     var endlessLoops: [FileID: Set<StmtID>] = [:]
     var genericScope: [String: SymbolID] = [:]
-    var scopes: [[String: (type: TypeID, isMutable: Bool)]] = []
+    var scopes: [[String: (type: TypeID, isMutable: Bool, isOwned: Bool)]] = []
 
     /// Tracks special built-in method calls like `.to[T]()` / `.toWrapping[T]()` / `Type.of`.
     enum PendingBuiltinCall {

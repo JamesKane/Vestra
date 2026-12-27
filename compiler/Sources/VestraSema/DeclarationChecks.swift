@@ -29,6 +29,18 @@ extension TypeChecker {
         }
     }
 
+    /// §5.5: what has a `deinit` holds nothing `linear`. `self` is only read there.
+    func checkDeinitBody(_ body: Block, owner: String, at span: SourceSpan) {
+        if let selfType = currentSelfType,
+           !rules.conforms(selfType, to: symbols.discardableProtoSym, typeParamBounds: typeParamBounds) {
+            diagnostics.error(.linearNotConsumed, "`\(owner)` holds a `linear` value, so it may not declare a `deinit` (§5.5)", at: span)
+        }
+        let savedMode = currentReceiverMode
+        currentReceiverMode = .read
+        checkBlockInFreshScope(body, expected: types.unitType)
+        currentReceiverMode = savedMode
+    }
+
     /// The name of a member, unless `@when` chooses among declarations of it.
     private func memberName(_ id: DeclID) -> (String, SourceSpan)? {
         switch currentAST.arena[id].kind {

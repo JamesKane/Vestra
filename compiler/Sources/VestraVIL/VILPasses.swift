@@ -397,7 +397,12 @@ public final class VILVerifier {
                                 at: span
                             )
                         }
-                        if p.projections.contains(.dynIndex) {
+                        if p.projections.contains(where: { projection in
+                            switch projection {
+                            case .constIndex, .dynIndex: return true
+                            default: return false
+                            }
+                        }) {
                             diagnostics.error(
                                 .useAfterMove,
                                 "cannot move out of dynamically indexed element of `\(rootInfo.name)`; use `.take()` or a consuming loop (§5.7)",

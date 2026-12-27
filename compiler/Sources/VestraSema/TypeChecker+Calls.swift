@@ -124,6 +124,8 @@ extension TypeChecker {
             checkInoutReceiver(of: calleeExpr, method: f.name)
         }
 
+        checkViewReceiver(of: calleeExpr)
+
         // Check arity (accounting for default parameters on known FuncSymbol)
         let funcInfo: FuncSymbol?
         if let sym = calleeFuncSymbol[calleeExpr], case .func(let f) = symbols[sym] {
@@ -787,6 +789,25 @@ extension TypeChecker {
             }
         } else if row.contains(where: { if case .typeParam = types[$0.cap] { return true }; return false }) {
             maybeSuspendingCalls.insert(span)
+        }
+    }
+
+    /// The built-in operations that write their receiver, or hand out a writable view of it.
+    private func checkViewReceiver(of calleeExpr: ExprID) {
+        var callee = calleeExpr
+        if case .bracketApply(let inner, _) = currentAST.arena[callee].kind { callee = inner }
+        guard case .member(let recv, let name) = currentAST.arena[callee].kind,
+              let recvTy = exprTypes[currentFile]?[recv] else { return }
+        let at = currentAST.arena[recv].span
+        switch types[recvTy] {
+        case .array where name == "mutSpan":
+            checkMutableLValue(recv, at: at)
+        case .optional where ["take", "put", "replace"].contains(name) && isPlaceExpr(recv):
+            checkMutableLValue(recv, at: at)
+        case .nominal(let sym, _) where sym == symbols.mutSpanSym && (name == "split" || name == "chunks") && isPlaceExpr(recv):
+            checkMutableLValue(recv, at: at, throughView: true)
+        default:
+            break
         }
     }
 

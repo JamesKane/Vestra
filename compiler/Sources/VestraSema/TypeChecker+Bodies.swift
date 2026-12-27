@@ -44,8 +44,8 @@ extension TypeChecker {
                         validateWhenAttributes(fn.attributes)
                         checkFuncBody(fn, symID: mSymID, ownerType: symID)
                     }
-                case .deinit(_, _, let body, _):
-                    checkBlockInFreshScope(body, expected: types.unitType)
+                case .deinit(_, _, let body, let span):
+                    checkDeinitBody(body, owner: s.name, at: span)
                 case .field:
                     break
                 }
@@ -60,8 +60,8 @@ extension TypeChecker {
             let savedSelf = currentSelfType
             currentSelfType = nominalSelfType(symID: symID, genericParams: eSym.genericParams)
             for m in e.members {
-                if case .deinit(_, _, let body, _) = m {
-                    checkBlockInFreshScope(body, expected: types.unitType)
+                if case .deinit(_, _, let body, let span) = m {
+                    checkDeinitBody(body, owner: e.name, at: span)
                 }
                 if case .decl(let mDeclID) = m,
                    case .function(let fn) = currentAST.arena[mDeclID].kind,
@@ -130,6 +130,9 @@ extension TypeChecker {
                 )
             }
             let isThreadLocal = st.attributes.contains { $0.name == "thread_local" }
+            if !rules.conforms(expected, to: symbols.discardableProtoSym, typeParamBounds: typeParamBounds) {
+                diagnostics.error(.linearNotConsumed, "`static` `\(st.name)` is never consumed, so its type may not be `linear` (§4.3)", at: st.span)
+            }
             if !isThreadLocal && !rules.isShareable(expected) {
                 diagnostics.error(
                     .notShareable,
@@ -224,7 +227,7 @@ extension TypeChecker {
 
         pushScope()
         for (i, p) in fSym.params.enumerated() {
-            bindLocal(p.name, type: p.type, isMutable: p.mode == .inout)
+            bindLocal(p.name, type: p.type, isMutable: p.mode == .inout, isOwned: p.mode == .sink)
             localFunctions[p.name] = .parameter(symID, i)
         }
         asmHere = []
