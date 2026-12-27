@@ -14,6 +14,11 @@ extension TypeChecker {
         caseLabels = [:]
         pendingGenericFunc = [:]
         calleeFuncSymbol = [:]
+        // Expression numbers are a file's own.
+        typeNames = []
+        writtenElements = [:]
+        pendingOwner = [:]
+        comptimeHeads = []
 
         for declID in ast.declarations {
             checkDeclBody(declID)

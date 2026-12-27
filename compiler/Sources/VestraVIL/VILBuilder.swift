@@ -760,6 +760,15 @@ private final class FnLowerCtx {
         }
     }
 
+    /// The capability `module.Name` is the value of, which is the local of that
+    /// name as when it is written alone (§8.1).
+    private func qualifiedCapability(_ exprID: ExprID) -> LocalID? {
+        guard case .member(let base, let name) = ast.arena[exprID].kind,
+              case .module = builder.program.types[exprType(base)],
+              let capability = capabilityValue(exprType(exprID)), capability.name == name else { return nil }
+        return lookupLocal(name)
+    }
+
     /// The local a `with` binding's capability names inside its block.
     private func bindCapability(_ binding: WithBinding, depth: Int) -> LocalID? {
         guard let capability = builder.program.boundCapabilities[binding.span],
@@ -1585,6 +1594,7 @@ private final class FnLowerCtx {
             guard let id = lookupLocal("self") else { return nil }
             return Place(root: id)
         case .member(let baseExpr, let name):
+            if let local = qualifiedCapability(exprID) { return Place(root: local) }
             guard let basePlace = tryBuildPlace(baseExpr) else { return nil }
             let idx = fieldIndex(of: name, on: exprType(baseExpr))
             return basePlace.appending(.field(name: name, index: idx))

@@ -102,4 +102,15 @@ struct DecisionAuditTests {
     func constantLengths(_ program: String) {
         #expect(diagnose(program) == [])
     }
+
+    private static let boot = "module probe.boot\npublic capability struct Boot { private let token: Unit }\npublic func run(_ f: nonescaping () using Boot -> Unit) { with Boot = Boot(token: ()) { f() } }\n"
+
+    @Test("A capability written with its module is its value, and cannot be moved (§8.1)", arguments: [
+        "func stash() using boot.Boot -> boot.Boot { boot.Boot }",
+        "func stash() using boot.Boot -> boot.Boot {\n let x = with boot.Boot = boot.Boot { boot.Boot }\n x }",
+    ])
+    func qualifiedCapability(_ program: String) {
+        let found = diagnose(files: [Self.boot, "module t\nimport probe.boot\n" + program])
+        #expect(found.count == 1 && found[0].contains("move"))
+    }
 }
