@@ -362,7 +362,7 @@ public final class VILVerifier {
                 let info = fn.locals[p.root.rawValue]
                 let rootState = state.initState(of: Place(root: p.root))
                 if !p.projections.isEmpty && (rootState == .uninit || rootState == .maybeInit) {
-                    diagnostics.error(.useAfterMove, "`\(info.name)` has no value yet: give it one whole before its parts (§5.7)", at: span)
+                    diagnostics.error(.useBeforeInit, "`\(info.name)` has no value yet: give it one whole before its parts (§5.7)", at: span)
                 } else if case .local = info.kind, !info.isMutable, p.projections.isEmpty, rootState != .uninit {
                     diagnostics.error(.typeMismatch, "`let` `\(info.name)` is assigned more than once (§5.7)", at: span)
                 }

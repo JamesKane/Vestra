@@ -120,21 +120,27 @@ extension TypeChecker {
         let name: String
         let value: TypeArg
         let bounds: [TypeID]?
+        // Inherited members are pinned by name like the protocol's own (§7.3).
+        func declaring(_ member: String) -> ProtocolSymbol {
+            guard let sym = protocolDeclaring(member, in: [types.intern(.nominal(protocolSym, []))]),
+                  case .protocol(let found) = symbols[sym] else { return proto }
+            return found
+        }
         switch arg.kind {
         case .assocBinding(let n, let t):
             name = n
             value = .type(resolveType(t))
-            bounds = proto.assocTypes[n]
+            bounds = declaring(n).assocTypes[n]
         case .assocRow(let n, let items):
             name = n
             let row = resolveRowItems(items)
             for entry in row { requireCapability(entry.cap, at: arg.span) }
             value = .row(row)
-            bounds = proto.assocRows[n]
+            bounds = declaring(n).assocRows[n]
         case .assocSet(let n, let members):
             name = n
             value = .errors(resolveErrorMembers(members))
-            bounds = proto.assocSets[n]
+            bounds = declaring(n).assocSets[n]
         default:
             return nil
         }
@@ -177,6 +183,7 @@ extension TypeChecker {
         guard case .nominal(let protoSym, let args) = types[bound] else { return }
         if argument == types.errorType { return }
         for case .pin(let name, let wanted) in args {
+            let protoSym = protocolDeclaring(name, in: [bound]) ?? protoSym
             let found: TypeArg?
             if case .type = wanted {
                 found = (rules.resolveAssocType(on: argument, protocolSym: protoSym, name: name)).map { .type($0) }

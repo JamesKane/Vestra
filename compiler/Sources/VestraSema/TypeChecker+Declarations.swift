@@ -542,7 +542,7 @@ extension TypeChecker {
                 default: continue
                 }
                 if sym.assocTypes[name] != nil || sym.assocRows[name] != nil || sym.assocSets[name] != nil {
-                    diagnostics.error(.typeMismatch, "`\(p.name)` already has an associated member `\(name)`", at: span)
+                    diagnostics.error(.duplicateMember, "`\(p.name)` already has a member `\(name)` (§7.3)", at: span)
                     continue
                 }
                 if case .assocRow(_, let bound, _) = member {
@@ -578,6 +578,10 @@ extension TypeChecker {
                 if case .function(let fn) = currentAST.arena[mDeclID].kind {
                     let mSymID = createAndResolveMethod(fn, ownerType: symID)
                     declSymbols[currentFile]?[mDeclID] = mSymID
+                    if sym.methods[fn.name] != nil || sym.assocTypes[fn.name] != nil || sym.assocRows[fn.name] != nil
+                        || sym.assocSets[fn.name] != nil {
+                        diagnostics.error(.duplicateMember, "`\(p.name)` already has a member `\(fn.name)` (§7.3)", at: fn.span)
+                    }
                     sym.methods[fn.name] = mSymID
                     for attribute in fn.attributes where attribute.name == "stack" {
                         handledStack.insert(attribute.span)
@@ -1643,18 +1647,16 @@ extension TypeChecker {
     private func checkDynCompatibility() {
         var reported: Set<SourceSpan> = []
         for use in dynamicUses {
-            if case .protocol(let p) = symbols[use.protocolSym], !p.isBuiltin {
-                let members = Set(p.assocTypes.keys).union(p.assocRows.keys).union(p.assocSets.keys)
-                if let unpinned = members.subtracting(use.pinned).sorted().first, reported.insert(use.span).inserted {
-                    diagnostics.error(.typeMismatch, "`\(p.name)` cannot be used as `dyn` or as a capability until `\(unpinned)` is pinned (§7.3)", at: use.span)
-                }
-            }
             var seen: Set<SymbolID> = []
             var work = [use.protocolSym]
             while let sym = work.popLast() {
                 guard seen.insert(sym).inserted, case .protocol(let p) = symbols[sym], !p.isBuiltin else { continue }
                 for parent in p.superProtocols {
                     if case .nominal(let parentSym, _) = types[parent] { work.append(parentSym) }
+                }
+                let members = Set(p.assocTypes.keys).union(p.assocRows.keys).union(p.assocSets.keys)
+                if let unpinned = members.subtracting(use.pinned).sorted().first, reported.insert(use.span).inserted {
+                    diagnostics.error(.typeMismatch, "`\(p.name)` cannot be used as `dyn` or as a capability until `\(unpinned)` is pinned (§7.3)", at: use.span)
                 }
                 for (name, method) in p.methods.sorted(by: { $0.key < $1.key }) {
                     guard case .func(let f) = symbols[method], f.receiverMode != .sink, !f.isStatic else { continue }

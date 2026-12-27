@@ -197,7 +197,8 @@ public struct SemaRules {
     /// The pin of `name` among bounds that name `protocolSym`.
     public func pin(_ name: String, of protocolSym: SymbolID, in bounds: [TypeID]) -> TypeArg? {
         for bound in bounds {
-            guard case .nominal(let sym, let args) = types[bound], sym == protocolSym else { continue }
+            guard case .nominal(let sym, let args) = types[bound],
+                  sym == protocolSym || protocolInherits(sym, from: protocolSym) else { continue }
             for case .pin(name, let value) in args { return value }
         }
         return nil

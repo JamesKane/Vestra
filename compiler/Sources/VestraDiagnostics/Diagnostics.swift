@@ -17,6 +17,8 @@ public enum DiagnosticTag: String, Sendable, CaseIterable {
     case invalidCast = "invalid-cast"
     case invalidOrdering = "invalid-ordering"
     case duplicateConformance = "duplicate-conformance"
+    case useBeforeInit = "use-before-init"
+    case duplicateMember = "duplicate-member"
     case useAfterMove = "use-after-move"
     case copyOfMoveOnly = "copy-of-move-only"
     case movedWhileBorrowed = "moved-while-borrowed"
