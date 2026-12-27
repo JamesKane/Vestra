@@ -107,10 +107,8 @@ extension TypeChecker {
         guard case .named(let path, let args) = currentAST.arena[subject].kind, args.isEmpty, path.parts.count == 2,
               let index = params.firstIndex(where: { $0.name == path.parts[0] }),
               case .type(var bounds) = params[index].kind,
-              let at = bounds.firstIndex(where: {
-                  guard case .nominal(let sym, _) = types[$0], case .protocol(let p) = symbols[sym] else { return false }
-                  return p.assocTypes[path.parts[1]] != nil
-              }),
+              // The member may be inherited by the bound (§7.3).
+              let at = bounds.firstIndex(where: { protocolDeclaring(path.parts[1], in: [$0]) != nil }),
               case .nominal(let protoSym, let pins) = types[bounds[at]]
         else { return false }
         bounds[at] = types.intern(.nominal(protoSym, pins + [.pin(path.parts[1], .type(resolveType(value)))]))

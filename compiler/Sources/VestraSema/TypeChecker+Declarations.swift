@@ -611,9 +611,10 @@ extension TypeChecker {
     ) -> [AssertedNeed] {
         guard case .named(_, let targetArgs) = currentAST.arena[target].kind else { return [] }
         var needs: [AssertedNeed] = []
-        let stated = generics.map { generic -> (String, TypeExprID?) in
+        // Only a type parameter says anything about which types conform.
+        let stated = generics.compactMap { generic -> (String, TypeExprID?)? in
             if case .type(let name, let bound) = generic.kind { return (name, bound) }
-            return ("", nil)
+            return nil
         }
         for (name, bound) in stated + whereBounds(whereClause).map({ ($0.name, Optional($0.bound)) }) {
             guard !name.isEmpty,
@@ -662,9 +663,7 @@ extension TypeChecker {
             switch generic.kind {
             case .type(let n, let b): (name, bound) = (n, b)
             case .constant(let n, _): name = n
-            default:
-                unimplemented("this parameter of a generic `extension`", at: span)
-                continue
+            case .capabilityRow(let n, let b), .errorSet(let n, let b): (name, bound) = (n, b)
             }
             guard isArgument(name), let param = genericScope[name] else {
                 unimplemented("a generic `extension` whose parameters are not the target's arguments", at: span)
@@ -674,8 +673,10 @@ extension TypeChecker {
             if !bounds.isEmpty { added[param, default: []] += bounds }
         }
         let names = Set(generics.map { generic -> String in
-            if case .type(let name, _) = generic.kind { return name }
-            return ""
+            switch generic.kind {
+            case .type(let name, _), .capabilityRow(let name, _), .errorSet(let name, _): return name
+            case .constant: return ""
+            }
         })
         for (name, bound) in whereBounds(whereClause) where names.contains(name) {
             if let param = genericScope[name] { added[param, default: []] += resolveBounds(bound) }
