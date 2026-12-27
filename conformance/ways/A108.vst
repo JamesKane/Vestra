@@ -1,0 +1,11 @@
+// A108: reinterpret an Optional
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+public func caseBody() {
+    let b: Bool? = true
+    let on = b ?? false
+    let n: UInt8 = if on { 1 } else { 0 } // @ok
+    let n = b as UInt8 // @bad
+    _ = n
+}

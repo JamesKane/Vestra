@@ -1,0 +1,16 @@
+// X25: literals take the expected type first, and the same default in any order
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+struct Box[T] { let v: T }
+
+func both[T: Copyable & Discardable & Escapable](_ a: T, _ b: T) -> T { copy a }
+
+func bytes() -> Box[Box[UInt8]] { Box(v: Box(v: 1)) }
+
+public func caseBody() {
+    let x = both(1, 2.5)
+    let y = both(2.5, 1)
+    let sum: Float64 = x + y
+    _ = sum
+}

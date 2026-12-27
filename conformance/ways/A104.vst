@@ -1,0 +1,20 @@
+// A104: read a caught error that views a temporary
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+struct Table {
+    let n: Int
+    deinit { }
+}
+nonescaping struct Bad { let at: Span[Int] }
+
+func parse(_ t: Table) throws(Bad) { throw Bad(at: Span.of(t.n)) }
+func log(_ n: Int) {}
+
+public func caseBody() {
+    let table = Table(n: 1) // @ok
+    do {
+        try parse(table) // @ok
+        try parse(Table(n: 1)) // @bad
+    } catch let e { log(e.at[0]) }
+}

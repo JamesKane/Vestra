@@ -1,0 +1,14 @@
+// A100: need a larger type at every call
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+struct Box[T] { let v: T }
+
+func grow[T](_ n: Int) {
+    if n > 0 {
+        grow[T](n - 1) // @ok
+        grow[Box[T]](n - 1) // @bad
+    }
+}
+
+public func caseBody() { grow[Int](3) }

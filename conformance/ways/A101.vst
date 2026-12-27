@@ -1,0 +1,10 @@
+// A101: hide a field's type
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+protocol Named { func id() -> Int }
+
+struct Held[T: Named] { let v: T } // @ok
+struct Held { let v: some Named } // @bad
+
+public func caseBody() {}

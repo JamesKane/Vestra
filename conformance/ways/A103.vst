@@ -1,0 +1,11 @@
+// A103: loop over the chunks of a parameter that cannot change
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+public func clear(_ given: sink MutChunks[Int]) {
+    var parts = given // @ok
+    for part in parts { part[0] = 0 } // @ok
+    for part in given { part[0] = 0 } // @bad
+}
+
+public func caseBody() {}

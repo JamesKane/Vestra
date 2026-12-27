@@ -1,0 +1,16 @@
+// A98: cover a Bool with named constants
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+const ON: Bool = true
+const OFF: Bool = false
+
+public func caseBody() {
+    let b = true
+    match b {
+        case true: {} // @ok
+        case false: {} // @ok
+        case ON: {} // @bad
+        case OFF: {} // @bad
+    }
+}

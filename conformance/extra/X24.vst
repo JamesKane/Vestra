@@ -1,0 +1,16 @@
+// X24: write through the chunks that a loop is given
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+public func clear(_ xs: inout MutSpan[Int]) {
+    var parts = xs.chunks(4)
+    for part in parts { part[0] = 0 }
+    for part in xs.chunks(2) { part[0] = 1 }
+}
+
+func rest(_ given: sink MutChunks[Int]) {
+    var parts = given
+    for part in parts { part[0] = 2 }
+}
+
+public func caseBody() {}

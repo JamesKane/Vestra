@@ -1,0 +1,26 @@
+// X27: a named constant covers nothing, so an arm after it can be taken
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+const ONE: Int = 1
+
+protocol Named { func id() -> Int }
+struct Disk { let n: Int }
+extension Disk: Named { func id() -> Int { self.n } }
+
+func total(_ all: Span[some Named]) -> Int {
+    var sum = 0
+    for x in all { sum += x.id() }
+    sum
+}
+
+public func caseBody() {
+    let n = 1
+    match n {
+        case ONE: {}
+        case 1: {}
+        default: {}
+    }
+    let disks = [Disk(n: 1), Disk(n: 2)]
+    _ = total(disks.span())
+}
