@@ -146,6 +146,10 @@ public final class TypeChecker {
     var allowsErrorSetParam = false
     /// What the build is given besides its sources.
     public var build = BuildInputs()
+    /// Values that compile-time execution found for expressions this pass cannot
+    /// fold, and the array lengths it could not fold itself (`checkProgram`).
+    public var foldedConstants: [FileID: [ExprID: ConstArgValue]] = [:]
+    public internal(set) var unfoldedLengths: [(file: FileID, expr: ExprID)] = []
     var embedded: [String: [UInt8]] = [:]
     var predicateObligations: [PredicateObligation] = []
     var allowsRowProjection = false

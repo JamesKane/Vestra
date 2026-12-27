@@ -303,9 +303,7 @@ public enum Driver {
 
     /// The passes after parsing. Each runs only if the ones before it found no error.
     private static func analyze(libASTs: [SourceFileAST], inputASTs: [SourceFileAST], build: BuildInputs, diagnostics: DiagnosticEngine) -> Int32 {
-        let checker = TypeChecker(diagnostics: diagnostics)
-        checker.build = build
-        let typed = checker.check(libFiles: libASTs, sourceFiles: inputASTs)
+        let typed = checkProgram(libFiles: libASTs, sourceFiles: inputASTs, diagnostics: diagnostics, build: build)
         if diagnostics.hasErrors { return 1 }
 
         let comptime = ComptimeEvaluator(program: typed, diagnostics: diagnostics)
@@ -336,9 +334,7 @@ public enum Driver {
             return 1
         }
 
-        let checker = TypeChecker(diagnostics: diagnostics)
-        checker.build = options.build
-        let typed = checker.check(libFiles: libASTs, sourceFiles: inputASTs)
+        let typed = checkProgram(libFiles: libASTs, sourceFiles: inputASTs, diagnostics: diagnostics, build: options.build)
         if diagnostics.hasErrors {
             fputs(diagnostics.renderAll(using: sources) + "\n", stderr)
             return 1

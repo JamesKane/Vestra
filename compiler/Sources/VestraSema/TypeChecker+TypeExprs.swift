@@ -386,6 +386,7 @@ extension TypeChecker {
     // MARK: - Simple Constant Expression Folding (for array sizes & const generic args)
 
     func evalConstExpr(_ exprID: ExprID) -> ConstArgValue? {
+        if let known = foldedConstants[currentFile]?[exprID] { return known }
         switch currentAST.arena[exprID].kind {
         case .intLiteral(let raw):
             return parseIntConstValue(raw)
@@ -502,7 +503,9 @@ extension TypeChecker {
             diagnostics.error(.typeMismatch, "an array length is not negative (§11)", at: currentAST.arena[expr].span)
             return .unevaluated("len")
         }
+        let reported = diagnostics.diagnostics.count
         requireConstantNames(expr)
+        if diagnostics.diagnostics.count == reported { unfoldedLengths.append((currentFile, expr)) }
         return .unevaluated("len")
     }
 

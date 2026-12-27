@@ -13,7 +13,7 @@ private func diagnose(files: [String]) -> [String] {
     let asts = files.enumerated().map { index, content in
         Parser.parse(file: sm.file(for: sm.addFile(path: "test\(index).vst", content: content)), diagnostics: diags)
     }
-    let typed = TypeChecker(diagnostics: diags, target: .macOSArm64).check(libFiles: [], sourceFiles: asts)
+    let typed = checkProgram(libFiles: [], sourceFiles: asts, diagnostics: diags)
     if !diags.hasErrors { _ = ComptimeEvaluator(program: typed, diagnostics: diags).runAll() }
     if !diags.hasErrors {
         VILVerifier(program: typed, diagnostics: diags).verifyAll(VILBuilder(program: typed, diagnostics: diags).buildAll())
@@ -90,5 +90,16 @@ struct DecisionAuditTests {
     ])
     func chunksHoldTheArray(_ rest: String) {
         #expect(diagnose(Self.chunked + rest).count == 1)
+    }
+
+    @Test("An array length may take compile-time execution to find (§10, §11)", arguments: [
+        "comptime func sq(_ x: Int) -> Int { x * x }\nconst N: Int = sq(2)\nstatic S: [N]Int = [1, 2, 3, 4]",
+        "comptime func sq(_ x: Int) -> Int { x * x }\nfunc f(_ a: [sq(2)]Int) -> Int { let b: [4]Int = a\n b[0] }",
+        "func f(_ a: [Int8.bitWidth]Int) -> Int { let b: [8]Int = a\n b[0] }",
+        "struct S { const N: Int = 3\n var a: [S.N]UInt8 }\ncomptime { assert(Type.of(S).size == 3, \"s\") }",
+        "enum E: Int8 { case a = -1, b, c = 10, d }\ncomptime { assert(E.b.rawValue == 0, \"b\") }\ncomptime { assert(E.d.rawValue == 11, \"d\") }",
+    ])
+    func constantLengths(_ program: String) {
+        #expect(diagnose(program) == [])
     }
 }

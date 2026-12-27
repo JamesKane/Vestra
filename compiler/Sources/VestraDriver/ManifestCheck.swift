@@ -232,8 +232,9 @@ struct ManifestCheck {
             for one in kept { diagnostics.emit(one) }
             return !kept.contains { $0.severity == .error }
         }
-        let typed = checker(target, build, found).check(
-            libFiles: asts.filter { libraries.contains($0.fileID) }, sourceFiles: asts.filter { !libraries.contains($0.fileID) })
+        let typed = checkProgram(
+            libFiles: asts.filter { libraries.contains($0.fileID) }, sourceFiles: asts.filter { !libraries.contains($0.fileID) },
+            diagnostics: found, target: target, build: build)
         guard keep() else { return nil }
         _ = ComptimeEvaluator(program: typed, diagnostics: found).runAll()
         guard keep() else { return nil }

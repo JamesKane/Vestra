@@ -526,6 +526,16 @@ public final class ComptimeEvaluator {
         }
     }
 
+    /// The value of an integer expression written in a file, such as an array length.
+    public func evaluateInteger(_ expr: ExprID, in fileID: FileID) -> Int64? {
+        guard let ast = program.asts[fileID], let module = program.fileModules[fileID] else { return nil }
+        startSteps(in: fileID)
+        let frame = EvalFrame(fileID: fileID, ast: ast, moduleID: module)
+        guard case .int(let value)? = try? evalExpr(expr, frame: frame, expectedType: nil),
+              value.hi == (value.isNegative ? UInt64.max : 0) else { return nil }
+        return Int64(bitPattern: value.lo)
+    }
+
     /// Evaluates and memoizes a `const` declaration.
     public func evaluateConst(symID: SymbolID) -> ComptimeValue? {
         if let cached = constCache[symID] { return cached }
@@ -1209,6 +1219,23 @@ public final class ComptimeEvaluator {
 
         case .cfgValue:
             return try evalCfgMember(name: name, span: span)
+
+        case .enum(let typeID, let caseName, _) where name == "rawValue":
+            guard case .nominal(let sym, _) = program.types[typeID], case .enum(let e) = program.symbols[sym],
+                  let raw = e.rawType else { fallthrough }
+            // A case without a value has the one after the case before it.
+            var next: Int64 = 0
+            for c in e.cases {
+                var value = next
+                switch c.rawValue {
+                case .int(let v): value = v
+                case .uint(let v): value = Int64(truncatingIfNeeded: v)
+                default: break
+                }
+                if c.name == caseName { return constArgToValue(.int(value), expectedType: raw) }
+                next = value &+ 1
+            }
+            fallthrough
 
         default:
             throw EvalSignal.fail(tag: .comptimeAssert, message: "cannot access member `.\(name)` in `comptime`", span: span)

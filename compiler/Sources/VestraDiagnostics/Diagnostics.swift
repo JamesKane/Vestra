@@ -105,6 +105,12 @@ public final class DiagnosticEngine {
 
     public init() {}
 
+    /// Takes what `other` has found, what it still defers included.
+    public func absorb(_ other: DiagnosticEngine) {
+        for diagnostic in other.diagnostics { emit(diagnostic) }
+        deferred += other.deferred
+    }
+
     public func removeAll() {
         diagnostics = []
     }
