@@ -86,7 +86,7 @@ extension TypeChecker {
         }
     }
 
-    func checkAddrExpr(path: DottedName, indexExpr: ExprID?, at span: SourceSpan) -> TypeID {
+    func checkAddrExpr(path: DottedName, indexExpr: ExprID?, exprID: ExprID, expected: TypeID?, at span: SourceSpan) -> TypeID {
         let targetSym: SymbolID?
         if path.parts.count == 1 {
             targetSym = symbols[currentModule].members[path.parts[0]]
@@ -114,8 +114,18 @@ extension TypeChecker {
             // §12.3: the address of a function is a function pointer; a handler's
             // cannot be called.
             if f.attributes.contains(where: { $0.name == "interrupt" }) { return handlerPointerType }
+            // A generic function takes its type arguments from the `fn` type expected.
+            if !f.genericParams.isEmpty && f.ownerType == nil {
+                pendingGenericFunc[exprID] = (sym, [])
+                if let made = instantiatedFunctionValue(exprID, funcType(of: f, subst: [:]), expected: expected, at: span) {
+                    return expected ?? made
+                }
+                pendingGenericFunc[exprID] = nil
+                diagnostics.error(.typeMismatch, "`addr` of a generic function needs an `fn` type that fixes its arguments (§7.3)", at: span)
+                return types.errorType
+            }
             if !f.genericParams.isEmpty || (f.ownerType != nil && !f.isStatic) {
-                unimplemented("`addr` of a generic function or a method", at: span)
+                unimplemented("`addr` of a generic method or an instance method", at: span)
                 return types.errorType
             }
             return types.function(

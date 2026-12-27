@@ -579,7 +579,7 @@ extension TypeChecker {
             return types.intern(.nominal(symbols.typeSym, []))
 
         case .addr(let path, let indexExpr):
-            return checkAddrExpr(path: path, indexExpr: indexExpr, at: node.span)
+            return checkAddrExpr(path: path, indexExpr: indexExpr, exprID: exprID, expected: expected, at: node.span)
 
         case .arrayLiteral(let elems):
             var elemExpected: TypeID? = nil
@@ -622,7 +622,7 @@ extension TypeChecker {
 
     /// A generic function named where a function type is expected takes its type
     /// arguments from it (§7.3).
-    private func instantiatedFunctionValue(_ exprID: ExprID, _ generic: TypeID, expected: TypeID?, at span: SourceSpan) -> TypeID? {
+    func instantiatedFunctionValue(_ exprID: ExprID, _ generic: TypeID, expected: TypeID?, at span: SourceSpan) -> TypeID? {
         guard let expected, case .function = types[expected], let (symbol, _) = pendingGenericFunc[exprID],
               case .func(let f) = symbols[symbol], f.genericParams.allSatisfy({ if case .type = $0.kind { return true }; return false })
         else { return nil }
