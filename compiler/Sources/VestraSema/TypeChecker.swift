@@ -41,6 +41,11 @@ public final class TypeChecker {
     var isInComptimeContext: Bool = false
     var isInReflectiveDefault: Bool = false
     var currentReturnType: TypeID
+    /// Set while the patterns of a `match` arm are bound: there a bare identifier
+    /// names a constant or a payload-free case (§6.2), and these are those.
+    var inCasePattern = false
+    var caseReferences: [FileID: Set<PatternID>] = [:]
+    var boundByPattern: [String: TypeID] = [:]
     /// Inside a closure whose result is still to be inferred: whether it is, and what
     /// its first `return` gave.
     var isReturnOpen = false

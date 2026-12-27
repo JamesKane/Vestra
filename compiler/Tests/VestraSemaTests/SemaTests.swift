@@ -1023,3 +1023,26 @@ struct Guard { var n: Int
         #expect(diag.hasErrors, "\(bad)")
     }
 }
+
+@Test func matchCoverageFollowsNestedPatternsAndCaseNames() {
+    let head = "module m\nenum E { case a(Bool), b }\nconst K: Int = 1\n"
+    let (_, ok, sm) = checkSources(files: [("ok.vst", head + """
+    func f(e: E) -> Int { match e { case .a(true): 1
+     case .a(false): 2
+     case b: 3 } }
+    func g(n: Int) -> Int { match n { case K: 1
+     default: 2 } }
+    func h(p: (Bool, Bool)) -> Int { match p { case (true, _): 1
+     case (false, true): 2
+     case (false, false): 3 } }
+    """)])
+    #expect(!ok.hasErrors, "\(ok.renderAll(using: sm))")
+    for bad in [
+        "func f(e: E) { match e { case .a(true): {}\n case .b: {} } }",
+        "func f(n: Int) { match n { case zz: {}\n default: {} } }",
+        "func f(e: E) { match e { case .a(let x) | .b: {} } }",
+    ] {
+        let (_, diag, _) = checkSources(files: [("bad.vst", head + bad)])
+        #expect(diag.hasErrors, "\(bad)")
+    }
+}

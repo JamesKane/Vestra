@@ -37,7 +37,10 @@ extension TypeChecker {
                     diagnostics.error(.typeMismatch, "`nil` pattern requires an Optional scrutinee, found `\(types.format(type, symbols: symbols))`", at: node.span)
                 }
             }
+        case .ident(let name) where inCasePattern:
+            bindCaseReference(name, patID, type: type, at: node.span)
         case .ident(let name), .letBinding(let name):
+            boundByPattern[name] = type
             bindLocal(name, type: type, isMutable: isMutable)
             localFunctions[name] = nil
         case .tuple(let subpats):
@@ -165,6 +168,40 @@ extension TypeChecker {
         }
     }
 
+    /// Binds the alternatives of an arm, which must bind the same names alike.
+    func bindCasePatterns(_ arm: MatchArm, type: TypeID) {
+        var first: [String: TypeID]? = nil
+        for pattern in arm.patterns {
+            inCasePattern = true
+            boundByPattern = [:]
+            bindPattern(pattern, type: type, isMutable: false)
+            inCasePattern = false
+            if let expected = first, expected != boundByPattern {
+                diagnostics.error(.typeMismatch, "the alternatives of a `case` bind the same names at the same types", at: currentAST.arena[pattern].span)
+            }
+            first = first ?? boundByPattern
+        }
+    }
+
+    private func bindCaseReference(_ name: String, _ patID: PatternID, type: TypeID, at span: SourceSpan) {
+        caseReferences[currentFile, default: []].insert(patID)
+        let target = unwrapOptionalIfNeeded(type)
+        if case .nominal(let sym, _) = types[target], case .enum(let e) = symbols[sym],
+           let found = e.cases.first(where: { $0.name == name }) {
+            if !found.payloads.isEmpty {
+                diagnostics.error(.typeMismatch, "`.\(name)` carries a payload, which the pattern must list", at: span)
+            }
+            return
+        }
+        if lookupLocal(name) == nil, let sym = symbols[currentModule].members[name], case .const(let c) = symbols[sym] {
+            checkAssignable(from: c.type, to: type, at: span)
+            return
+        }
+        if type != types.errorType {
+            diagnostics.error(.noMember, "`\(name)` is not a constant or a case: in a `case`, `let \(name)` binds (§6.2)", at: span)
+        }
+    }
+
     func checkMatchExhaustiveness(scrutineeType: TypeID, arms: [MatchArm], at span: SourceSpan) {
         let hasCatchAll = arms.contains { $0.isDefault }
         if hasCatchAll { return }
@@ -177,63 +214,130 @@ extension TypeChecker {
     /// Why the unguarded `patterns` do not cover `scrutineeType`, or `nil` if they do.
     func exhaustivenessGap(type scrutineeType: TypeID, patterns: [PatternID]) -> String? {
         if scrutineeType == types.errorType { return nil }
-        if patterns.contains(where: { isIrrefutablePattern($0) }) { return nil }
-
+        let rows = patterns.map { [shape(of: $0, type: scrutineeType)] }
+        if covers(rows, [scrutineeType]) { return nil }
+        let name = types.format(scrutineeType, symbols: symbols)
+        let heads = Set(rows.compactMap { row -> String? in
+            if case .constructor(let head, _) = row[0] { return head }
+            return nil
+        })
         switch types[scrutineeType] {
         case .primitive(.bool):
-            var sawTrue = false
-            var sawFalse = false
-            do {
-                for pID in patterns {
-                    if case .boolLiteral(true) = currentAST.arena[pID].kind { sawTrue = true }
-                    if case .boolLiteral(false) = currentAST.arena[pID].kind { sawFalse = true }
-                }
-            }
-            if !sawTrue || !sawFalse {
-                return "non-exhaustive `match` on `Bool`"
-            }
-
+            return "non-exhaustive `match` on `Bool`"
         case .optional:
-            var sawNil = false
-            var sawSome = false
-            do {
-                for pID in patterns {
-                    switch currentAST.arena[pID].kind {
-                    case .nilLiteral: sawNil = true
-                    case .letBinding, .ident, .wildcard: sawSome = true
-                    case .enumCase("none", _): sawNil = true
-                    case .enumCase("some", _): sawSome = true
-                    default: break
-                    }
-                }
-            }
-            if !sawNil || !sawSome {
-                return "non-exhaustive `match` on Optional type `\(types.format(scrutineeType, symbols: symbols))`"
-            }
-
+            return "non-exhaustive `match` on Optional type `\(name)`"
         case .nominal(let sym, _):
             if case .enum(let e) = symbols[sym] {
-                var covered: Set<String> = []
-                do {
-                    for pID in patterns {
-                        switch currentAST.arena[pID].kind {
-                        case .enumCase(let name, _): covered.insert(name)
-                        case .path(let path): if let name = path.parts.last { covered.insert(name) }
-                        default: break
-                        }
+                let missing = e.cases.map(\.name).filter { !heads.contains($0) }
+                if missing.isEmpty { return "non-exhaustive `match` on enum `\(e.name)`: not every payload is covered" }
+                return "non-exhaustive `match` on enum `\(e.name)`: missing case(s) \(missing.map { ".\($0)" }.joined(separator: ", "))"
+            }
+            fallthrough
+        default:
+            return "non-exhaustive `match` on `\(name)`; add a `default:` arm"
+        }
+    }
+
+    /// A pattern as far as coverage is concerned.
+    private indirect enum PatternShape {
+        case any
+        case constructor(String, [PatternShape])
+        /// A literal or a constant, which covers one value of many.
+        case literal
+    }
+
+    /// The constructors of a type, with the types each holds; `nil` if it has no
+    /// finite list of them.
+    private func constructors(of type: TypeID) -> [(name: String, fields: [TypeID])]? {
+        switch types[type] {
+        case .primitive(.bool):
+            return [("true", []), ("false", [])]
+        case .optional(let inner):
+            return [("none", []), ("some", [inner])]
+        case .tuple(let elements):
+            return [("(", elements)]
+        case .nominal(let sym, let args):
+            if case .enum(let e) = symbols[sym] {
+                let subst = rules.buildSubstitution(params: e.genericParams, args: args)
+                return e.cases.map { c in (c.name, c.payloads.map { rules.substitute($0.type, with: subst) }) }
+            }
+            if case .struct(let s) = symbols[sym] {
+                let subst = rules.buildSubstitution(params: s.genericParams, args: args)
+                return [("{", s.fields.map { rules.substitute($0.type, with: subst) })]
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    private func shape(of patID: PatternID, type: TypeID) -> PatternShape {
+        let cases = constructors(of: type)
+        func constructor(_ name: String, _ subpatterns: [PatternID]) -> PatternShape {
+            guard let found = cases?.first(where: { $0.name == name }) else { return .literal }
+            return .constructor(name, found.fields.enumerated().map { index, field in
+                index < subpatterns.count ? shape(of: subpatterns[index], type: field) : .any
+            })
+        }
+        var isOptional = false
+        if case .optional = types[type] { isOptional = true }
+        switch currentAST.arena[patID].kind {
+        case .ident(let name) where caseReferences[currentFile]?.contains(patID) == true:
+            return constructor(name, [])
+        case .wildcard:
+            return .any
+        case .ident, .letBinding:
+            // Over an Optional a name binds what is there, and `nil` is a case of its own.
+            return isOptional ? .constructor("some", [.any]) : .any
+        case .inoutBinding(let inner):
+            return shape(of: inner, type: type)
+        case .boolLiteral(let value):
+            return constructor(value ? "true" : "false", [])
+        case .nilLiteral:
+            return constructor("none", [])
+        case .enumCase(let name, let subpatterns):
+            return constructor(name, subpatterns)
+        case .path(let path):
+            return path.parts.last.map { constructor($0, []) } ?? .literal
+        case .tuple(let subpatterns):
+            return constructor("(", subpatterns)
+        case .structPattern(_, let fields, _):
+            guard case .nominal(let sym, _) = types[type], case .struct(let s) = symbols[sym],
+                  let found = cases?.first else { return .literal }
+            return .constructor("{", zip(s.fields, found.fields).map { info, fieldType in
+                fields.first { $0.name == info.name }.map { shape(of: $0.pattern, type: fieldType) } ?? .any
+            })
+        default:
+            return .literal
+        }
+    }
+
+    /// Whether every row of values of the types `column` matches some row of patterns.
+    private func covers(_ rows: [[PatternShape]], _ column: [TypeID]) -> Bool {
+        guard let type = column.first else { return !rows.isEmpty }
+        let rest = Array(column.dropFirst())
+        let heads = Set(rows.compactMap { row -> String? in
+            if case .constructor(let head, _) = row[0] { return head }
+            return nil
+        })
+        if let cases = constructors(of: type), cases.allSatisfy({ heads.contains($0.name) }) {
+            return cases.allSatisfy { c in
+                let narrowed = rows.compactMap { row -> [PatternShape]? in
+                    switch row[0] {
+                    case .constructor(c.name, let fields): return fields + row.dropFirst()
+                    case .any: return Array(repeating: .any, count: c.fields.count) + row.dropFirst()
+                    default: return nil
                     }
                 }
-                let missing = e.cases.map(\.name).filter { !covered.contains($0) }
-                if !missing.isEmpty {
-                    return "non-exhaustive `match` on enum `\(e.name)`: missing case(s) \(missing.map { ".\($0)" }.joined(separator: ", "))"
-                }
-            } else {
-                return "non-exhaustive `match` on `\(types.format(scrutineeType, symbols: symbols))`; add a `default:` arm"
+                return covers(narrowed, c.fields + rest)
             }
-
-        default:
-            return "non-exhaustive `match` on `\(types.format(scrutineeType, symbols: symbols))`; add a `default:` arm"
         }
-        return nil
+        // An enum without cases needs no arm.
+        if constructors(of: type)?.isEmpty == true { return true }
+        let others = rows.compactMap { row -> [PatternShape]? in
+            if case .any = row[0] { return Array(row.dropFirst()) }
+            return nil
+        }
+        return covers(others, rest)
     }
 }

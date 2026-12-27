@@ -198,9 +198,7 @@ extension TypeChecker {
             var resultTy = expected
             for arm in arms {
                 pushScope()
-                for pat in arm.patterns {
-                    bindPattern(pat, type: scrutTy, isMutable: false)
-                }
+                bindCasePatterns(arm, type: scrutTy)
                 if let g = arm.guardExpr {
                     let gTy = checkExpr(g, expected: types.boolType)
                     checkAssignable(from: gTy, to: types.boolType, at: currentAST.arena[g].span)
