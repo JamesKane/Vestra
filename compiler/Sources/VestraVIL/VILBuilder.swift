@@ -361,7 +361,36 @@ private final class FnLowerCtx {
     var defers: [(depth: Int, localsAbove: Int, names: [[String: LocalID]], body: Block)] = []
     var loopStack: [LoopTargets] = []
     /// The enclosing `do` blocks: where an error goes and which scopes it leaves.
-    var handlerStack: [(dispatch: BlockID, depth: Int)] = []
+    var handlerStack: [(dispatch: BlockID, depth: Int, pending: Int)] = []
+    /// How many `linear` values have been moved into a call or aggregate not yet
+    /// made: leaving then would strand them (§5.5).
+    var pendingLinear = 0
+
+    /// Notes a value moved toward a call or aggregate still being built.
+    func hold(_ value: LoweredValue) {
+        if builder.isLinearType(value.type, typeParamBounds: typeParamBounds) { pendingLinear += 1 }
+    }
+
+    /// A `linear` temporary that is only looked at is never consumed (§5.5).
+    func rejectUnconsumedTemporary(_ value: LoweredValue, of expr: ExprID, at span: SourceSpan) {
+        // An element reached through a view is memory, not a temporary: only what a
+        // call or a literal has just made is one.
+        switch ast.arena[expr].kind {
+        case .call, .try, .tuple, .arrayLiteral: break
+        default: return
+        }
+        if value.place == nil && builder.isLinearType(value.type, typeParamBounds: typeParamBounds) {
+            builder.diagnostics.error(.linearNotConsumed, "this `linear` temporary is only borrowed, so nothing consumes it: bind it first (§5.5)", at: span)
+        }
+    }
+
+    /// Whether leaving for a handler or caller that already holds `kept` values
+    /// would strand one.
+    func rejectStranding(_ exit: String, keeping kept: Int, at span: SourceSpan) {
+        if pendingLinear > kept {
+            builder.diagnostics.error(.linearNotConsumed, "`\(exit)` here would strand a `linear` value already moved toward a call or aggregate (§5.5)", at: span)
+        }
+    }
     var nextBorrowID: Int = 0
     var nextLoopID: Int = 0
     var activeWithDepth: Int? = nil
@@ -773,11 +802,13 @@ private final class FnLowerCtx {
             }
             let retDyn = isDynBoundType(fn.returnType)
             let val = exprID.map { lowerExpr($0, mode: retDyn ? .read : .sink) }
+            rejectStranding("return", keeping: 0, at: node.span)
             emitAllScopeExits(downTo: 0, span: node.span)
             terminate(.returnValue(val?.operand, span: node.span))
             return nil
 
         case .break(let label):
+            rejectStranding("break", keeping: 0, at: node.span)
             if let target = findLoopTarget(label: label) {
                 if target.isConsuming {
                     builder.diagnostics.error(
@@ -792,6 +823,7 @@ private final class FnLowerCtx {
             return nil
 
         case .continue(let label):
+            rejectStranding("continue", keeping: 0, at: node.span)
             if let target = findLoopTarget(label: label) {
                 emitAllScopeExits(downTo: target.scopeDepth, span: node.span)
                 terminate(.br(target.headerBlock))
@@ -997,6 +1029,7 @@ private final class FnLowerCtx {
                 return lowerPlaceUse(place, type: ty, mode: mode, span: node.span)
             }
             let baseVal = lowerExpr(baseExpr, mode: .read)
+            rejectUnconsumedTemporary(baseVal, of: baseExpr, at: node.span)
             return LoweredValue(operand: .constant(".\(fieldName)"), type: ty, carried: baseVal.loanFrom)
 
         case .optionalMember(let baseExpr, let fieldName):
@@ -1048,7 +1081,17 @@ private final class FnLowerCtx {
 
         case .binary(let op, let lhs, let rhs):
             _ = lowerExpr(lhs, mode: .read)
-            _ = lowerExpr(rhs, mode: .read)
+            // The right side of `&&`, `||` and `??` may not run (§5.6).
+            if op == .logicalAnd || op == .logicalOr || op == .nilCoalesce {
+                let right = fn.addBlock(label: "rhs"), merge = fn.addBlock(label: "rhs.done")
+                terminate(.condBr(thenBlock: right, elseBlock: merge))
+                switchToBlock(right)
+                _ = lowerExpr(rhs, mode: .read)
+                terminate(.br(merge))
+                switchToBlock(merge)
+            } else {
+                _ = lowerExpr(rhs, mode: .read)
+            }
             if !isShiftInRange(op, by: rhs, of: exprType(lhs)) {
                 emitBinaryArithInst(op: op, type: exprType(lhs), span: node.span)
             }
@@ -1079,6 +1122,7 @@ private final class FnLowerCtx {
                 if loopStack.contains(where: { $0.isConsuming }) {
                     builder.diagnostics.error(.linearNotConsumed, "cannot use `try` inside a consuming `for ... in sink` loop (§5.5)", at: node.span)
                 }
+                rejectStranding("try", keeping: handlerStack.last?.pending ?? 0, at: node.span)
                 lowerErrorEdge(span: node.span)
             } else if kind == .optional {
                 // `try?` requires error type to be Discardable (§5.5)
@@ -1090,12 +1134,19 @@ private final class FnLowerCtx {
                 builder.diagnostics.error(.linearNotConsumed, "cannot `throw` inside a consuming `for ... in sink` loop (§5.5)", at: node.span)
             }
             let ev = lowerExpr(errExpr, mode: .sink)
+            rejectStranding("throw", keeping: 0, at: node.span)
             emitAllScopeExits(downTo: 0, span: node.span)
             terminate(.throwErr(ev.operand, span: node.span))
             return LoweredValue(operand: .unit, type: builder.program.types.neverType)
 
         case .tuple(let elems):
-            let values = elems.map { lowerExpr($0, mode: .sink) }
+            let held = pendingLinear
+            let values = elems.map { element in
+                let value = lowerExpr(element, mode: .sink)
+                hold(value)
+                return value
+            }
+            pendingLinear = held
             let tmp = makeTemp(type: ty, span: node.span)
             build(tmp, from: values, span: node.span)
             return LoweredValue(operand: .local(tmp), type: ty, localID: tmp)
@@ -1103,8 +1154,11 @@ private final class FnLowerCtx {
         case .arrayLiteral(let elems):
             var elemIsNil: [Bool] = []
             var values: [LoweredValue] = []
+            let held = pendingLinear
+            defer { pendingLinear = held }
             for e in elems {
                 let ev = lowerExpr(e, mode: .sink)
+                hold(ev)
                 values.append(ev)
                 elemIsNil.append(ev.isNilLiteral)
             }
@@ -1167,7 +1221,7 @@ private final class FnLowerCtx {
         let mergeBB = fn.addBlock(label: "do.merge")
         let dst = wantRes ? makeTemp(type: resultType, span: span) : nil
 
-        handlerStack.append((dispatchBB, scopeLocals.count))
+        handlerStack.append((dispatchBB, scopeLocals.count, pendingLinear))
         if let value = lowerBlock(body, expectedResult: wantRes) { derive(dst, from: [value], span: span) }
         handlerStack.removeLast()
         if !currentBlockTerminated { terminate(.br(mergeBB)) }
@@ -1469,6 +1523,7 @@ private final class FnLowerCtx {
             default:
                 let recvMode = fSym?.receiverMode ?? .read
                 let rv = lowerExpr(recvExpr, mode: recvMode)
+                if recvMode != .sink { rejectUnconsumedTemporary(rv, of: recvExpr, at: ast.arena[recvExpr].span) }
                 var bid: BorrowID? = nil
                 if recvMode != .sink, let p = rv.place {
                     let b = freshBorrow()
@@ -1529,12 +1584,14 @@ private final class FnLowerCtx {
         }
 
         // Evaluate arguments left-to-right (§5.6), emitting borrows as each arg is evaluated!
+        let heldBefore = pendingLinear
         for (i, arg) in args.enumerated() {
             let pMode = i < paramModes.count ? paramModes[i] : .read
             let pName = i < paramNames.count ? paramNames[i] : "arg\(i)"
             let declTy = i < declaredParamTypes.count ? declaredParamTypes[i] : exprType(arg.expr)
 
             let av = lowerExpr(arg.expr, mode: pMode)
+            if pMode == .sink { hold(av) } else { rejectUnconsumedTemporary(av, of: arg.expr, at: arg.span) }
             var bid: BorrowID? = nil
             if pMode != .sink, let p = av.place {
                 let b = freshBorrow()
@@ -1576,6 +1633,7 @@ private final class FnLowerCtx {
             isIndirect = true
         }
 
+        pendingLinear = heldBefore
         let dst = (resultType == builder.program.types.unitType) ? nil : makeTemp(type: resultType, span: span)
         emit(.call(
             calleeSym: calleeSym,

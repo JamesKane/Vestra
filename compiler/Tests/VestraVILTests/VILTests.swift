@@ -479,4 +479,27 @@ struct VILTests {
         #expect(checkVIL(head + "func f() { var v = S(n: 1)\n with S = &v { both(&v) } }").2.hasErrors)
         #expect(checkVIL(head + "func f() { var v = S(n: 1)\n with S = v { v.n = 2\n need() } }").2.hasErrors)
     }
+
+    @Test func aLinearValueIsNotLostInsideAnExpression() {
+        let head = """
+        module m
+        linear struct L { let a: Int }
+        func eat(_ l: sink L) -> Bool { let L(a: _) = l\n true }
+        func mk() -> L { L(a: 1) }
+        func peek(_ l: L) {}
+        struct E {}
+        func h() throws(E) -> Int { 1 }
+        func two(_ l: sink L, _ n: Int) { _ = eat(l) }
+
+        """
+        #expect(!checkVIL(head + "func f() { _ = eat(mk()) }").2.hasErrors)
+        for bad in [
+            "func f() { peek(mk()) }",
+            "func f() { let x = mk().a }",
+            "func f(_ l: sink L) throws(E) { two(l, try h()) }",
+            "func f(_ l: sink L, c: Bool) { _ = c && eat(l) }",
+        ] {
+            #expect(checkVIL(head + bad).2.hasErrors, "\(bad)")
+        }
+    }
 }
