@@ -509,13 +509,13 @@ extension TypeChecker {
                 for (capName, capInfo) in captures {
                     let isBorrowedRead = isExpectedNonescaping
                         && !(isOnce && (mutatedCaptures[capName] != nil || movedCaptures.contains(capName)))
-                    if isBorrowedRead && !rules.isShareable(capInfo.type) {
+                    if isBorrowedRead && !rules.isShareable(capInfo.type, bounds: typeParamBounds) {
                         diagnostics.error(
                             .notShareable,
                             "`@sendable` closure borrows `\(capName)`, whose type `\(types.format(capInfo.type, symbols: symbols))` is not `Shareable`",
                             at: capInfo.span
                         )
-                    } else if !isBorrowedRead && !rules.isSendable(capInfo.type) {
+                    } else if !isBorrowedRead && !rules.isSendable(capInfo.type, bounds: typeParamBounds) {
                         diagnostics.error(
                             .typeMismatch,
                             "`@sendable` closure cannot capture non-`Sendable` value `\(capName)` of type `\(types.format(capInfo.type, symbols: symbols))`",
@@ -537,7 +537,7 @@ extension TypeChecker {
             // A `@shareable` closure is read by many at once: every capture is
             // `Shareable`, and its body changes none (§7.3).
             if isExpectedShareable {
-                for (capName, capInfo) in captures where !rules.isShareable(capInfo.type) {
+                for (capName, capInfo) in captures where !rules.isShareable(capInfo.type, bounds: typeParamBounds) {
                     diagnostics.error(
                         .notShareable,
                         "`@shareable` closure captures `\(capName)`, whose type `\(types.format(capInfo.type, symbols: symbols))` is not `Shareable`",

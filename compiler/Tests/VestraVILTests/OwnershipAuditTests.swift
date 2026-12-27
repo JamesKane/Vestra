@@ -133,4 +133,23 @@ struct OwnershipAuditTests {
         #expect(!accepted("func w(_ a: [8]Int) { for c in a.span().chunks(2) { var d = c\n d[0] = 9 } }"))
         #expect(!accepted("func w(_ a: [8]Int) { let p = a.span().split(at: 1)\n _ = p }"))
     }
+
+    @Test("An abstract type has only the markers its bounds state")
+    func abstractMarkers() {
+        let need = "func need[T: Sendable](_ a: T) {}\n"
+        #expect(!accepted(need + "func f[T: Trivial](_ a: T) { need(a) }"))
+        #expect(accepted(need + "func f[T: Sendable](_ a: T) { need(a) }"))
+        #expect(!accepted("struct B[T] { let v: T }\n" + need + "func f[T: Trivial](_ a: B[T]) { need(a) }"))
+        #expect(accepted("protocol P {}\nstruct A {}\nextension A: P {}\nfunc m() -> some P & Copyable & Discardable { A() }\nfunc f() { let a = m()\n let b = copy a\n _ = a\n _ = b }"))
+    }
+
+    @Test("A `some` is one type that does not hold itself, and each parameter its own")
+    func hiddenTypes() {
+        let p = "protocol P {}\nstruct A {}\nextension A: P {}\nfunc t[T](_ a: T, _ b: T) {}\n"
+        #expect(!accepted(p + "func g(_ a: some P, _ b: some P) { t(a, b) }"))
+        #expect(accepted(p + "func g(_ a: some P) { t(a, a) }"))
+        #expect(accepted(p + "func g(_ a: sink some P & Escapable & Discardable) -> some P & Escapable & Discardable { a }"))
+        #expect(!accepted(p + "struct W[T] { let v: T }\nextension W[T]: P {}\nfunc m(_ n: Int) -> some P & Escapable & Discardable { W(v: m(n)) }"))
+        #expect(!accepted(p + "func m() -> (some P)? { A() }"))
+    }
 }

@@ -1641,6 +1641,17 @@ extension TypeChecker {
         return id
     }
 
+    private func holdsNestedSome(_ type: TypeID, inside: Bool = false) -> Bool {
+        switch types[type] {
+        case .someBound: return inside
+        case .nominal(_, let args):
+            return args.contains { if case .type(let t) = $0 { return holdsNestedSome(t, inside: true) }; return false }
+        case .optional(let inner), .array(let inner, _): return holdsNestedSome(inner, inside: true)
+        case .tuple(let elements): return elements.contains { holdsNestedSome($0, inside: true) }
+        default: return false
+        }
+    }
+
     func resolveFuncSignature(_ fn: FuncDecl, symID: SymbolID, ownerType: SymbolID?) {
         guard case .func(var sym) = symbols[symID] else { return }
         // A parameter's bound may name its siblings.
@@ -1681,6 +1692,9 @@ extension TypeChecker {
             sym.returnType = types.intern(.someBound(bounds, of: OpaqueOrigin(function: symID, arguments: arguments)))
         }
         checkPanicHandler(sym, at: fn.span)
+        if let written = fn.returnType, holdsNestedSome(sym.returnType) {
+            diagnostics.error(.unimplemented, "`some` inside another type in a result is not checked for one concrete type, so this compiler does not accept it (§7.3)", at: currentAST.arena[written].span)
+        }
 
         // Record any struct capabilities named in `using` rows (§8.3) and check `forbid` (§8.4).
         for (capExpr, capTy) in zip(fn.effects.capabilities, fn.effects.capabilities.map { resolveCapability($0) }) {

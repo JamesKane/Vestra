@@ -449,7 +449,11 @@ extension TypeChecker {
 
         pushScope()
         for (i, p) in fSym.params.enumerated() {
-            bindLocal(p.name, type: p.type, isMutable: p.mode == .inout, isOwned: p.mode == .sink)
+            var type = p.type
+            if case .someBound(let bounds, nil) = types[type] {
+                type = types.intern(.someBound(bounds, of: OpaqueOrigin(function: symID, arguments: [], parameter: i)))
+            }
+            bindLocal(p.name, type: type, isMutable: p.mode == .inout, isOwned: p.mode == .sink)
             if p.mode == .inout { readDynBindings.remove(p.name) }
             localFunctions[p.name] = .parameter(symID, i)
         }
@@ -493,7 +497,11 @@ extension TypeChecker {
         for start in opaqueDefinitions.keys.sorted() {
             var seen: Set<SymbolID> = []
             var current = start
-            while let found = opaqueDefinitions[current], case .someBound(_, let origin?) = types[found.type] {
+            if let found = opaqueDefinitions[start], holdsHidden(start, in: found.type) {
+                diagnostics.error(.typeMismatch, "the `some` result of `\(symbols.name(of: start))` would hold itself (§7.3)", at: found.span)
+                continue
+            }
+            while let found = opaqueDefinitions[current], case .someBound(_, let origin?) = types[found.type], origin.parameter == nil {
                 guard seen.insert(current).inserted else { break }
                 current = origin.function
                 if current == start {
@@ -502,6 +510,28 @@ extension TypeChecker {
                 }
             }
         }
+    }
+
+    /// Whether `type` is built around the `some` result of `function`, which
+    /// would then be a type inside itself.
+    private func holdsHidden(_ function: SymbolID, in type: TypeID) -> Bool {
+        var seen: Set<TypeID> = []
+        func nested(_ type: TypeID, inside: Bool) -> Bool {
+            if case .someBound(_, let origin?) = types[type] {
+                guard origin.parameter == nil else { return false }
+                if origin.function == function { return inside }
+                guard let found = opaqueDefinitions[origin.function], seen.insert(type).inserted else { return false }
+                return nested(found.type, inside: inside)
+            }
+            switch types[type] {
+            case .nominal(_, let args):
+                return args.contains { if case .type(let t) = $0 { return nested(t, inside: true) }; return false }
+            case .optional(let inner), .array(let inner, _): return nested(inner, inside: true)
+            case .tuple(let elements): return elements.contains { nested($0, inside: true) }
+            default: return false
+            }
+        }
+        return nested(type, inside: false)
     }
 
     /// The values a block or an expression may end with, checked one by one, since
@@ -552,7 +582,7 @@ extension TypeChecker {
     private func checkOpaqueReturn(_ type: TypeID, at span: SourceSpan) {
         guard case .someBound = types[currentReturnType], type != types.errorType, type != types.neverType else { return }
         let concrete = types.defaultLiteralType(type)
-        if case .someBound(_, let origin?) = types[concrete], origin.function == opaqueOwner {
+        if case .someBound(_, let origin?) = types[concrete], origin.function == opaqueOwner, origin.parameter == nil {
             opaqueRecurses = true
             return
         }

@@ -9,6 +9,8 @@ public struct SemaRules {
     public let symbols: SymbolTable
     public let target: TargetConfig
     /// What a `where` clause says of an associated member of a parameter (§7.2).
+    /// The concrete type behind each function's `some` result.
+    var hiddenTypes: [SymbolID: TypeID] = [:]
     public var projectionBounds: [TypeID: [TypeID]] = [:]
     /// The package each module of a manifest build is in.
     public var modulePackage: [ModuleID: String] = [:]
@@ -369,8 +371,7 @@ public struct SemaRules {
         // Check explicit bounds on a generic type parameter FIRST (so `[M: Discardable]` or `[T: Trivial]` works!).
         if case .typeParam(let tpSym) = types[typeID], let bounds = typeParamBounds[tpSym] {
             let isMarker = (protoSym == symbols.discardableProtoSym || protoSym == symbols.escapableProtoSym
-                || protoSym == symbols.copyableProtoSym || protoSym == symbols.sendableProtoSym
-                || protoSym == symbols.shareableProtoSym)
+                || protoSym == symbols.copyableProtoSym)
             if bounds.contains(where: { boundTy in
                 if case .nominal(let bSym, _) = types[boundTy] {
                     if bSym == protoSym || protocolInherits(bSym, from: protoSym) { return true }
@@ -397,9 +398,15 @@ public struct SemaRules {
         if protoSym == symbols.trivialProtoSym { return isTrivial(typeID) }
         if protoSym == symbols.copyableProtoSym { return isCopyable(typeID) }
         if protoSym == symbols.discardableProtoSym { return isDiscardable(typeID, typeParamBounds: typeParamBounds) }
-        if protoSym == symbols.escapableProtoSym { return isEscapable(typeID) }
-        if protoSym == symbols.sendableProtoSym { return isSendable(typeID) }
-        if protoSym == symbols.shareableProtoSym { return isShareable(typeID) }
+        if protoSym == symbols.escapableProtoSym {
+            // An abstract type has no property its bounds do not state (§5.5).
+            if case .typeParam(let param) = types[typeID], case .genericTypeParam = symbols[param] {
+                return (typeParamBounds[param] ?? []).contains { boundImpliesMarker($0, marker: protoSym) }
+            }
+            return isEscapable(typeID)
+        }
+        if protoSym == symbols.sendableProtoSym { return isSendable(typeID, bounds: typeParamBounds) }
+        if protoSym == symbols.shareableProtoSym { return isShareable(typeID, bounds: typeParamBounds) }
 
         // Standard derivable protocols (§10)
         if protoSym == symbols.eqProtoSym || protoSym == symbols.hashProtoSym
@@ -520,7 +527,17 @@ public struct SemaRules {
 
     // MARK: - Derived Marker Protocols (§7.3)
 
+    /// Whether a bound written on a `some` type gives it one of these (§7.3).
+    private func someStates(_ typeID: TypeID, _ markers: [SymbolID]) -> Bool {
+        guard case .someBound(let bounds, _) = types[typeID] else { return false }
+        return bounds.contains { bound in
+            guard case .nominal(let sym, _) = types[bound] else { return false }
+            return markers.contains { protocolInherits(sym, from: $0) }
+        }
+    }
+
     public func isPrimitive(_ typeID: TypeID) -> Bool {
+        if someStates(typeID, [symbols.primitiveProtoSym]) { return true }
         switch types[typeID] {
         case .primitive(let p):
             return p != .str
@@ -532,7 +549,7 @@ public struct SemaRules {
     }
 
     public func isTrivial(_ typeID: TypeID, visited: Set<TypeID> = []) -> Bool {
-        if visited.contains(typeID) { return true }
+        if visited.contains(typeID) || someStates(typeID, [symbols.primitiveProtoSym, symbols.trivialProtoSym]) { return true }
         var nextVisited = visited
         nextVisited.insert(typeID)
         switch types[typeID] {
@@ -565,7 +582,7 @@ public struct SemaRules {
     }
 
     public func isCopyable(_ typeID: TypeID, visited: Set<TypeID> = []) -> Bool {
-        if isTrivial(typeID, visited: visited) { return true }
+        if isTrivial(typeID, visited: visited) || someStates(typeID, [symbols.copyableProtoSym]) { return true }
         switch types[typeID] {
         case .primitive(.str): return true
         case .nominal(let sym, _):
@@ -583,6 +600,11 @@ public struct SemaRules {
     public func isThreadbound(_ typeID: TypeID, visited: Set<TypeID> = []) -> Bool {
         if visited.contains(typeID) { return false }
         let next = visited.union([typeID])
+        // What a `some` result hides is as thread-bound as it was.
+        if case .someBound(_, let origin?) = types[typeID], origin.parameter == nil,
+           let hidden = hiddenTypes[origin.function], isThreadbound(hidden, visited: next) {
+            return true
+        }
         if case .nominal(let sym, let args) = types[typeID] {
             let attributes: [Attribute]
             switch symbols[sym] {
@@ -724,39 +746,55 @@ public struct SemaRules {
                 || (marker == symbols.discardableProtoSym && !traits.contains(.linear))
         }
         guard case .nominal(let bSym, _) = types[boundTy] else { return false }
-        if bSym == marker || bSym == symbols.primitiveProtoSym || bSym == symbols.trivialProtoSym {
+        // A raw pointer is `Primitive`, and is neither `Sendable` nor `Shareable`.
+        if bSym == marker || ((bSym == symbols.primitiveProtoSym || bSym == symbols.trivialProtoSym)
+            && marker != symbols.sendableProtoSym && marker != symbols.shareableProtoSym) {
             return true
         }
         return protocolInherits(bSym, from: marker)
     }
 
     /// May be moved to another thread or core (SPEC §7.3).
-    public func isSendable(_ typeID: TypeID, visited: Set<TypeID> = []) -> Bool {
-        isThreadSafe(typeID, asShared: false, visited: visited)
+    /// With `bounds`, an abstract type has only what they state.
+    public func isSendable(_ typeID: TypeID, visited: Set<TypeID> = [], bounds: [SymbolID: [TypeID]]? = nil) -> Bool {
+        isThreadSafe(typeID, asShared: false, visited: visited, bounds: bounds)
     }
 
     /// May be read concurrently by several threads or cores (SPEC §7.3).
-    public func isShareable(_ typeID: TypeID, visited: Set<TypeID> = []) -> Bool {
-        isThreadSafe(typeID, asShared: true, visited: visited)
+    public func isShareable(_ typeID: TypeID, visited: Set<TypeID> = [], bounds: [SymbolID: [TypeID]]? = nil) -> Bool {
+        isThreadSafe(typeID, asShared: true, visited: visited, bounds: bounds)
     }
 
     private struct ThreadSafetyKey: Hashable { let type: TypeID; let asShared: Bool }
 
-    private func isThreadSafe(_ typeID: TypeID, asShared: Bool, visited: Set<TypeID>) -> Bool {
+    private func isThreadSafe(_ typeID: TypeID, asShared: Bool, visited: Set<TypeID>, bounds: [SymbolID: [TypeID]]?) -> Bool {
         var seen: Set<ThreadSafetyKey> = Set(visited.map { ThreadSafetyKey(type: $0, asShared: asShared) })
-        return isThreadSafe(ThreadSafetyKey(type: typeID, asShared: asShared), seen: &seen)
+        return isThreadSafe(ThreadSafetyKey(type: typeID, asShared: asShared), seen: &seen, bounds: bounds)
     }
 
-    private func isThreadSafe(_ key: ThreadSafetyKey, seen: inout Set<ThreadSafetyKey>) -> Bool {
-        if assumes(key.type, key.asShared ? symbols.shareableProtoSym : symbols.sendableProtoSym) { return true }
+    private func isThreadSafe(_ key: ThreadSafetyKey, seen: inout Set<ThreadSafetyKey>, bounds: [SymbolID: [TypeID]]?) -> Bool {
+        let marker = key.asShared ? symbols.shareableProtoSym : symbols.sendableProtoSym
+        if assumes(key.type, marker) { return true }
         let typeID = key.type
+        if let bounds {
+            switch types[typeID] {
+            case .typeParam(let param):
+                if case .genericTypeParam = symbols[param] {
+                    return (bounds[param] ?? []).contains { boundImpliesMarker($0, marker: marker) }
+                }
+            case .someBound(let stated, _):
+                return stated.contains { boundImpliesMarker($0, marker: marker) }
+            default:
+                break
+            }
+        }
         // A function type says which markers it has, escaping or not (§7.3).
         if case .function = types[typeID] {} else if !isEscapable(typeID) && !isBuiltinView(typeID) { return false }
         if isThreadbound(typeID) { return false }
         // A type that refers back to itself is judged by its other parts.
         if !seen.insert(key).inserted { return true }
         func holds(_ parts: [TypeID], _ asShared: Bool, _ seen: inout Set<ThreadSafetyKey>) -> Bool {
-            parts.allSatisfy { isThreadSafe(ThreadSafetyKey(type: $0, asShared: asShared), seen: &seen) }
+            parts.allSatisfy { isThreadSafe(ThreadSafetyKey(type: $0, asShared: asShared), seen: &seen, bounds: bounds) }
         }
         switch types[typeID] {
         case .error, .primitive, .intLiteral, .floatLiteral, .metatype, .module:
@@ -786,7 +824,7 @@ public struct SemaRules {
                     if need.marker == symbols.sendableProtoSym { return holds([argument], false, &seen) }
                     if need.marker == symbols.shareableProtoSym { return holds([argument], true, &seen) }
                     guard let marker = need.marker else { return true }
-                    return conforms(argument, to: marker)
+                    return conforms(argument, to: marker, typeParamBounds: bounds ?? [:])
                 }
             }
             switch symbols[sym] {

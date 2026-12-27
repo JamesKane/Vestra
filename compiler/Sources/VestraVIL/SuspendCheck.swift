@@ -167,6 +167,12 @@ struct SuspendCheck {
     /// Ending a value that has a `deinit`, in it or under it, is a use of it.
     private func runsCode(_ type: TypeID, _ seen: Set<TypeID> = []) -> Bool {
         if seen.contains(type) { return false }
+        switch program.types[type] {
+        // An abstract type may have a `deinit`: what it is instantiated with decides.
+        case .typeParam: return true
+        case .someBound(_, let origin?) where program.rules.isThreadbound(type) && origin.parameter == nil: return true
+        default: break
+        }
         if case .nominal(let sym, let args) = program.types[type] {
             if case .struct(let s) = program.symbols[sym], s.hasDeinit { return true }
             if case .enum(let e) = program.symbols[sym], e.hasDeinit { return true }

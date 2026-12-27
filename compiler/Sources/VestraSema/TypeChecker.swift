@@ -367,6 +367,7 @@ public final class TypeChecker {
         checkUnhandledWithout(allFiles)
         checkForeignSignatures()
         checkStackPlacement(allFiles)
+        rules.hiddenTypes = opaqueDefinitions.mapValues(\.type)
         checkThreadboundPlacement(allFiles)
         checkWritableResults(allFiles)
         checkSuspendingRequirementsHaveBudgets()

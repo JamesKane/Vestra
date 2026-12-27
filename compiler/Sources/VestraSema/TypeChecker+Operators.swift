@@ -160,7 +160,7 @@ extension TypeChecker {
         }
         if case .someBound(let bounds, let origin) = types[dst] {
             // Only the function itself says what is behind its result (§7.3).
-            if let origin, origin.function != opaqueOwner { return false }
+            if let origin, origin.function != opaqueOwner || origin.parameter != nil { return false }
             return bounds.allSatisfy { b in
                 if case .function = types[b] { return isAssignable(from: src, to: b) }
                 if case .nominal(let pSym, _) = types[b] {
@@ -358,7 +358,7 @@ extension TypeChecker {
             let unmarked = resultParts(src).map { $0.value == dst } ?? false
             var hint = unmarked ? "; a call that can throw must be marked with `try`, `try?`, or `try!`" : ""
             if case .someBound(_, let have?) = types[src], case .someBound(_, let wanted?) = types[dst], have != wanted {
-                hint = "; the first is `\(symbols.name(of: have.function))`'s result and the second `\(symbols.name(of: wanted.function))`'s, and each is its own type (§7.3)"
+                hint = have.parameter != nil || wanted.parameter != nil ? "; each `some` parameter is its own type (§7.3)" : "; the first is `\(symbols.name(of: have.function))`'s result and the second `\(symbols.name(of: wanted.function))`'s, and each is its own type (§7.3)"
             }
             // `nil`, or a branch that is, with nothing to say what it is empty of.
             var isUntypedNil = false

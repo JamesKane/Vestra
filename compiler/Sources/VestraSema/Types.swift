@@ -245,6 +245,8 @@ public struct ClosureInfo: Sendable {
 public struct OpaqueOrigin: Hashable, Sendable {
     public let function: SymbolID
     public let arguments: [TypeArg]
+    /// Set for a `some` parameter seen from inside its function: each is its own type.
+    public var parameter: Int? = nil
 }
 
 public enum TypeKind: Hashable, Sendable {
