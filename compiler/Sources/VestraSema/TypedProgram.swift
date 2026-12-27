@@ -84,6 +84,7 @@ public final class TypedProgram {
     public let declSymbols: [FileID: [DeclID: SymbolID]]
     public let symbolDecls: [SymbolID: (fileID: FileID, declID: DeclID)]
     public let exprTypes: [FileID: [ExprID: TypeID]]
+    public let constantNames: [FileID: [ExprID: Int64]]
     /// The type of the error each `catch` pattern matches.
     public let catchTypes: [FileID: [PatternID: TypeID]]
     public let calleeFuncSymbols: [FileID: [ExprID: SymbolID]]
@@ -112,6 +113,7 @@ public final class TypedProgram {
         declSymbols: [FileID: [DeclID: SymbolID]],
         symbolDecls: [SymbolID: (fileID: FileID, declID: DeclID)],
         exprTypes: [FileID: [ExprID: TypeID]],
+        constantNames: [FileID: [ExprID: Int64]],
         catchTypes: [FileID: [PatternID: TypeID]] = [:],
         calleeFuncSymbols: [FileID: [ExprID: SymbolID]],
         genericInstantiations: [GenericInstantiation],
@@ -135,6 +137,7 @@ public final class TypedProgram {
         self.declSymbols = declSymbols
         self.symbolDecls = symbolDecls
         self.exprTypes = exprTypes
+        self.constantNames = constantNames
         self.catchTypes = catchTypes
         self.calleeFuncSymbols = calleeFuncSymbols
         self.genericInstantiations = genericInstantiations

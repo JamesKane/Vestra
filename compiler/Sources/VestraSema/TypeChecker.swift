@@ -18,6 +18,8 @@ public final class TypeChecker {
     var declSymbols: [FileID: [DeclID: SymbolID]] = [:]
     var symbolDecls: [SymbolID: (fileID: FileID, declID: DeclID)] = [:]
     var exprTypes: [FileID: [ExprID: TypeID]] = [:]
+    /// The integers that names of `const` declarations stand for.
+    var constantNames: [FileID: [ExprID: Int64]] = [:]
     var allCalleeFuncSymbols: [FileID: [ExprID: SymbolID]] = [:]
     var genericInstantiations: [GenericInstantiation] = []
     var suspendingCalls: Set<SourceSpan> = []
@@ -210,6 +212,7 @@ public final class TypeChecker {
             declSymbols: declSymbols,
             symbolDecls: symbolDecls,
             exprTypes: exprTypes,
+            constantNames: constantNames,
             catchTypes: catchTypes,
             calleeFuncSymbols: allCalleeFuncSymbols,
             genericInstantiations: genericInstantiations,

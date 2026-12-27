@@ -520,4 +520,21 @@ struct VILTests {
         #expect(checkVIL(head + "struct D { deinit { let u = U()\n eat(u)\n eat(u) } }").2.hasErrors)
         #expect(checkVIL(head + "struct P { @nopanic deinit { panic(\"x\") } }").2.hasErrors)
     }
+
+    @Test("@nopanic permits what cannot trap")
+        func nopanicPermitsStaticallySafeOperations() {
+        let ok = """
+        module m
+        const C = 3
+        @nopanic func f(_ a: [4]Int) -> Int { a[C] }
+        @nopanic func g(_ x: UInt32) -> UInt32 { x / 2 }
+        @nopanic func h(_ x: UInt32) -> UInt32 { x >> C }
+        @nopanic func j(_ x: Int) -> Int { x % 8 }
+        """
+        #expect(!checkVIL(ok).2.hasErrors, "\(checkVIL(ok).2.diagnostics.map(\.message))")
+        for body in ["func f(_ a: [4]Int) -> Int { a[4] }", "func f(_ x: Int) -> Int { x / -1 }",
+                     "func f(_ x: UInt32) -> UInt32 { x / 0 }", "func f(_ x: UInt32) -> UInt32 { x << 32 }"] {
+            #expect(checkVIL("module m\n@nopanic " + body).2.hasErrors, "\(body)")
+        }
+    }
 }

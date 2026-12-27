@@ -816,7 +816,16 @@ private final class FnLowerCtx {
             let targetPlace = lowerLValuePlace(targetExpr)
             let rhsVal = lowerExpr(valueExpr, mode: .sink)
             if op != .assign {
-                emitCheckedAssignOp(op, span: node.span)
+                let binary: BinaryOp? = switch op {
+                case .divAssign: .div
+                case .remAssign: .rem
+                case .shlAssign: .shl
+                case .shrAssign: .shr
+                default: nil
+                }
+                if binary.map({ !cannotTrap($0, by: valueExpr, of: exprType(targetExpr)) }) ?? true {
+                    emitCheckedAssignOp(op, span: node.span)
+                }
             }
             if let place = targetPlace {
                 let rootInfo = fn.locals[place.root.rawValue]
@@ -1111,12 +1120,12 @@ private final class FnLowerCtx {
             }
             if isIndexable {
                 if let place = tryBuildPlace(exprID) {
-                    emit(.boundsCheck(span: node.span))
+                    emitBoundsCheck(baseExpr, args, span: node.span)
                     return lowerPlaceUse(place, type: ty, mode: mode, span: node.span)
                 }
                 let baseVal = lowerExpr(baseExpr, mode: .read)
                 for a in args { if case .arg(let ca) = a.kind { _ = lowerExpr(ca.expr, mode: .read) } }
-                emit(.boundsCheck(span: node.span))
+                emitBoundsCheck(baseExpr, args, span: node.span)
                 return LoweredValue(operand: .constant("elem"), type: ty, carried: baseVal.loanFrom)
             }
             return LoweredValue(operand: .constant("inst"), type: ty)
@@ -1156,7 +1165,7 @@ private final class FnLowerCtx {
             } else {
                 _ = lowerExpr(rhs, mode: .read)
             }
-            if !isShiftInRange(op, by: rhs, of: exprType(lhs)) {
+            if !cannotTrap(op, by: rhs, of: exprType(lhs)) {
                 emitBinaryArithInst(op: op, type: exprType(lhs), span: node.span)
             }
             return LoweredValue(operand: .constant("binop"), type: ty)
@@ -1342,8 +1351,7 @@ private final class FnLowerCtx {
     private func lowerLValuePlace(_ exprID: ExprID) -> Place? {
         if case .bracketApply(let baseExpr, let args) = ast.arena[exprID].kind {
             for a in args { if case .arg(let ca) = a.kind { _ = lowerExpr(ca.expr, mode: .read) } }
-            emit(.boundsCheck(span: ast.arena[exprID].span))
-            _ = baseExpr
+            emitBoundsCheck(baseExpr, args, span: ast.arena[exprID].span)
         }
         return tryBuildPlace(exprID)
     }
@@ -2162,11 +2170,58 @@ private final class FnLowerCtx {
         return !fromSigned && from.size < to.size
     }
 
-    /// §9.1: a shift by a constant in `0..<T.bitWidth` cannot trap.
-    private func isShiftInRange(_ op: BinaryOp, by amount: ExprID, of type: TypeID) -> Bool {
-        guard op == .shl || op == .shr, case .intLiteral(let text) = ast.arena[amount].kind, let n = Int(text),
-              let layout = builder.program.rules.layout(of: type) else { return false }
-        return n < layout.size * 8
+    /// The value of an expression made of literals and `const` names.
+    private func constantInt(_ exprID: ExprID) -> Int64? {
+        switch ast.arena[exprID].kind {
+        case .intLiteral(let text):
+            let digits = text.filter { $0 != "_" }
+            for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] where digits.hasPrefix(prefix) {
+                return Int64(digits.dropFirst(2), radix: radix)
+            }
+            return Int64(digits)
+        case .ident:
+            return builder.program.constantNames[fileID]?[exprID]
+        case .unary(.negate, let inner):
+            return constantInt(inner).flatMap { $0 == .min ? nil : -$0 }
+        case .binary(let op, let lhs, let rhs):
+            guard let a = constantInt(lhs), let b = constantInt(rhs) else { return nil }
+            let result: (Int64, Bool)
+            switch op {
+            case .add: result = a.addingReportingOverflow(b)
+            case .sub: result = a.subtractingReportingOverflow(b)
+            case .mul: result = a.multipliedReportingOverflow(by: b)
+            default: return nil
+            }
+            return result.1 ? nil : result.0
+        default:
+            return nil
+        }
+    }
+
+    /// §9.1: a shift by a constant in `0..<T.bitWidth` cannot trap, nor a division
+    /// by a non-zero constant, other than `-1` for a signed type.
+    private func cannotTrap(_ op: BinaryOp, by operand: ExprID, of type: TypeID) -> Bool {
+        guard let n = constantInt(operand) else { return false }
+        switch op {
+        case .shl, .shr:
+            guard let layout = builder.program.rules.layout(of: type) else { return false }
+            return n >= 0 && n < layout.size * 8
+        case .div, .rem:
+            let signed = builder.program.types.format(type, symbols: builder.program.symbols).hasPrefix("Int")
+            return n != 0 && !(signed && n == -1)
+        default:
+            return false
+        }
+    }
+
+    /// §9.1: a fixed array indexed by a constant in `0..<N` needs no check.
+    private func emitBoundsCheck(_ base: ExprID, _ args: [BracketArg], span: SourceSpan) {
+        if case .array(_, let count) = builder.program.types[exprType(base)], let n = count.asInt,
+           args.count == 1, case .arg(let index) = args[0].kind,
+           let i = constantInt(index.expr), i >= 0, i < n {
+            return
+        }
+        emit(.boundsCheck(span: span))
     }
 
     private func emitBinaryArithInst(op: BinaryOp, type: TypeID, span: SourceSpan) {

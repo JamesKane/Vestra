@@ -674,6 +674,7 @@ extension TypeChecker {
             }
             return funcType(of: f, subst: [:])
         case .const(let c):
+            if case .int(let value) = c.value { constantNames[currentFile, default: [:]][exprID] = value }
             return c.type
         case .typeAlias(let a) where a.genericParams.isEmpty:
             return types.intern(.metatype(expandAlias(sym, [], at: currentAST.arena[exprID].span)))
