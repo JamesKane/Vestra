@@ -234,7 +234,7 @@ public final class VILVerifier {
                 let curInit = state.initState(of: p)
                 let isLive = (curInit == .initialized || curInit == .maybeInit)
                 if isLive {
-                    if case .optional(let inner) = program.types[pType], !program.rules.isDiscardable(inner) {
+                    if case .optional(let inner) = program.types[pType], !program.rules.conforms(inner, to: program.symbols.discardableProtoSym, typeParamBounds: fn.typeParamBounds) {
                         if state.nilMap[p] != .knownNil {
                             diagnostics.error(
                                 .slotNotEmpty,
@@ -242,7 +242,7 @@ public final class VILVerifier {
                                 at: span
                             )
                         }
-                    } else if !program.rules.isDiscardable(pType) {
+                    } else if !program.rules.conforms(pType, to: program.symbols.discardableProtoSym, typeParamBounds: fn.typeParamBounds) {
                         diagnostics.error(
                             .linearNotConsumed,
                             "cannot assign over live `linear` place `\(formatPlace(p, in: fn))` (§5.5)",
@@ -441,7 +441,7 @@ public final class VILVerifier {
                 let st = states[idx]
                 switch inst {
                 case .discardValue(_, let ty, let span):
-                    if !program.rules.isDiscardable(ty) {
+                    if !program.rules.conforms(ty, to: program.symbols.discardableProtoSym, typeParamBounds: fn.typeParamBounds) {
                         diagnostics.error(
                             .linearNotConsumed,
                             "cannot discard `linear` value of type `\(program.types.format(ty, symbols: program.symbols))` (§5.5)",
