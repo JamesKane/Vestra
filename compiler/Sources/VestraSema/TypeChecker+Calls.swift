@@ -343,6 +343,10 @@ extension TypeChecker {
                 for (v, known) in hint where inferredSubst[v] == nil {
                     if case .type = known { inferredSubst[v] = known }
                 }
+                let pairs = args.indices.compactMap { slots[$0] < fnParams.count ? (fnParams[slots[$0]].type, args[$0].expr) : nil }
+                for v in floatLiteralParameters(pairs, among: typeParams) where inferredSubst[v] == nil {
+                    inferredSubst[v] = .type(types.float64Type)
+                }
             }
             if let f = funcInfo, slot < f.params.count {
                 let expectedLabel = f.params[slot].label
@@ -379,7 +383,8 @@ extension TypeChecker {
                 }
             }
             var expectedForArg: TypeID? = (isUninstantiatedGeneric && typeContainsAnySymbol(paramTy, in: typeParams)) ? nil : paramTy
-            if expectedForArg == nil, needsContext(arg.expr) {
+            // The result's expected type reaches nested calls (§7.2).
+            if expectedForArg == nil, needsContext(arg.expr) || isCall(arg.expr) {
                 let known = rules.substitute(paramTy, with: hint)
                 if !typeContainsAnySymbol(known, in: typeParams) { expectedForArg = known }
             }
@@ -660,6 +665,23 @@ extension TypeChecker {
 
     /// Closure literals are inferred from last; a numeric literal waits for the
     /// other arguments, and so does what needs a type to be read.
+    private func isCall(_ expr: ExprID) -> Bool {
+        if case .call = currentAST.arena[expr].kind { return true }
+        return false
+    }
+
+    /// Where only literals are left for `T`, it is `Float64` if one of them is a
+    /// float literal, in any order (§7.2).
+    private func floatLiteralParameters(_ arguments: [(TypeID, ExprID)], among open: Set<SymbolID>) -> [SymbolID] {
+        arguments.compactMap { wanted, expr in
+            guard case .typeParam(let param) = types[wanted], open.contains(param) else { return nil }
+            var inner = expr
+            if case .unary(.negate, let operand) = currentAST.arena[expr].kind { inner = operand }
+            if case .floatLiteral = currentAST.arena[inner].kind { return param }
+            return nil
+        }
+    }
+
     func inferenceRank(_ expr: ExprID) -> Int {
         var inner = expr
         if case .unary(.negate, let operand) = currentAST.arena[expr].kind { inner = operand }
@@ -838,6 +860,9 @@ extension TypeChecker {
             for (arg, field) in values {
                 if inferenceRank(arg.expr) == 1 {
                     for (v, known) in hint where inferred[v] == nil { inferred[v] = known }
+                    for v in floatLiteralParameters(values.map { ($0.field.type, $0.arg.expr) }, among: open) where inferred[v] == nil {
+                        inferred[v] = .type(types.float64Type)
+                    }
                 }
                 let fieldTy = rules.substitute(field.type, with: inferred)
                 let unknown = open.filter { inferred[$0] == nil }
@@ -848,7 +873,7 @@ extension TypeChecker {
                    let found = functionBound(of: field.type) {
                     bound = found
                     wanted = isClosureLiteral(arg.expr) ? rules.substitute(found, with: inferred) : nil
-                } else if wanted == nil, needsContext(arg.expr) || isClosureLiteral(arg.expr) {
+                } else if wanted == nil, needsContext(arg.expr) || isCall(arg.expr) || isClosureLiteral(arg.expr) {
                     let known = rules.substitute(fieldTy, with: hint)
                     if !typeContainsAnySymbol(known, in: unknown) { wanted = known }
                 }

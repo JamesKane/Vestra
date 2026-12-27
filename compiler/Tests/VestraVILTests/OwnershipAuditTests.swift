@@ -474,4 +474,11 @@ struct OwnershipAuditTests {
         #expect(accepted(base + "func f() { var a = [1; 32]\n let after = change(&a)\n _ = a == after }"))
         #expect(!accepted(base + "func f() { var a = [1; 32]\n _ = a == change(&a) }"))
     }
+
+    @Test("Literals take the expected type first, and the same default in any order (§7.2)")
+    func literalInference() {
+        let base = "struct Box[T] { let v: T }\nfunc both[T: Copyable & Discardable & Escapable](_ a: T, _ b: T) -> T { copy a }\n"
+        #expect(accepted(base + "func bytes() -> Box[Box[UInt8]] { Box(v: Box(v: 1)) }"))
+        #expect(accepted(base + "func f() { let x = both(1, 2.5)\n let y = both(2.5, 1)\n let s: Float64 = x + y\n _ = s }"))
+    }
 }
