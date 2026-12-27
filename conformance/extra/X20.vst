@@ -1,0 +1,14 @@
+// X20: braces that belong to the assembly
+module probe.driver
+
+func clear(_ p: MutPtr[UInt8]) {
+    // Safety: the caller's sixteen bytes are writable.
+    with Asm {
+        asm(in: [p: p.address], clobbers: ["v0"]) {
+            "movi v0.16b, #0"
+            "st1 {{v0.16b}}, [{p}]"
+        }
+    }
+}
+
+public func caseBody() {}

@@ -1,0 +1,42 @@
+// X19: every form of `where` constraint, `shuffle`, and a closure in place of a method's address
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+protocol Source {
+    type Item
+    func get() -> Item
+}
+
+protocol Nested where Outer: Source, Outer.Item: Eq {
+    type Outer
+    func outer() -> Outer
+}
+
+struct Peek[S] {
+    let source: S
+}
+
+extension[S: Source] Peek[S] where S.Item == UInt8 {
+    func low() -> Bool { self.source.get() < 16 }
+}
+
+func same[N: Nested](_ a: N, _ b: N) -> Bool
+    where N.Outer: Discardable & Escapable, N.Outer.Item: Discardable & Escapable {
+    let x = a.outer().get()
+    let y = b.outer().get()
+    x == y
+}
+
+struct Counter {
+    var n: Int
+    inout func add(_ by: Int) { self.n += by }
+}
+
+public func caseBody() {
+    let v: [4]UInt32 = [1, 2, 3, 4]
+    let back = v.shuffle[[3, 2, 1, 0]]()
+    let pair: [2]UInt32 = v.shuffle[[0, 2]]()
+    let add: fn(inout Counter, Int) -> Unit = { c: inout Counter, by: Int => c.add(by) }
+    var c = Counter(n: 0)
+    add(&c, 2)
+}
