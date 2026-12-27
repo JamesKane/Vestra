@@ -77,7 +77,8 @@ extension TypeChecker {
             return currentSelfType.map { types.metatype($0) } ?? types.errorType
 
         case .ident(let name):
-            return resolveIdentExpr(name, exprID: exprID, at: node.span)
+            let resolved = resolveIdentExpr(name, exprID: exprID, at: node.span)
+            return instantiatedFunctionValue(exprID, resolved, expected: expected, at: node.span) ?? resolved
 
         case .implicitMember(let name):
             return resolveImplicitMember(name, expected: expected, at: node.span)
@@ -594,6 +595,26 @@ extension TypeChecker {
             }
             return types.intern(.tuple(tys))
         }
+    }
+
+    /// A generic function named where a function type is expected takes its type
+    /// arguments from it (§7.3).
+    private func instantiatedFunctionValue(_ exprID: ExprID, _ generic: TypeID, expected: TypeID?, at span: SourceSpan) -> TypeID? {
+        guard let expected, case .function = types[expected], let (symbol, _) = pendingGenericFunc[exprID],
+              case .func(let f) = symbols[symbol], f.genericParams.allSatisfy({ if case .type = $0.kind { return true }; return false })
+        else { return nil }
+        var subst: [SymbolID: TypeArg] = [:]
+        unifyGeneric(pattern: generic, concrete: expected, genericParams: Set(f.genericParams.map(\.symbol)), subst: &subst)
+        guard f.genericParams.allSatisfy({ subst[$0.symbol] != nil }) else { return nil }
+        pendingGenericFunc[exprID] = nil
+        verifyGenericBounds(params: f.genericParams, subst: subst, at: span)
+        checkPredicates(f.wherePredicates, in: f.declFileID, params: f.genericParams, subst: subst, at: span)
+        genericCalls.append(GenericCall(callee: symbol, arguments: subst, span: span))
+        let arguments = f.genericParams.compactMap { subst[$0.symbol] }
+        if arguments.allSatisfy({ rules.isFixed($0) }) {
+            genericInstantiations.append(GenericInstantiation(symbol: symbol, typeArgs: arguments, ownerArgs: [], span: span))
+        }
+        return funcType(of: f, subst: subst)
     }
 
     func resolveIdentExpr(_ name: String, exprID: ExprID, at span: SourceSpan) -> TypeID {

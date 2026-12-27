@@ -698,3 +698,11 @@ extension VILTests {
         #expect(!checkVIL(source).2.hasErrors)
     }
 }
+
+extension VILTests {
+    @Test func genericFunctionAsFunctionPointer() {
+        let prelude = "module m\nfunc id[T: Primitive](_ x: T) -> T { x }\n"
+        #expect(!checkVIL(prelude + "func f() -> Int { let g: fn(Int) -> Int = id\n return g(1) }").2.hasErrors)
+        #expect(checkVIL(prelude + "struct S {}\nfunc f() { let g: fn(S) -> S = id }").2.hasErrors)
+    }
+}
