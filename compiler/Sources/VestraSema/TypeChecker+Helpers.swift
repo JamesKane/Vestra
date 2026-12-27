@@ -241,6 +241,44 @@ extension TypeChecker {
         }
     }
 
+    /// What one block's operands must agree on (§12.3).
+    func checkAsmShape(_ args: [AsmArg], at span: SourceSpan) {
+        var names: Set<String> = []
+        var inputRegisters: Set<String> = [], outputRegisters: Set<String> = []
+        var hasOutput = false, isVolatile = true
+        for arg in args {
+            let operands: [AsmOperand]
+            var reads = false, writes = false
+            switch arg.kind {
+            case .input(let ops): (operands, reads) = (ops, true)
+            case .output(let ops), .lateOutput(let ops): (operands, writes) = (ops, true)
+            case .inout(let ops): (operands, reads, writes) = (ops, true, true)
+            case .constant(let ops), .symbol(let ops): operands = ops
+            case .volatile(let value):
+                isVolatile = value
+                continue
+            case .clobbers, .options: continue
+            }
+            if writes && !operands.isEmpty { hasOutput = true }
+            for operand in operands {
+                // A pinned register may carry one value in and one out.
+                var repeated = false
+                if operand.isRegisterString {
+                    if reads && !inputRegisters.insert(operand.register).inserted { repeated = true }
+                    if writes && !outputRegisters.insert(operand.register).inserted { repeated = true }
+                } else {
+                    repeated = !names.insert(operand.register).inserted
+                }
+                if repeated {
+                    diagnostics.error(.typeMismatch, "`\(operand.register)` names two operands (§12.3)", at: operand.span)
+                }
+            }
+        }
+        if !isVolatile && !hasOutput {
+            diagnostics.error(.typeMismatch, "a block with no outputs must be volatile (§12.3)", at: span)
+        }
+    }
+
     func bindLocal(_ name: String, type: TypeID, isMutable: Bool, isOwned: Bool = false) {
         if name == "_" { return }
         if scopes.isEmpty { scopes.append([:]) }

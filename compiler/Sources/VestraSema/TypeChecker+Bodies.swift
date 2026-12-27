@@ -784,10 +784,15 @@ extension TypeChecker {
                     }
                 case .symbol(let ops):
                     for op in ops { checkSymbolOperand(op.expr) }
-                case .volatile, .clobbers, .options:
+                case .options(let names):
+                    for name in names where !["nomem", "readonly", "preservesFlags", "noreturn"].contains(name) {
+                        diagnostics.error(.typeMismatch, "`\(name)` is not an `asm` option (§12.3)", at: arg.span)
+                    }
+                case .volatile, .clobbers:
                     break
                 }
             }
+            checkAsmShape(args, at: node.span)
             // `noreturn` is the author's promise that control never leaves (§12.3).
             let noReturn = args.contains { if case .options(let names) = $0.kind { return names.contains("noreturn") }; return false }
             return noReturn ? types.neverType : types.unitType

@@ -1408,3 +1408,15 @@ struct Guard { var n: Int
     let (_, bad, _) = checkSources(files: [("bad.vst", prelude + "func f() using inout R { one(&R) }")])
     #expect(bad.hasErrors)
 }
+
+@Test func asmOperandsAndOptionsAgree() {
+    func block(_ text: String) -> Bool {
+        let (_, diag, _) = checkSources(files: [("a.vst", "module m\nfunc f(_ x: UInt64) {\n// Safety: test\nwith Asm { \(text) }\n}")])
+        return diag.hasErrors
+    }
+    #expect(!block("asm(in: [v: x], options: [nomem]) { \"nop {v}\" }"))
+    #expect(block("asm(volatile: false, in: [v: x]) { \"nop {v}\" }"))
+    #expect(block("asm(in: [v: x], options: [fast]) { \"nop {v}\" }"))
+    #expect(block("asm(in: [v: x, v: x]) { \"nop {v}\" }"))
+    #expect(block("asm(in: [\"x0\": x, \"x0\": x]) { \"nop\" }"))
+}
