@@ -686,8 +686,9 @@ extension TypeChecker {
 
     func resolveProtocolDecl(_ p: ProtocolDecl, symID: SymbolID) {
         guard case .protocol(var sym) = symbols[symID] else { return }
-        resolveGenericParamTypes(p.generics, info: &sym.genericParams)
+        // A bound may name its own parameter or a sibling.
         let savedGen = pushGenericScope(sym.genericParams)
+        resolveGenericParamTypes(p.generics, info: &sym.genericParams)
         let savedSelf = currentSelfType
         let savedAssoc = protocolAssocScope
         let protoSelf = nominalSelfType(symID: symID, genericParams: sym.genericParams)

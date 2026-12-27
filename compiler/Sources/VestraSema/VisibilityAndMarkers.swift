@@ -589,7 +589,7 @@ public struct SemaRules {
         func parts() -> Bool { directHeldTypes(of: typeID).allSatisfy { isCopyable($0, visited: next) } }
         switch types[typeID] {
         case .optional, .tuple, .array: return parts()
-        case .primitive(.str): return true
+        case .primitive(.str), .dynBound: return true
         case .nominal(let sym, _):
             if sym == symbols.spanSym { return true }
             if sym == symbols.mutSpanSym || sym == symbols.mutChunksSym || sym == symbols.rawCellSym || sym == symbols.atomicSym {

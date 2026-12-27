@@ -332,4 +332,10 @@ struct OwnershipAuditTests {
         #expect(!accepted("func w(_ s: inout MutSpan[Str], _ t: inout MutSpan[Str]) { var (l, r) = s.split(at: 1)\n r[0] = t[0] }"))
         #expect(!accepted("func w(_ s: inout MutSpan[Span[Int]]) { var a: [2]Int = [1, 2]\n var (l, r) = s.split(at: 1)\n r[0] = Span.of(a[0]) }"))
     }
+
+    @Test("A protocol's bound may name its own parameter, and a `dyn` field copies")
+    func selfBoundAndDyn() {
+        #expect(accepted("protocol P[T: P[T]] { func f() -> Int }"))
+        #expect(accepted("protocol P { func f() -> Int }\nnonescaping struct S { let d: dyn P }\nfunc g(_ s: S) { let t = copy s\n _ = t }"))
+    }
 }
