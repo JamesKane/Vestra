@@ -63,6 +63,13 @@ struct ManifestTests {
         #expect(try check(package("func run(x: Int) {}", manifest: image)) == 1)
     }
 
+    @Test func cLibraryRules() throws {
+        let library = manifest + "\n[[image]]\nname = \"app\"\nkind = \"c-library\"\npanic = \"abort\""
+        #expect(try check(package("@extern(\"C\") public func f() {}", manifest: library)) == 0)
+        #expect(try check(package("", manifest: library + "\nmain = \"app.f\"")) == 1)
+        #expect(try check(package("@thread_local static t: Int = 0", manifest: library)) == 1)
+    }
+
     @Test func toml() throws {
         let table = try TOML.parse("a.b = 1\n[c]\nd = [\"x\", 'y',\n]\ne = { f = true }\n[[g]]\nh = 0x1_F\n[[g]]\n")
         #expect(table.keys == ["a", "c", "g"])

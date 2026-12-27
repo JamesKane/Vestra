@@ -233,6 +233,14 @@ private struct ManifestReader {
             for key in ["uses", "c-libraries"] where !strings(image[key], "`\(key)`").isEmpty { read.usesLibraries = true }
             for one in strings(image["objects"], "`objects`") { _ = inside(one, offset) }
             if let script = string(image["linker-script"], "`linker-script`") { _ = inside(script, offset) }
+            // The keys that are for some kinds only (§13.2).
+            let only: [(String, [String])] = [
+                ("main", ["program"]), ("entry", ["program"]), ("exports", ["library"]),
+                ("uses", ["program", "library"]), ("panic", ["program", "c-library"]),
+            ]
+            for (key, kinds) in only where image[key] != nil && !kinds.contains(read.kind) && !read.kind.isEmpty {
+                error("`\(key)` is for \(kinds.map { "a `\($0)`" }.joined(separator: " or ")), not a `\(read.kind)`", offset)
+            }
             package.images.append(read)
         }
 

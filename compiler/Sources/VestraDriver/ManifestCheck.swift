@@ -263,6 +263,12 @@ struct ManifestCheck {
                 if image.panic == "abort" { error("`panic = \"abort\"` needs a system the compiler knows (§13.2)") }
                 if image.main != nil || image.usesLibraries { error("`main`, `uses` and `c-libraries` need a system the compiler knows (§13.2)") }
             }
+            if image.kind == "c-library" && program.symbols.symbols.contains(where: {
+                if case .staticVar(let s) = $0 { return s.isThreadLocal }
+                return false
+            }) {
+                error("no package linked into a `c-library` declares a `@thread_local`, since it may be loaded when threads run already (§13)")
+            }
             guard image.kind != "library" else { continue }
             let total = handlers + (image.panic == nil ? 0 : 1)
             if total != 1 {
