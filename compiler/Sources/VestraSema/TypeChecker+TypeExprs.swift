@@ -47,7 +47,31 @@ extension TypeChecker {
             if symID == symbols.optionalSym, gargs.count == 1, case .type(let inner) = gargs[0].kind {
                 return types.optional(resolveType(inner))
             }
-            let resolvedArgs: [TypeArg] = gargs.compactMap { garg in
+            // Where a generic argument is an error set: a `throws` parameter, and `Result`'s second.
+            let declared: [GenericParamInfo]
+            switch symbols[symID] {
+            case .struct(let s): declared = s.genericParams
+            case .enum(let e): declared = e.genericParams
+            case .protocol(let p): declared = p.genericParams
+            default: declared = []
+            }
+            func isErrorSetPosition(_ index: Int) -> Bool {
+                if symID == symbols.resultSym { return index == 1 }
+                guard index < declared.count, case .errorSet = declared[index].kind else { return false }
+                return true
+            }
+            let resolvedArgs: [TypeArg] = gargs.enumerated().compactMap { index, garg in
+                let saved = allowsErrorSetParam
+                if isErrorSetPosition(index) { allowsErrorSetParam = true }
+                defer { allowsErrorSetParam = saved }
+                if symID == symbols.resultSym, index == 1 {
+                    if case .errorSet(let members) = garg.kind {
+                        return .type(types.errorSet(resolveErrorMembers(members)) ?? types.neverType)
+                    }
+                    if case .type(let t) = garg.kind, case .errorSet = currentAST.arena[t].kind {
+                        return .type(resolveThrows(t) ?? types.neverType)
+                    }
+                }
                 switch garg.kind {
                 case .type(let t):
                     // If a generic arg is an identifier naming a const generic parameter or const decl,
@@ -278,7 +302,9 @@ extension TypeChecker {
             return .bool(b)
         case .ident(let name):
             if let gpSym = genericScope[name] {
-                return .param(gpSym)
+                // A type parameter in brackets is a type, not a constant.
+                if case .genericConstParam = symbols[gpSym] { return .param(gpSym) }
+                return nil
             }
             if let sym = symbols[currentModule].members[name], case .const(let c) = symbols[sym] {
                 return c.value

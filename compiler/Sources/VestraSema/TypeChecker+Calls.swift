@@ -29,9 +29,33 @@ extension TypeChecker {
                 return types.intern(.nominal(ptrSym, [.type(elemTy)]))
             case .rawMemoryOp(let opParams, let retTy, let opName):
                 requireBuiltinCapability(["RawMemory"], operation: opName, at: span)
+                var opParams = opParams
+                var retTy = retTy
+                // Without a type argument the element comes from the pointer.
+                if case .nominal(let view, let viewArgs) = types[retTy],
+                   view == symbols.spanSym || view == symbols.mutSpanSym,
+                   case .type(let declared) = viewArgs.first, declared == types.errorType,
+                   let first = args.first
+                {
+                    let got = checkExpr(first.expr, expected: nil)
+                    if case .nominal(let ptr, let ptrArgs) = types[got],
+                       ptr == symbols.mutPtrSym || (ptr == symbols.ptrSym && view == symbols.spanSym),
+                       case .type(let element) = ptrArgs.first
+                    {
+                        retTy = types.intern(.nominal(view, [.type(element)]))
+                        opParams[0] = FnParamType(mode: .read, type: got)
+                        pendingBuiltinCalls[calleeExpr] = .rawMemoryOp(params: opParams, returnType: retTy, opName: opName)
+                    }
+                }
                 for (i, arg) in args.enumerated() {
                     let exp = i < opParams.count ? opParams[i].type : nil
+                    // A `Span` may be minted from a `MutPtr` as well (§12.1).
                     let got = checkExpr(arg.expr, expected: exp)
+                    if i == 0, case .nominal(let ptr, let ptrArgs) = types[got], ptr == symbols.mutPtrSym,
+                       let exp, case .nominal(let wanted, let wantedArgs) = types[exp], wanted == symbols.ptrSym, ptrArgs == wantedArgs
+                    {
+                        continue
+                    }
                     if let exp { checkAssignable(from: got, to: exp, at: arg.span) }
                 }
                 return retTy

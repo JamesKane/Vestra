@@ -1022,8 +1022,9 @@ extension TypeChecker {
 
     func resolveFuncSignature(_ fn: FuncDecl, symID: SymbolID, ownerType: SymbolID?) {
         guard case .func(var sym) = symbols[symID] else { return }
-        resolveGenericParamTypes(fn.generics, info: &sym.genericParams)
+        // A parameter's bound may name its siblings.
         let savedGen = pushGenericScope(sym.genericParams)
+        resolveGenericParamTypes(fn.generics, info: &sym.genericParams)
 
         sym.params = fn.params.map { p in
             FuncParamInfo(
