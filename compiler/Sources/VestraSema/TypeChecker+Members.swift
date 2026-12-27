@@ -498,7 +498,7 @@ extension TypeChecker {
                 let fieldTy = types.intern(.nominal(symbols.fieldSym, []))
                 let builderFn = types.function(
                     isNonescaping: true, params: [FnParamType(mode: .read, type: fieldTy)],
-                    returnType: types.errorType
+                    returnType: reflectedField ?? types.errorType
                 )
                 return types.function(
                     params: [FnParamType(mode: .read, type: builderFn)],

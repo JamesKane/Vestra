@@ -26,6 +26,49 @@ extension TypeChecker {
         allCalleeFuncSymbols[ast.fileID] = calleeFuncSymbol
     }
 
+    /// A reflective default is checked again for each type of field it is adopted
+    /// over: `self[f]` is of that type, and `Self.make` must produce it (§10).
+    func checkAdoptedDefaults(in files: [SourceFileAST]) {
+        for adoption in adoptions {
+            guard case .protocol(let proto) = symbols[adoption.protocolSym] else { continue }
+            for (name, adopted) in proto.reflectiveDefaults.sorted(by: { $0.key < $1.key }) {
+                guard let ast = files.first(where: { $0.fileID == adopted.fileID }),
+                      case .function(let fn) = ast.arena[adopted.declID].kind else { continue }
+                currentFile = ast.fileID
+                currentModule = fileModules[ast.fileID]!
+                currentAST = ast
+                pendingBuiltinCalls = [:]
+                caseLabels = [:]
+                pendingGenericFunc = [:]
+                calleeFuncSymbol = allCalleeFuncSymbols[ast.fileID] ?? [:]
+                typeNames = []
+                writtenElements = [:]
+                pendingOwner = [:]
+                comptimeHeads = []
+                let savedGen = pushGenericScope(proto.genericParams)
+                let savedSelf = currentSelfType
+                currentSelfType = nominalSelfType(symID: adoption.protocolSym, genericParams: proto.genericParams)
+                var seen: Set<TypeID> = []
+                for field in adoption.fields where seen.insert(field).inserted {
+                    let before = diagnostics.diagnostics.count
+                    reflectedField = field
+                    isInReflectiveDefault = true
+                    checkFuncBody(fn, symID: adopted.symID, ownerType: adoption.protocolSym)
+                    isInReflectiveDefault = false
+                    reflectedField = nil
+                    if diagnostics.diagnostics.count > before {
+                        diagnostics.error(
+                            .typeMismatch,
+                            "`\(types.format(adoption.target, symbols: symbols))` cannot adopt `\(name)` from `\(proto.name)`: it does not check for a field of type `\(types.format(field, symbols: symbols))` (§10)",
+                            at: adoption.span)
+                    }
+                }
+                genericScope = savedGen
+                currentSelfType = savedSelf
+            }
+        }
+    }
+
     /// `asm { "..." }` as a declaration (§12.3).
     private func checkModuleAsm(_ declID: DeclID, _ stmt: StmtID) {
         let node = currentAST.arena[stmt]

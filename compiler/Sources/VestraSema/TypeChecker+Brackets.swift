@@ -138,7 +138,7 @@ extension TypeChecker {
                         at: span
                     )
                 }
-                return types.errorType
+                return reflectedField ?? types.errorType
             }
             if !types.isInteger(idxTy) && idxTy != types.errorType {
                 diagnostics.error(.typeMismatch, "index must be an integer, found `\(types.format(idxTy, symbols: symbols))`", at: firstArg.span)

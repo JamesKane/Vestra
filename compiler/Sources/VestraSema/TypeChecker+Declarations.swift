@@ -1380,6 +1380,9 @@ extension TypeChecker {
                     )
                 } else {
                     resolvedProtoSyms.append(protoSym)
+                    if !proto.reflectiveDefaults.isEmpty {
+                        adoptions.append((protoSym, targetTy, fieldTypes.map(\.type), d.span))
+                    }
                     if !proto.comptimeRequirements.isEmpty {
                         protocolComptimeChecks.append(ProtocolComptimeCheck(
                             protocolSym: protoSym,

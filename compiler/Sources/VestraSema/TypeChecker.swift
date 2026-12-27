@@ -63,6 +63,10 @@ public final class TypeChecker {
     /// Checking the initializer of a `static`, outside any closure written in it.
     var isInStaticInitializer = false
     var isInReflectiveDefault: Bool = false
+    /// The field type a reflective default is being checked for (§10).
+    var reflectedField: TypeID?
+    /// The records that adopt each protocol's reflective defaults, and where.
+    var adoptions: [(protocolSym: SymbolID, target: TypeID, fields: [TypeID], span: SourceSpan)] = []
     var currentReturnType: TypeID
     /// The type the first `return` of a function returning `some P` gave: there is one.
     var opaqueReturn: TypeID? = nil
@@ -344,6 +348,7 @@ public final class TypeChecker {
         for ast in allFiles {
             checkBodies(in: ast)
         }
+        checkAdoptedDefaults(in: allFiles)
         checkOmittedDefaults()
         checkOpaqueCycles()
 

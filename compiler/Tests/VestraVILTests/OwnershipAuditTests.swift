@@ -104,4 +104,13 @@ struct OwnershipAuditTests {
         #expect(!accepted("func s(_ n: Int = f()) {}\nfunc f() using Suspend -> Int { s(); return 1 }"))
         #expect(accepted("func p() using Suspend -> Int { 1 }\nfunc s(_ n: Int = p()) {}\nfunc f() using Suspend { s() }"))
     }
+
+    @Test("A reflective default is checked for the fields of the type that adopts it")
+    func adoptedDefault() {
+        let zero = "protocol Zero { comptime static func zero() -> Self { Self.make({ f => 0 }) } }\n"
+        #expect(accepted(zero + "struct P { let a: Int; let n: UInt8 }\nderive(Zero) for P"))
+        #expect(!accepted(zero + "struct P { let a: Int; let b: Bool }\nderive(Zero) for P"))
+        let same = "protocol Same { comptime func same(_ o: Self) -> Bool { for f in Type.of(Self).fields { if self[f] != o[f] { return false } }\n true } }\n"
+        #expect(accepted(same + "struct P { let a: Int; let b: Bool }\nderive(Same) for P"))
+    }
 }
