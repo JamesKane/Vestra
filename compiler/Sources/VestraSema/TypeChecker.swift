@@ -119,6 +119,10 @@ public final class TypeChecker {
     var defaultRows: [SymbolID: [Int: [CapEntry]]] = [:]
     /// Calls that leave defaults to be evaluated, judged once every default is checked.
     var omittedDefaults: [(function: SymbolID, parameters: [Int], active: [TypeID: Bool], promises: Promises, written: [Int], node: SuspendNode?, span: SourceSpan)] = []
+    /// The default being checked, and the calls in each default that omit defaults of their own.
+    var currentDefault: (function: SymbolID, parameter: Int)? = nil
+    var nestedDefaults: [SymbolID: [Int: [(function: SymbolID, parameters: [Int])]]] = [:]
+    var isCheckingDefaultsOnly = false
     /// What an omitted default calls that suspends, by the call that omits it.
     var defaultSuspendCalls: [SourceSpan: [SymbolID]] = [:]
     /// Calls at which an omitted argument suspends (§7.1), with the number of
@@ -345,6 +349,12 @@ public final class TypeChecker {
         }
 
         // Pass 3: Type-check all function/method/extension/comptime bodies.
+        // What each default needs is known before any body is judged.
+        isCheckingDefaultsOnly = true
+        for ast in allFiles {
+            checkBodies(in: ast)
+        }
+        isCheckingDefaultsOnly = false
         for ast in allFiles {
             checkBodies(in: ast)
         }

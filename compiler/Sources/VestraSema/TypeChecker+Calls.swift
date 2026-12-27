@@ -288,8 +288,8 @@ extension TypeChecker {
                 diagnostics.error(.typeMismatch, "missing the argument for `\(param.label.map { "\($0):" } ?? param.name)`", at: span)
             }
             let omitted = f.params.indices.filter { f.params[$0].hasDefault && !filled.contains($0) }
-            if !omitted.isEmpty, inferredRow == nil, let symbol = calleeFuncSymbol[calleeExpr] {
-                omittedDefaults.append((symbol, omitted, activeCapabilities, promises, slots, currentNode, span))
+            if !omitted.isEmpty, let symbol = calleeFuncSymbol[calleeExpr] {
+                noteOmittedDefaults(of: symbol, omitted, written: slots, at: span)
             }
         }
         // A compiler-known operation with no declaration of its own, and a function
@@ -1134,6 +1134,24 @@ extension TypeChecker {
             }
         } else if row.contains(where: { if isAbstractMember($0.cap) { return true }; return false }) {
             maybeSuspendingCalls.insert(span)
+        }
+    }
+
+    private func noteOmittedDefaults(of symbol: SymbolID, _ omitted: [Int], written: [Int], at span: SourceSpan) {
+        if let outer = currentDefault {
+            if defaultRows[outer.function]?[outer.parameter] == nil {
+                nestedDefaults[outer.function, default: [:]][outer.parameter, default: []].append((symbol, omitted))
+            }
+        } else if !isCheckingDefaultsOnly {
+            // A closure whose row is inferred needs what its omitted defaults do.
+            var active = activeCapabilities
+            if inferredRow != nil {
+                for entry in defaultNeeds(symbol, omitted).row where active[entry.cap] == nil {
+                    inferredRow?.append(entry)
+                    active[entry.cap] = entry.isInout
+                }
+            }
+            omittedDefaults.append((symbol, omitted, active, promises, written, currentNode, span))
         }
     }
 

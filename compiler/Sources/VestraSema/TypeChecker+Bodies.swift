@@ -98,6 +98,12 @@ extension TypeChecker {
     }
 
     func checkDeclBody(_ declID: DeclID) {
+        if isCheckingDefaultsOnly {
+            switch currentAST.arena[declID].kind {
+            case .function, .struct, .enum, .extension, .protocol: break
+            default: return
+            }
+        }
         switch currentAST.arena[declID].kind {
         case .typeAlias:
             break
@@ -302,9 +308,16 @@ extension TypeChecker {
             scopes = [[:]]
             activeCapabilities = [:]
             let called = Set(calleeFuncSymbol.keys)
+            let savedDefault = currentDefault
+            currentDefault = (symID, index)
             checkAssignable(from: checkExpr(value, expected: info.type), to: info.type, at: span)
-            defaultCallees[symID, default: [:]][index] = calleeFuncSymbol.filter { !called.contains($0.key) }.map(\.value)
-            defaultRows[symID, default: [:]][index] = inferredRow ?? []
+            currentDefault = savedDefault
+            if defaultRows[symID]?[index] == nil {
+                defaultCallees[symID, default: [:]][index] = calleeFuncSymbol.filter { !called.contains($0.key) }.map(\.value)
+                defaultRows[symID, default: [:]][index] = inferredRow ?? []
+            } else if !isCheckingDefaultsOnly, defaultExpandsForever(symID, index) {
+                diagnostics.error(.typeMismatch, "this default argument evaluates itself, without end (§7.1)", at: span)
+            }
             inferredRow = savedRow
             scopes = savedScopes
             activeCapabilities = savedCaps
@@ -339,9 +352,37 @@ extension TypeChecker {
     }
 
     /// A default is evaluated in the caller's capability row (§7.1).
+    /// What leaving these arguments out calls and needs, the defaults that those
+    /// calls leave out in turn included.
+    func defaultNeeds(_ function: SymbolID, _ parameters: [Int]) -> (callees: [SymbolID], row: [CapEntry]) {
+        var callees: [SymbolID] = [], row: [CapEntry] = [], seen: Set<String> = []
+        var pending = parameters.map { (function, $0) }
+        while let (function, parameter) = pending.popLast() {
+            guard seen.insert("\(function.rawValue).\(parameter)").inserted else { continue }
+            callees += defaultCallees[function]?[parameter] ?? []
+            row += defaultRows[function]?[parameter] ?? []
+            for call in nestedDefaults[function]?[parameter] ?? [] {
+                pending += call.parameters.map { (call.function, $0) }
+            }
+        }
+        return (callees, row)
+    }
+
+    private func defaultExpandsForever(_ function: SymbolID, _ parameter: Int) -> Bool {
+        var seen: Set<String> = []
+        var pending = nestedDefaults[function]?[parameter] ?? []
+        while let call = pending.popLast() {
+            if call.function == function && call.parameters.contains(parameter) { return true }
+            for next in call.parameters where seen.insert("\(call.function.rawValue).\(next)").inserted {
+                pending += nestedDefaults[call.function]?[next] ?? []
+            }
+        }
+        return false
+    }
+
     func checkOmittedDefaults() {
         for call in omittedDefaults {
-            for callee in Set(call.parameters.flatMap { defaultCallees[call.function]?[$0] ?? [] }) {
+            for callee in Set(defaultNeeds(call.function, call.parameters).callees) {
                 requirePromises(call.promises, of: callee, "a default argument evaluated here calls", at: call.span)
                 // It runs on the caller's stack (§12.7).
                 if case .func(let f) = symbols[callee], f.capabilities.contains(where: { isSuspend($0.cap) }) {
@@ -349,10 +390,16 @@ extension TypeChecker {
                     if let from = call.node { flowEvents.append(FlowEvent(from: from, kind: .call(callee), span: call.span)) }
                 }
             }
-            if let first = call.parameters.first(where: { defaultRows[call.function]?[$0]?.contains { isSuspend($0.cap) } ?? false }) {
+            if let first = call.parameters.first(where: { defaultNeeds(call.function, [$0]).row.contains { isSuspend($0.cap) } }) {
                 suspendingDefaults[call.span] = call.written.filter { $0 > first }.count
             }
-            let needed = call.parameters.flatMap { defaultRows[call.function]?[$0] ?? [] }
+            // An earlier default's value is held while a later one runs (§12.7).
+            if let last = call.parameters.last(where: { defaultNeeds(call.function, [$0]).row.contains { isSuspend($0.cap) } }),
+               case .func(let f) = symbols[call.function],
+               call.parameters.contains(where: { $0 < last && rules.isThreadbound(f.params[$0].type) }) {
+                diagnostics.error(.threadboundSuspend, "a `@threadbound` default argument is held while a later default suspends (§12.7)", at: call.span)
+            }
+            let needed = defaultNeeds(call.function, call.parameters).row
             for entry in needed {
                 if let isInout = call.active[entry.cap], isInout || !entry.isInout { continue }
                 diagnostics.error(
@@ -370,6 +417,7 @@ extension TypeChecker {
             checkDefaults(fn, fSym, symID: symID)
             genericScope = savedGen
         }
+        if isCheckingDefaultsOnly { return }
         guard let body = fn.body, case .func(let fSym) = symbols[symID] else { return }
         let savedBounds = typeParamBounds
         defer { typeParamBounds = savedBounds }

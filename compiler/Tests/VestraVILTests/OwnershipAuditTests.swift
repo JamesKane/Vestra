@@ -152,4 +152,12 @@ struct OwnershipAuditTests {
         #expect(!accepted(p + "struct W[T] { let v: T }\nextension W[T]: P {}\nfunc m(_ n: Int) -> some P & Escapable & Discardable { W(v: m(n)) }"))
         #expect(!accepted(p + "func m() -> (some P)? { A() }"))
     }
+
+    @Test("Defaults inside closures and inside defaults count")
+    func nestedDefaults() {
+        let log = "struct Log {}\nfunc say() using Log -> Int { 1 }\nfunc a(_ x: Int = say()) using Log -> Int { x }\nfunc b(_ y: Int = a()) -> Int { y }\n"
+        #expect(!accepted(log + "func f() { _ = b() }"))
+        #expect(!accepted(log + "func each(_ g: nonescaping fn()) { g() }\nfunc f() { each({ _ = a() }) }"))
+        #expect(!accepted("func r(_ x: Int = r()) -> Int { x }\nfunc f() { _ = r() }"))
+    }
 }
