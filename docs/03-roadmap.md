@@ -101,7 +101,7 @@ flowchart LR
   - Trapping arithmetic (`llvm.{s,u}{add,sub,mul}.with.overflow`), div-by-zero & shift-range checks, wrapping `&+`/`&-`/`&*`
   - Bounds-checked array/span indexing
   - Control flow, `match` lowering, closures (capture structs + function pointers), `dyn P` witness tables
-  - `deinit` calls, `@panic_handler` linkage (exactly one in freestanding, default abort in hosted)
+  - `deinit` calls, `@panic_handler` linkage (exactly one in every program, its own or the one the manifest's `panic` chooses; zero or two is a link error)
   - `@extern("C")` FFI calls and exports
 - Wire LLVM 23 pass pipeline (`O0`–`O3`, `Oz`) and object emission (`.o`, `.ll`, `.bc`, `.s`) + system linker invocation.
 - **Milestone / Exit criterion:** End-to-end compile-and-execute test suite runs native Vestra binaries covering structs, enums, generics, closures, `throws(E)`, `linear` resource cleanup, `deinit` order, `dyn P`, and C FFI interop.
