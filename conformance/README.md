@@ -126,7 +126,8 @@ code), **blocked** (rests on something the spec does not define),
 | X21, A83 | Written for views of a capability (SPEC.md §8.2); the author's reading only. The compiler session reports that its build agrees |
 | A84, A85 | Written for a finding of the review of SPEC.md §12.3; the author's reading only. The build has not been run on them |
 | X22, A86–A94 | Written for the answers to an audit of the checker; the author's reading only. The compiler session reports that its build agrees, after the diagnostic of A90 was corrected here |
-| X23, A95, A96 | Written for the rule about repeated names (SPEC.md §4.3); the author's reading only. The build has not been run on them |
+| X23, A95, A96 | Written for the rule about repeated names (SPEC.md §4.3); the author's reading only. The compiler session reports that its build agrees |
+| X24–X26, A97–A103 | Written for the answers to questions from code generation (SPEC.md §6.2, §7.2, §7.3, §7.5); the author's reading only. A build from before those rules (`f63d459`) agrees on X26 and A102 only |
 | X2 | The control is accepted, as in Rust: a type holding a `RawCell` may be moved to another core, but not shared (§7.3). It was rejected when the build above was run |
 
 ## Holes in the specification

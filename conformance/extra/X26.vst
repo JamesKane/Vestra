@@ -1,0 +1,18 @@
+// X26: each `some P` parameter is a type of its own
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+protocol Named { func id() -> Int }
+
+struct Disk { let n: Int }
+struct Port { let n: Int }
+
+extension Disk: Named { func id() -> Int { self.n } }
+extension Port: Named { func id() -> Int { self.n } }
+
+func sum(_ a: some Named, _ b: some Named) -> Int { a.id() + b.id() }
+
+public func caseBody() {
+    _ = sum(Disk(n: 1), Port(n: 2))
+    _ = sum(Port(n: 1), Port(n: 2))
+}

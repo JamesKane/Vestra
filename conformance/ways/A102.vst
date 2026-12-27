@@ -1,0 +1,15 @@
+// A102: use a case with a payload as a function
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+enum Request {
+    case close(slot: Int)
+    case none
+}
+
+func make(_ f: nonescaping (Int) -> Request) -> Request { f(1) }
+
+public func caseBody() {
+    _ = make({ n => .close(slot: n) }) // @ok
+    _ = make(Request.close) // @bad
+}

@@ -1,0 +1,10 @@
+// A99: ask for two conformances that exclude each other
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+protocol Store[T] { func get() -> T }
+
+func one[S: Store[Int]](_ s: S) -> Int { s.get() } // @ok
+func two[S: Store[Int] & Store[Bool]](_ s: S) {} // @bad
+
+public func caseBody() {}

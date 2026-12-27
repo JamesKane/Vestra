@@ -1,0 +1,12 @@
+// A97: repeat an alternative in one arm
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+public func caseBody() {
+    let n = 1
+    match n {
+        case 1 | 2: {} // @ok
+        case 1 | 1: {} // @bad
+        default: {}
+    }
+}
