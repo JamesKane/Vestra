@@ -852,6 +852,7 @@ extension VILTests {
         """
         #expect(!checkVIL(prelude + "func f() { take(cfn); keep(plain); take({ x => x }) }").2.hasErrors)
         #expect(checkVIL(prelude + "func f() { take(plain) }").2.hasErrors)
+        #expect(checkVIL(prelude + "func f() { keep(cfn) }").2.hasErrors)
         #expect(checkVIL(prelude + "func f(_ g: @extern(\"C\") fn(Int32) -> Int32) { keep(g) }").2.hasErrors)
     }
 }
