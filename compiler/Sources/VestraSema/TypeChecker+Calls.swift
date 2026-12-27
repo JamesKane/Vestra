@@ -217,6 +217,10 @@ extension TypeChecker {
             for (index, param) in f.params.enumerated() where !param.hasDefault && !filled.contains(index) && !(f.isVariadic && index == f.params.count - 1) {
                 diagnostics.error(.typeMismatch, "missing the argument for `\(param.label.map { "\($0):" } ?? param.name)`", at: span)
             }
+            let omitted = f.params.indices.filter { f.params[$0].hasDefault && !filled.contains($0) }
+            if !omitted.isEmpty, inferredRow == nil, let symbol = calleeFuncSymbol[calleeExpr] {
+                omittedDefaults.append((symbol, omitted, activeCapabilities, span))
+            }
         }
         // A numeric literal waits for the other arguments that are not closures.
         func rank(_ i: Int) -> Int {

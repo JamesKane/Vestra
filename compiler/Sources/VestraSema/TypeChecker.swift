@@ -81,6 +81,10 @@ public final class TypeChecker {
     var doErrors: [TypeID]? = nil
     /// Set in a closure whose row, or error set, is being inferred from its body.
     var inferredRow: [CapEntry]? = nil
+    /// What the default of each parameter needs of the row where it is evaluated (§7.1).
+    var defaultRows: [SymbolID: [Int: [CapEntry]]] = [:]
+    /// Calls that leave defaults to be evaluated, judged once every default is checked.
+    var omittedDefaults: [(function: SymbolID, parameters: [Int], active: [TypeID: Bool], span: SourceSpan)] = []
     var inferredErrors: [TypeID]? = nil
     /// The closure literal whose body those belong to.
     var openClosure: ExprID? = nil
@@ -208,6 +212,7 @@ public final class TypeChecker {
         for ast in allFiles {
             checkBodies(in: ast)
         }
+        checkOmittedDefaults()
 
         var astMap: [FileID: SourceFileAST] = [:]
         var fileOrder: [FileID] = []

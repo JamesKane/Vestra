@@ -1367,3 +1367,11 @@ struct Guard { var n: Int
         #expect(bad.hasErrors, "\(use)")
     }
 }
+
+@Test func omittedDefaultsNeedTheirRowAtTheCall() {
+    let prelude = "module m\ncapability struct C {}\nfunc g() using C -> Int { 1 }\nfunc f(_ n: Int = g()) {}\n"
+    let (_, ok, sm) = checkSources(files: [("ok.vst", prelude + "func h() using C { f() }\nfunc i() { f(2) }")])
+    #expect(!ok.hasErrors, "\(ok.renderAll(using: sm))")
+    let (_, bad, _) = checkSources(files: [("bad.vst", prelude + "func h() { f() }")])
+    #expect(bad.hasErrors)
+}

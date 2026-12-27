@@ -233,8 +233,8 @@ extension TypeChecker {
 
     /// A default is evaluated where the argument is left out, so it may not name
     /// the parameters (§7.1). The row it needs is the caller's.
-    private func checkDefaults(_ fn: FuncDecl, _ fSym: FuncSymbol) {
-        for (param, info) in zip(fn.params, fSym.params) {
+    private func checkDefaults(_ fn: FuncDecl, _ fSym: FuncSymbol, symID: SymbolID) {
+        for (index, (param, info)) in zip(fn.params, fSym.params).enumerated() {
             guard let value = param.defaultValue else { continue }
             let span = currentAST.arena[value].span
             if info.mode == .inout {
@@ -244,10 +244,26 @@ extension TypeChecker {
             let savedRow = inferredRow, savedScopes = scopes, savedCaps = activeCapabilities
             inferredRow = []
             scopes = [[:]]
+            activeCapabilities = [:]
             checkAssignable(from: checkExpr(value, expected: info.type), to: info.type, at: span)
+            defaultRows[symID, default: [:]][index] = inferredRow ?? []
             inferredRow = savedRow
             scopes = savedScopes
             activeCapabilities = savedCaps
+        }
+    }
+
+    /// A default is evaluated in the caller's capability row (§7.1).
+    func checkOmittedDefaults() {
+        for call in omittedDefaults {
+            let needed = call.parameters.flatMap { defaultRows[call.function]?[$0] ?? [] }
+            for entry in needed {
+                if let isInout = call.active[entry.cap], isInout || !entry.isInout { continue }
+                diagnostics.error(
+                    .missingCapability,
+                    "a default argument evaluated here requires capability `\(types.format(entry.cap, symbols: symbols))`, which is not in scope",
+                    at: call.span)
+            }
         }
     }
 
@@ -255,7 +271,7 @@ extension TypeChecker {
         if case .func(let fSym) = symbols[symID], fSym.declModuleID != symbols.coreModuleID { checkDeclaredShape(fn, fSym) }
         if case .func(let fSym) = symbols[symID] {
             let savedGen = pushGenericScope(fSym.genericParams)
-            checkDefaults(fn, fSym)
+            checkDefaults(fn, fSym, symID: symID)
             genericScope = savedGen
         }
         guard let body = fn.body, case .func(let fSym) = symbols[symID] else { return }
