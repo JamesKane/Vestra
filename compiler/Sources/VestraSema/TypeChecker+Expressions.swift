@@ -898,7 +898,7 @@ extension TypeChecker {
         return false
     }
 
-    private func errorMember(named path: DottedName, in members: [TypeID], patternSpan span: SourceSpan) -> TypeID? {
+    func errorMember(named path: DottedName, in members: [TypeID], patternSpan span: SourceSpan) -> TypeID? {
         let name = path.joined.split(separator: ".").last.map(String.init) ?? path.joined
         let found = members.filter { member in
             switch types[member] {
@@ -915,7 +915,7 @@ extension TypeChecker {
         }
         diagnostics.error(
             .typeMismatch,
-            found.isEmpty ? "this `do` block cannot throw `\(path.joined)`" : "`\(path.joined)` names more than one error type here",
+            found.isEmpty ? "no error of type `\(path.joined)` can be here" : "`\(path.joined)` names more than one error type here",
             at: span
         )
         return nil

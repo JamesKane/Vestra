@@ -28,9 +28,14 @@ extension TypeChecker {
                 diagnostics.error(.typeMismatch, "a `?` pattern requires an Optional scrutinee, found `\(types.format(type, symbols: symbols))`", at: node.span)
             }
             bindPattern(inner, type: wrapped, isMutable: isMutable)
-        case .typedMember(_, _, let sub):
-            unimplemented("an error-set member pattern", at: node.span)
-            bindPattern(sub, type: types.errorType, isMutable: isMutable)
+        case .typedMember(let path, _, let sub):
+            // `T(p)` matches an error of member type `T` against `p` (§9).
+            var member = types.errorType
+            if type != types.errorType, let found = errorMember(named: path, in: types.errorMembers(type), patternSpan: node.span) {
+                member = found
+                catchTypes[currentFile, default: [:]][patID] = found
+            }
+            bindPattern(sub, type: member, isMutable: isMutable)
         case .wildcard:
             break
         case .intLiteral:
@@ -313,6 +318,8 @@ extension TypeChecker {
                 return [("{", s.fields.map { rules.substitute($0.type, with: subst) })]
             }
             return nil
+        case .errorSet:
+            return types.errorMembers(type).map { (types.format($0, symbols: symbols), [$0]) }
         default:
             return nil
         }
@@ -347,6 +354,11 @@ extension TypeChecker {
             return constructor("none", [])
         case .enumCase(let name, let subpatterns):
             return constructor(name, subpatterns)
+        case .typedMember(_, _, let sub):
+            guard let member = catchTypes[currentFile]?[patID] else { return .literal }
+            // Over a single error type the set has no other members.
+            if member == type { return shape(of: sub, type: type) }
+            return constructor(types.format(member, symbols: symbols), [sub])
         case .path(let path):
             return path.parts.last.map { constructor($0, []) } ?? .literal
         case .tuple(let subpatterns):

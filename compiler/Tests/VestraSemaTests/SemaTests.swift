@@ -1177,3 +1177,26 @@ struct Guard { var n: Int
         #expect(bad.hasErrors, "\(use)")
     }
 }
+
+@Test func matchTellsErrorSetMembersApart() {
+    let prelude = """
+    module m
+    enum Db { case timeout, gone }
+    struct Cancelled { let why: Int }
+    func f() throws(Db | Cancelled) -> Int { 1 }
+
+    """
+    let (_, ok, sm) = checkSources(files: [("ok.vst", prelude + """
+    func g() -> Int { match f() { case .ok(let v): v
+     case .err(Db(.timeout)): 1
+     case .err(Db(.gone)): 2
+     case .err(Cancelled(Cancelled(why: let w))): w } }
+    """)])
+    #expect(!ok.hasErrors, "\(ok.renderAll(using: sm))")
+    let (_, bad, _) = checkSources(files: [("bad.vst", prelude + """
+    func h() -> Int { match f() { case .ok(let v): v
+     case .err(Db(.timeout)): 1
+     case .err(Cancelled(_)): 2 } }
+    """)])
+    #expect(bad.hasErrors)
+}

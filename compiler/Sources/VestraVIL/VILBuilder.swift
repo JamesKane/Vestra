@@ -2126,6 +2126,10 @@ private final class FnLowerCtx {
             bindPattern(inner, value: subVal, isMutable: isMutable, isBorrowed: isBorrowed, borrowSource: borrowSource, span: pat.span, holder: holder, isInout: isInout)
 
         case .typedMember(_, _, let sub):
+            var value = value
+            if let member = builder.program.catchTypes[fileID]?[patID] {
+                value = LoweredValue(operand: .constant("member"), type: member, carried: value.loanFrom)
+            }
             bindPattern(sub, value: value, isMutable: isMutable, isBorrowed: isBorrowed, borrowSource: borrowSource, span: span, holder: holder, isInout: isInout)
 
         case .wildcard:
