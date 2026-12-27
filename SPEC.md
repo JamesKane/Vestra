@@ -381,7 +381,7 @@ public struct Handle {
   - `internal` — the defining module (the default).
   - `package` — the defining package.
   - `public` — anywhere.
-- **Modules are closed.** The files of a module are exactly those its package manifest lists (§13). A file elsewhere that declares `module kernel.ipc` is a compile error, so no outside file can join a module to reach its `internal` members.
+- **Modules are closed.** The files of a module are exactly those its package manifest lists (§13.2). A file elsewhere that declares `module kernel.ipc` is a compile error, so no outside file can join a module to reach its `internal` members.
 - **Extensions get no extra access.** An `extension` has the access of the file it is written in. It cannot add stored fields or a `deinit`, and it cannot redeclare an existing member.
 - **Field mutability (`let` vs `var`):** A `let` field cannot be assigned or borrowed `inout` individually after the struct is initialized, even through a `var` binding or `inout` parameter; the whole struct value may still be reassigned as a unit. A `var` field may be mutated through a `var` binding or `inout` access.
 - A struct gets a synthesized memberwise initializer **only** at the visibility of its least-visible field. A struct with a `private` field cannot be constructed by literal outside its defining file — making capability/handle forgery impossible.
@@ -718,7 +718,7 @@ So an audio callback marked `@without(Alloc)` neither allocates nor frees throug
   - An ordinary type parameter used as `throws(E)` still stands for one error type.
 - **Optionals:** `T?` (`Optional[T]`) is the only form of absence. Its cases have no names: `nil` is the pattern and the value for the empty one. `if let` opens the other, and so does a pattern followed by `?` in a `match`: `case let v?:` binds what is inside, and `case 0?:` compares it. `case let v:` binds the `Optional` itself. A `T` converts to `T?` where `T?` is expected. There are no implicit numeric or user-defined conversions; the other implicit adjustments are a literal adopting its context type, forming a `dyn P` view, reading a `MutSpan` as a `Span`, converting a named function or non-capturing closure to `fn(...)` (§7.3), and using a function where a larger row (§8.2), a larger error set or a `linear` function type (§7.4) is expected. Supports `??` (short-circuiting), `?.`, `if let`, `if inout`, `while let`, `while inout`, postfix `!`, `.take()`, `.put(...)` and `.replace(...)`.
 - **Niche optimization:** `Ptr[T]?` and `MutPtr[T]?` are guaranteed one machine word (null = `nil`), ABI-compatible with C `T*`.
-- **`panic`:** Terminal, no unwinding, no `deinit`s. Freestanding targets bind exactly one `@panic_handler` function at link time; zero or two is a link error, and a dynamic library with a Vestra interface has none (§13.1). The handler receives the file and line, and must be `@nopanic` (§9.1) so that a panic cannot recurse: `@panic_handler @nopanic func onPanic(_ file: StrConst, _ line: UInt32) -> Never`, under any name.
+- **`panic`:** Terminal, no unwinding, no `deinit`s. A program has exactly one `@panic_handler` function, its own or the one that the manifest's `panic` chooses (§13.2); zero or two is a link error, and a dynamic library with a Vestra interface has none (§13.1). The handler receives the file and line, and must be `@nopanic` (§9.1) so that a panic cannot recurse: `@panic_handler @nopanic func onPanic(_ file: StrConst, _ line: UInt32) -> Never`, under any name.
 
 ### 9.1 Traps
 
@@ -755,7 +755,7 @@ Vestra has **no macro system**. Compile-time programming has two layers:
 
 1. **Pure `comptime` evaluation:** `const` declarations, `comptime { ... }` blocks, `comptime func`, and `comptime { assert(...) }` run in a deterministic, sandboxed compiler interpreter with no I/O, no clock, and no unsafe capabilities. The one exception reads a build input: `embedBytes("path")` is the contents of a file as an `[N]UInt8`, and `embedSize("path")` is `N`. The path is a literal, relative to the package root and unable to leave it, and the file counts as part of the source, so it must exist even where only an inactive branch names it: `static font: [embedSize("font.bin")]UInt8 = embedBytes("font.bin")`.
    - It computes with the **target's** semantics (pointer width, integer widths, IEEE-754 floats evaluated in software), so a result never depends on the host.
-   - It has a step budget (manifest option, default 1,000,000 steps per top-level evaluation). Exceeding it is a compile error naming the evaluation.
+   - It has a step budget (`comptime-steps` in the manifest, default 1,000,000 steps per top-level evaluation). Exceeding it is a compile error naming the evaluation.
    - A `comptime func` has an empty capability row and may call only other `comptime func`s. Anything that cannot be evaluated is a compile error, never a warning. Unless its signature involves `Type` or `Field`, ordinary code may also call it at run time.
    - **An assertion always runs.** A `comptime { assert(...) }` at module scope runs once. One in a generic body, or over a `const` generic, runs for **every instantiation**, whether or not its value is used and at every optimization level.
 2. **Read-only reflection and `derive`:** At compile time, `Type.of(T)` yields a `Type` value (shape below). Protocols may provide a `comptime` reflective default implementation adopted via `derive(Eq, Hash, Clone, Ord) for T` (or conditionally for generic types: `derive[T: Eq](Eq) for Pair[T]`).
@@ -1125,7 +1125,7 @@ Whoever starts and resumes fibers owes, beside the obligations of §12.1:
 
 ## 13. Modules, packages, ABI, and tooling
 
-- **Modules & packages:** A module (`module kernel.ipc`) is the namespace and compilation unit. A package manifest lists each module's files (§6.1) and defines dependencies, `cfg` features/options, panic behaviour (`abort`/`hang`/`reset`), the `comptime` step budget, and capability bans (`forbid RawMemory, Asm, Mmio, Extern`). Declarations in a module may appear in any order.
+- **Modules & packages:** A module (`module kernel.ipc`) is the namespace and compilation unit. A package is a set of modules with one manifest (§13.2), which lists each module's files (§6.1), the package's dependencies, targets, `cfg` features and options, and its capability bans, and says what is built from it. The name of a module begins with that of its package. Declarations in a module may appear in any order.
 - **What a freestanding program must supply:** one `@panic_handler` (§9); and `memcpy`, `memmove`, `memset` and `memcmp`, with their C meaning and C ABI, because the compiler calls them for copies and comparisons it does not expand. A target may add a short list of arithmetic helpers, such as 128-bit division. The toolchain offers an implementation of them all, linked weakly, and `vestra build --runtime-symbols` prints the exact list for a target. The compiler inserts no other call to a symbol the program does not name, except to reach a `@thread_local` of another image (§13.1).
 - **C libraries.** A program may use dynamic libraries through their C interface, and may be built as one.
   - **Used by a program.** The manifest names each library a program needs. All of them are found, and every symbol is bound, before the program's first instruction; there are no lazy stubs, so a first call costs what every other does. If a library or a symbol is missing, the program does not start, except that a `@weak` one may be missing (§4.3). A symbol is looked for only in the libraries the manifest names, and never replaces one that the program defines, where the target's loader can be told so. A C library may run code of its own when it is loaded.
@@ -1181,6 +1181,74 @@ An image records the hash of every interface its compiler read. All must be equa
 - An image is never unloaded. `StrConst`, `fn` values and witness tables may point into it for ever.
 
 `vestra audit` reads the interfaces and audit records of all images of a program. A program that consists of one image is not affected by anything in this section.
+
+### 13.2 The package manifest
+
+Each package has one file, `Vestra.toml`, at its root, written in TOML 1.0. Paths in it are relative to the root, use `/`, and stay inside it, except those of dependencies. It describes and does not compute: it has no conditions, patterns or environment variables, and **a build runs no code of a package** beyond `comptime` (§10). An unknown key is an error.
+
+**Facts about the package** hold wherever it is used:
+
+```toml
+[package]
+name = "codec"
+targets = ["vectraos-aarch64", "x86_64-linux"]     # in the order that §10 uses
+features = ["simd", "trace"]
+forbid = ["Mmio", "Asm"]
+comptime-steps = 4_000_000
+
+[[option]]
+name = "tables"
+values = ["small", "fast"]                         # the first is the default
+
+[modules]
+"codec" = ["src/codec.vst"]
+"codec.huffman" = ["src/huffman/decode.vst", "src/huffman/tables.vst"]
+
+[dependencies]
+std = { toolchain = true }
+platform = { path = "../platform" }
+bits = { path = "../bits", features = ["wide"], options = { order = "msb" } }
+```
+
+- **`name`** is one identifier, and the first part of the name of each of its modules. So an `import` shows which package it reaches.
+- **`[modules]`** lists every file of every module. A `.vst` file below the root that is not listed is an error, unless it belongs to a package nested there, which has a manifest of its own.
+- **`features`** are off unless a user turns them on. **An option** has one of its values, which are strings. `cfg.has` and `cfg.option` see those of their own package, and naming one it does not declare is an error.
+- **`forbid`** adds to what each module's header forbids (§8.4). **`comptime-steps`** is the budget of evaluations written in the package.
+- **`[dependencies]`** names the packages that its modules may import: `path` is the folder of one, `toolchain = true` takes one that comes with the compiler, and `interface` names the interface file of one that was built elsewhere (§13.1). What a dependency depends on cannot be imported through it. There are no version numbers.
+- **`[[target]]`** defines a target: a `name`, a `base` that is known already, and optionally another `os` and `cpu`, the baseline processor. The compiler knows some by name, such as `aarch64-macos`, `x86_64-linux` and `riscv64-freestanding`. A target fixes `arch`, `os`, `endian`, `pointerBits`, the baseline processor, the guard size (§9.1) and the fiber reserve (§12.7). The definition may be used by every package that depends on this one, directly or not. An `os` that `cfg.os` is compared with is that of a target the compiler knows or the package lists.
+
+**A program contains one build of each package.** Two packages of one name are an error. Its features are those that any user asks for, so a feature may only add. Two users that ask for different values of an option are an error, unless the package being built lists that dependency itself and so decides.
+
+**Build choices** count only in the package that is being built, and are ignored in a dependency, except that `uses` can name an image of one:
+
+```toml
+[[image]]
+name = "player"
+kind = "program"
+main = "player.run"
+uses = ["system"]
+c-libraries = ["vulkan"]
+panic = "abort"
+
+[profile.debug]
+stack-factor = 4
+```
+
+| Key of `[[image]]` | Meaning |
+|---|---|
+| `name`, `targets` | the name, and the targets it is built for if not all of the package's |
+| `kind` | `"program"`, `"library"` with a Vestra interface (§13.1), or `"c-library"` (§13) |
+| `main` | for a program under an operating system, the function it starts with. It is `public`, has no parameters, no row and no `throws`, and returns `Unit` or `Int32`, the exit status |
+| `entry` | for a freestanding program, instead of `main`: the symbol where it starts |
+| `exports` | for a `library`, the packages whose interface it offers |
+| `copies` | packages without a `static` that are copied into the image instead of having one home. An image that uses this one and links the same package gets a copy too |
+| `uses` | the Vestra libraries it is loaded with. A package that one of them exports comes from there, and every other one is linked in |
+| `c-libraries` | the C libraries it is loaded with |
+| `objects`, `linker-script` | object files made by other tools, and a script for the target's linker |
+| `panic` | `"abort"`, `"hang"` or `"reset"`: a `@panic_handler` from the toolchain (§9) |
+
+- `[profile.debug]` and `[profile.release]` are the two values of `cfg.profile`. Each may set `optimize` (`"none"`, `"size"` or `"speed"`), `debug-info` and `stack-factor` (§12.7, 1 if not given).
+- `[build]` holds what is equal for everything linked together: `nofp = true` (§12.3).
 
 ---
 
@@ -1432,7 +1500,8 @@ For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm
 - **Destroying a value of abstract type** in `@nopanic` and `@without` code (§8.5, §9.1). Only a type known `Trivial` qualifies, so generic code of that kind cannot drop a `unique` handle that has no `deinit`, or an `Atomic`. The candidates are a derived marker for "destroying it runs no code", or judging it at each instantiation, as `@threadbound` is. Related: a combinator needs one version for each promise.
 - **Dynamic linking: the last part.** Dynamic linking is required (decided 2026-12-27). Libraries with a C interface (§13) and libraries with a Vestra interface that load with the program (§13.1) are specified. Loading one while the program runs, and hot reload, are designed in `docs/07-dynamic-linking.md` and not in this text yet. Decided for them: an image is never unloaded, and the state of a hot-reloaded program has its type in the host.
 - **Defining C variadic functions,** and checking a layout against C headers.
-- **Front-end definitions:** imports and name qualification, the package manifest's format, and inference of constant arguments.
+- **Front-end definitions:** imports and name qualification, and inference of constant arguments.
+- **Packages:** fetching them, version numbers, and how a test is written.
 
 **Decided (2026-12-04), recorded here because each reverses or extends an earlier position:**
 
@@ -1442,7 +1511,8 @@ For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm
   - Contradictions: `as` may give a `@bits(1)` `Bool` or an enum without gaps (§4.2), an `asm` `sym:` operand may name an `@interrupt` handler (§12.3), and `asm` is an expression (§14).
   - Gaps filled: conversions that cannot fail in `@nopanic` code (§9.1), the signatures of `Atomic` (§12.2), combinations of `@repr` (§6.3), `@naked` functions and pinned operands (§12.3), dotted constants in patterns (§6.2), shift amounts (§4.1), and unused type parameters (§7.2).
   - `addr` is a contextual word and no longer a keyword (§3), since it is a common name in kernel code.
-- *Proposed (2026-12-27):* dynamic libraries with a Vestra interface that load with the program (§13.1). An independent review attacked the design twice, but has not seen this wording. No compiler has it.
+- *Accepted (2026-12-27), not yet independently reviewed:* the format of the package manifest (§13.2), with where a program under an operating system starts, and a panic handler chosen in the manifest (§9). No compiler has it.
+- *Accepted (2026-12-27):* dynamic libraries with a Vestra interface that load with the program (§13.1). An independent review attacked the design twice, but has not seen this wording. No compiler has it.
 - *Accepted (2026-12-27), not yet independently reviewed:* dynamic libraries with a C interface (§13). The types an `@extern` signature may hold are listed, nothing unwinds through Vestra, and `asFunction` turns an address into a foreign function (§12.3).
 - *Accepted (2026-12-27), from a compiler author's questions, not yet independently reviewed:*
   - A view of a capability bound to a place is a view of the place (§8.2).
