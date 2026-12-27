@@ -961,7 +961,10 @@ extension TypeChecker {
     private func checkDo(body: Block, catches: [CatchClause], expected: TypeID?, at span: SourceSpan) -> TypeID {
         let savedDo = doErrors
         doErrors = []
+        let reported = diagnostics.diagnostics.count
         let bodyTy = checkBlock(body, expected: expected)
+        // With nothing raised there is nothing to catch, unless the body is already in error.
+        var spent = doErrors?.isEmpty == true && diagnostics.diagnostics.count == reported
         let raised = types.errorMembers(types.errorSet(doErrors ?? []))
         doErrors = savedDo
 
@@ -969,6 +972,14 @@ extension TypeChecker {
         var partial: [TypeID: [PatternID]] = [:]
         var resultTy = bodyTy
         for clause in catches {
+            if spent {
+                diagnostics.error(.unreachable, "no error is left for this `catch`, so control cannot reach it (§5.7, §9)", at: clause.span)
+                spent = false
+            }
+            switch clause.pattern.map({ currentAST.arena[$0].kind }) {
+            case nil, .letBinding?, .ident?, .wildcard?: spent = true
+            default: break
+            }
             pushScope()
             if let pat = clause.pattern {
                 let node = currentAST.arena[pat]
@@ -1031,7 +1042,7 @@ extension TypeChecker {
         return resultTy
     }
 
-    private func isErrorSetParam(_ type: TypeID) -> Bool {
+    func isErrorSetParam(_ type: TypeID) -> Bool {
         if case .typeParam(let s) = types[type] { return errorSetParams.contains(s) }
         if case .assocType(_, let protoSym, let name) = types[type], case .protocol(let p) = symbols[protoSym] {
             return p.assocSets[name] != nil

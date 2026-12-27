@@ -312,6 +312,11 @@ extension TypeChecker {
                 }
                 if name == "mapError", sym == symbols.resultSym, args.count == 2,
                    case .type(let value) = args[0], case .type(let error) = args[1] {
+                    if case .errorSet = types[error] {
+                        diagnostics.error(.typeMismatch, "`mapError` needs a `Result` with a single error type; for a set use `do`/`catch` (§9)", at: span)
+                    } else if isErrorSetParam(error) {
+                        diagnostics.error(.typeMismatch, "`mapError` needs a `Result` with a single error type, and `\(types.format(error, symbols: symbols))` may be a set (§9)", at: span)
+                    }
                     let (mapper, f) = errorMapper(value: value, error: error)
                     calleeFuncSymbol[exprID] = mapper
                     pendingGenericFunc[exprID] = (mapper, [])

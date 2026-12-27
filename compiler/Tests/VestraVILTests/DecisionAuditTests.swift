@@ -125,4 +125,25 @@ struct DecisionAuditTests {
     func accepted(_ program: String) {
         #expect(diagnose(program) == [])
     }
+
+    private static let errors = "struct DbError { var code: Int }\nstruct Timeout { var ms: Int }\nenum E { case a, b(Int) }\nfunc fe() throws(E) -> Int { 1 }\nfunc fd() throws(DbError | Timeout) -> Int { 1 }\n"
+
+    @Test("Programs that were wrongly accepted", arguments: [
+        errors + "func f() throws(E) -> Int { try fd().mapError({ e => E.a }) }",
+        errors + "func f() -> Int { do { try fe() } catch { 0 } catch .a { 1 } }",
+        errors + "func f() -> Int { do { 1 } catch { 0 } }",
+        "func f() -> StrConst { \"\\xff\" }",
+        "enum E: Int128 { case a = 170141183460469231731687303715884105727, b }",
+        "enum E: UInt128 { case a = 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff, b }",
+    ])
+    func rejected(_ program: String) {
+        #expect(diagnose(program).count == 1)
+    }
+
+    @Test("A struct pattern takes apart only a struct whose fields are all visible (§6.2)")
+    func hiddenFieldPattern() {
+        let lib = "module lib\npublic struct Handle { private var id: UInt32 }\n"
+        let found = diagnose(files: [lib, "module t\nimport lib\nfunc f(_ h: lib.Handle) -> UInt32 { match h { case lib.Handle(..): 1 } }\n"])
+        #expect(found.count == 1)
+    }
 }

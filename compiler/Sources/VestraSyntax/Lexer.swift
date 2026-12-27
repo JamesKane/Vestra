@@ -371,6 +371,7 @@ public struct Lexer {
                         at: span(from: start, to: pos)
                     )
                 }
+                if !isByte { checkUTF8(start: start) }
                 return
             }
             if b == 0x0A {
@@ -404,6 +405,28 @@ public struct Lexer {
             isChar ? "unterminated byte-character literal" : "unterminated string literal",
             at: span(from: start, to: pos)
         )
+    }
+
+    /// §4.4: a string literal is UTF-8, which `\x` escapes can break.
+    private mutating func checkUTF8(start: Int) {
+        var decoded: [UInt8] = []
+        var i = start
+        while i < pos {
+            if bytes[i] == 0x5C && i + 1 < pos {
+                if bytes[i + 1] == 0x78 && i + 3 < pos, let byte = UInt8(text(from: i + 2, to: i + 4), radix: 16) {
+                    decoded.append(byte)
+                    i += 4
+                } else {
+                    i += 2
+                }
+            } else {
+                decoded.append(bytes[i])
+                i += 1
+            }
+        }
+        if Array(String(decoding: decoded, as: UTF8.self).utf8) != decoded {
+            diagnostics.error(.syntax, "a string literal is UTF-8, and this one is not (§4.4)", at: span(from: start, to: pos))
+        }
     }
 
     /// Parses and validates an escape sequence per SPEC §14:

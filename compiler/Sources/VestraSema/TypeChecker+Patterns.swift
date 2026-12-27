@@ -186,6 +186,14 @@ extension TypeChecker {
                     diagnostics.error(.noMember, "struct `\(s.name)` has no field `\(fp.name)`", at: fp.span)
                 }
             }
+            // §6.2: a struct pattern takes apart a struct whose fields are all visible.
+            if let hidden = s.fields.first(where: { field in
+                !matchedFields.contains(field.name) && !rules.isAccessible(
+                    visibility: field.visibility, declFileID: field.declFileID, declModuleID: field.declModuleID,
+                    fromFile: currentFile, fromModule: currentModule)
+            }) {
+                diagnostics.error(.notVisible, "a struct pattern needs every field of `\(s.name)` visible here, and `\(hidden.name)` is \(hidden.visibility.rawValue) (§6.2)", at: node.span)
+            }
             if !hasRest {
                 let missing = s.fields.map(\.name).filter { !matchedFields.contains($0) }
                 if !missing.isEmpty {

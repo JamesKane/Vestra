@@ -81,6 +81,10 @@ extension TypeChecker {
             return
         }
         let name = p.rawValue
+        if name.hasSuffix("128") {
+            checkWideRawValues(e, signed: !name.hasPrefix("UInt"), name: name)
+            return
+        }
         let width = name.hasSuffix("8") ? 8 : name.hasSuffix("16") ? 16 : name.hasSuffix("32") ? 32 : 64
         let isSigned = !name.hasPrefix("UInt")
         var next: Int64 = 0
@@ -104,6 +108,76 @@ extension TypeChecker {
                 diagnostics.error(.typeMismatch, "two cases of `\(e.name)` have the raw value \(value)", at: c.span)
             }
             next = value &+ 1
+        }
+    }
+
+    /// The raw values of a 128-bit enum, which no `ConstArgValue` holds.
+    private func checkWideRawValues(_ e: EnumDecl, signed: Bool, name: String) {
+        struct Wide: Hashable {
+            var negative = false, high: UInt64 = 0, low: UInt64 = 0, overflowed = false
+
+            /// The value times `factor`, plus `digit`, as a magnitude.
+            mutating func append(_ digit: UInt64, radix factor: UInt64) {
+                let (carry, product) = low.multipliedFullWidth(by: factor)
+                let (sum, lowCarry) = product.addingReportingOverflow(digit)
+                let (scaled, tooWide) = high.multipliedReportingOverflow(by: factor)
+                let (top, topCarry) = scaled.addingReportingOverflow(carry + (lowCarry ? 1 : 0))
+                (high, low) = (top, sum)
+                overflowed = overflowed || tooWide || topCarry
+            }
+
+            func fits(signed: Bool) -> Bool {
+                if overflowed { return false }
+                if !signed { return !negative || (high == 0 && low == 0) }
+                return high < 1 << 63 || negative && high == 1 << 63 && low == 0
+            }
+
+            var next: Wide {
+                var value = self
+                if negative {
+                    value.low &-= 1
+                    if low == 0 { value.high &-= 1 }
+                    value.negative = value.high != 0 || value.low != 0
+                } else {
+                    value.append(1, radix: 1)
+                }
+                return value
+            }
+        }
+        func literal(_ expr: ExprID) -> Wide? {
+            switch currentAST.arena[expr].kind {
+            case .intLiteral(let raw):
+                var digits = Substring(raw.replacingOccurrences(of: "_", with: ""))
+                let radix: UInt64 = digits.hasPrefix("0x") ? 16 : digits.hasPrefix("0o") ? 8 : digits.hasPrefix("0b") ? 2 : 10
+                if radix != 10 { digits = digits.dropFirst(2) }
+                var value = Wide()
+                for digit in digits {
+                    guard let n = digit.hexDigitValue else { return nil }
+                    value.append(UInt64(n), radix: radix)
+                }
+                return value
+            case .unary(.negate, let inner):
+                guard var value = literal(inner) else { return nil }
+                value.negative = !value.negative && (value.high != 0 || value.low != 0)
+                return value
+            default:
+                return nil
+            }
+        }
+        var next = Wide()
+        var used: Set<Wide> = []
+        for case .case(let c) in e.members {
+            let value = c.rawValue.flatMap(literal) ?? next
+            if !c.payloads.isEmpty {
+                diagnostics.error(.typeMismatch, "a case of an enum with a raw type carries no payload", at: c.span)
+            }
+            if !value.fits(signed: signed) {
+                diagnostics.error(.typeMismatch, "the raw value of `\(c.name)` does not fit `\(name)`", at: c.span)
+            }
+            if !used.insert(value).inserted {
+                diagnostics.error(.typeMismatch, "two cases of `\(e.name)` have the same raw value", at: c.span)
+            }
+            next = value.next
         }
     }
 
