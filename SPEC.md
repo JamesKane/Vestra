@@ -12,7 +12,7 @@ A function's signature states what it borrows versus consumes (`read`/`inout`/`s
 
 ## 1. Vision, priorities, and non-goals
 
-Vestra is **first a language for operating systems**: bare-metal kernels, drivers and userland services. It also suits performance-critical application code (engines, audio, numerics, simulation) that fits the same constraints, with **one language and no mode switch**. Where the two pull apart, the kernel wins. Applications should know what is absent today: stackless coroutines (fibers have a small stack each, §12.7), dynamic linking (required, but not designed yet, §16), and heap containers of views (§5.4, §16). There is no freestanding vs. hosted dialect, no strict vs. managed split, and no global allocator assumption.
+Vestra is **first a language for operating systems**: bare-metal kernels, drivers and userland services. It also suits performance-critical application code (engines, audio, numerics, simulation) that fits the same constraints, with **one language and no mode switch**. Where the two pull apart, the kernel wins. Applications should know what is absent today: stackless coroutines (fibers have a small stack each, §12.7), dynamic libraries with a Vestra interface (required, §16; those with a C interface are in §13), and heap containers of views (§5.4, §16). There is no freestanding vs. hosted dialect, no strict vs. managed split, and no global allocator assumption.
 
 Priorities, in order: **safety, performance, security — weighted by comprehensibility.** When expressive power conflicts with comprehensibility, comprehensibility wins, and the boundary is bridged by ordinary libraries or external code generators (e.g., machine-description compilers), never by adding language magic. One exception is deliberate: effect-oriented programs (typed environment, typed errors, composable effects, structured fibers) are supported at the cost of a few extra generic forms (§7.2, §7.4, §8.2, §9). Code that does not use them need not know them. §12.6 shows the result.
 
@@ -125,7 +125,7 @@ Integers: `Int8`, `Int16`, `Int32`, `Int64`, `Int128`, `UInt8`, `UInt16`, `UInt3
 - It may contain `addr(decl)` and `addr(table[i])`. It may also contain `addr(decl.field)`, at any depth of `var` or `let` fields of a `static`. These are link-time constants: they can be stored in the value being built, but compile-time code cannot read through them, compare them or take their `.address`.
 - The storage is emitted already holding the value. No guard, flag, lazy path or initializer code exists for it, so it may be used from an exception vector or the panic handler. An all-zero value may be placed in zero-filled storage; whatever loads the image, or runs first in it, must have cleared that storage.
 - A `static` is never destroyed: its `deinit` does not run. Its type may not be `linear`, since nothing could consume it.
-- A `static` has **exactly one definition**, emitted by the module that declares it. Every use in every module refers to that storage, including uses in generic or inlined code compiled elsewhere. (What separately loaded images share is a matter for a dynamic-linking model, which this specification does not yet have.)
+- A `static` has **exactly one definition**, emitted by the module that declares it. Every use in every module refers to that storage, including uses in generic or inlined code compiled elsewhere. (A dynamic library built with a C interface is a program of its own, §13. Libraries with a Vestra interface are not specified yet, §16.)
 
 ### 4.4 Text
 
@@ -824,7 +824,7 @@ Every type also has `.name: StrConst`, `.size: Int`, `.alignment: Int` and `.kin
 | `RawMemory` | `Ptr`/`MutPtr` dereference, `offset`, `byteOffset`, `cast`, `Ptr.fromAddress`, `Span.raw`/`MutSpan.raw`, unchecked indexing, reading a `@repr(union)` field |
 | `Mmio` | Volatile load/store intrinsics (`volatileLoad`, `volatileStore`) |
 | `Asm` | Inline `asm` blocks, `@naked` functions |
-| `Extern` | Calling `@extern` foreign functions; declaring `@extern` items and linkage attributes (§8.4) |
+| `Extern` | Calling `@extern` foreign functions; `asFunction`; declaring `@extern` items and linkage attributes (§8.4) |
 
 Every `with` discharge of an unsafe capability is audit-visible (`vestra audit --unsafe`) and requires a `// Safety:` comment.
 
@@ -910,6 +910,10 @@ The author of a `RawMemory` **or `Mmio`** discharge owes all of the following, a
 - **CPU features.** `@cpu("avx2", ...)` lets the compiler use the named features of the target in one function. Running it on a processor without them is undefined behaviour, so calling it, taking its address or converting it to a function value requires `Asm`, except from a function or a build that has the same features. The usual shape is a check at start-up and one audited call.
 - **No floating point.** A function marked `@nofp` uses no floating-point or vector register, not even to copy memory. It may not use floating-point types or lane-wise operations, and may call only `@nofp` functions, directly or through a function type or requirement so marked. The manifest can set this for a whole build, the standard library included, which is the normal choice for a kernel that does not save those registers; code that does use them is then a separate build unit entered through `@extern("C")`.
 - **FFI:** `@extern("C")` uses the platform C ABI (by-value scalars, C linkage, `Ptr[T]?` matching `T*`, `@extern("C") fn(...)` matching C function pointers). `@extern("sysv64")`, `@extern("win64")`, `@extern("aapcs")` (32-bit Arm) and `@extern("aapcs64")` name one convention whatever the platform's default, and are compile errors on an architecture that lacks it. The convention is part of an `fn` type, and two different ones never match. `@extern("efiapi")` is whatever UEFI uses on the target: `win64` on x86_64 and the platform's C convention elsewhere. A foreign C function with variable arguments is declared with a final `...` (`@extern("C") func printf(_ format: Ptr[UInt8], ...) -> Int32`) and may be called with integers of at least 32 bits, `Float64` and pointers; narrower values are converted explicitly. Vestra cannot define one. Calling a foreign `@extern` function requires `Extern`.
+  - **What a signature may hold.** Every `@extern` function and `@extern fn` type, foreign or defined here, takes and returns only types that C has: integers, floats and `Bool`; `Ptr`, `MutPtr` and `@extern fn` types, and optionals of these; enums with a raw type; and `Trivial` structs that are `@repr(C)` or `@repr(union)`, whose fields are of these types or fixed arrays of them. The result may also be `Unit` or `Never`. A parameter is passed by value, and an `inout` one as a non-null pointer. There is no `throws`, and the row holds only built-in markers, since C can neither receive an error nor pass a hidden parameter.
+  - **What the author owes.** Whoever discharges `Extern` for a call promises that the declaration matches the foreign definition, that the arguments meet its contract, and that what comes back is valid for its type: no null in a `Ptr[T]`, no unknown value in an enum. Code that calls into Vestra from outside owes the same to the function it calls. This is a condition of §15.
+  - **Nothing unwinds through Vestra.** A C++ exception, a `longjmp` or a cancelled thread that would remove a Vestra frame is undefined behaviour, since no `deinit` would run.
+  - **A function found at run time.** `p.asFunction[F]()` turns a `Ptr[UInt8]` into an `F`, an `@extern fn` type with `Extern` in its row. It needs `Extern`. The author promises that a function of that type is at that address, and stays there.
 
 ### 12.4 Interior storage (`RawCell[T]`)
 
@@ -1121,6 +1125,11 @@ Whoever starts and resumes fibers owes, beside the obligations of §12.1:
 
 - **Modules & packages:** A module (`module kernel.ipc`) is the namespace and compilation unit. A package manifest lists each module's files (§6.1) and defines dependencies, `cfg` features/options, panic behaviour (`abort`/`hang`/`reset`), the `comptime` step budget, and capability bans (`forbid RawMemory, Asm, Mmio, Extern`). Declarations in a module may appear in any order.
 - **What a freestanding program must supply:** one `@panic_handler` (§9); and `memcpy`, `memmove`, `memset` and `memcmp`, with their C meaning and C ABI, because the compiler calls them for copies and comparisons it does not expand. A target may add a short list of arithmetic helpers, such as 128-bit division. The toolchain offers an implementation of them all, linked weakly, and `vestra build --runtime-symbols` prints the exact list for a target. The compiler inserts no other call to a symbol the program does not name.
+- **C libraries.** A program may use dynamic libraries through their C interface, and may be built as one.
+  - **Used by a program.** The manifest names each library a program needs. All of them are found, and every symbol is bound, before the program's first instruction; there are no lazy stubs, so a first call costs what every other does. If a library or a symbol is missing, the program does not start, except that a `@weak` one may be missing (§4.3). A symbol is looked for only in the libraries the manifest names, and never replaces one that the program defines, where the target's loader can be told so. A C library may run code of its own when it is loaded.
+  - **Opened while the program runs.** This is an ordinary library over the system's loader. It opens a file, looks a name up as a `Ptr[UInt8]?`, and the caller uses `asFunction` (§12.3). It offers no way to close one again: an `fn` is taken to last for ever, and none says where it came from.
+  - **Built from Vestra.** The manifest may ask for a dynamic library with a C interface. It exports its `public` functions that name a C convention, unless they are `@visibility(.hidden)`, and nothing else; the runtime symbols above are hidden too. It has its own `@panic_handler`, which ends the whole process, as nothing unwinds. It may not declare a `@thread_local`, since it cannot know whether threads run already when it is loaded. Its functions may be called from any thread that C likes, which their documentation has to restrict where it matters.
+  - Several such libraries in one process are separate programs. They share no `static`, and nothing checks one against another (§7.3).
 - **ABI:** **Tier C** for `@extern("C")` and `@repr(C)` items. **Tier V** for native Vestra items:
   - marker capabilities and zero-sized struct capabilities are erased; other capabilities pass as hidden parameters (§8.1), `Suspend` as one word that locates the running fiber's record;
   - `throws(E)` returns `Result[T, E]`;
@@ -1377,12 +1386,11 @@ For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm
 - **† Heap containers of views.** `Vec[Str]` and `HashMap[Str, V]` are rejected, since no view may be written through a pointer. Offsets into the source are the present answer.
 - **† Forked fibers that borrow.** A closure given to `scope.fork` must own what it uses, because an ordinary borrow ends with the call. The candidate is a parameter tied to a scope's brand, whose closure may borrow places and capabilities declared outside the scope until the scope ends.
 - **Destroying a value of abstract type** in `@nopanic` and `@without` code (§8.5, §9.1). Only a type known `Trivial` qualifies, so generic code of that kind cannot drop a `unique` handle that has no `deinit`, or an `Atomic`. The candidates are a derived marker for "destroying it runs no code", or judging it at each instantiation, as `@threadbound` is. Related: a combinator needs one version for each promise.
-- **Dynamic linking: required.** Building and loading dynamic libraries is a core feature that Vestra must have (decided 2026-12-27). It is not designed yet, and until it is, everything here speaks of one program linked as a whole. The design has to say:
-  - what the interface of a library is, and which changes to it keep old users working. Tier V (§13) promises nothing between builds, and generics are monomorphized in their user;
-  - which `static`s, allocators and thread-locals loaded images share (§4.3), and who runs `@panic_handler`;
-  - how rules now checked over the whole program hold when a library is loaded: one conformance of a type to a protocol (§7.3), `forbid` (§8.4), `@nopanic`, and the stack need of a suspending function (§12.7);
-  - how a library is found and loaded, how that can fail, and which capability it takes;
-  - whether a library can be unloaded. `StrConst`, `fn` values, witness tables and views of `static`s are taken to last for ever.
+- **Dynamic linking: required** (decided 2026-12-27). Libraries with a C interface are specified (§12.3, §13). Libraries with a Vestra interface, which keep modes, errors, rows and promises, are designed in `docs/07-dynamic-linking.md` but are not in this text yet: first those loaded with the program, then loading at run time and hot reload. Four points are decided:
+  - both sides of a Vestra interface match exactly, and none outlives a compiler version;
+  - an image is never unloaded;
+  - a package with a `static` lives in one image;
+  - the state of a hot-reloaded program has its type in the host.
 - **Defining C variadic functions,** and checking a layout against C headers.
 - **Front-end definitions:** imports and name qualification, the package manifest's format, and inference of constant arguments.
 
@@ -1394,6 +1402,7 @@ For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm
   - Contradictions: `as` may give a `@bits(1)` `Bool` or an enum without gaps (§4.2), an `asm` `sym:` operand may name an `@interrupt` handler (§12.3), and `asm` is an expression (§14).
   - Gaps filled: conversions that cannot fail in `@nopanic` code (§9.1), the signatures of `Atomic` (§12.2), combinations of `@repr` (§6.3), `@naked` functions and pinned operands (§12.3), dotted constants in patterns (§6.2), shift amounts (§4.1), and unused type parameters (§7.2).
   - `addr` is a contextual word and no longer a keyword (§3), since it is a common name in kernel code.
+- *Accepted (2026-12-27), not yet independently reviewed:* dynamic libraries with a C interface (§13). The types an `@extern` signature may hold are listed, nothing unwinds through Vestra, and `asFunction` turns an address into a foreign function (§12.3).
 - *Accepted (2026-12-27), from a compiler author's questions, not yet independently reviewed:*
   - The pins of `dyn P` and of `P` in a row include what `P` inherits (§7.3). Without that, an inherited method returned a value of unknown type.
   - A binding declared without a value gets its first one whole, a `let` once on each path (§5.7); a scrutinee is held while a binding from it is live, and bare names under `inout` bind `inout` at any depth (§5.6); members of a protocol have different names (§7.3).

@@ -1,0 +1,7 @@
+// A74: pass a view to a C function
+module probe.driver
+
+@extern("C") func total(_ p: Ptr[UInt8], _ count: UInt) -> Int32 // @ok
+@extern("C") func total(_ bytes: Span[UInt8]) -> Int32 // @bad
+
+public func caseBody() {}
