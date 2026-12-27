@@ -102,7 +102,7 @@ public final class TypeChecker {
     var localFunctions: [String: FlowValue] = [:]
     var functionsWithBody: Set<SymbolID> = []
     /// Where a protocol is used as `dyn P` or as a capability (§7.3).
-    var dynamicUses: [(protocolSym: SymbolID, span: SourceSpan)] = []
+    var dynamicUses: [(protocolSym: SymbolID, pinned: Set<String>, span: SourceSpan)] = []
     var handledDisjoint: Set<SourceSpan> = []
     /// Signatures to hold to the rule for results that can write, once types are known.
     var pendingWritableResults: [(SymbolID, FuncDecl, FileID)] = []

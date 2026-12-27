@@ -450,6 +450,8 @@ extension TypeChecker {
                 if r.contains(where: { typeContainsAnyUnresolvedParam($0.cap) }) { return false }
             case .errors(let es):
                 if es.contains(where: { typeContainsAnyUnresolvedParam($0) }) { return false }
+            case .pin:
+                break
             }
         }
         return true

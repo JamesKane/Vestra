@@ -95,14 +95,16 @@ extension TypeChecker {
                     }
                     return .type(resolveType(t))
                 case .expr(let e): return .const(evalConstExpr(e) ?? .unevaluated("expr"))
-                case .assocBinding: return nil
+                case .assocBinding, .assocRow, .assocSet:
+                    guard case .protocol(let p) = symbols[symID] else {
+                        diagnostics.error(.typeMismatch, "only the associated members of a protocol are pinned (§7.3)", at: garg.span)
+                        return nil
+                    }
+                    return resolvePin(garg, of: p, protocolSym: symID)
                 case .row(let items):
                     return .row(resolveRowItems(items))
                 case .errorSet(let members):
                     return .errors(resolveErrorMembers(members))
-                case .assocRow, .assocSet:
-                    unimplemented("an associated row or set", at: garg.span)
-                    return nil
                 }
             }
             if !resolvedArgs.isEmpty {
@@ -114,14 +116,15 @@ extension TypeChecker {
                 default: expectedParams = []
                 }
                 if !expectedParams.isEmpty {
-                    if resolvedArgs.count != expectedParams.count {
+                    let positional = resolvedArgs.filter { if case .pin = $0 { return false }; return true }
+                    if positional.count != expectedParams.count {
                         diagnostics.error(
                             .typeMismatch,
-                            "`\(symbols.name(of: symID))` expects \(expectedParams.count) generic argument(s), found \(resolvedArgs.count)",
+                            "`\(symbols.name(of: symID))` expects \(expectedParams.count) generic argument(s), found \(positional.count)",
                             at: node.span
                         )
                     } else {
-                        let subst = rules.buildSubstitution(params: expectedParams, args: resolvedArgs)
+                        let subst = rules.buildSubstitution(params: expectedParams, args: positional)
                         verifyGenericBounds(params: expectedParams, subst: subst, at: node.span)
                     }
                 }

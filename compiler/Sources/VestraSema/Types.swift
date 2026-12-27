@@ -106,13 +106,15 @@ public enum ConstArgValue: Hashable, Sendable, CustomStringConvertible {
 }
 
 /// Argument to a generic nominal type (`TypeID` or `ConstArgValue`).
-public enum TypeArg: Hashable, Sendable {
+public indirect enum TypeArg: Hashable, Sendable {
     case type(TypeID)
     case const(ConstArgValue)
     /// The argument of a `using C` parameter.
     case row([CapEntry])
     /// The argument of a `throws E` parameter.
     case errors([TypeID])
+    /// A pinned associated member of a protocol, after its ordinary arguments (§7.3).
+    case pin(String, TypeArg)
 }
 
 public struct FnParamType: Hashable, Sendable {
@@ -376,14 +378,16 @@ public final class TypeTable {
         case .nominal(let sym, let args):
             let name = symbols.name(of: sym)
             if args.isEmpty { return name }
-            let formatted = args.map { arg -> String in
+            func written(_ arg: TypeArg) -> String {
                 switch arg {
+                case .pin(let n, let value): return "\(n) = \(written(value))"
                 case .type(let t): return format(t, symbols: symbols)
                 case .const(let c): return c.description
                 case .row(let r): return "using (" + r.map { format($0.cap, symbols: symbols) }.joined(separator: ", ") + ")"
                 case .errors(let es): return "throws (" + es.map { format($0, symbols: symbols) }.joined(separator: " | ") + ")"
                 }
-            }.joined(separator: ", ")
+            }
+            let formatted = args.map(written).joined(separator: ", ")
             return "\(name)[\(formatted)]"
         case .array(let elem, let count):
             return "[\(count)]\(format(elem, symbols: symbols))"

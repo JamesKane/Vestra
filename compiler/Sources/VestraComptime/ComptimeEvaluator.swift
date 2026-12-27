@@ -2108,6 +2108,8 @@ public final class ComptimeEvaluator {
         case .type(let t): return program.types.format(t, symbols: program.symbols)
         case .row(let r):
             return "using (" + r.map { program.types.format($0.cap, symbols: program.symbols) }.joined(separator: ", ") + ")"
+        case .pin(let n, let value):
+            return "\(n) = \(formatTypeArg(value))"
         case .errors(let es):
             return "throws (" + es.map { program.types.format($0, symbols: program.symbols) }.joined(separator: " | ") + ")"
         case .const(let c):

@@ -37,7 +37,24 @@ extension TypeChecker {
                 return types.errorType
             }
         }
-        return types.intern(.assocType(base: base, protocolSym: protocolSym, name: name))
+        switch pinnedMember(of: base, protocolSym: protocolSym, name: name) {
+        case .type(let pinned):
+            return pinned
+        case .errors(let members):
+            return types.errorSet(members) ?? types.neverType
+        default:
+            // A pinned row is spliced by the row that holds it.
+            return types.intern(.assocType(base: base, protocolSym: protocolSym, name: name))
+        }
+    }
+
+    /// `row`, with each pinned associated row written out.
+    func splicingPins(_ row: [CapEntry]) -> [CapEntry] {
+        row.flatMap { entry -> [CapEntry] in
+            guard case .assocType(let base, let protocolSym, let name) = types[entry.cap],
+                  case .row(let pinned) = pinnedMember(of: base, protocolSym: protocolSym, name: name) else { return [entry] }
+            return pinned
+        }
     }
 
     /// A conformance binds every associated row and error set, within its bound.
@@ -74,6 +91,89 @@ extension TypeChecker {
         switch types[type] {
         case .typeParam, .assocType: return true
         default: return false
+        }
+    }
+}
+
+// MARK: - Pins (`P[Value = T, using Env = (C), throws Failure = (E)]`)
+
+extension TypeChecker {
+    /// Reads a pin in the brackets of a protocol.
+    func resolvePin(_ arg: GenericArg, of proto: ProtocolSymbol, protocolSym: SymbolID) -> TypeArg? {
+        let name: String
+        let value: TypeArg
+        let bounds: [TypeID]?
+        switch arg.kind {
+        case .assocBinding(let n, let t):
+            name = n
+            value = .type(resolveType(t))
+            bounds = proto.assocTypes[n]
+        case .assocRow(let n, let items):
+            name = n
+            let row = resolveRowItems(items)
+            for entry in row { requireCapability(entry.cap, at: arg.span) }
+            value = .row(row)
+            bounds = proto.assocRows[n]
+        case .assocSet(let n, let members):
+            name = n
+            value = .errors(resolveErrorMembers(members))
+            bounds = proto.assocSets[n]
+        default:
+            return nil
+        }
+        guard let bounds else {
+            diagnostics.error(.noMember, "`\(proto.name)` has no such associated member `\(name)` to pin (§7.3)", at: arg.span)
+            return nil
+        }
+        switch value {
+        case .row(let row):
+            checkRow(row, against: bounds, named: "associated row `\(name)`", at: arg.span)
+        case .type(let type):
+            checkPinned([type], meets: bounds, name: name, at: arg.span)
+        case .errors(let members):
+            checkPinned(members, meets: bounds, name: name, at: arg.span)
+        default:
+            break
+        }
+        return .pin(name, value)
+    }
+
+    private func checkPinned(_ found: [TypeID], meets bounds: [TypeID], name: String, at span: SourceSpan) {
+        for bound in bounds {
+            guard case .nominal(let sym, _) = types[bound] else { continue }
+            for type in found where !rules.conforms(type, to: sym, typeParamBounds: typeParamBounds) {
+                diagnostics.error(.typeMismatch, "`\(types.format(type, symbols: symbols))` in `\(name)` does not conform to `\(symbols.name(of: sym))`", at: span)
+            }
+        }
+    }
+
+    /// What the bounds of `base` pin the member to.
+    func pinnedMember(of base: TypeID, protocolSym: SymbolID, name: String) -> TypeArg? {
+        if case .typeParam(let param) = types[base] {
+            return rules.pin(name, of: protocolSym, in: typeParamBounds[param] ?? [])
+        }
+        return rules.pin(name, of: protocolSym, on: base)
+    }
+
+    /// A value that fills `dyn P[...]` or `some P[...]` has what the brackets pin.
+    func checkPins(of argument: TypeID, against bound: TypeID, at span: SourceSpan) {
+        guard case .nominal(let protoSym, let args) = types[bound] else { return }
+        if argument == types.errorType { return }
+        for case .pin(let name, let wanted) in args {
+            let found: TypeArg?
+            if case .type = wanted {
+                found = (rules.resolveAssocType(on: argument, protocolSym: protoSym, name: name)).map { .type($0) }
+                    ?? pinnedMember(of: argument, protocolSym: protoSym, name: name)
+            } else if let row = rules.resolveAssocRow(on: argument, protocolSym: protoSym, name: name) {
+                found = .row(row)
+            } else if let members = rules.resolveAssocSet(on: argument, protocolSym: protoSym, name: name) {
+                found = .errors(types.errorMembers(types.errorSet(members)))
+            } else {
+                found = pinnedMember(of: argument, protocolSym: protoSym, name: name)
+            }
+            if found != wanted {
+                diagnostics.error(.typeMismatch, "`\(types.format(argument, symbols: symbols))` does not have `\(name)` as pinned here (§7.3)", at: span)
+            }
         }
     }
 }

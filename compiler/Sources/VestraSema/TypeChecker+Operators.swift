@@ -299,6 +299,12 @@ extension TypeChecker {
     }
 
     func checkAssignable(from src: TypeID, to dst: TypeID, at span: SourceSpan) {
+        switch types[dst] {
+        case .someBound(let bounds), .dynBound(let bounds):
+            if src != dst { for bound in bounds { checkPins(of: src, against: bound, at: span) } }
+        default:
+            break
+        }
         if !isAssignable(from: src, to: dst) {
             let unmarked = resultParts(src).map { $0.value == dst } ?? false
             let hint = unmarked ? "; a call that can throw must be marked with `try`, `try?`, or `try!`" : ""

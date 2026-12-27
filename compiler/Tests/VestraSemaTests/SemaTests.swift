@@ -1285,3 +1285,43 @@ struct Guard { var n: Int
         #expect(bad.hasErrors, "\(extensionText)")
     }
 }
+
+@Test func pinnedAssociatedMembers() {
+    let prelude = """
+    module m
+    struct DbError {}
+    struct NetError {}
+    capability struct Db {}
+    capability struct Log {}
+    protocol Effect {
+        type Value
+        using Env
+        throws Failure
+        sink func run() using Env throws(Failure) -> Value
+    }
+    struct Load {}
+    extension Load: Effect {
+        type Value = Bool
+        using Env = (Db)
+        throws Failure = (DbError)
+        sink func run() using Db throws(DbError) -> Bool { true }
+    }
+    func pinned(_ e: sink some Effect[Value = Bool, using Env = (Db), throws Failure = (DbError)] & Discardable) using Db throws(DbError) -> Bool {
+        try e.run()
+    }
+    func generic[E: Effect[Value = Bool, using Env = (Db), throws Failure = (DbError)] & Discardable](_ e: sink E) using Db throws(DbError) -> E.Value {
+        try e.run()
+    }
+
+    """
+    let (_, ok, sm) = checkSources(files: [("ok.vst", prelude
+        + "func good(_ a: sink Load, _ b: sink Load) using Db throws(DbError) { _ = try pinned(a)\n _ = try generic(b) }")])
+    #expect(!ok.hasErrors, "\(ok.renderAll(using: sm))")
+    for use in ["func f(_ l: sink some Effect[Value = Int, using Env = (Db), throws Failure = (DbError)] & Discardable) using Db throws(DbError) { _ = try pinned(l) }",
+                "func f(_ l: sink Load) using Db throws(DbError) { _ = try f2(l) }\nfunc f2(_ e: sink some Effect[using Env = (Log)] & Discardable) {}",
+                "func f(_ e: sink dyn Effect[Value = Bool]) {}",
+                "func f(_ e: sink some Effect[using Other = (Db)]) {}"] {
+        let (_, bad, _) = checkSources(files: [("bad.vst", prelude + use)])
+        #expect(bad.hasErrors, "\(use)")
+    }
+}

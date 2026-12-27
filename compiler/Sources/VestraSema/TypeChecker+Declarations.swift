@@ -1538,8 +1538,10 @@ extension TypeChecker {
     }
 
     func noteDynamicUse(_ type: TypeID, at span: SourceSpan) {
-        if case .nominal(let sym, _) = types[type], case .protocol = symbols[sym] {
-            dynamicUses.append((sym, span))
+        if case .nominal(let sym, let args) = types[type], case .protocol = symbols[sym] {
+            var pinned: Set<String> = []
+            for case .pin(let name, _) in args { pinned.insert(name) }
+            dynamicUses.append((sym, pinned, span))
         }
     }
 
@@ -1572,6 +1574,12 @@ extension TypeChecker {
     private func checkDynCompatibility() {
         var reported: Set<SourceSpan> = []
         for use in dynamicUses {
+            if case .protocol(let p) = symbols[use.protocolSym], !p.isBuiltin {
+                let members = Set(p.assocTypes.keys).union(p.assocRows.keys).union(p.assocSets.keys)
+                if let unpinned = members.subtracting(use.pinned).sorted().first, reported.insert(use.span).inserted {
+                    diagnostics.error(.typeMismatch, "`\(p.name)` cannot be used as `dyn` or as a capability until `\(unpinned)` is pinned (§7.3)", at: use.span)
+                }
+            }
             var seen: Set<SymbolID> = []
             var work = [use.protocolSym]
             while let sym = work.popLast() {
@@ -1616,7 +1624,7 @@ extension TypeChecker {
         let saved = allowsRowProjection
         allowsRowProjection = true
         defer { allowsRowProjection = saved }
-        return CapEntry.row(zip(effects.capabilities, effects.inoutCapabilities).map {
+        return CapEntry.row(splicingPins(zip(effects.capabilities, effects.inoutCapabilities).map {
             let cap = resolveCapability($0)
             noteDynamicUse(cap, at: currentAST.arena[$0].span)
             requireCapability(cap, at: currentAST.arena[$0].span)
@@ -1624,7 +1632,7 @@ extension TypeChecker {
                 diagnostics.error(.typeMismatch, "`Suspend` is always `read` (§12.7)", at: currentAST.arena[$0].span)
             }
             return CapEntry(cap: cap, isInout: $1)
-        })
+        }))
     }
 
     /// Every capability in a callee's row is in scope with at least the required mode (§8.2).

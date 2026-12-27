@@ -382,6 +382,7 @@ extension TypeChecker {
                     continue
                 }
                 if case .nominal(let protoSym, _) = types[b] {
+                    checkPins(of: argTy, against: b, at: span)
                     if !rules.conforms(argTy, to: protoSym, typeParamBounds: typeParamBounds) {
                         diagnostics.error(
                             .typeMismatch,
@@ -433,6 +434,10 @@ extension TypeChecker {
                 case .const: return false
                 case .row(let r): return r.contains { typeContainsAnySymbol($0.cap, in: set) }
                 case .errors(let es): return es.contains { typeContainsAnySymbol($0, in: set) }
+                case .pin(_, .type(let t)): return typeContainsAnySymbol(t, in: set)
+                case .pin(_, .errors(let es)): return es.contains { typeContainsAnySymbol($0, in: set) }
+                case .pin(_, .row(let r)): return r.contains { typeContainsAnySymbol($0.cap, in: set) }
+                case .pin: return false
                 }
             }
         case .array(let e, let c):

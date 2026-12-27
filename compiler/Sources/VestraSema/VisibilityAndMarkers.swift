@@ -152,6 +152,13 @@ public struct SemaRules {
                     return .const(c)
                 case .row(let r): return .row(substituteRow(r, with: subst))
                 case .errors(let es): return .errors(types.errorMembers(types.errorSet(es.map { substitute($0, with: subst) })))
+                case .pin(let n, let value):
+                    switch value {
+                    case .type(let t): return .pin(n, .type(substitute(t, with: subst)))
+                    case .row(let r): return .pin(n, .row(substituteRow(r, with: subst)))
+                    case .errors(let es): return .pin(n, .errors(types.errorMembers(types.errorSet(es.map { substitute($0, with: subst) }))))
+                    default: return arg
+                    }
                 }
             }
             return types.intern(.nominal(sym, newArgs))
@@ -187,7 +194,24 @@ public struct SemaRules {
 
     // MARK: - Protocol Conformance & Associated Type Projection (§7.3)
 
+    /// The pin of `name` among bounds that name `protocolSym`.
+    public func pin(_ name: String, of protocolSym: SymbolID, in bounds: [TypeID]) -> TypeArg? {
+        for bound in bounds {
+            guard case .nominal(let sym, let args) = types[bound], sym == protocolSym else { continue }
+            for case .pin(name, let value) in args { return value }
+        }
+        return nil
+    }
+
+    public func pin(_ name: String, of protocolSym: SymbolID, on base: TypeID) -> TypeArg? {
+        switch types[base] {
+        case .someBound(let bounds), .dynBound(let bounds): return pin(name, of: protocolSym, in: bounds)
+        default: return nil
+        }
+    }
+
     public func resolveAssocType(on base: TypeID, protocolSym: SymbolID, name: String) -> TypeID? {
+        if case .type(let pinned) = pin(name, of: protocolSym, on: base) { return pinned }
         let target: ConformanceTarget?
         switch types[base] {
         case .nominal(let sym, _): target = .nominal(sym)
@@ -217,12 +241,14 @@ public struct SemaRules {
     }
 
     public func resolveAssocRow(on base: TypeID, protocolSym: SymbolID, name: String) -> [CapEntry]? {
+        if case .row(let pinned) = pin(name, of: protocolSym, on: base) { return pinned }
         guard let (info, subst) = conformanceAndSubstitution(on: base, protocolSym: protocolSym),
               let row = info.rowBindings[name] else { return nil }
         return substituteRow(row, with: subst)
     }
 
     public func resolveAssocSet(on base: TypeID, protocolSym: SymbolID, name: String) -> [TypeID]? {
+        if case .errors(let pinned) = pin(name, of: protocolSym, on: base) { return pinned }
         guard let (info, subst) = conformanceAndSubstitution(on: base, protocolSym: protocolSym),
               let members = info.setBindings[name] else { return nil }
         return members.map { substitute($0, with: subst) }
@@ -963,6 +989,7 @@ public struct SemaRules {
                 case .const: return false
                 case .row(let r): return r.contains { mentionsTypeParamOrBrand($0.cap) }
                 case .errors(let es): return es.contains { mentionsTypeParamOrBrand($0) }
+                case .pin: return true
                 }
             }
         case .array(let elem, let count):

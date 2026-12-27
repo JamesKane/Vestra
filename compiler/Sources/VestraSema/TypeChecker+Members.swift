@@ -304,6 +304,7 @@ extension TypeChecker {
             guard case .assocType(let base, let pSym, let name) = types[entry.cap] else { return [entry] }
             let newBase = replaceProtocolSelf(base, protoSelf: protoSelf, with: replacement)
             if let bound = rules.resolveAssocRow(on: newBase, protocolSym: pSym, name: name) { return bound }
+            if case .row(let pinned) = pinnedMember(of: newBase, protocolSym: pSym, name: name) { return pinned }
             return [CapEntry(cap: types.intern(.assocType(base: newBase, protocolSym: pSym, name: name)), isInout: entry.isInout)]
         })
     }
@@ -315,6 +316,11 @@ extension TypeChecker {
             let newBase = replaceProtocolSelf(base, protoSelf: protoSelf, with: replacement)
             if let resolved = rules.resolveAssocType(on: newBase, protocolSym: pSym, name: name) {
                 return resolved
+            }
+            switch pinnedMember(of: newBase, protocolSym: pSym, name: name) {
+            case .type(let pinned): return pinned
+            case .errors(let members): return types.errorSet(members) ?? types.neverType
+            default: break
             }
             if let members = rules.resolveAssocSet(on: newBase, protocolSym: pSym, name: name) {
                 return types.errorSet(members) ?? types.neverType
