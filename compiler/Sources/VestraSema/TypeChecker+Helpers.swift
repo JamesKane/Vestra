@@ -78,6 +78,14 @@ extension TypeChecker {
         }
     }
 
+    private func constInteger(_ value: ConstArgValue) -> Int? {
+        switch value {
+        case .int(let i): return Int(exactly: i)
+        case .uint(let u): return Int(exactly: u)
+        default: return nil
+        }
+    }
+
     func checkAddrExpr(path: DottedName, indexExpr: ExprID?, at span: SourceSpan) -> TypeID {
         let targetSym: SymbolID?
         if path.parts.count == 1 {
@@ -102,8 +110,6 @@ extension TypeChecker {
             }
             targetTy = sv.type
             isMutPtr = sv.isNoInit
-        case .const(let cs):
-            targetTy = cs.type
         case .func(let f) where indexExpr == nil:
             // §12.3: the address of a function is a function pointer; a handler's
             // cannot be called.
@@ -125,7 +131,11 @@ extension TypeChecker {
             if idxTy != types.errorType && !types.isInteger(idxTy) {
                 diagnostics.error(.typeMismatch, "`addr` index must be an integer", at: currentAST.arena[idx].span)
             }
-            if case .array(let elem, _) = types[targetTy] {
+            if case .array(let elem, let count) = types[targetTy] {
+                if let at = evalConstExpr(idx), let index = constInteger(at), let length = constInteger(count),
+                   index < 0 || index >= length {
+                    diagnostics.error(.typeMismatch, "index \(index) is out of bounds for `\(path.joined)` (§12.3)", at: currentAST.arena[idx].span)
+                }
                 targetTy = elem
             } else {
                 diagnostics.error(.typeMismatch, "cannot index non-array static `\(path.joined)` in `addr(...)`", at: span)

@@ -269,6 +269,7 @@ public struct SemaRules {
             if bounds.contains(where: { boundTy in
                 if case .nominal(let bSym, _) = types[boundTy] {
                     if bSym == protoSym || protocolInherits(bSym, from: protoSym) { return true }
+                    if protoSym == symbols.trivialProtoSym && bSym == symbols.primitiveProtoSym { return true }
                     if isMarker && (bSym == symbols.primitiveProtoSym || bSym == symbols.trivialProtoSym) { return true }
                 }
                 return false

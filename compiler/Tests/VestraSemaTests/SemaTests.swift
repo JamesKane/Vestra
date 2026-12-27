@@ -1388,3 +1388,10 @@ struct Guard { var n: Int
     let (_, bad, _) = checkSources(files: [("bad.vst", "module bad\nfunc f(_ x: Int) -> Int { comptime (x + 1) }")])
     #expect(bad.hasErrors)
 }
+
+@Test func addrNamesStaticsWithinBounds() {
+    for use in ["const C: Int = 1\nfunc f() { let p = addr(C) }", "static t: [4]Int = [0, 0, 0, 0]\nfunc f() { let p = addr(t[4]) }"] {
+        let (_, bad, _) = checkSources(files: [("bad.vst", "module bad\n" + use)])
+        #expect(bad.hasErrors, "\(use)")
+    }
+}

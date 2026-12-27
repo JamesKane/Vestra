@@ -301,8 +301,10 @@ public final class VILBuilder {
         }
     }
 
-    public func isImplicitlyCopyable(_ ty: TypeID) -> Bool {
+    public func isImplicitlyCopyable(_ ty: TypeID, typeParamBounds: [SymbolID: [TypeID]] = [:]) -> Bool {
         switch program.types[ty] {
+        case .typeParam:
+            return program.rules.conforms(ty, to: program.symbols.trivialProtoSym, typeParamBounds: typeParamBounds)
         case .error, .intLiteral, .floatLiteral, .metatype, .module:
             return true
         case .primitive(.str), .dynBound:
@@ -581,7 +583,7 @@ private final class FnLowerCtx {
             isLinear: builder.isLinearType(type, typeParamBounds: typeParamBounds),
             isNonescaping: builder.isNonescapingType(type, typeParamBounds: typeParamBounds),
             isWritableView: builder.isWritableViewType(type),
-            isImplicitlyCopyable: builder.isImplicitlyCopyable(type),
+            isImplicitlyCopyable: builder.isImplicitlyCopyable(type, typeParamBounds: typeParamBounds),
             isCopyable: builder.program.rules.isCopyable(type),
             hasDeinit: builder.hasDeinitType(type)
         )
@@ -1131,7 +1133,7 @@ private final class FnLowerCtx {
                     builder.diagnostics.error(.typeMismatch, "the capability `\(name)` cannot be moved: it is borrowed from the row (§8.1)", at: node.span)
                 }
                 if mode == .sink, builder.program.staticNames[fileID]?.contains(exprID) == true,
-                   !builder.isImplicitlyCopyable(ty) {
+                   !builder.isImplicitlyCopyable(ty, typeParamBounds: typeParamBounds) {
                     builder.diagnostics.error(.moveOutOfBorrow, "cannot move out of the `static` `\(name)` (§5.7)", at: node.span)
                 }
                 return LoweredValue(operand: .constant(name), type: ty)
@@ -1297,7 +1299,7 @@ private final class FnLowerCtx {
             let v = lowerExpr(valExpr, mode: .read)
             _ = lowerExpr(countExpr, mode: .read)
             if case .ident = ast.arena[valExpr].kind, v.place != nil,
-               !builder.isImplicitlyCopyable(exprType(valExpr)) {
+               !builder.isImplicitlyCopyable(exprType(valExpr), typeParamBounds: typeParamBounds) {
                 builder.diagnostics.error(.typeMismatch, "a repeat literal takes an implicitly copyable value or a `const` (§11)", at: ast.arena[valExpr].span)
             }
             let tmp = makeTemp(type: ty, span: node.span)
@@ -1409,7 +1411,7 @@ private final class FnLowerCtx {
 
     private func lowerPlaceUse(_ place: Place, type: TypeID, mode: ParamMode, span: SourceSpan) -> LoweredValue {
         let rootInfo = fn.locals[place.root.rawValue]
-        let isImplicitCopy = builder.isImplicitlyCopyable(type)
+        let isImplicitCopy = builder.isImplicitlyCopyable(type, typeParamBounds: typeParamBounds)
 
         switch mode {
         case .read:
@@ -2073,7 +2075,7 @@ private final class FnLowerCtx {
         // The captures of an escaping closure are copied or moved in where it is written.
         for cap in info?.captures ?? [] {
             guard let outer = lookupLocal(cap.name) else { continue }
-            if builder.isImplicitlyCopyable(cap.type) {
+            if builder.isImplicitlyCopyable(cap.type, typeParamBounds: typeParamBounds) {
                 emit(.copyPlace(Place(root: outer), explicit: false, dest: nil, span: span))
             } else {
                 emit(.movePlace(Place(root: outer), dest: nil, span: span))
@@ -2178,7 +2180,7 @@ private final class FnLowerCtx {
                 }
             }
             // A binding of a move-only part borrows it, and holds it while it is used.
-            if isBorrowed, let source = borrowSource, !builder.isImplicitlyCopyable(value.type),
+            if isBorrowed, let source = borrowSource, !builder.isImplicitlyCopyable(value.type, typeParamBounds: typeParamBounds),
                !builder.isNonescapingType(value.type, typeParamBounds: typeParamBounds)
             {
                 emit(.loanBorrow(dest: lid, place: source, mode: .read, span: pat.span))

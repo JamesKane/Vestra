@@ -645,3 +645,9 @@ extension VILTests {
         #expect(!checkVIL(prelude + "@nopanic func f() -> Box { Box(d: D(n: 1)) }").2.hasErrors)
     }
 }
+
+extension VILTests {
+    @Test func primitiveParametersCopyImplicitly() {
+        #expect(!checkVIL("module m\nfunc f[T: Primitive](_ x: T) -> (T, T) { (x, x) }").2.hasErrors)
+    }
+}
