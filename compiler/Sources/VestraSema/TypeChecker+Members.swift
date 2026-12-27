@@ -125,6 +125,11 @@ extension TypeChecker {
                 case "kind": return types.intern(.nominal(symbols.typeKindSym, []))
                 case "name": return types.strConstType
                 case "element": return types.intern(.nominal(symbols.typeSym, []))
+                case "members": return types.intern(.nominal(symbols.spanSym, [.type(types.intern(.nominal(symbols.typeSym, [])))]))
+                case "field":
+                    return types.function(
+                        params: [FnParamType(mode: .read, type: types.strConstType)],
+                        returnType: types.intern(.nominal(symbols.fieldSym, [])))
                 case "fields": return types.intern(.nominal(symbols.spanSym, [.type(types.intern(.nominal(symbols.fieldSym, [])))]))
                 case "cases": return types.intern(.nominal(symbols.spanSym, [.type(types.intern(.nominal(symbols.caseSym, [])))]))
                 case "count", "size", "alignment": return types.intType
@@ -135,7 +140,7 @@ extension TypeChecker {
                 switch name {
                 case "name": return types.strConstType
                 case "type": return types.intern(.nominal(symbols.typeSym, []))
-                case "offset", "size": return types.intType
+                case "offset", "size", "bitOffset", "bitSize": return types.intType
                 default: break
                 }
             }

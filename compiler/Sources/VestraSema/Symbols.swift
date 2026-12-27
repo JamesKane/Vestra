@@ -436,7 +436,7 @@ public final class SymbolTable {
         let memoryOrderSym = addBuiltinEnum("MemoryOrder", cases: ["relaxed", "acquire", "release", "acqRel", "seqCst"])
         let typeKindSym = addBuiltinEnum(
             "TypeKind",
-            cases: ["primitive", "record", "sum", "tuple", "array", "optional", "pointer", "view", "cell", "atomic", "function", "existential"]
+            cases: ["primitive", "record", "sum", "tuple", "array", "optional", "pointer", "view", "cell", "atomic", "function", "fiber", "errors", "existential"]
         )
         let typeSym = addBuiltinStruct("Type")
         let fieldSym = addBuiltinStruct("Field")

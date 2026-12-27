@@ -1062,8 +1062,19 @@ public final class ComptimeEvaluator {
             switch name {
             case "name": return .string(field.name)
             case "type": return .typeValue(field.type)
-            case "offset": return .int(TargetInt(signed: Int64(field.offset), kind: .int, pointerBits: layout.target.pointerBits))
-            case "size": return .int(TargetInt(signed: Int64(field.size), kind: .int, pointerBits: layout.target.pointerBits))
+            case "offset", "size", "bitOffset", "bitSize":
+                // A `@bits` field has only its place in bits (§10).
+                if field.bitWidth != nil && (name == "offset" || name == "size") {
+                    throw EvalSignal.fail(tag: .comptimeAssert, message: "`\(field.name)` is a `@bits` field: it has `.bitOffset` and `.bitSize` only", span: span)
+                }
+                let value: Int
+                switch name {
+                case "offset": value = field.offset
+                case "size": value = field.size
+                case "bitOffset": value = field.bitOffset ?? field.offset * 8
+                default: value = field.bitWidth ?? field.size * 8
+                }
+                return .int(TargetInt(signed: Int64(value), kind: .int, pointerBits: layout.target.pointerBits))
             default:
                 throw EvalSignal.fail(tag: .comptimeAssert, message: "`Field` has no member `.\(name)`", span: span)
             }
@@ -1143,6 +1154,13 @@ public final class ComptimeEvaluator {
             }
             return .array(elementType: caseTy, elements: [])
 
+        case "members":
+            guard case .errorSet(let members) = program.types[typeID] else {
+                throw EvalSignal.fail(tag: .comptimeAssert, message: "type `\(program.types.format(typeID, symbols: program.symbols))` has no `.members`", span: span)
+            }
+            let typeTy = program.types.intern(.nominal(program.symbols.typeSym, []))
+            return .array(elementType: typeTy, elements: members.map { .typeValue($0) })
+
         case "element":
             switch program.types[typeID] {
             case .array(let elem, _): return .typeValue(elem)
@@ -1190,9 +1208,14 @@ public final class ComptimeEvaluator {
             return "function"
         case .dynBound:
             return "existential"
+        case .errorSet:
+            return "errors"
+        case .closure:
+            return "function"
         case .nominal(let sym, _):
             if sym == program.symbols.ptrSym || sym == program.symbols.mutPtrSym { return "pointer" }
             if sym == program.symbols.spanSym || sym == program.symbols.mutSpanSym { return "view" }
+            if sym == program.symbols.fiberSym { return "fiber" }
             if sym == program.symbols.rawCellSym { return "cell" }
             if sym == program.symbols.atomicSym { return "atomic" }
             if sym == program.symbols.resultSym { return "sum" }
@@ -1294,6 +1317,16 @@ public final class ComptimeEvaluator {
                 throw EvalSignal.fail(tag: .comptimeAssert, message: msg, span: span)
             }
             return .unit
+        }
+
+        // `Type.of(T).field("name")` is that field, or an error (§10).
+        if case .member(let baseExpr, "field") = frame.ast.arena[calleeExpr].kind, args.count == 1,
+           case .typeValue(let owner) = try evalExpr(baseExpr, frame: frame, expectedType: nil) {
+            guard case .string(let wanted) = try evalExpr(args[0].expr, frame: frame, expectedType: program.types.strConstType),
+                  let field = layout.layout(of: owner)?.fields.first(where: { $0.name == wanted }) else {
+                throw EvalSignal.fail(tag: .comptimeAssert, message: "`\(program.types.format(owner, symbols: program.symbols))` has no such field", span: span)
+            }
+            return .fieldValue(ownerType: owner, field: field)
         }
 
         // 2. Built-in `Type.of(T)` (legacy call fallback if not parsed as `.typeOf`)
