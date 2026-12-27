@@ -2672,7 +2672,10 @@ private final class FnLowerCtx {
     private func emitBinaryArithInst(op: BinaryOp, type: TypeID, span: SourceSpan) {
         switch op {
         case .add, .sub, .mul, .div, .rem, .shl, .shr:
-            if builder.program.types.isInteger(type) {
+            // Lane-wise operators on vectors trap as the scalar ones do (§11).
+            var lane = type
+            if case .array(let element, _) = builder.program.types[type] { lane = element }
+            if builder.program.types.isInteger(lane) {
                 emit(.checkedArith(op: op, span: span))
             }
         case .wrapAdd, .wrapSub, .wrapMul:
