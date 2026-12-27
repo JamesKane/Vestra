@@ -168,4 +168,11 @@ struct DecisionAuditTests {
     func rejectedLowLevel(_ program: String) {
         #expect(diagnose(program).count == 1)
     }
+
+    @Test("A large field of a packed struct takes `copy` where it is read (§6.3)")
+    func packedCopy() {
+        let head = "@repr(packed) struct R { var t: UInt8\n var a: [32]UInt32 }\nfunc g(_ x: [32]UInt32) {}\n"
+        #expect(diagnose(head + "func f(_ r: R) { g(r.a) }").count == 1)
+        #expect(diagnose(head + "func f(_ r: R) -> Int { g(copy r.a)\n for x in copy r.a { _ = x }\n r.a.count &+ r.a[1].to[Int]() }").isEmpty)
+    }
 }

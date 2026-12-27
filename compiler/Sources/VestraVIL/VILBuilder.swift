@@ -483,6 +483,8 @@ private final class FnLowerCtx {
     var captureLocals: [String: LocalID] = [:]
     /// The names `with` bound, which are borrowed for its block.
     var boundCapabilities: Set<LocalID> = []
+    /// Bases of a `.count`, which reads nothing.
+    private var counted: Set<ExprID> = []
     /// Temporaries that end with the statement being lowered.
     var pendingTemps: [LocalID] = []
 
@@ -1298,8 +1300,11 @@ private final class FnLowerCtx {
 
         case .member(let baseExpr, let fieldName):
             if let place = tryBuildPlace(exprID) {
+                requireCopyOutOfPacked(exprID, type: ty, at: node.span)
                 return lowerPlaceUse(place, type: ty, mode: mode, span: node.span)
             }
+            // A count is known without reading the array.
+            if fieldName == "count" { counted.insert(baseExpr) }
             let baseVal = lowerExpr(baseExpr, mode: .read)
             rejectUnconsumedTemporary(baseVal, of: baseExpr, at: node.span)
             return LoweredValue(operand: .constant(".\(fieldName)"), type: ty, carried: baseVal.loanFrom)
@@ -1325,6 +1330,7 @@ private final class FnLowerCtx {
             }
             if isIndexable {
                 if let place = tryBuildPlace(exprID) {
+                    requireCopyOutOfPacked(exprID, type: ty, at: node.span)
                     emitBoundsCheck(baseExpr, args, span: node.span)
                     return lowerPlaceUse(place, type: ty, mode: mode, span: node.span)
                 }
@@ -1618,6 +1624,30 @@ private final class FnLowerCtx {
             emitBoundsCheck(baseExpr, args, span: ast.arena[exprID].span)
         }
         return tryBuildPlace(exprID)
+    }
+
+    /// §6.3: a field that may be misaligned is read as a copy, so using one that
+    /// does not copy implicitly takes `copy`.
+    private func requireCopyOutOfPacked(_ expr: ExprID, type: TypeID, at span: SourceSpan) {
+        guard !counted.contains(expr), !builder.isImplicitlyCopyable(type, typeParamBounds: typeParamBounds) else { return }
+        var current = expr
+        while true {
+            switch ast.arena[current].kind {
+            case .member(let base, let name):
+                if case .nominal(let id, _) = builder.program.types[exprType(base)],
+                   case .struct(let owner) = builder.program.symbols[id], owner.isPacked,
+                   let field = owner.fields.first(where: { $0.name == name }),
+                   field.bits != nil || (builder.program.rules.layout(of: field.type)?.align ?? .max) > owner.packLimit {
+                    builder.diagnostics.error(.typeMismatch, "`\(name)` of a packed struct is read as a copy, and this one does not copy implicitly: write `copy` (§6.3)", at: span)
+                    return
+                }
+                current = base
+            case .bracketApply(let base, _):
+                current = base
+            default:
+                return
+            }
+        }
     }
 
     private func lowerPlaceUse(_ place: Place, type: TypeID, mode: ParamMode, span: SourceSpan) -> LoweredValue {
