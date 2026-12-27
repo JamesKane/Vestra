@@ -135,10 +135,10 @@ extension TypeChecker {
             switch symbols[symID] {
             case .struct(let s) where !s.wherePredicates.isEmpty:
                 checkPredicates(s.wherePredicates, in: s.declFileID, params: s.genericParams,
-                                subst: rules.buildSubstitution(params: s.genericParams, args: resolvedArgs), at: node.span)
+                                subst: rules.buildSubstitution(params: s.genericParams, args: resolvedArgs), at: node.span, deferring: false)
             case .enum(let e) where !e.wherePredicates.isEmpty:
                 checkPredicates(e.wherePredicates, in: e.declFileID, params: e.genericParams,
-                                subst: rules.buildSubstitution(params: e.genericParams, args: resolvedArgs), at: node.span)
+                                subst: rules.buildSubstitution(params: e.genericParams, args: resolvedArgs), at: node.span, deferring: false)
             default:
                 break
             }

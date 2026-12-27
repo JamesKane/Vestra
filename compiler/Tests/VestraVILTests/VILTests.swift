@@ -886,6 +886,13 @@ extension VILTests {
         """
         #expect(!checkVIL(pool + "func f(p: inout Pool) -> Span[UInt8] { with Pool = &p { return Pool.view() } }").2.hasErrors)
         #expect(checkVIL(pool + """
+        func f(p: inout Pool) -> UInt8 {
+            let s = with Pool = &p { Pool.view() }
+            p.buf[0] = 1
+            return s[0]
+        }
+        """).2.hasErrors)
+        #expect(checkVIL(pool + """
         func f() -> Span[UInt8] {
             var p = Pool(buf: [0; 4])
             with Pool = &p { return Pool.view() }

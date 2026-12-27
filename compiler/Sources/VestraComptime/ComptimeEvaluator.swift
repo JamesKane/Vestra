@@ -41,6 +41,7 @@ public final class ComptimeEvaluator {
     public let cfgProfile: String
     public let cfgFeatures: Set<String>
     public let cfgOptions: [String: String]
+    private var checkedTypes: Set<TypeID> = []
 
     private var steps: Int = 0
     private var constCache: [SymbolID: ComptimeValue] = [:]
@@ -173,6 +174,8 @@ public final class ComptimeEvaluator {
                             typeSubst: obligation.values.mapValues { .const($0) }, at: obligation.span)
         }
 
+        checkTypePredicates()
+
         // 5. Evaluate `comptime { ... }` blocks inside every concrete generic instantiation (e.g., E11, E14).
         var seenInstantiations: Set<String> = []
         // A generic body instantiates what it calls with its own arguments, so those follow.
@@ -206,6 +209,9 @@ public final class ComptimeEvaluator {
             }
             subst.merge(program.rules.buildSubstitution(params: fSym.genericParams, args: inst.typeArgs)) { _, n in n }
             checkPredicates(fSym.wherePredicates, in: declFileID, typeSubst: subst, at: inst.span)
+            for type in typesWithin(fnDecl.span, of: declFileID, ast: ast) + fSym.params.map(\.type) + [fSym.returnType] {
+                checkType(program.rules.substitute(type, with: subst), at: inst.span)
+            }
 
             // The bound stops a function that instantiates itself at ever larger types.
             if depth < 32 {
@@ -376,6 +382,64 @@ public final class ComptimeEvaluator {
         case .do(let body, let catches):
             found.append(contentsOf: collectComptimeBlocks(in: body, ast: ast))
             for c in catches { found.append(contentsOf: collectComptimeBlocks(in: c.body, ast: ast)) }
+        default:
+            break
+        }
+    }
+
+    /// The `where` of every concrete type the program writes or builds (§7.2).
+    private func checkTypePredicates() {
+        for fileID in program.fileOrder {
+            guard let ast = program.asts[fileID], let types = program.exprTypes[fileID] else { continue }
+            for (expr, type) in types.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
+                checkType(type, at: ast.arena[expr].span)
+            }
+        }
+        for symbol in program.symbols.symbols {
+            switch symbol {
+            case .func(let f) where !f.isBuiltin:
+                for type in f.params.map(\.type) + [f.returnType] { checkType(type, at: f.span) }
+            case .struct(let s):
+                for field in s.fields { checkType(field.type, at: field.span) }
+            case .enum(let e):
+                for one in e.cases { for payload in one.payloads { checkType(payload.type, at: one.span) } }
+            default:
+                break
+            }
+        }
+    }
+
+    private func typesWithin(_ span: SourceSpan, of file: FileID, ast: SourceFileAST) -> [TypeID] {
+        (program.exprTypes[file] ?? [:]).sorted { $0.key.rawValue < $1.key.rawValue }.compactMap { expr, type in
+            let at = ast.arena[expr].span
+            return span.start <= at.start && at.end <= span.end ? type : nil
+        }
+    }
+
+    /// The predicates of `type`, and of what it holds under its arguments.
+    private func checkType(_ type: TypeID, at span: SourceSpan, depth: Int = 0) {
+        // The bound stops a type that holds ever larger instantiations of itself.
+        guard depth < 32, !checkedTypes.contains(type) else { return }
+        switch program.types[type] {
+        case .array(let element, _): checkType(element, at: span, depth: depth + 1)
+        case .optional(let inner): checkType(inner, at: span, depth: depth + 1)
+        case .tuple(let elements): for element in elements { checkType(element, at: span, depth: depth + 1) }
+        case .nominal(let symbol, let args):
+            guard args.allSatisfy({ program.rules.isFixed($0) }) else { return }
+            checkedTypes.insert(type)
+            for case .type(let argument) in args { checkType(argument, at: span, depth: depth + 1) }
+            let params: [GenericParamInfo], predicates: [ExprID], file: FileID, held: [TypeID]
+            switch program.symbols[symbol] {
+            case .struct(let s):
+                (params, predicates, file, held) = (s.genericParams, s.wherePredicates, s.declFileID, s.fields.map(\.type))
+            case .enum(let e):
+                (params, predicates, file, held) = (e.genericParams, e.wherePredicates, e.declFileID, e.cases.flatMap { $0.payloads.map(\.type) })
+            default:
+                return
+            }
+            let subst = program.rules.buildSubstitution(params: params, args: args)
+            checkPredicates(predicates, in: file, typeSubst: subst, at: span)
+            for type in held { checkType(program.rules.substitute(type, with: subst), at: span, depth: depth + 1) }
         default:
             break
         }
@@ -1729,6 +1793,10 @@ public final class ComptimeEvaluator {
 
     private func valuesEqual(_ a: ComptimeValue, _ b: ComptimeValue) -> Bool {
         switch (a, b) {
+        case (.optional(_, let held), .string), (.optional(_, let held), .int), (.optional(_, let held), .bool):
+            return held.map { valuesEqual($0.value, b) } ?? false
+        case (.string, .optional), (.int, .optional), (.bool, .optional):
+            return valuesEqual(b, a)
         case (.int(let x), .int(let y)):
             return x.lo == y.lo && x.hi == y.hi && x.isNegative == y.isNegative
         case (.float32(let x), .float32(let y)):

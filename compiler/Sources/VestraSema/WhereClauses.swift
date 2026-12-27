@@ -283,14 +283,50 @@ extension TypeChecker {
         isInComptimeContext = true
         defer { isInComptimeContext = saved }
         for predicate in predicates {
+            let within = currentAST.arena[predicate].span
+            for node in currentAST.arena.exprs {
+                guard case .typeOf(let named) = node.kind, node.span.fileID == within.fileID,
+                      within.start <= node.span.start, node.span.end <= within.end,
+                      !rules.isFixed(.type(resolveType(named))) else { continue }
+                diagnostics.error(.typeMismatch, "a `where` predicate is over `const` parameters (§7.2)", at: node.span)
+            }
             checkAssignable(
                 from: checkExpr(predicate, expected: types.boolType), to: types.boolType, at: currentAST.arena[predicate].span)
         }
     }
 
+    /// A predicate of a conditional conformance. One sema cannot fold is left to
+    /// the evaluator, and one about an unfixed parameter is not shown to hold.
+    func conformancePredicateHolds(_ predicate: ExprID, in file: FileID, values: [SymbolID: ConstArgValue]) -> Bool {
+        guard let ast = allASTs[file] else { return true }
+        if values.values.contains(where: { if case .param = $0 { return true } else { return false } }) { return false }
+        switch foldPredicate(predicate, in: file, ast: ast, values: values) {
+        case .bool(let holds): return holds
+        default:
+            predicateObligations.append(PredicateObligation(predicate: predicate, file: file, values: values, span: ast.arena[predicate].span))
+            return true
+        }
+    }
+
+    private func foldPredicate(_ predicate: ExprID, in file: FileID, ast: SourceFileAST, values: [SymbolID: ConstArgValue]) -> ConstArgValue? {
+        let savedFile = currentFile, savedAST = currentAST, savedScope = genericScope, savedValues = constBindings
+        defer {
+            currentFile = savedFile
+            currentAST = savedAST
+            genericScope = savedScope
+            constBindings = savedValues
+        }
+        currentFile = file
+        currentAST = ast
+        for symbol in values.keys { genericScope[symbols.name(of: symbol)] = symbol }
+        constBindings = values
+        return evalConstExpr(predicate)
+    }
+
     /// Checks `where N > 0` for the arguments of one instantiation.
     func checkPredicates(
-        _ predicates: [ExprID], in file: FileID, params: [GenericParamInfo], subst: [SymbolID: TypeArg], at span: SourceSpan
+        _ predicates: [ExprID], in file: FileID, params: [GenericParamInfo], subst: [SymbolID: TypeArg], at span: SourceSpan,
+        deferring: Bool = true
     ) {
         guard !predicates.isEmpty, let ast = allASTs[file] else { return }
         var values: [SymbolID: ConstArgValue] = [:]
@@ -299,7 +335,11 @@ extension TypeChecker {
             // An argument that is itself a parameter is checked where it is fixed.
             guard case .const(let value) = subst[param.symbol] else { return }
             if case .param = value { return }
-            values[param.symbol] = value
+        }
+        for (symbol, argument) in subst {
+            guard case .const(let value) = argument else { continue }
+            if case .param = value { return }
+            values[symbol] = value
         }
         let savedFile = currentFile, savedAST = currentAST, savedScope = genericScope, savedValues = constBindings
         defer {
@@ -310,7 +350,7 @@ extension TypeChecker {
         }
         currentFile = file
         currentAST = ast
-        for param in params { genericScope[param.name] = param.symbol }
+        for symbol in values.keys { genericScope[symbols.name(of: symbol)] = symbol }
         constBindings = values
         for predicate in predicates {
             switch evalConstExpr(predicate) {
@@ -319,7 +359,9 @@ extension TypeChecker {
             case .bool(false):
                 diagnostics.error(.typeMismatch, "these arguments do not satisfy the `where` clause (§7.2)", at: span)
             default:
-                // A call, or anything else sema does not fold: the evaluator's.
+                // A call, or anything else sema does not fold: the evaluator's,
+                // which finds the types of the program for itself.
+                guard deferring else { continue }
                 predicateObligations.append(PredicateObligation(predicate: predicate, file: file, values: values, span: span))
             }
         }
@@ -344,6 +386,7 @@ public struct PredicateObligation: Sendable {
 
 /// What a `where` clause says of parameters declared further out.
 struct EnclosingConstraints {
+    var predicates: [ExprID] = []
     var bounds: [SymbolID: [TypeID]] = [:]
     var requirements: [WhereRequirement] = []
 }

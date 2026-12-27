@@ -834,7 +834,7 @@ public struct SourceFileAST: Sendable {
     public let forbids: [ForbidDecl]
     public let imports: [ImportDecl]
     public var declarations: [DeclID]
-    public let arena: ASTArena
+    public var arena: ASTArena
     /// Every attribute written in the file, wherever it stands.
     public let allAttributes: [Attribute]
 
@@ -874,6 +874,11 @@ public struct ASTArena: Sendable {
 
     public init() {}
 
+    /// For the removal of members that `@when` leaves out.
+    public mutating func replaceDecl(_ id: DeclID, with node: DeclNode) {
+        decls[Int(id.rawValue)] = node
+    }
+
     public mutating func addDecl(_ node: DeclNode) -> DeclID {
         let id = DeclID(UInt32(decls.count))
         decls.append(node)
@@ -909,4 +914,39 @@ public struct ASTArena: Sendable {
     public subscript(_ id: ExprID) -> ExprNode { exprs[Int(id.rawValue)] }
     public subscript(_ id: TypeExprID) -> TypeExprNode { types[Int(id.rawValue)] }
     public subscript(_ id: PatternID) -> PatternNode { patterns[Int(id.rawValue)] }
+}
+
+/// `kind` without the members `isOut` picks, if it has any of them.
+public func withoutMembers(_ kind: DeclKind, where isOut: (DeclID) -> Bool) -> DeclKind? {
+    var removed = false
+    func gone(_ id: DeclID) -> Bool {
+        if !isOut(id) { return false }
+        removed = true
+        return true
+    }
+    switch kind {
+    case .struct(let s):
+        let members = s.members.filter { if case .decl(let id) = $0 { return !gone(id) } else { return true } }
+        return removed ? .struct(StructDecl(
+            attributes: s.attributes, visibility: s.visibility, modifiers: s.modifiers, name: s.name,
+            generics: s.generics, whereClause: s.whereClause, members: members, span: s.span)) : nil
+    case .enum(let e):
+        let members = e.members.filter { if case .decl(let id) = $0 { return !gone(id) } else { return true } }
+        return removed ? .enum(EnumDecl(
+            attributes: e.attributes, visibility: e.visibility, modifiers: e.modifiers, name: e.name,
+            generics: e.generics, rawType: e.rawType, whereClause: e.whereClause, members: members, span: e.span)) : nil
+    case .protocol(let p):
+        let members = p.members.filter { if case .decl(let id) = $0 { return !gone(id) } else { return true } }
+        return removed ? .protocol(ProtocolDecl(
+            attributes: p.attributes, visibility: p.visibility, name: p.name, generics: p.generics,
+            superProtocols: p.superProtocols, whereClause: p.whereClause, members: members, span: p.span)) : nil
+    case .extension(let x):
+        let members = x.members.filter { if case .decl(let id) = $0 { return !gone(id) } else { return true } }
+        return removed ? .extension(ExtensionDecl(
+            attributes: x.attributes, visibility: x.visibility, generics: x.generics, targetType: x.targetType,
+            conformances: x.conformances, whereClause: x.whereClause, members: members,
+            safetyComment: x.safetyComment, span: x.span)) : nil
+    default:
+        return nil
+    }
 }

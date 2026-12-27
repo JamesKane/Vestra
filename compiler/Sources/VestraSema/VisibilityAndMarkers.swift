@@ -12,6 +12,17 @@ public struct SemaRules {
     public var projectionBounds: [TypeID: [TypeID]] = [:]
     /// A member some `where` fixes, further than one step from its parameter.
     public var projectionPins: [TypeID: TypeID] = [:]
+    /// Whether a `const` predicate holds; the checker evaluates it.
+    var predicateHolds: ((ExprID, FileID, [SymbolID: ConstArgValue]) -> Bool)? = nil
+
+    private func meetsPredicate(_ need: AssertedNeed, _ args: [TypeArg]) -> Bool {
+        guard let predicate = need.predicate, let file = need.file, let ask = predicateHolds else { return true }
+        var values: [SymbolID: ConstArgValue] = [:]
+        for (symbol, position) in need.positions where position < args.count {
+            if case .const(let value) = args[position] { values[symbol] = value }
+        }
+        return ask(predicate, file, values)
+    }
 
     /// Whether such a clause gives `type` this protocol.
     func assumes(_ type: TypeID, _ protoSym: SymbolID) -> Bool {
@@ -388,6 +399,7 @@ public struct SemaRules {
         guard case .nominal(let sym, let args) = types[typeID],
               let info = symbols.conformances[ConformanceKey(target: .nominal(sym), protocolSym: protoSym)] else { return true }
         return info.needs.allSatisfy { need in
+            if need.predicate != nil { return meetsPredicate(need, args) }
             guard need.argument < args.count, case .type(var found) = args[need.argument] else { return true }
             for step in need.steps {
                 if let next = resolveAssocType(on: found, protocolSym: step.protocolSym, name: step.name) {
@@ -690,6 +702,7 @@ public struct SemaRules {
             func meets(_ needs: [AssertedNeed], _ visited: Set<ThreadSafetyKey>) -> Bool {
                 var seen = visited
                 return needs.allSatisfy { need in
+                    if need.predicate != nil { return meetsPredicate(need, args) }
                     guard need.argument < typeArgs.count else { return false }
                     let argument = typeArgs[need.argument]
                     if need.marker == symbols.sendableProtoSym { return holds([argument], false, &seen) }

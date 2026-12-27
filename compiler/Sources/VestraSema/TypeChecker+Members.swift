@@ -541,6 +541,7 @@ extension TypeChecker {
     /// A method of a generic extension exists where the extension's bounds hold (§7.2).
     private func requireExtensionBounds(_ f: FuncSymbol, _ subst: [SymbolID: TypeArg], name: String, at span: SourceSpan, method: SymbolID) {
         for requirement in methodConstraints[method] ?? [] { checkRequirement(requirement, subst: subst, at: span) }
+        if f.genericParams.isEmpty { checkPredicates(f.wherePredicates, in: f.declFileID, params: [], subst: subst, at: span) }
         for (param, bounds) in f.extensionBounds {
             guard case .type(let argument) = subst[param] else { continue }
             for bound in bounds {

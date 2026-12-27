@@ -195,6 +195,9 @@ public final class TypeChecker {
         self.symbols = SymbolTable(types: types)
         self.rules = SemaRules(types: types, symbols: symbols, target: target)
         self.currentReturnType = types.unitType
+        rules.predicateHolds = { [weak self] predicate, file, values in
+            self?.conformancePredicateHolds(predicate, in: file, values: values) ?? true
+        }
     }
 
     public func check(libFiles: [SourceFileAST], sourceFiles: [SourceFileAST]) -> TypedProgram {
@@ -212,11 +215,17 @@ public final class TypeChecker {
             currentModule = symbols.coreModuleID
             currentAST = ast
             let arena = ast.arena
-            ast.declarations.removeAll { decl in
+            func isOut(_ decl: DeclID) -> Bool {
                 let gates = (arena.gates[decl] ?? []) + arena[decl].kind.attributes.filter { $0.name == "when" }
                 if gates.isEmpty { return false }
                 gated[currentFile, default: []].append(gates)
                 return gates.contains { $0.args.count == 1 && evalGate($0.args[0].expr) == false }
+            }
+            ast.declarations.removeAll(where: isOut)
+            for decl in ast.declarations {
+                if let kept = withoutMembers(arena[decl].kind, where: isOut) {
+                    ast.arena.replaceDecl(decl, with: DeclNode(kind: kept, span: arena[decl].span))
+                }
             }
         }
         for index in libFiles.indices { prune(&libFiles[index]) }
@@ -239,19 +248,20 @@ public final class TypeChecker {
         for ast in allFiles {
             resolveImports(for: ast)
         }
-        for ast in allFiles {
-            currentFile = ast.fileID
-            currentModule = fileModules[ast.fileID]!
-            currentAST = ast
-            for gates in gated[ast.fileID] ?? [] { validateWhenAttributes(gates) }
-        }
-
         // Pass 2b: Resolve consts, nominal fields/cases, function signatures, and extensions.
         for ast in allFiles {
             resolveDeclarations(in: ast)
         }
         for ast in allFiles {
             checkDeclarationRules(in: ast)
+        }
+
+        // Guards may name a `const`, whose type is now known.
+        for ast in allFiles {
+            currentFile = ast.fileID
+            currentModule = fileModules[ast.fileID]!
+            currentAST = ast
+            for gates in gated[ast.fileID] ?? [] { validateWhenAttributes(gates) }
         }
 
         // Pass 3: Type-check all function/method/extension/comptime bodies.

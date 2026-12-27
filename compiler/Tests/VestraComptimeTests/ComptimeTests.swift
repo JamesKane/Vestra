@@ -72,6 +72,23 @@ struct ComptimeTests {
         #expect(diags.diagnostics.count == 3)
     }
 
+    @Test("`where` predicates of types and extensions reached under substitution")
+    func wherePredicatesOfTypes() {
+        let prelude = """
+        module m
+        struct Pos[const N: Int] where N > 0 { var b: [N]UInt8 }
+
+        """
+        for body in [
+            "struct Outer[const M: Int] { var r: Pos[M] }\nfunc f(o: Outer[0]) {}",
+            "func via[const M: Int]() { let r = Pos[M](b: [0; M]) }\nfunc f() { via[0]() }",
+            "extension[const N: Int] Pos[N] where N > 8 { func m() -> Int { N } }\nfunc f(p: Pos[6]) -> Int { p.m() }",
+        ] {
+            let (_, _, diags) = checkAndRun(sources: [("m.vst", prelude + body)])
+            #expect(diags.hasErrors, "\(body)")
+        }
+    }
+
     @Test("`@when` chooses by `cfg`")
     func whenChoosesByConfiguration() {
         let src = """

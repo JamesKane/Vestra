@@ -16,6 +16,8 @@ extension TypeChecker {
         case .binary(.logicalOr, let lhs, let rhs):
             guard let l = evalGate(lhs), let r = evalGate(rhs) else { return nil }
             return l || r
+        case .binary(let op, let lhs, let rhs) where (op == .eq || op == .neq) && evalGate(lhs) != nil && evalGate(rhs) != nil:
+            return (evalGate(lhs) == evalGate(rhs)) == (op == .eq)
         case .binary(let op, let lhs, let rhs) where op == .eq || op == .neq:
             if let same = sameConfiguration(lhs, rhs) ?? sameConfiguration(rhs, lhs) { return op == .eq ? same : !same }
             fallthrough
@@ -64,9 +66,13 @@ extension TypeChecker {
     /// Reads every file that `embedBytes` or `embedSize` names, in inactive branches
     /// too: it is part of the source.
     func readEmbeddedFiles(_ ast: SourceFileAST) {
+        let declared = Set(ast.arena.decls.compactMap { node -> String? in
+            if case .function(let fn) = node.kind { return fn.name }
+            return nil
+        })
         for node in ast.arena.exprs {
             guard case .call(let callee, let args) = node.kind,
-                  case .ident(let name) = ast.arena[callee].kind, name == "embedBytes" || name == "embedSize" else { continue }
+                  case .ident(let name) = ast.arena[callee].kind, name == "embedBytes" || name == "embedSize", !declared.contains(name) else { continue }
             guard args.count == 1, case .stringLiteral(let raw) = ast.arena[args[0].expr].kind else {
                 diagnostics.error(.typeMismatch, "`\(name)` takes the path as a literal (§10)", at: node.span)
                 continue

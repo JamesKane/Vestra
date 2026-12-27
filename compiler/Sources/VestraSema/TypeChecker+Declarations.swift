@@ -370,6 +370,9 @@ extension TypeChecker {
         for member in s.members {
             switch member {
             case .field(let f):
+                for attribute in f.attributes where attribute.name == "when" {
+                    diagnostics.error(.typeMismatch, "`@when` gates declarations, not fields (§10)", at: attribute.span)
+                }
                 let ty = resolveType(f.type)
                 fields.append(FieldInfo(
                     name: f.name,
@@ -654,6 +657,9 @@ extension TypeChecker {
                 needs.append(AssertedNeed(argument: position, marker: nil, steps: steps, equals: wanted))
             }
         }
+        for predicate in constraints.predicates {
+            needs.append(AssertedNeed(argument: 0, marker: nil, predicate: predicate, file: currentFile, positions: at))
+        }
         return needs
     }
 
@@ -703,10 +709,10 @@ extension TypeChecker {
             }
         }
         for case .some(let name) in arguments where !declared.contains(name) && genericScope[name] != nil {
-            diagnostics.error(.typeMismatch, "an extension declares every parameter it names: `\(name)` is not declared (§7.2)", at: span)
+            diagnostics.error(.typeMismatch, "an `extension` or `derive` declares every parameter it names: `\(name)` is not declared (§7.2)", at: span)
         }
         var none: [GenericParamInfo] = []
-        _ = applyWhere(whereClause, to: &none, enclosing: &constraints, at: span)
+        constraints.predicates = applyWhere(whereClause, to: &none, enclosing: &constraints, at: span)
         return constraints
     }
 
@@ -830,6 +836,14 @@ extension TypeChecker {
                 if case .function(let fn) = currentAST.arena[mDeclID].kind {
                     let mSymID = createAndResolveMethod(fn, ownerType: ownerSym ?? symbols.typeSym)
                     declSymbols[currentFile]?[mDeclID] = mSymID
+                    if !constraints.predicates.isEmpty {
+                        symbols.updateSymbol(mSymID) { kind in
+                            if case .func(var f) = kind {
+                                f.wherePredicates += constraints.predicates
+                                kind = .func(f)
+                            }
+                        }
+                    }
                     if !constraints.requirements.isEmpty { methodConstraints[mSymID, default: []] += constraints.requirements }
                     if !addedBounds.isEmpty {
                         symbols.updateSymbol(mSymID) { kind in
@@ -1304,6 +1318,9 @@ extension TypeChecker {
             } else {
                 let predTy = checkExpr(attr.args[0].expr, expected: types.boolType)
                 checkAssignable(from: predTy, to: types.boolType, at: attr.args[0].span)
+                if predTy == types.boolType && evalGate(attr.args[0].expr) == nil {
+                    diagnostics.error(.typeMismatch, "a `@when` guard compares `cfg` fields and options with constants, or asks `cfg.has` (§10)", at: attr.args[0].span)
+                }
             }
         }
     }
