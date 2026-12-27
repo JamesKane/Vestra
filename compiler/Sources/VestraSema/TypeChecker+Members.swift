@@ -328,6 +328,11 @@ extension TypeChecker {
                 return types.errorType
 
             default:
+                // Within a protocol, `Self` has what the protocol states (§7.3).
+                if case .protocol = symbols[sym], baseTy == currentSelfType,
+                   let methodTy = lookupProtocolMethod(in: [baseTy], selfType: baseTy, name: name, exprID: exprID, at: span) {
+                    return methodTy
+                }
                 diagnostics.error(.noMember, "type `\(types.format(baseTy, symbols: symbols))` has no member `\(name)`", at: span)
                 return types.errorType
             }
@@ -570,6 +575,12 @@ extension TypeChecker {
                 diagnostics.error(.noMember, "enum `\(e.name)` has no static member `\(name)`", at: span)
                 return types.errorType
             default:
+                // Within a protocol, `Self` has what the protocol states (§7.3).
+                if case .protocol = symbols[sym], inner == currentSelfType,
+                   let methodTy = lookupProtocolMethod(in: [inner], selfType: inner, name: name, exprID: exprID, at: span),
+                   let symbol = calleeFuncSymbol[exprID], case .func(let f) = symbols[symbol], f.isStatic {
+                    return methodTy
+                }
                 diagnostics.error(.noMember, "type `\(types.format(inner, symbols: symbols))` has no static member `\(name)`", at: span)
                 return types.errorType
             }

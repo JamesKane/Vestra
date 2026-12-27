@@ -281,4 +281,12 @@ struct OwnershipAuditTests {
     func knownNilParts(_ program: String) {
         #expect(accepted(program))
     }
+
+    @Test("A protocol's default calls what the protocol states", arguments: [
+        "protocol W { comptime func a() -> Int { 1 }\n comptime func b() -> Int { self.a() + 1 } }\nstruct P {}\nderive(W) for P",
+        "protocol W { comptime static func a() -> Int { 1 }\n comptime static func b() -> Int { Self.a() + 1 } }\nstruct P {}\nderive(W) for P",
+    ])
+    func selfInDefaults(_ program: String) {
+        #expect(accepted(program))
+    }
 }
