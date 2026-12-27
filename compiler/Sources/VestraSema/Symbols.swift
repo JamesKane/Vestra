@@ -65,6 +65,20 @@ public struct FuncParamInfo: Sendable {
     public let hasDefault: Bool
 }
 
+/// The parameter each argument is for. A parameter with a default may be left
+/// out, so an argument passes over defaulted parameters its label does not name (§7.2).
+public func argumentSlots(labels: [String?], params: [FuncParamInfo]) -> [Int] {
+    var next = 0
+    return labels.map { label in
+        var slot = next
+        while slot < params.count && params[slot].label != label && params[slot].hasDefault { slot += 1 }
+        // A label no parameter takes is reported where it stands.
+        if slot >= params.count || params[slot].label != label { slot = next }
+        next = slot + 1
+        return slot
+    }
+}
+
 public struct GenericParamInfo: Sendable {
     public enum Kind: Sendable {
         case type(bounds: [TypeID])

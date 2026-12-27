@@ -1167,3 +1167,13 @@ struct Guard { var n: Int
         #expect(bad.hasErrors, "\(use)")
     }
 }
+
+@Test func defaultedParametersMayBeSkippedByLabel() {
+    let prelude = "module m\nfunc f(a: Int = 0, b: Int = 1, c: Int) -> Int { a + b + c }\n"
+    let (_, ok, sm) = checkSources(files: [("ok.vst", prelude + "func g() -> Int { f(c: 3) + f(b: 1, c: 2) + f(a: 1, c: 2) }")])
+    #expect(!ok.hasErrors, "\(ok.renderAll(using: sm))")
+    for use in ["f(b: 1)", "f(c: 1, b: 2)"] {
+        let (_, bad, _) = checkSources(files: [("bad.vst", prelude + "func g() -> Int { \(use) }")])
+        #expect(bad.hasErrors, "\(use)")
+    }
+}

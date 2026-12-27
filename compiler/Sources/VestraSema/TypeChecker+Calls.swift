@@ -211,23 +211,35 @@ extension TypeChecker {
 
         // Closure literals are checked last: their rows are inferred against what the
         // other arguments have already fixed (§8.2).
+        let slots = funcInfo.map { argumentSlots(labels: args.map(\.label), params: $0.params) } ?? Array(args.indices)
+        if let f = funcInfo, args.count >= minArgs {
+            let filled = Set(slots)
+            for (index, param) in f.params.enumerated() where !param.hasDefault && !filled.contains(index) && !(f.isVariadic && index == f.params.count - 1) {
+                diagnostics.error(.typeMismatch, "missing the argument for `\(param.label.map { "\($0):" } ?? param.name)`", at: span)
+            }
+        }
         let order = args.indices.sorted { !isClosureLiteral(args[$0].expr) && isClosureLiteral(args[$1].expr) }
         for i in order {
             let arg = args[i]
-            if let f = funcInfo, i < f.params.count {
-                let expectedLabel = f.params[i].label
+            let slot = slots[i]
+            if let f = funcInfo, slot < f.params.count {
+                let expectedLabel = f.params[slot].label
                 if expectedLabel != arg.label {
                     let expStr = expectedLabel.map { "`\($0):`" } ?? "no label"
                     let gotStr = arg.label.map { "`\($0):`" } ?? "no label"
                     diagnostics.error(.typeMismatch, "argument label mismatch: expected \(expStr), found \(gotStr)", at: arg.span)
                 }
             }
-            guard i < fnParams.count else {
+            guard slot < fnParams.count else {
                 let extra = checkExpr(arg.expr, expected: nil)
-                if isVariadic { checkVariadicArgument(extra, arg) }
+                if isVariadic {
+                    checkVariadicArgument(extra, arg)
+                } else if args.count <= maxArgs {
+                    diagnostics.error(.typeMismatch, "no parameter is left for `\(arg.label ?? "this argument")\(arg.label == nil ? "" : ":")`: arguments are written in the order of the parameters", at: arg.span)
+                }
                 continue
             }
-            let param = fnParams[i]
+            let param = fnParams[slot]
             if param.mode == .inout && !arg.isInout {
                 diagnostics.error(.typeMismatch, "`inout` parameter requires `&` at call site", at: arg.span)
             } else if param.mode != .inout && arg.isInout {
@@ -342,7 +354,7 @@ extension TypeChecker {
         }
 
         for (i, var argTy) in argTypes.sorted(by: { $0.key < $1.key }) {
-            let finalParamTy = rules.substitute(fnParams[i].type, with: inferredSubst)
+            let finalParamTy = rules.substitute(fnParams[slots[i]].type, with: inferredSubst)
             if isClosureLiteral(args[i].expr) {
                 // The literal was checked against a type that still had parameters in it.
                 argTy = rules.substitute(argTy, with: inferredSubst)

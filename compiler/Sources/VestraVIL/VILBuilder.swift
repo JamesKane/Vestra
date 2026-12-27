@@ -1665,7 +1665,9 @@ private final class FnLowerCtx {
 
         // Evaluate arguments left-to-right (§5.6), emitting borrows as each arg is evaluated!
         let heldBefore = pendingLinear
-        for (i, arg) in args.enumerated() {
+        let slots = fSym.map { argumentSlots(labels: args.map(\.label), params: $0.params) } ?? Array(args.indices)
+        for (position, arg) in args.enumerated() {
+            let i = slots[position]
             let pMode = i < paramModes.count ? paramModes[i] : .read
             let pName = i < paramNames.count ? paramNames[i] : "arg\(i)"
             let declTy = i < declaredParamTypes.count ? declaredParamTypes[i] : exprType(arg.expr)
