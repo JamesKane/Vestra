@@ -205,10 +205,24 @@ python3 run.py long 120000 1000000   # repaired; the second number is the first 
 python3 compare.py path/to/vestrac 6000      # seeds; about 9,000 programs
 ```
 
-It covers structs, views, slots, linear and unique values, calls, branches and loops, and not closures, errors, arrays, arenas or
-cells. On 2026-12-27, with the compiler at `b33c923`, it accepted none of the programs that the model rejects, and rejected 517 of 8,328
-that the model accepts, The shortest of each kind
-led to five errors in the compiler; the others were not looked at one by one.
+A quarter of the seeds each go to plain programs, closures, errors and arrays. Programs that cannot be printed faithfully are
+skipped and counted, most of them about arrays. On 2026-12-27, with the compiler at `79a0c76` and 12,000 seeds from 20000:
+
+| | Both accept | Both reject | Only the compiler rejects | Only the compiler accepts | Skipped |
+|---|---|---|---|---|---|
+| Plain | 6,792 | 342 | 0 | 2 | 1,273 |
+| Closures | 6,992 | 310 | 23 | 1 | 1,203 |
+| Errors | 3,914 | 279 | 434 | 0 | 749 |
+| Arrays | 5,375 | 426 | 349 | 0 | 2,409 |
+
+The three that only the compiler accepts were read one by one, and none reads storage that is gone or leaks a `linear` value:
+
+- A field of a value that was moved whole is assigned. §5.7 forbids it, so this is an error in the compiler.
+- `put` into a slot whose old view is no longer valid. The text does not say whether `put` uses the old value.
+- A slot known to be `nil` is taken out by destructuring. The compiler is right: the model forgets there what it knew.
+
+Of those that only the compiler rejects, the shortest of most kinds were reduced by hand. An earlier run, of plain programs only,
+led to five errors in the compiler, since corrected.
 
 ## 6. Where the text needed interpreting
 
