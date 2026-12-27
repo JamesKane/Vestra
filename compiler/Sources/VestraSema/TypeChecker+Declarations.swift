@@ -395,7 +395,8 @@ extension TypeChecker {
                 }
 
             case .extension(let ext):
-                resolveExtensionDecl(ext)
+                // After every type, so that one written first adds its members all the same.
+                pendingExtensions.append((currentFile, currentModule, currentAST, ext))
 
             case .derive(let d):
                 // After every type and protocol, wherever they are written.

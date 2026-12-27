@@ -232,4 +232,21 @@ struct OwnershipAuditTests {
     func plainFieldBorrow() {
         #expect(accepted("nonescaping struct H { var own: Int; var rest: Span[Int] }\nfunc t(_ a: inout Int, _ b: inout Int) {}\nfunc f() { var x = 1\n var h = H(own: 2, rest: Span.of(x))\n t(&h.own, &x) }"))
     }
+
+    @Test("Generic arguments are checked for kind, refinement and `nil`", arguments: [
+        "protocol P[T] { func a() -> T }\nprotocol Q: P[Int] {}\nstruct A {}\nextension A: P[Bool] { func a() -> Bool { true } }\nextension A: Q {}",
+        "func t[T](_ a: T) {}\nfunc g() { t(nil) }",
+        "struct A[const N: Int] {}\nfunc g(_ a: A[true]) {}",
+        "struct B[T] {}\nfunc g(_ a: B[3]) {}",
+        "struct A[const N: UInt8] {}\nfunc g(_ a: A[300]) {}",
+        "extension A { func p() -> Int { 1 } }\nstruct A { var p: Int }",
+    ])
+    func genericArguments(_ program: String) {
+        #expect(!accepted(program))
+    }
+
+    @Test("An extension may be written before its type")
+    func extensionFirst() {
+        #expect(accepted("extension A { func p() -> Int { 1 } }\nstruct A {}\nfunc g() -> Int { A().p() }"))
+    }
 }

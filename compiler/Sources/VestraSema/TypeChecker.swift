@@ -69,6 +69,7 @@ public final class TypeChecker {
     var adoptions: [(protocolSym: SymbolID, target: TypeID, bounds: [SymbolID: [TypeID]], span: SourceSpan)] = []
     var reflectedFieldIsLet = false
     var headerScopes: Set<Int> = []
+    var pendingExtensions: [(file: FileID, module: ModuleID, ast: SourceFileAST, decl: ExtensionDecl)] = []
     /// The names the earlier alternatives of a `case` have bound.
     var alternativeNames: Set<String> = []
     var pendingDerives: [(file: FileID, module: ModuleID, ast: SourceFileAST, decl: DeriveDecl)] = []
@@ -331,6 +332,12 @@ public final class TypeChecker {
         isResolvingDeclarations = true
         for ast in allFiles {
             resolveDeclarations(in: ast)
+        }
+        for ext in pendingExtensions {
+            currentFile = ext.file
+            currentModule = ext.module
+            currentAST = ext.ast
+            resolveExtensionDecl(ext.decl)
         }
         for derive in pendingDerives {
             currentFile = derive.file
