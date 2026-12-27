@@ -1,0 +1,22 @@
+// A83: keep a view of a capability that was bound to a temporary
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+protocol Bytes {
+    func all() -> Span[UInt8]
+}
+
+struct Page {
+    let data: [4]UInt8
+}
+
+extension Page: Bytes {
+    func all() -> Span[UInt8] { self.data.span() }
+}
+
+public func caseBody() {
+    let page = Page(data: [1, 2, 3, 4])
+    let view = with Bytes = page { Bytes.all() } // @ok
+    let view = with Bytes = Page(data: [5, 6, 7, 8]) { Bytes.all() } // @bad
+    let n = view.count
+}

@@ -8,7 +8,7 @@ a design must answer. An independent review broke the first draft in several pla
 - A program may consist of several **images**: an executable and dynamic libraries. Each is linked by itself, and loaded with the program or while it runs.
 - Images meet in one of two ways:
   - **C interface.** `@extern("C")` items, as today. Works with any language and any compiler version. Ownership, errors and capabilities are not checked across it.
-  - **Vestra interface.** Items marked `@export`. Everything in a signature is kept: modes, bounds, rows, error sets, promises. A user must have been built against **exactly** the interface that is loaded. If not, loading fails, with the reason, and nothing runs.
+  - **Vestra interface.** The `public` items of the packages that a library exports. Everything in a signature is kept: modes, bounds, rows, error sets, promises. A user must have been built against **exactly** the interface that is loaded. If not, loading fails, with the reason, and nothing runs.
 - A Vestra interface does not outlive a compiler version. That could be added later (§9), and no present use needs it.
 - Loading a Vestra image runs none of its code, every symbol is bound before first use, and an image is never unloaded.
 
@@ -25,62 +25,26 @@ a design must answer. An independent review broke the first draft in several pla
 VectraOS uses drivers, system libraries and hot reload today, and keeps foreign plug-ins out of a host's process (`docs/plugins.md` there). An image shares the address
 space, so **it is trusted code.** The rules below protect a program from an honest library that does not fit, not from a hostile one.
 
-## 3. Exporting
+## 3. to 5. Exporting, agreement, and one home
 
-```vestra
-module image.codec
+These became SPEC.md §13.1, which is now the only statement of them. The reasons that are not given there:
 
-@export public struct Header { public let width: UInt32; public let height: UInt32 }
-@export public enum DecodeError { case truncated, unsupported }
+- **No `@export`.** The second draft marked each item. That made a third state, `public` but not exported: a package could compile when linked statically and fail when a program's manifest made it dynamic. What an author wants to hide from other images is `package` or `internal` already, since a package has one home.
+- **"The user's compiler reads the interface file and nothing else."** Two drafts listed what the hash must cover, and reviews found gaps in both lists. With this rule, something forgotten is a compile error in the user.
+- **The destruction of a type is opaque.** Otherwise a user builds it from the fields. If `Handle` holds a `Box[Node]` and `Node` gains a field, an old user would free the wrong size and skip a `deinit`, though `Handle` looks the same.
+- **A hash for each package, not each image.** An image that depends on others would hash their hashes, which is undefined in a circle and forces rebuilds that nothing needs.
 
-@export @bounded(by: input)
-public func parse(_ input: Span[UInt8]) throws(DecodeError) -> Header { ... }
-```
-
-- `@export` may stand on a `public` function, type, protocol, extension, `const` or `static`. On a type or extension it covers the public members, the `deinit` and the conformances declared there. `@interrupt` and `@naked` functions and `@extern` statics cannot be exported.
-- A signature may mention only exported types and compiler-known ones, checked where it is written. Using a public item of another image that is not exported is an error that names the missing attribute.
-- **Generic functions, `comptime func`s, protocol defaults and `@inline(.always)` functions** are exported as source, and compiled in the user under the configuration of the package that wrote them. What such a body uses that is not public becomes part of the interface by itself. Other packages still cannot name it.
-- **Every other body is opaque.** The compiler neither inlines it nor infers anything from it.
-- **A function that is not generic may not have `some` in an exported signature,** since the size of the hidden type would be a secret that the caller depends on.
-- **An exported suspending function declares a budget,** `@stack(max: N)`, and callers count the budget and not the computed need. A call from a suspending function to an ordinary one in another image runs on the worker's stack (§12.7), as its body is unknown.
-- `@export` is not a linkage attribute for §8.4, because the importer is checked. A module that forbids `Extern` may use it. It cannot be combined with `@symbol`, `@weak` or `@visibility`.
-
-## 4. What "exactly" means
-
-The build writes an **interface file** for each image, and one **hash** over it. The file holds everything that a user's compiled code relies on:
-
-- every exported signature with its promises, and every body exported as source;
-- every type a user can hold: kind, fields or cases with types and offsets, size, alignment, asserted conformances, and the `@nopanic` and `@without` marks of its `deinit`, private parts included, down through every type held by value;
-- protocols with all requirements, conformances with what they bind, and the values of `const`s;
-- the compiler's ABI number, the target and its fiber reserve, the baseline CPU features, the profile's stack factor, and settings such as `@nofp` for the whole build;
-- the hashes of the interfaces and copied packages (§5) that it builds on.
-
-A user records the hash it was built against, and the loader compares. Any difference is an error, even a harmless one such as a new function. That is the price of one simple check
-that cannot miss a kind of item. The images of one OS build, or of one program, are built together anyway. On a mismatch, tools can compare the two interface files and say what changed.
-
-The layout of a type depends only on its declaration, the target and the ABI number, never on the profile or the rest of the program. The hash guards against accidents, not forgery.
-
-## 5. One home for each package
-
-SPEC.md §4.3 gives every `static` one definition. With images this becomes a rule about packages:
-
-- Each loaded package has one **home**, the image that holds its code and its `static`s. Others import it from there. The build refuses a set of images that puts one package in two of them, and so does the loader.
-- **Exception, copied packages:** a package that declares no `static` of any kind may be copied into several images, if all copies are the same build: equal hashes over source, configuration and compiler.
-
-Why a refusal, and not two copies: a library may mint a capability once, guarded by an `Atomic[Bool]` in a `static`. Two copies have two flags, and give one device two owners. No type error shows it. Why the same build:
-two versions of `Vec` can have one layout and disagree on what a private field means, and a value made by one would be damaged by the other.
-
-**Conformances.** There is at most one conformance of a type to a protocol in a program (§7.3). An image lists each it defines whose type or protocol has its home elsewhere, and the loader refuses a second for the same type constructor and protocol, whatever the type arguments.
+**What it costs.** Almost all containers are generic, so they are source, and each image has its own instances. A fix to `Vec` changes the hash of everything that uses it. A shared standard library shares its opaque part: the scheduler, input and output, formatting, allocators. Each ordinary call from a fiber into another image switches to the worker's stack.
 
 ## 6. Loading
 
-**With the program.** The manifest marks a dependency as dynamic. All images are found, checked and bound before `main`. If anything is wrong, the program does not start.
+**With the program:** SPEC.md §13.1.
 
-**While it runs.** This is a library over the system's loader. The program asks for an exported function by name and type, and gets an `fn`:
+**While it runs.** This is a library over the system's loader. The program asks for a `public` function of an exported package by name and type, and gets an `fn`:
 
 ```vestra
 // in the image
-@export public func update(_ s: inout game.State, _ events: Span[game.Event]) { ... }
+public func update(_ s: inout game.State, _ events: Span[game.Event]) { ... }
 
 // in the host, whose package `game` declares State and Event
 func reload(_ path: Str) using Load throws(LoadError) -> fn(inout State, Span[Event]) -> Unit {
@@ -106,9 +70,9 @@ func reload(_ path: Str) using Load throws(LoadError) -> fn(inout State, Span[Ev
 
 A `StrConst`, an `fn` and a view of a `static` are taken to last for ever, and none of them says which image it came from. Unloading would leave them dangling in safe code. So there is no such operation.
 
-**Hot reload** maps the new image beside the old one and keeps both, as VectraOS does. That puts one package in two images, which §5 forbids. So an image must be built as **reloadable**, and obeys three rules instead:
+**Hot reload** maps the new image beside the old one and keeps both, as VectraOS does. That puts one package in two images, which §13.1 of the specification forbids. So an image must be built as **reloadable**, and obeys three rules instead:
 
-1. **It has no changeable or special `static`:** none that is or holds an `Atomic` or `RawCell`, and no `@thread_local`, `@noinit` or `@extern` one. All state is in what the host passes in. Constants are fine, and exist once in each generation.
+1. **It has no changeable or special `static`:** none that is or holds an `Atomic` or `RawCell`, and no `@thread_local`, `@noinit` or `@extern` one. All state is in what the host passes in. Constants are fine, and exist once in each generation. (Copied packages may not have even those. The exemption here is separate: two generations are never one build.)
 2. **The types it shares with the host have their home elsewhere,** normally in the host. A type of its own is a different type in each generation, and cannot reach the state.
 3. **It declares conformances only for its own types.**
 
@@ -130,23 +94,23 @@ VectraOS also lets an image **migrate** a state block of an older layout. This d
 | Kernels | Nothing here needs an operating system. A kernel without a loader is one image, and nothing changes for it |
 | Several Vestra libraries in one C host | Each is a closed program with a hidden Vestra interface. Nothing coordinates them, so a guard that mints something once does so once for each |
 
-**On existing systems.** The loaders of Linux, macOS and Windows know nothing of homes and hashes. Each image carries a table of its own, checked by the executable's entry stub before `main`, and by `Image.open` before mapping. Three limits follow:
+**On existing systems.** The loaders of Linux, macOS and Windows know nothing of homes and hashes. Each image carries a table of its own, checked by the executable's entry stub before `main`, and by `Image.open` before mapping. Three things follow:
 
-- Windows cannot place an address from another image in constant data. There, a `static` initialiser that names such an item is an error.
+- Windows cannot place an address from another image in constant data. The entry stub fills it in.
 - System loaders return the image they already have when asked for the same name, so each generation of a reloadable image needs a name of its own.
 - What an image takes from the executable is bound through that table, since on Windows an ordinary import would tie it to the file name of the executable.
 
 ## 9. What is left out
 
 - **An interface that outlives the compiler.** It needs fixed layouts for optionals, results, enums and tuples, a fixed convention for hidden parameters and `Suspend`, and rules for compatible changes. A vendor needs it to ship binary Vestra libraries. Until somebody does, the C interface serves.
-- **Accepting harmless differences,** such as an added function. Agreement for each item instead of each image would allow it. It needs a hash for every kind of item, and the first draft showed how easily one is forgotten.
+- **Accepting harmless differences,** such as an added function. Agreement for each item instead of each package would allow it. It needs a hash for every kind of item, and the first draft showed how easily one is forgotten.
 - **`dyn` values from a loaded image.** They wait for the heap containers of views in §16.
 
 ## 10. What it adds
 
-- **To the language:** `@export`; `@stack(max:)` on an exported suspending function; the compiler-known `find` and `asFunction`.
-- **To the manifest:** dynamic dependencies, and the kind of an image: program, library, loadable, reloadable, or library for a C host.
-- **To the text of SPEC.md:** §4.3 (one home), §7.3 ("a link error" becomes "a link or load error"), §9.1 (what `audit --stack` can know), §12.7 (budgets), §13 (images).
+- **To the language:** `@stack(max:)` on a suspending function that is opaque to other images; the compiler-known `find` and `asFunction`.
+- **To the manifest:** dynamic dependencies, exported and copied packages, and the kind of an image: program, library, loadable, reloadable, or library for a C host.
+- **To the text of SPEC.md:** for step 2, §13.1 and the places that refer to it; for step 3, §5.4, §8 and §13.
 - **To the toolchain:** interface files, the table in each image, and a loader for each target or an adapter to the system's.
 
 **In steps:** first C libraries, which need the least. Then Vestra libraries loaded with the program. Then `Image.open` and hot reload.
@@ -155,12 +119,14 @@ VectraOS also lets an image **migrate** a state block of an older layout. This d
 
 | First draft | Fault | Now |
 |---|---|---|
-| A hash for each item, as part of its symbol | Types, constants and generic bodies have no symbol, so a change went unnoticed; `deinit` promises, stack factor and more were missing | One hash over the whole interface |
+| A hash for each item, as part of its symbol | Types, constants and generic bodies have no symbol, so a change went unnoticed; `deinit` promises, stack factor and more were missing | One hash over an interface file, and the user's compiler reads nothing else |
 | Hot reload beside "one home for each module" | Contradiction; and merely allowing it is unsound | Reloadable images, with three rules |
 | Packages without changeable state may be copied | Two versions could work on one value | Only copies of one build, and no `static` at all |
 | Only `@retroactive` conformances are compared | Others can clash too | All that concern a type or protocol from elsewhere |
 | `find` returned a `dyn` view | Its own example was illegal under §5.4 | `find` returns an `fn` |
 | The library declared the types it shares | The program could not start without it | They live on the host's side |
+
+A second review looked at step 2 alone. It found the hole in destruction, private helpers that escaped the rules for exported functions, conforming methods without a budget, thread-locals of another image, and that `@export` was not needed. §3 above and SPEC.md §13.1 have the results.
 
 ## 12. Decided (2026-12-27)
 

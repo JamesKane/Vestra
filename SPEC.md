@@ -12,7 +12,7 @@ A function's signature states what it borrows versus consumes (`read`/`inout`/`s
 
 ## 1. Vision, priorities, and non-goals
 
-Vestra is **first a language for operating systems**: bare-metal kernels, drivers and userland services. It also suits performance-critical application code (engines, audio, numerics, simulation) that fits the same constraints, with **one language and no mode switch**. Where the two pull apart, the kernel wins. Applications should know what is absent today: stackless coroutines (fibers have a small stack each, §12.7), dynamic libraries with a Vestra interface (required, §16; those with a C interface are in §13), and heap containers of views (§5.4, §16). There is no freestanding vs. hosted dialect, no strict vs. managed split, and no global allocator assumption.
+Vestra is **first a language for operating systems**: bare-metal kernels, drivers and userland services. It also suits performance-critical application code (engines, audio, numerics, simulation) that fits the same constraints, with **one language and no mode switch**. Where the two pull apart, the kernel wins. Applications should know what is absent today: stackless coroutines (fibers have a small stack each, §12.7), loading a library with a Vestra interface while the program runs (required, §16; the rest of dynamic linking is in §13), and heap containers of views (§5.4, §16). There is no freestanding vs. hosted dialect, no strict vs. managed split, and no global allocator assumption.
 
 Priorities, in order: **safety, performance, security — weighted by comprehensibility.** When expressive power conflicts with comprehensibility, comprehensibility wins, and the boundary is bridged by ordinary libraries or external code generators (e.g., machine-description compilers), never by adding language magic. One exception is deliberate: effect-oriented programs (typed environment, typed errors, composable effects, structured fibers) are supported at the cost of a few extra generic forms (§7.2, §7.4, §8.2, §9). Code that does not use them need not know them. §12.6 shows the result.
 
@@ -125,7 +125,7 @@ Integers: `Int8`, `Int16`, `Int32`, `Int64`, `Int128`, `UInt8`, `UInt16`, `UInt3
 - It may contain `addr(decl)` and `addr(table[i])`. It may also contain `addr(decl.field)`, at any depth of `var` or `let` fields of a `static`. These are link-time constants: they can be stored in the value being built, but compile-time code cannot read through them, compare them or take their `.address`.
 - The storage is emitted already holding the value. No guard, flag, lazy path or initializer code exists for it, so it may be used from an exception vector or the panic handler. An all-zero value may be placed in zero-filled storage; whatever loads the image, or runs first in it, must have cleared that storage.
 - A `static` is never destroyed: its `deinit` does not run. Its type may not be `linear`, since nothing could consume it.
-- A `static` has **exactly one definition**, emitted by the module that declares it. Every use in every module refers to that storage, including uses in generic or inlined code compiled elsewhere. (A dynamic library built with a C interface is a program of its own, §13. Libraries with a Vestra interface are not specified yet, §16.)
+- A `static` has **exactly one definition**, emitted by the module that declares it. Every use in every module refers to that storage, including uses in generic or inlined code compiled elsewhere. (A dynamic library built with a C interface is a program of its own, §13. Between images with a Vestra interface, a `static` is in one of them, §13.1.)
 
 ### 4.4 Text
 
@@ -501,7 +501,7 @@ A conformance writes all of them; none is inferred. For `dyn P`, and for `P` in 
 
 - A conformance is declared in the package owning either the type or the protocol. A foreign conformance requires `@retroactive`, and is rejected if either the type or the protocol is marked `@sealed`.
 - `@sealed protocol P` accepts conformances only from its own package. `@sealed struct T` accepts extensions only from its own package.
-- There is at most one conformance of a type to a protocol in a program. A second one is a link error, never a silent choice.
+- There is at most one conformance of a type to a protocol in a program. A second one is an error when the program is linked or loaded (§13.1), never a silent choice.
 - A protocol may carry a `comptime` requirement (§10). It is evaluated for **every** conformance, hand-written or derived, so a conformance cannot skip the check.
 - A conforming method's argument labels, receiver mode, parameter modes and error set (§9) must match the protocol requirement. Its `using` row may be a subset (§8.2) and its `@bounded` list no wider (§5.4). It must carry every `@nopanic`, `@without` and `@disjoint` that the requirement does, and may carry more. It is held to the requirement's `@stack` budget without repeating it (§12.7).
 
@@ -637,7 +637,7 @@ A capability is one of four kinds of type named in a `using` row:
 ### 8.2 Rows on functions, closures and generics
 
 - `using Cap1, inout Cap2` declares required capabilities in the signature. A call is legal only where every capability in the callee's row is in scope with at least the required mode (an `inout` binding satisfies both `Cap` and `inout Cap`; a `read` binding satisfies only `Cap`).
-- `with` is an expression (evaluating to its block's final expression) and binds lexically. A nested `with` of the same capability shadows the outer one for its block. `with Cap = place` borrows `place` `read` for the block; `with Cap = &place` borrows `place` `inout` for the block; `with Cap = expression` over a temporary owns it for the block (satisfies `read` or `inout`), so the temporary may not be `linear`.
+- `with` is an expression (evaluating to its block's final expression) and binds lexically. A nested `with` of the same capability shadows the outer one for its block. `with Cap = place` borrows `place` `read` for the block; `with Cap = &place` borrows `place` `inout` for the block; `with Cap = expression` over a temporary owns it for the block (satisfies `read` or `inout`), so the temporary may not be `linear`. A view of a capability bound to a place is a view of that place (§5.4): it may leave the block while the place lives, and holds the place as the capability did. Over a temporary, it may not leave the block.
 - **Row polymorphism:** Higher-order functions abstract over unknown capability sets (including their `read`/`inout` modes) with a row parameter, declared `using C` in the generic list:
   `func forEach[T, using C](_ xs: Span[T], _ f: nonescaping (T) using C -> Unit) using C`
 - **Rows are sets.** Order and repetition do not matter; combining `Cap` and `inout Cap` in one row produces `inout Cap`. An explicit row argument is written `using (...)`: `retry[using (Db, inout Log)](...)`, or `using ()` for the empty row.
@@ -718,7 +718,7 @@ So an audio callback marked `@without(Alloc)` neither allocates nor frees throug
   - An ordinary type parameter used as `throws(E)` still stands for one error type.
 - **Optionals:** `T?` (`Optional[T]`) is the only form of absence. Its cases have no names: `nil` is the pattern and the value for the empty one. `if let` opens the other, and so does a pattern followed by `?` in a `match`: `case let v?:` binds what is inside, and `case 0?:` compares it. `case let v:` binds the `Optional` itself. A `T` converts to `T?` where `T?` is expected. There are no implicit numeric or user-defined conversions; the other implicit adjustments are a literal adopting its context type, forming a `dyn P` view, reading a `MutSpan` as a `Span`, converting a named function or non-capturing closure to `fn(...)` (§7.3), and using a function where a larger row (§8.2), a larger error set or a `linear` function type (§7.4) is expected. Supports `??` (short-circuiting), `?.`, `if let`, `if inout`, `while let`, `while inout`, postfix `!`, `.take()`, `.put(...)` and `.replace(...)`.
 - **Niche optimization:** `Ptr[T]?` and `MutPtr[T]?` are guaranteed one machine word (null = `nil`), ABI-compatible with C `T*`.
-- **`panic`:** Terminal, no unwinding, no `deinit`s. Freestanding targets bind exactly one `@panic_handler` function at link time; zero or two is a link error. The handler receives the file and line, and must be `@nopanic` (§9.1) so that a panic cannot recurse: `@panic_handler @nopanic func onPanic(_ file: StrConst, _ line: UInt32) -> Never`, under any name.
+- **`panic`:** Terminal, no unwinding, no `deinit`s. Freestanding targets bind exactly one `@panic_handler` function at link time; zero or two is a link error, and a dynamic library with a Vestra interface has none (§13.1). The handler receives the file and line, and must be `@nopanic` (§9.1) so that a panic cannot recurse: `@panic_handler @nopanic func onPanic(_ file: StrConst, _ line: UInt32) -> Never`, under any name.
 
 ### 9.1 Traps
 
@@ -785,7 +785,7 @@ Vestra has **no macro system**. Compile-time programming has two layers:
 
 Every type also has `.name: StrConst`, `.size: Int`, `.alignment: Int` and `.kind`. `.fields` and `.cases` are compile-time arrays; `.count` on `.array` has type `Int`; each `Field` has `.name: StrConst`, `.type: Type`, `.offset: Int` and `.size: Int` in bytes, and `.bitOffset: Int` and `.bitSize: Int`. For a `@bits` field only the last two are defined, and using the others is a compile error; bits are numbered from the least significant. `Type.of(T).field("name")` is the `Field` of that name, or a compile error, so an offset is asserted in one line: `comptime { assert(Type.of(Regs).field("ctrl").offset == 0x10, "layout") }`.
 
-- **Shape is public; values are not.** Reflection lists **every** field, `private` ones included, so a check cannot be evaded by hiding a field. It gives names, types and layout only.
+- **Shape is public; values are not.** Reflection lists **every** field, `private` ones included, so a check cannot be evaded by hiding a field. It gives names, types and layout only. Of a type that another image exports by name only, it gives the name (§13.1).
 - Reading a field of a value reflectively (`self[f]`), and building a value field by field (`Self.make({ f => ... })`, called once per field in declaration order), are legal only inside a reflective default adopted by `derive`, where the `derive` site's visibility rule has already been applied. These two operations are defined for records other than unions; reflective defaults over sum types are not.
 - **`assert(condition, message)`** is a compile-time operation. A failed assertion is a compile error carrying the message and naming the instantiation.
 
@@ -1080,13 +1080,13 @@ Every fiber's stack also has a fixed **reserve**, a constant of the target beyon
 
 | Call | Its need |
 |---|---|
-| Direct, or through a generic bound | computed from the callee |
+| Direct, or through a generic bound | computed from the callee; its budget if it is opaque in another image (§13.1) |
 | Through a `nonescaping` function parameter | carried in the value: its third word (§7.4), computed where the closure is formed. If it may be one of several, the largest |
 | Through `dyn P`, a protocol capability or an `fn` | the declared budget, `@stack(max: N)`, in bytes, plus the largest need among the suspending closures passed to the call |
 
 A function that takes suspending `nonescaping` closures therefore has a need of the form "a constant, or a constant plus the need of one of them, whichever is largest". A closure it only starts on another fiber, as `zipPar` does, is not among them. The constants are known when it is compiled, and its caller, who knows the closures, computes the sum. Through a budget, where the body is unknown, every closure passed is assumed to be called. For this to be exact, a closure must be able to appear only once on any path. So a suspending function type may not itself have a parameter of a suspending `nonescaping` function type; a named function or a protocol requirement may.
 
-- **Budgets** are written only where the body is unknown: on a protocol requirement, `@stack(max: 512) func user(_ id: Int) using Suspend throws(DbError | Cancelled) -> User`, or before an `fn` type. A conformance, function or closure whose constants exceed it is a compile error showing the chain responsible. A conforming method does not write one, and a direct call to it uses its computed need. The need of closures passed in is the caller's and is not counted, so `@stack(max: 256) func run(_ cb: nonescaping () using Suspend -> Unit) using Suspend` is checked without knowing `cb`. A budget is part of a function type: a smaller one fits where a larger one is expected.
+- **Budgets** are written only where the body is unknown: on a protocol requirement, `@stack(max: 512) func user(_ id: Int) using Suspend throws(DbError | Cancelled) -> User`, before an `fn` type, or on a function whose body is opaque to other images (§13.1). A conformance, function or closure whose constants exceed it is a compile error showing the chain responsible. A conforming method does not write one, except as §13.1 says, and a direct call to it within its image uses its computed need. The need of closures passed in is the caller's and is not counted, so `@stack(max: 256) func run(_ cb: nonescaping () using Suspend -> Unit) using Suspend` is checked without knowing `cb`. A budget is part of a function type: a smaller one fits where a larger one is expected.
 - **Recursion** among suspending functions is an error, since the need would have no bound. That includes recursion through a closure: `rec` may not call `trampoline({ rec() })` if `trampoline` calls what it is given. Through a budget it is caught as well: a method that calls back into its own requirement needs the budget plus its own frame. A recursive algorithm starts a new fiber at each level, whose stack does not count toward its parent's: `walk` may call `zipPar(room, { walk(left) }, { walk(right) })`.
 - **When it is known.** Frame sizes exist only after code generation. Errors about budgets and recursion may therefore be reported at link time, and a need is never visible to `comptime`.
 - **Build profiles.** Frames are larger in an unoptimized build. The manifest may give a profile a whole-number factor by which every budget is multiplied, so that one written for the release build does not fail a debug one.
@@ -1126,7 +1126,7 @@ Whoever starts and resumes fibers owes, beside the obligations of §12.1:
 ## 13. Modules, packages, ABI, and tooling
 
 - **Modules & packages:** A module (`module kernel.ipc`) is the namespace and compilation unit. A package manifest lists each module's files (§6.1) and defines dependencies, `cfg` features/options, panic behaviour (`abort`/`hang`/`reset`), the `comptime` step budget, and capability bans (`forbid RawMemory, Asm, Mmio, Extern`). Declarations in a module may appear in any order.
-- **What a freestanding program must supply:** one `@panic_handler` (§9); and `memcpy`, `memmove`, `memset` and `memcmp`, with their C meaning and C ABI, because the compiler calls them for copies and comparisons it does not expand. A target may add a short list of arithmetic helpers, such as 128-bit division. The toolchain offers an implementation of them all, linked weakly, and `vestra build --runtime-symbols` prints the exact list for a target. The compiler inserts no other call to a symbol the program does not name.
+- **What a freestanding program must supply:** one `@panic_handler` (§9); and `memcpy`, `memmove`, `memset` and `memcmp`, with their C meaning and C ABI, because the compiler calls them for copies and comparisons it does not expand. A target may add a short list of arithmetic helpers, such as 128-bit division. The toolchain offers an implementation of them all, linked weakly, and `vestra build --runtime-symbols` prints the exact list for a target. The compiler inserts no other call to a symbol the program does not name, except to reach a `@thread_local` of another image (§13.1).
 - **C libraries.** A program may use dynamic libraries through their C interface, and may be built as one.
   - **Used by a program.** The manifest names each library a program needs. All of them are found, and every symbol is bound, before the program's first instruction; there are no lazy stubs, so a first call costs what every other does. If a library or a symbol is missing, the program does not start, except that a `@weak` one may be missing (§4.3). A symbol is looked for only in the libraries the manifest names, and never replaces one that the program defines, where the target's loader can be told so. A C library may run code of its own when it is loaded.
   - **Opened while the program runs.** This is an ordinary library over the system's loader. It opens a file, looks a name up as a `Ptr[UInt8]?`, and the caller uses `asFunction` (§12.3). It offers no way to close one again: an `fn` is taken to last for ever, and none says where it came from.
@@ -1139,6 +1139,48 @@ Whoever starts and resumes fibers owes, beside the obligations of §12.1:
 
   So a typestate or capability layer over raw register access adds no instructions.
 - **Tooling (`vestra`):** `build`, `check`, `test`, `fmt`, `audit`. `audit --capabilities` lists each function's row; `--unsafe` lists every discharge with its `// Safety:` comment; `--asm` lists every `asm` block with its template, so system-register writes stay reviewable now that `Sysreg` is a library; `--linkage` lists every linkage attribute; `--stack` lists frame sizes and worst-case depths (§9.1).
+
+### 13.1 Dynamic libraries with a Vestra interface
+
+An **image** is what one link step makes: an executable or a dynamic library. A program may consist of several, loaded together before its first instruction. Between images of Vestra, signatures keep everything they say: modes, bounds, rows, errors and promises. The aim is one sentence: **a set of images that loads behaves as one program linked from the same sources would.** Code in an image is trusted like any other code of the program. These rules find an honest library that does not fit, not a hostile one.
+
+**What a library exports.** The manifest of a library lists its packages and says which of them it **exports**. The interface of an exported package is every `public` item, every conformance whose type and protocol are both in interfaces, and whatever the bodies below reach. There is no attribute for it: what other packages may not use is not `public`.
+
+**Source and opaque bodies.** A user compiles these bodies itself, under the features, options and profile of the package that wrote them:
+
+- a function that has a generic parameter of any kind or a `some` parameter, or stands in a type or extension that has one, and the destruction of a generic type;
+- `comptime func`s, default arguments, and `@inline(.always)` functions.
+
+Such a body keeps the names and conformances it was resolved to in its own package, and may use items that are not `public`; these become part of the interface, though no other package can name them. Every other body is **opaque**: it is compiled once, in its image, and nothing is inferred from it. That includes the destruction of a type that is not generic, and its conformances, with derived and default members. For an opaque function in the interface, `public` or not:
+
+- its signature names only types of the interface, of copied packages (below), or known to the compiler;
+- if it suspends, it declares a budget, `@stack(max: N)`, and a caller in another image counts that (§12.7). A conforming method may leave it to the requirement's budget, if there is one. An ordinary function in another image runs on the worker's stack when a fiber calls it;
+- a `some` result has its hidden type's layout in the interface. The type checker still knows only the bounds that are written.
+
+**The interface file.** The build writes one for each exported package, with a **hash** over it. A user's compiler reads this file and nothing else of the image. It holds each declaration as resolved, private fields included, the layouts and markers the compiler computed, the promises of every opaque body and destruction, the bodies that users compile, the package's configuration, and the values of `const`s. It also names the exact compiler, the target with its fiber reserve and baseline CPU features, the stack factor of the profile (§12.7), and settings for a whole build such as `@nofp`. So what the file lacks is a compile error in the user, never a silent difference:
+
+- A type reached only through a pointer or view, and used by no body in the file, is there by name only. `Type.of` of it gives its name, and asking for more is an error.
+- The value of a `static` is not in it. Another image reads it at run time.
+
+An image records the hash of every interface its compiler read. All must be equal to those of the images loaded, or the program does not start. There are no compatible changes: adding a `public` function changes the hash. Because the stack factor is included, a debug build that uses the libraries of a release build keeps their factor.
+
+**One home for each package.** A package is in exactly one image, its home, with its `static`s; others import it from there. A second home is refused by the build and by the loader. Two copies of a `static` that guards a device would give it two owners.
+
+**Copied packages.** A package that declares no `static` may be copied into several images instead. All copies must be the same build, with equal hashes over their source, configuration, compiler and the interfaces they were compiled against. An image records the hash of each. The types of copies are the same types.
+
+**Conformances.** An image lists every conformance it contains whose type and protocol are not both of one package. Two entries for the same type constructor and protocol are refused, unless they come from copies of one build of one package. So §7.3's rule holds for the whole program.
+
+**Loading.**
+
+- All images are found, checked and bound before the first instruction of the program. If anything is missing or does not fit, the program does not start, and the message names the package. Where the target's own loader binds first, that check runs in the entry code of the executable, before `main`.
+- There are no lazy stubs, and no code of a Vestra image runs while it loads. A pointer into another image, in a `static` or a witness table, is filled in by the loader or by that entry code.
+- A symbol carries the name of its package, and one of the same name elsewhere is never used instead. `@weak` has no effect between images. Images may import from each other in a circle.
+- The executable has the only `@panic_handler`, and libraries use it.
+- A `@thread_local` whose home is another image is reached through a function of that image, which the compiler calls.
+- A function of a copied package, or an instance of a generic one, may have a different address in each image. Every other function and every `static` has one.
+- An image is never unloaded. `StrConst`, `fn` values and witness tables may point into it for ever.
+
+`vestra audit` reads the interfaces and audit records of all images of a program. A program that consists of one image is not affected by anything in this section.
 
 ---
 
@@ -1365,7 +1407,7 @@ Binary operators are left-associative, except that comparisons and ranges do not
 
 These are the properties the rules are **designed** to give. None has been proved for the whole language. A model of the view and linearity rules is proved in part (§16), and reviews have found and closed holes in earlier drafts (§16).
 
-For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm`/`Extern` blocks, and assuming that the library types that contain such blocks uphold their own contracts that every stack has its guard region, §9.1, and that fiber runtimes meet the obligations of §12.7), a conforming implementation guarantees:
+For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm`/`Extern` blocks, and assuming that the library types that contain such blocks uphold their own contracts, that every stack has its guard region, §9.1, that fiber runtimes meet the obligations of §12.7, and that the interface files and hashes of all images are what their compiler wrote, §13.1), a conforming implementation guarantees:
 
 1. **Memory safety:** No use-after-free, no uninitialized reads, no out-of-bounds accesses, no null dereferences, no dangling `nonescaping` views, no invalid values produced by `as`.
 2. **No use-after-move:** Consumed affine bindings (including moved struct fields and `.take()`n slots) are rejected statically.
@@ -1388,11 +1430,7 @@ For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm
 - **† Heap containers of views.** `Vec[Str]` and `HashMap[Str, V]` are rejected, since no view may be written through a pointer. Offsets into the source are the present answer.
 - **† Forked fibers that borrow.** A closure given to `scope.fork` must own what it uses, because an ordinary borrow ends with the call. The candidate is a parameter tied to a scope's brand, whose closure may borrow places and capabilities declared outside the scope until the scope ends.
 - **Destroying a value of abstract type** in `@nopanic` and `@without` code (§8.5, §9.1). Only a type known `Trivial` qualifies, so generic code of that kind cannot drop a `unique` handle that has no `deinit`, or an `Atomic`. The candidates are a derived marker for "destroying it runs no code", or judging it at each instantiation, as `@threadbound` is. Related: a combinator needs one version for each promise.
-- **Dynamic linking: required** (decided 2026-12-27). Libraries with a C interface are specified (§12.3, §13). Libraries with a Vestra interface, which keep modes, errors, rows and promises, are designed in `docs/07-dynamic-linking.md` but are not in this text yet: first those loaded with the program, then loading at run time and hot reload. Four points are decided:
-  - both sides of a Vestra interface match exactly, and none outlives a compiler version;
-  - an image is never unloaded;
-  - a package with a `static` lives in one image;
-  - the state of a hot-reloaded program has its type in the host.
+- **Dynamic linking: the last part.** Dynamic linking is required (decided 2026-12-27). Libraries with a C interface (§13) and libraries with a Vestra interface that load with the program (§13.1) are specified. Loading one while the program runs, and hot reload, are designed in `docs/07-dynamic-linking.md` and not in this text yet. Decided for them: an image is never unloaded, and the state of a hot-reloaded program has its type in the host.
 - **Defining C variadic functions,** and checking a layout against C headers.
 - **Front-end definitions:** imports and name qualification, the package manifest's format, and inference of constant arguments.
 
@@ -1404,8 +1442,10 @@ For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm
   - Contradictions: `as` may give a `@bits(1)` `Bool` or an enum without gaps (§4.2), an `asm` `sym:` operand may name an `@interrupt` handler (§12.3), and `asm` is an expression (§14).
   - Gaps filled: conversions that cannot fail in `@nopanic` code (§9.1), the signatures of `Atomic` (§12.2), combinations of `@repr` (§6.3), `@naked` functions and pinned operands (§12.3), dotted constants in patterns (§6.2), shift amounts (§4.1), and unused type parameters (§7.2).
   - `addr` is a contextual word and no longer a keyword (§3), since it is a common name in kernel code.
+- *Proposed (2026-12-27):* dynamic libraries with a Vestra interface that load with the program (§13.1). An independent review attacked the design twice, but has not seen this wording. No compiler has it.
 - *Accepted (2026-12-27), not yet independently reviewed:* dynamic libraries with a C interface (§13). The types an `@extern` signature may hold are listed, nothing unwinds through Vestra, and `asFunction` turns an address into a foreign function (§12.3).
 - *Accepted (2026-12-27), from a compiler author's questions, not yet independently reviewed:*
+  - A view of a capability bound to a place is a view of the place (§8.2).
   - What a `where` constraint may name, and what the header of an extension may look like (§7.2); a method with a receiver has no `addr`, and braces in an `asm` template are doubled (§12.3); `shuffle` has a declaration (§11).
   - The pins of `dyn P` and of `P` in a row include what `P` inherits (§7.3). Without that, an inherited method returned a value of unknown type.
   - A binding declared without a value gets its first one whole, a `let` once on each path (§5.7); a scrutinee is held while a binding from it is live, and bare names under `inout` bind `inout` at any depth (§5.6); members of a protocol have different names (§7.3).
