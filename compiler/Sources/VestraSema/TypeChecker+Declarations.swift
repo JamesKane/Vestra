@@ -341,7 +341,9 @@ extension TypeChecker {
                 info[i] = GenericParamInfo(symbol: sym, name: info[i].name, kind: .type(bounds: bounds))
                 typeParamBounds[sym] = bounds
             case .capabilityRow(_, let boundExpr):
-                info[i] = GenericParamInfo(symbol: info[i].symbol, name: info[i].name, kind: .capabilityRow(bounds: resolveBounds(boundExpr)))
+                let bounds = resolveBounds(boundExpr)
+                typeParamBounds[info[i].symbol] = bounds
+                info[i] = GenericParamInfo(symbol: info[i].symbol, name: info[i].name, kind: .capabilityRow(bounds: bounds))
             case .errorSet(_, let boundExpr):
                 let bounds = resolveBounds(boundExpr)
                 typeParamBounds[info[i].symbol] = bounds
