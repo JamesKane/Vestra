@@ -740,3 +740,27 @@ struct Guard { var n: Int
         #expect(diag.hasErrors, "\(bad)")
     }
 }
+
+@Test func unreachableStatementsAreErrors() {
+    let bad = [
+        "func f() { return\n let x = 1 }",
+        "func f() { var n = 0\n while true { n = 1 }\n n = 2 }",
+        "func f(c: Bool) -> Int { if c { return 1 } else { return 2 }\n return 3 }",
+        "func f() { while true { break\n let x = 1 } }",
+        "func f() { panic(\"x\")\n let x = 1 }",
+    ]
+    for source in bad {
+        let (_, diagnostics, _) = checkSources(files: [("bad.vst", "module bad\n" + source)])
+        #expect(diagnostics.diagnostics.contains { $0.tag == .unreachable }, "accepted: \(source)")
+    }
+    let ok = [
+        "func f() { var n = 0\n while true { break }\n n = 2 }",
+        "func f() { var n = 0\n outer: while true { while true { break outer } }\n n = 2 }",
+        "func f(c: Bool) -> Int { if c { return 1 }\n return 3 }",
+        "func f() -> Int { while true { } }",
+    ]
+    for source in ok {
+        let (_, diagnostics, sources) = checkSources(files: [("ok.vst", "module ok\n" + source)])
+        #expect(!diagnostics.hasErrors, "\(diagnostics.renderAll(using: sources))")
+    }
+}

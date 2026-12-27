@@ -217,7 +217,7 @@ extension TypeChecker {
             bindLocal(p.name, type: p.type, isMutable: p.mode == .inout)
         }
         let bodyTy = checkBlock(body, expected: fSym.returnType)
-        if fSym.returnType != types.unitType && bodyTy != types.neverType && bodyTy != types.errorType {
+        if fSym.returnType != types.unitType && bodyTy != types.neverType && bodyTy != types.errorType && completes(block: body) {
             checkAssignable(from: bodyTy, to: fSym.returnType, at: body.span)
         }
         popScope()
@@ -244,12 +244,62 @@ extension TypeChecker {
     func checkBlock(_ block: Block, expected: TypeID?) -> TypeID {
         pushScope()
         var lastTy = types.unitType
+        var reachable = true
+        var reported = false
         for (idx, stmtID) in block.statements.enumerated() {
             let isLast = (idx == block.statements.count - 1)
+            if !reachable && !reported {
+                diagnostics.error(.unreachable, "control cannot reach this statement (§5.7, §7.1)", at: currentAST.arena[stmtID].span)
+                reported = true
+            }
             lastTy = checkStmt(stmtID, expectedExprType: isLast ? expected : nil)
+            if reachable { reachable = completes(stmtID) }
         }
         popScope()
         return lastTy
+    }
+
+    // MARK: - Completion (§7.1)
+
+    /// Whether control can pass the statement, which has just been checked.
+    private func completes(_ stmtID: StmtID) -> Bool {
+        switch currentAST.arena[stmtID].kind {
+        case .return, .break, .continue: return false
+        case .binding(_, _, _, let value), .discard(let value), .expr(let value): return completes(expr: value)
+        case .assign(let target, _, let value): return completes(expr: target) && completes(expr: value)
+        case .while: return !endlessLoops[currentFile, default: []].contains(stmtID)
+        case .with(_, let body, _): return completes(block: body)
+        case .for, .asm, .defer, .declare: return true
+        }
+    }
+
+    func completes(block: Block) -> Bool {
+        block.statements.allSatisfy { completes($0) }
+    }
+
+    private func completes(expr id: ExprID) -> Bool {
+        if exprTypes[currentFile]?[id] == types.neverType { return false }
+        switch currentAST.arena[id].kind {
+        case .if(_, let thenBlock, let elseBranch):
+            switch elseBranch {
+            case .block(let other): return completes(block: thenBlock) || completes(block: other)
+            case .expr(let other): return completes(block: thenBlock) || completes(expr: other)
+            case nil: return true
+            }
+        case .match(_, _, let arms):
+            return arms.isEmpty || arms.contains { arm in
+                switch arm.body {
+                case .stmt(let s): return completes(s)
+                case .block(let b): return completes(block: b)
+                }
+            }
+        case .do(let body, let catches):
+            return completes(block: body) || catches.contains { completes(block: $0.body) }
+        case .call(_, let args):
+            return args.allSatisfy { completes(expr: $0.expr) }
+        default:
+            return true
+        }
     }
 
     // MARK: - Statements
@@ -328,6 +378,9 @@ extension TypeChecker {
             return types.neverType
 
         case .break(let label):
+            if let target = label.map({ loopStack.lastIndex(of: $0) }) ?? loopStack.indices.last {
+                brokenLoops.insert(target)
+            }
             if loopStack.isEmpty {
                 diagnostics.error(.typeMismatch, "`break` is only valid inside a loop", at: node.span)
             } else if let lbl = label, !loopStack.contains(lbl) {
@@ -364,6 +417,8 @@ extension TypeChecker {
 
         case .while(let label, let cond, let body):
             pushScope()
+            let depth = loopStack.count
+            brokenLoops.remove(depth)
             loopStack.append(label)
             switch cond {
             case .expr(let e):
@@ -377,6 +432,9 @@ extension TypeChecker {
             _ = checkBlock(body, expected: types.unitType)
             _ = loopStack.popLast()
             popScope()
+            if case .expr(let e) = cond, case .boolLiteral(true) = currentAST.arena[e].kind, !brokenLoops.contains(depth) {
+                endlessLoops[currentFile, default: []].insert(stmtID)
+            }
             return types.unitType
 
         case .defer(let body):

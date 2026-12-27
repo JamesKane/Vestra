@@ -65,6 +65,10 @@ public final class TypeChecker {
     var allowsErrorSetParam = false
     var catchTypes: [FileID: [PatternID: TypeID]] = [:]
     var loopStack: [String?] = []
+    /// Positions in `loopStack` that a `break` has left.
+    var brokenLoops: Set<Int> = []
+    /// The `while true` statements that no `break` leaves.
+    var endlessLoops: [FileID: Set<StmtID>] = [:]
     var genericScope: [String: SymbolID] = [:]
     var scopes: [[String: (type: TypeID, isMutable: Bool)]] = []
 
