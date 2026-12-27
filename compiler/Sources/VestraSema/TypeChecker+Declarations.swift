@@ -45,11 +45,9 @@ extension TypeChecker {
         attrs: [Attribute],
         at span: SourceSpan
     ) {
-        let isWhenGated = attrs.contains { $0.name == "when" }
+        // `@when` has already removed what it leaves out (§10).
         if symbols[moduleID].members[name] != nil {
-            if !isWhenGated {
-                diagnostics.error(.typeMismatch, "duplicate declaration of `\(name)` in module `\(symbols[moduleID].fullName)`", at: span)
-            }
+            diagnostics.error(.typeMismatch, "duplicate declaration of `\(name)` in module `\(symbols[moduleID].fullName)`", at: span)
             return
         }
         symbols.register(sym, named: name, in: moduleID)
@@ -207,7 +205,7 @@ extension TypeChecker {
         for imp in ast.imports {
             validateWhenAttributes(imp.attributes)
             // An import gated out by `@when` is not looked for (§10).
-            if imp.attributes.contains(where: { $0.args.count == 1 && evalConstExpr($0.args[0].expr) == .bool(false) }) { continue }
+            if imp.attributes.contains(where: { $0.args.count == 1 && evalGate($0.args[0].expr) == false }) { continue }
             let full = imp.path.joined
             if let package = build.packages[ast.fileID], let first = imp.path.parts.first,
                first != package.name && !package.dependencies.contains(first) {
@@ -234,8 +232,14 @@ extension TypeChecker {
             }
         }
         for name in build.packages[ast.fileID]?.forbid ?? [] {
-            if let capability = symbols.builtinCapabilities[name] {
+            let declared = symbols.modules.compactMap { $0.members[name] }.first { (id: SymbolID) -> Bool in
+                if case .struct(let s) = symbols[id] { return s.modifiers.contains(.capability) }
+                return false
+            }
+            if let capability = symbols.builtinCapabilities[name] ?? declared {
                 forbidden.insert(types.intern(.nominal(capability, [])))
+            } else {
+                diagnostics.error(.noMember, "`forbid` in the manifest names no capability `\(name)` (§8.4)", at: ast.moduleName?.span)
             }
         }
         fileForbids[ast.fileID] = forbidden
@@ -863,7 +867,7 @@ extension TypeChecker {
                             }
                         }
                     }
-                    if !fn.attributes.contains(where: { $0.name == "when" }), let targetSym = ownerSym,
+                    if let targetSym = ownerSym,
                        hasMember(fn.name, of: targetSym) {
                         diagnostics.error(.typeMismatch, "a second member named `\(fn.name)`: there is no overloading", at: fn.span)
                     }
@@ -1328,7 +1332,7 @@ extension TypeChecker {
             } else {
                 let predTy = checkExpr(attr.args[0].expr, expected: types.boolType)
                 checkAssignable(from: predTy, to: types.boolType, at: attr.args[0].span)
-                if predTy == types.boolType && evalGate(attr.args[0].expr) == nil {
+                if predTy == types.boolType && (undecidedGuards.contains(attr.args[0].span) || evalGate(attr.args[0].expr) == nil) {
                     diagnostics.error(.typeMismatch, "a `@when` guard compares `cfg` fields and options with constants, or asks `cfg.has` (§10)", at: attr.args[0].span)
                 }
             }

@@ -41,11 +41,11 @@ extension TypeChecker {
         currentReceiverMode = savedMode
     }
 
-    /// The name of a member, unless `@when` chooses among declarations of it.
+    /// The name of a member; `@when` has already removed what it leaves out.
     private func memberName(_ id: DeclID) -> (String, SourceSpan)? {
         switch currentAST.arena[id].kind {
-        case .function(let f) where !f.attributes.contains { $0.name == "when" }: return (f.name, f.span)
-        case .const(let c) where !c.attributes.contains { $0.name == "when" }: return (c.name, c.span)
+        case .function(let f): return (f.name, f.span)
+        case .const(let c): return (c.name, c.span)
         default: return nil
         }
     }

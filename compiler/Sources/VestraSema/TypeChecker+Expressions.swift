@@ -8,7 +8,17 @@ extension TypeChecker {
 
     @discardableResult
     func checkExpr(_ exprID: ExprID, expected: TypeID?) -> TypeID {
-        let ty = checkExprInner(exprID, expected: expected)
+        let ty: TypeID
+        if comptimeHeads.remove(exprID) != nil {
+            let savedComptime = isInComptimeContext, savedFloor = comptimeFloor
+            if !savedComptime { comptimeFloor = scopes.count }
+            isInComptimeContext = true
+            ty = checkExprInner(exprID, expected: expected)
+            isInComptimeContext = savedComptime
+            comptimeFloor = savedFloor
+        } else {
+            ty = checkExprInner(exprID, expected: expected)
+        }
         exprTypes[currentFile]?[exprID] = ty
         requireNoFloat(ty, at: currentAST.arena[exprID].span)
         return ty
@@ -522,6 +532,24 @@ extension TypeChecker {
             return ty
 
         case .comptimeExpr(let e):
+            // `comptime if` and `comptime match` choose by a comptime condition; what
+            // they choose is ordinary code (§10).
+            var head: ExprID? = e, isBranch = false
+            while let current = head {
+                head = nil
+                switch currentAST.arena[current].kind {
+                case .if(.expr(let condition), _, let otherwise):
+                    comptimeHeads.insert(condition)
+                    isBranch = true
+                    if case .expr(let chained) = otherwise { head = chained }
+                case .match(_, let scrutinee, _):
+                    comptimeHeads.insert(scrutinee)
+                    isBranch = true
+                default:
+                    break
+                }
+            }
+            if isBranch { return checkExpr(e, expected: expected) }
             let savedComptime = isInComptimeContext, savedFloor = comptimeFloor
             if !savedComptime { comptimeFloor = scopes.count }
             defer { comptimeFloor = savedFloor }

@@ -11,6 +11,7 @@ struct Image {
     var main: String? = nil
     var entry: String? = nil
     var panic: String? = nil
+    var usesLibraries = false
     var span: SourceSpan
 }
 
@@ -113,6 +114,15 @@ private struct ManifestReader {
     }
 
     /// A path of the package: relative, with `/`, and inside it.
+    /// `path` without its `.` and `..` parts.
+    static func normal(_ path: String) -> String {
+        var parts: [Substring] = []
+        for part in path.split(separator: "/") where part != "." {
+            if part == ".." && !parts.isEmpty { parts.removeLast() } else { parts.append(part) }
+        }
+        return parts.joined(separator: "/")
+    }
+
     func inside(_ path: String, _ offset: Int) -> Bool {
         var depth = 0
         for part in path.split(separator: "/", omittingEmptySubsequences: false) {
@@ -157,10 +167,10 @@ private struct ManifestReader {
                     error("the name of a module begins with that of its package, `\(name)`", value.offset)
                 }
                 let files = strings(value, "the files of a module").filter { inside($0, value.offset) }
-                for one in files where !listed.insert((one as NSString).standardizingPath).inserted {
+                for one in files where !listed.insert(Self.normal(one)).inserted {
                     error("`\(one)` is listed twice", value.offset)
                 }
-                package.modules.append((module, files))
+                package.modules.append((module, files.map(Self.normal)))
             }
         }
 
@@ -209,7 +219,8 @@ private struct ManifestReader {
             read.entry = string(image["entry"], "`entry`")
             read.panic = string(image["panic"], "`panic`")
             if let p = read.panic, !["abort", "hang", "reset"].contains(p) { error("`panic` is \"abort\", \"hang\" or \"reset\"", offset) }
-            for key in ["exports", "copies", "uses", "c-libraries"] { _ = strings(image[key], "`\(key)`") }
+            for key in ["exports", "copies"] { _ = strings(image[key], "`\(key)`") }
+            for key in ["uses", "c-libraries"] where !strings(image[key], "`\(key)`").isEmpty { read.usesLibraries = true }
             for one in strings(image["objects"], "`objects`") { _ = inside(one, offset) }
             if let script = string(image["linker-script"], "`linker-script`") { _ = inside(script, offset) }
             package.images.append(read)
@@ -308,6 +319,23 @@ extension PackageGraph {
             }
         }
 
+        // No circle of packages.
+        var finished: Set<String> = [], open: Set<String> = []
+        func visit(_ name: String) {
+            if finished.contains(name) { return }
+            open.insert(name)
+            for dependency in packages[name]?.dependencies ?? [] {
+                if open.contains(dependency.name) {
+                    diagnostics.error(.typeMismatch, "packages may not depend on each other in a circle (§13.2)", at: dependency.span)
+                } else {
+                    visit(dependency.name)
+                }
+            }
+            open.remove(name)
+            finished.insert(name)
+        }
+        for name in packages.keys.sorted() { visit(name) }
+
         // One build of each: features are joined, and options agree.
         for name in packages.keys.sorted() {
             var package = packages[name]!
@@ -341,6 +369,9 @@ extension PackageGraph {
                 }
                 if let settled = wanted.last(where: \.byRoot) {
                     package.config.options[option.name] = settled.value
+                } else if root.dependencies.contains(where: { $0.name == name }) {
+                    // The package being built lists it, and so decides: the default.
+                    package.config.options[option.name] = option.values[0]
                 } else {
                     if Set(wanted.map(\.value)).count > 1 {
                         diagnostics.error(.typeMismatch, "two packages ask for different values of the option `\(option.name)` of `\(name)` (§13.2)", at: package.span)
@@ -367,15 +398,30 @@ extension PackageGraph {
         for definition in pendingTargets {
             diagnostics.error(.noMember, "`\(definition.base)` is not a target that is known (§13.2)", at: definition.span)
         }
+        // A definition is seen by its package and by those that depend on it.
+        func sees(_ name: String, _ target: String, _ seen: inout Set<String>) -> Bool {
+            guard seen.insert(name).inserted, let package = packages[name] else { return false }
+            return package.targetDefinitions.contains { $0.name == target }
+                || package.dependencies.contains { sees($0.name, target, &seen) }
+        }
         for name in packages.keys.sorted() {
+            for target in packages[name]!.targets {
+                var seen: Set<String> = []
+                if TargetConfig.known[target] == nil && !sees(name, target, &seen) {
+                    diagnostics.error(.noMember, "`\(target)` is defined neither by `\(name)` nor by what it depends on (§13.2)", at: packages[name]!.span)
+                }
+            }
             for target in packages[name]!.targets where targets[target] == nil {
                 diagnostics.error(.noMember, "`\(target)` is not a target that is known (§13.2)", at: packages[name]!.span)
             }
         }
         let images = packages[root.config.name]!.images
+        func built(_ image: Image) -> [String] { image.targets ?? packages[root.config.name]!.targets }
         for (index, image) in images.enumerated() {
-            if images[..<index].contains(where: { $0.name == image.name }) {
-                diagnostics.error(.typeMismatch, "two images are named `\(image.name)` (§13.2)", at: image.span)
+            if images[..<index].contains(where: { one in
+                one.name == image.name && (built(one).isEmpty || built(image).isEmpty || built(one).contains { built(image).contains($0) })
+            }) {
+                diagnostics.error(.typeMismatch, "two images named `\(image.name)` share a target (§13.2)", at: image.span)
             }
             for target in image.targets ?? [] where targets[target] == nil {
                 diagnostics.error(.noMember, "`\(target)` is not a target that is known (§13.2)", at: image.span)

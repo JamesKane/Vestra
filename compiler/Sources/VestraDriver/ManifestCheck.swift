@@ -119,7 +119,17 @@ struct ManifestCheck {
     func checkNames(into diagnostics: DiagnosticEngine) {
         for ast in asts {
             let package = graph.packages[packageOfFile[ast.fileID]!]!.config
+            let known: Set<String> = Set(["macos", "linux", "windows", "freestanding"]
+                + graph.packages[packageOfFile[ast.fileID]!]!.targets.compactMap { graph.targets[$0]?.osName })
             for node in ast.arena.exprs {
+                if case .binary(let op, let lhs, let rhs) = node.kind, op == .eq || op == .neq {
+                    for (field, other) in [(lhs, rhs), (rhs, lhs)] {
+                        if case .member(let base, "os") = ast.arena[field].kind, case .ident("cfg") = ast.arena[base].kind,
+                           case .implicitMember(let name) = ast.arena[other].kind, !known.contains(name) {
+                            diagnostics.error(.noMember, "`.\(name)` is the system of no target the compiler knows or the package lists (§13.2)", at: node.span)
+                        }
+                    }
+                }
                 guard case .call(let callee, let args) = node.kind, args.count == 1,
                       case .member(let base, let member) = ast.arena[callee].kind, case .ident("cfg") = ast.arena[base].kind,
                       case .stringLiteral(let raw) = ast.arena[args[0].expr].kind else { continue }
@@ -154,16 +164,25 @@ struct ManifestCheck {
         }
 
         // The build itself, without what is said of the branches left out.
-        let typed = pass(target, inputs(nil), into: diagnostics, lower: true) { span in
-            branch(around: span, in: branches).map { !inactive.contains($0) } ?? true
+        var said: Set<String> = []
+        let typed = pass(target, inputs(nil), into: diagnostics, lower: true) { one in
+            said.insert(one.message)
+            return branch(around: one.primarySpan, in: branches).map { !inactive.contains($0) } ?? true
         }
         if let typed { checkImages(typed, target: name, into: diagnostics) }
 
         for configuration in order {
             let group = groups[configuration]!
             let found = DiagnosticEngine()
-            _ = pass(graph.targets[configuration.target]!, inputs(configuration), into: found, lower: false) { span in
-                branch(around: span, in: branches).map { group.contains($0) } ?? false
+            _ = pass(graph.targets[configuration.target]!, inputs(configuration), into: found, lower: false) { one in
+                // What the branch causes may be reported elsewhere: in what it calls, or
+                // on the declaration that it repeats.
+                if ([one.primarySpan] + one.labels.map(\.span)).contains(where: { span in
+                    branch(around: span, in: branches).map { group.contains($0) } ?? false
+                }) { return true }
+                return !said.contains(one.message) && (one.primarySpan == nil || one.tag == .duplicateMember
+                    || one.message.hasPrefix("duplicate ") || one.message.hasPrefix("a second member")
+                    || one.message.contains("there is no overloading"))
             }
             for one in found.diagnostics {
                 diagnostics.emit(Diagnostic(
@@ -176,12 +195,12 @@ struct ManifestCheck {
     /// The passes, keeping only the diagnostics that `wanted` picks.
     private func pass(
         _ target: TargetConfig, _ build: BuildInputs, into diagnostics: DiagnosticEngine, lower: Bool,
-        wanted: (SourceSpan?) -> Bool
+        wanted: (Diagnostic) -> Bool
     ) -> TypedProgram? {
         let found = DiagnosticEngine()
         func keep() -> Bool {
             found.flushDeferred()
-            let kept = found.diagnostics.filter { wanted($0.primarySpan) }
+            let kept = found.diagnostics.filter(wanted)
             found.removeAll()
             for one in kept { diagnostics.emit(one) }
             return !kept.contains { $0.severity == .error }
@@ -205,18 +224,25 @@ struct ManifestCheck {
             if case .func(let f) = $0 { return f.attributes.contains { $0.name == "panic_handler" } }
             return false
         }.count
-        let freestanding = graph.targets[target]!.triple.contains("-none")
-        for image in graph.root.images where image.targets?.contains(target) ?? true && image.kind != "library" {
+        // How a program starts, ends and loads is known for these systems alone.
+        let hosted = ["macos", "linux", "windows"].contains(graph.targets[target]!.osName)
+        for image in graph.root.images where (image.targets?.contains(target) ?? true) {
             func error(_ message: String) {
                 diagnostics.error(.typeMismatch, "image `\(image.name)`: \(message)", at: image.span)
             }
+            if !hosted {
+                if image.kind != "program" { error("the kind `\(image.kind)` needs a system the compiler knows (§13.2)") }
+                if image.panic == "abort" { error("`panic = \"abort\"` needs a system the compiler knows (§13.2)") }
+                if image.main != nil || image.usesLibraries { error("`main`, `uses` and `c-libraries` need a system the compiler knows (§13.2)") }
+            }
+            guard image.kind != "library" else { continue }
             let total = handlers + (image.panic == nil ? 0 : 1)
             if total != 1 {
                 error("a program has exactly one `@panic_handler`, its own or the one `panic` chooses, and this has \(total) (§9)")
             }
             guard image.kind == "program" else { continue }
-            if freestanding {
-                if image.entry == nil || image.main != nil { error("a freestanding program has `entry`, not `main` (§13.2)") }
+            if !hosted {
+                if image.entry == nil { error("a program here has `entry` (§13.2)") }
                 continue
             }
             guard let main = image.main, image.entry == nil else {
@@ -229,15 +255,16 @@ struct ManifestCheck {
 
     private func checkMain(_ main: String, _ program: TypedProgram, _ error: (String) -> Void) {
         let parts = main.split(separator: ".").map(String.init)
+        if parts.first != graph.root.config.name { error("`main` is in the package being built (§13.2)") }
         guard parts.count >= 2, let module = program.symbols.findModule(fullName: parts.dropLast().joined(separator: ".")),
               let symbol = program.symbols[module].members[parts.last!], case .func(let f) = program.symbols[symbol] else {
             error("there is no function `\(main)` (§13.2)")
             return
         }
         let int32 = program.types.intern(.primitive(.int32))
-        if f.visibility != .public || !f.params.isEmpty || !f.capabilities.isEmpty || f.throwsType != nil
+        if !f.params.isEmpty || !f.capabilities.isEmpty || f.throwsType != nil
             || !(f.returnType == program.types.unitType || f.returnType == int32) || !f.genericParams.isEmpty {
-            error("`\(main)` is `public`, has no parameters, no row and no `throws`, and returns `Unit` or `Int32` (§13.2)")
+            error("`\(main)` has no parameters, no row and no `throws`, and returns `Unit` or `Int32` (§13.2)")
         }
     }
 }

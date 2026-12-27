@@ -8,7 +8,10 @@ extension TypeChecker {
         if fn.attributes.contains(where: { $0.name == "extern" }) {
             foreignSignatures.append(ForeignSignature(
                 params: sym.params.map(\.type), result: sym.returnType, throwsType: sym.throwsType,
-                row: sym.capabilities, span: sym.span))
+                row: sym.capabilities, span: sym.span, isForeign: fn.body == nil, isGeneric: !sym.genericParams.isEmpty))
+            if fn.body == nil, let weak = fn.attributes.first(where: { $0.name == "weak" }) {
+                diagnostics.error(.typeMismatch, "`@weak` marks a `static`, not a foreign function (§13)", at: weak.span)
+            }
         }
         let named = Set(fn.attributes.map(\.name))
         if fn.body == nil && !named.contains("extern") {

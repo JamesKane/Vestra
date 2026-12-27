@@ -52,6 +52,24 @@ extension TypeChecker {
         }
     }
 
+    /// Whether the value holds, at any depth of fields, an `@extern fn` without
+    /// `Extern` in its row.
+    private func hidesForeignCall(_ type: TypeID, seen: Set<TypeID> = []) -> Bool {
+        if seen.contains(type) { return false }
+        let next = seen.union([type])
+        switch types[type] {
+        case .function(let traits, _, _, _, _, let row, _, _):
+            guard traits.contains(.pointer), traits.convention != 0, let extern = symbols.builtinCapabilities["Extern"] else { return false }
+            return !row.contains { $0.cap == types.intern(.nominal(extern, [])) }
+        case .optional(let inner): return hidesForeignCall(inner, seen: next)
+        case .array(let element, _): return hidesForeignCall(element, seen: next)
+        case .nominal(let symbol, _):
+            guard case .struct(let s) = symbols[symbol] else { return false }
+            return s.fields.contains { hidesForeignCall($0.type, seen: next) }
+        default: return false
+        }
+    }
+
     /// Judged once every type's fields are known.
     func checkForeignSignatures() {
         for signature in foreignSignatures {
@@ -65,6 +83,13 @@ extension TypeChecker {
             if result != types.unitType && result != types.neverType && !isForeignType(result) {
                 reject("C has no type like `\(types.format(result, symbols: symbols))`, so an `@extern` function cannot return it")
             }
+            // C may put any function where Vestra takes one from it.
+            if let foreign = signature.isForeign {
+                for type in foreign ? [result] : signature.params where hidesForeignCall(type) {
+                    reject("a function that comes from C has `Extern` in its row")
+                }
+            }
+            if signature.isGeneric { reject("an `@extern` function is not generic") }
             if signature.throwsType != nil {
                 reject("an `@extern` function cannot throw: C cannot receive an error")
             }
@@ -99,4 +124,7 @@ struct ForeignSignature {
     let throwsType: TypeID?
     let row: [CapEntry]
     let span: SourceSpan
+    /// Whether it is a function that comes from C; `nil` for a type.
+    var isForeign: Bool? = nil
+    var isGeneric = false
 }

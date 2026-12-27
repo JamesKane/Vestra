@@ -129,6 +129,10 @@ public final class TypeChecker {
     var embedded: [String: [UInt8]] = [:]
     var predicateObligations: [PredicateObligation] = []
     var allowsRowProjection = false
+    /// The conditions of `comptime if` and `comptime match`.
+    var comptimeHeads: Set<ExprID> = []
+    /// The `@when` guards that `cfg` and literals do not decide.
+    var undecidedGuards: Set<SourceSpan> = []
     /// The constraints a method or an extension's method adds to parameters declared
     /// further out, by method.
     var methodConstraints: [SymbolID: [WhereRequirement]] = [:]
@@ -226,6 +230,7 @@ public final class TypeChecker {
                 let gates = (arena.gates[decl] ?? []) + arena[decl].kind.attributes.filter { $0.name == "when" }
                 if gates.isEmpty { return false }
                 gated[currentFile, default: []].append(gates)
+                for gate in gates where gate.args.count == 1 && evalGate(gate.args[0].expr) == nil { undecidedGuards.insert(gate.args[0].span) }
                 return gates.contains { $0.args.count == 1 && evalGate($0.args[0].expr) == false }
             }
             ast.declarations.removeAll(where: isOut)

@@ -41,6 +41,9 @@ struct ManifestTests {
             "func f() { comptime if cfg.os == .linux { let x: Int = true } }",
             "@when(cfg.os == .linux && cfg.os == .macos) func f() {}",
             "@when(cfg.has(\"nope\")) func f() {}",
+            "struct S {}\n@when(cfg.os == .linux) struct S {}",
+            "func f(n: Int) { comptime if n == 1 {} else if cfg.os == .linux { let x: Int = true } }",
+            "@when(cfg.os == .linux) const A: Int = boom(9)\ncomptime func boom(_ x: Int) -> Int { assert(x < 4)\n x }",
         ] {
             #expect(try check(package(bad)) == 1, "\(bad)")
         }
@@ -51,7 +54,8 @@ struct ManifestTests {
         #expect(try check(package("", manifest: manifest.replacingOccurrences(of: "\"app\" = [\"src/main.vst\"]", with: ""))) == 1)
         let image = manifest + "\n[[image]]\nname = \"app\"\nkind = \"program\"\nmain = \"app.run\"\npanic = \"abort\""
         #expect(try check(package("public func run() {}", manifest: image)) == 0)
-        #expect(try check(package("func run() {}", manifest: image)) == 1)
+        #expect(try check(package("func run() {}", manifest: image)) == 0)
+        #expect(try check(package("func run(x: Int) {}", manifest: image)) == 1)
     }
 
     @Test func toml() throws {

@@ -29,6 +29,12 @@ public struct CfgBranch: Sendable {
             if !terms.isEmpty { own.append((arena[id].span, terms)) }
         }
 
+        for imported in ast.imports {
+            let terms: [Term] = imported.attributes.filter { $0.name == "when" && $0.args.count == 1 }
+                .map { .gate($0.args[0].expr, expected: true) }
+            if !terms.isEmpty { own.append((imported.span, terms)) }
+        }
+
         func namesConfiguration(_ expr: ExprID) -> Bool {
             let within = arena[expr].span
             return arena.exprs.contains { node in
@@ -44,7 +50,10 @@ public struct CfgBranch: Sendable {
                 next = nil
                 switch arena[current].kind {
                 case .if(.expr(let condition), let then, let otherwise):
-                    guard namesConfiguration(condition) else { break }
+                    guard namesConfiguration(condition) else {
+                        if case .expr(let chained) = otherwise { next = chained }
+                        break
+                    }
                     own.append((then.span, before + [.gate(condition, expected: true)]))
                     before.append(.gate(condition, expected: false))
                     switch otherwise {

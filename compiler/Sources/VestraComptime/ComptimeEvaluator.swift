@@ -42,6 +42,13 @@ public final class ComptimeEvaluator {
     public let cfgFeatures: Set<String>
     public let cfgOptions: [String: String]
     private var checkedTypes: Set<TypeID> = []
+    /// That of the evaluation under way: the package it is written in sets it (§13.2).
+    private var budget = 0
+
+    private func startSteps(in file: FileID) {
+        steps = 0
+        budget = program.build.packages[file]?.comptimeSteps ?? stepBudget
+    }
 
     private var steps: Int = 0
     private var constCache: [SymbolID: ComptimeValue] = [:]
@@ -449,7 +456,7 @@ public final class ComptimeEvaluator {
     private func checkPredicates(_ predicates: [ExprID], in file: FileID, typeSubst: [SymbolID: TypeArg], at span: SourceSpan) {
         guard !predicates.isEmpty, let ast = program.asts[file], let moduleID = program.fileModules[file] else { return }
         for predicate in predicates {
-            steps = 0
+            startSteps(in: file)
             let frame = EvalFrame(
                 fileID: file, ast: ast, moduleID: moduleID, typeSubst: typeSubst, selfType: nil, instantiationLabel: nil)
             do {
@@ -474,7 +481,7 @@ public final class ComptimeEvaluator {
         instantiationLabel: String?,
         reportSpanOverride: SourceSpan? = nil
     ) {
-        steps = 0
+        startSteps(in: fileID)
         let frame = EvalFrame(
             fileID: fileID,
             ast: ast,
@@ -491,6 +498,7 @@ public final class ComptimeEvaluator {
             if let override = reportSpanOverride, override != span {
                 labels.append(DiagnosticLabel(span: span, message: "assertion failed here"))
             }
+            labels.append(DiagnosticLabel(span: block.span, message: "evaluated here"))
             diagnostics.error(tag, message, at: primary, labels: labels)
         } catch {
             // Unexpected control flow at top level
@@ -524,16 +532,16 @@ public final class ComptimeEvaluator {
         constEvaluating.insert(symID)
         defer { constEvaluating.remove(symID) }
 
-        let savedSteps = steps
-        steps = 0
+        let savedSteps = steps, savedBudget = budget
+        startSteps(in: cSym.declFileID)
         let frame = EvalFrame(fileID: fileID, ast: ast, moduleID: cSym.declModuleID)
-        defer { steps = savedSteps }
+        defer { steps = savedSteps; budget = savedBudget }
         do {
             let val = try evalExpr(cDecl.value, frame: frame, expectedType: cSym.type)
             constCache[symID] = val
             return val
         } catch EvalSignal.fail(let tag, let msg, let span) {
-            diagnostics.error(tag, msg, at: span)
+            diagnostics.error(tag, msg, at: span, labels: [DiagnosticLabel(span: cSym.span, message: "evaluated here")])
             return nil
         } catch {
             return nil
@@ -544,7 +552,6 @@ public final class ComptimeEvaluator {
 
     private func tick(at span: SourceSpan, frame: EvalFrame) throws {
         steps += 1
-        let budget = program.build.packages[frame.fileID]?.comptimeSteps ?? stepBudget
         if steps > budget {
             let ctx = frame.instantiationLabel.map { " in `\($0)`" } ?? ""
             throw EvalSignal.fail(

@@ -83,6 +83,7 @@ private final class Node {
 private struct TOMLParser {
     let bytes: [UInt8]
     var index = 0
+    var depth = 0
 
     var current: UInt8 { index < bytes.count ? bytes[index] : 0 }
     var atEnd: Bool { index >= bytes.count }
@@ -223,6 +224,9 @@ private struct TOMLParser {
     }
 
     mutating func value(at offset: Int) throws -> TOMLValue {
+        depth += 1
+        defer { depth -= 1 }
+        if depth > 100 { throw fail("nested too deeply") }
         switch current {
         case 34, 39:
             return TOMLValue(kind: .string(try string()), offset: offset)
@@ -307,7 +311,7 @@ private struct TOMLParser {
         case 92: out.append(92)
         case 117, 85:
             let length = c == 117 ? 4 : 8
-            guard index + length <= bytes.count,
+            guard index + length <= bytes.count, bytes[index..<index + length].allSatisfy({ Character(Unicode.Scalar($0)).isHexDigit }),
                   let code = UInt32(String(decoding: bytes[index..<index + length], as: UTF8.self), radix: 16),
                   let scalar = Unicode.Scalar(code) else { throw fail("not a Unicode scalar value") }
             index += length
