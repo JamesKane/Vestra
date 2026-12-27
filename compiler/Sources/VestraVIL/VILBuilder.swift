@@ -1231,7 +1231,9 @@ private final class FnLowerCtx {
         derive(elemLocal, from: [iterVal], span: span)
         bindPattern(patID, value: elemVal, isMutable: false, isBorrowed: !isSink && yielded == nil, borrowSource: yielded == nil ? iterVal.place : nil, span: span,
                     holder: isInoutBinding(patID) ? sequence : nil)
-        loopStack.append(LoopTargets(label: label, headerBlock: headerBB, exitBlock: exitBB, scopeDepth: scopeDepth, isConsuming: isSink))
+        loopStack.append(LoopTargets(label: label, headerBlock: headerBB, exitBlock: exitBB, scopeDepth: scopeDepth,
+                                     // Only linear elements must all be taken (§7.5).
+                                     isConsuming: isSink && builder.isLinearType(elemTy, typeParamBounds: typeParamBounds)))
         _ = lowerBlock(body, expectedResult: false)
         loopStack.removeLast()
         if !currentBlockTerminated {

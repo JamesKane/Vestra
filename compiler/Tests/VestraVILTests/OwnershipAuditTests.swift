@@ -353,4 +353,11 @@ struct OwnershipAuditTests {
         #expect(!accepted("unique struct N { var a: Int }\nfunc take(_ n: sink N) {}\nfunc f() { var v = N(a: 1)\n take(v)\n v.a = 1 }"))
         #expect(accepted("func f() { var v = L(id: 1)\n eat(v)\n v = L(id: 2)\n v.id = 3\n eat(v) }"))
     }
+
+    @Test("A consuming loop over elements that need no consuming may be left early")
+    func leaveSinkLoop() {
+        #expect(accepted("func f(_ a: sink [3]Int) { for x in sink a { if x == 1 { break } } }"))
+        #expect(accepted("func f(_ a: sink [3]Int) { for x in sink a { if x == 1 { return } } }"))
+        #expect(!accepted("func f(_ a: sink [3]L) { for x in sink a { eat(x)\n break } }"))
+    }
 }
