@@ -1,0 +1,12 @@
+// A106: grow through a constant without end
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+func grow[const N: Int](_ n: Int) {
+    if n > 0 {
+        grow[N](n - 1) // @ok
+        grow[N + 1](n - 1) // @bad
+    }
+}
+
+public func caseBody() { grow[1](3) }

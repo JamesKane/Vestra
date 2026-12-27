@@ -1,0 +1,15 @@
+// A109: change a large operand while an operator still reads it
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+func change(_ b: inout [32]Int) -> [32]Int {
+    b[0] = 2
+    copy b
+}
+
+public func caseBody() {
+    var a = [1; 32]
+    let after = change(&a) // @ok
+    _ = a == after // @ok
+    _ = a == change(&a) // @bad
+}

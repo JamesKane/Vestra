@@ -1,0 +1,21 @@
+// A105: let a view of a temporary be the value of a block
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+struct Table {
+    let n: Int
+    deinit { }
+}
+
+func first(_ t: Table) -> Span[Int] { Span.of(t.n) }
+func log(_ n: Int) {}
+
+public func caseBody() {
+    let table = Table(n: 1)
+    let on = true
+    let s = if on {
+        first(table) // @ok
+        first(Table(n: 2)) // @bad
+    } else { first(table) }
+    log(s[0])
+}

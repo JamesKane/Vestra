@@ -1,0 +1,11 @@
+// A107: hide the exclusion of two conformances behind a refinement
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+protocol Store[T] { func get() -> T }
+protocol Flags: Store[Bool] {}
+
+func one[S: Flags & Store[Bool]](_ s: S) {} // @ok
+func two[S: Flags & Store[Int]](_ s: S) {} // @bad
+
+public func caseBody() {}
