@@ -1,0 +1,16 @@
+// A58: keep a view of a temporary MutSpan
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+@bounded(by: w)
+func peek(_ w: read MutSpan[UInt8]) -> Span[MutSpan[UInt8]] {
+    Span.of(w)
+}
+
+public func caseBody() {
+    var x: UInt8 = 1
+    let w = MutSpan.of(&x) // @ok
+    let p = peek(w) // @ok
+    let p = peek(MutSpan.of(&x)) // @bad
+    let seen = p[0][0]
+}

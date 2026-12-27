@@ -28,6 +28,7 @@ def func(name, params, *b, ret=INT, **k): return Fn(name, params, ret, list(b), 
 add = lambda p: ("assign", v(p), I)
 once = func("once", [("f", "read", F0)], run("f"))
 twice = func("twice", [("f", "read", F0)], run("f"), run("f"))
+wrap = func("wrap", [("f", "sink", F0)], ("return", make("K", mv("f"))), ret=St("K"))
 job = func("job", [("f", "sink", FL)], run("f"))
 arena, cell = let("k", ("new", ARENA)), let("k", ("new", Cell(OL)))
 endcell = [let("rest", call("uncell", sk(mv("k")))), ("if", ("isnil", v("rest")), [], [use(sk(("unwrap", ("take", v("rest")))))])]
@@ -70,11 +71,15 @@ CONFORMANCE = [
     ("two readers beside a paused writer", True, [main(let("n", I), let("w", br("w", "n")), let("r", br("r", "w.*")), use(rd("w"), rd("r")), use(io("w")))]),
     ("A55 ok: rearrange what is behind a MutSpan", True, [func("turn", [("s", "inout", View("w", R))], let("t", cp("s.*")), ("assign", v("s.*"), mv("t"))), main(let("i", I), let("a", br("r", "i")), let("m", br("w", "a")), do("turn", io("m")), use(rd("a")))]),
     ("A55 ok: a part of an argument takes what is behind another", True, [func("f", [("p", "inout", St("X"))], let("t", cp("p.m.*")), ("assign", v("p.r"), mv("t"))), main()]),
+    ("A57 bad: change what a Span views, under a view made through it", False, [main(let("x", I), let("s", br("r", "x")), let("t", br("r", "s.*")), add("x"), use(rd("t")))]),
+    ("A57 ok: the Span itself is replaced", True, [main(let("x", I), let("y", I), let("s", br("r", "x")), let("t", br("r", "s.*")), ("assign", v("s"), br("r", "y")), use(rd("t")))]),
     ("X4 ok: a cursor narrowed with through", True, [nxt, main(let("d", I), let("c", make("C", br("r", "d"), I)), let("a", call("next", io("c"))), let("b", call("next", io("c"))), use(rd("a"), rd("b")), ("assign", v("d"), I))]),
 ]
 
 # Closures, §7.4
 CLOSURES = [
+    ("A59 bad: a kept closure changes what is viewed", False, [wrap, main(let("n", I), let("k", call("wrap", fn(F0, "", add("n")))), let("r", br("r", "n")), do_(("callv", v("k.f"), [])), use(rd("r")))]),
+    ("A59 ok", True, [wrap, main(let("n", I), let("k", call("wrap", fn(F0, "", add("n")))), do_(("callv", v("k.f"), [])), add("n"))]),
     ("C1 ok: change a captured local, called twice", True, [twice, main(let("n", I), do("twice", fn(F0, "", add("n"))), add("n"))]),
     ("C2 bad: the captured place is also an argument", False, [func("apply", [("x", "inout", INT), ("f", "read", F0)], run("f"), add("x")), main(let("n", I), do("apply", io("n"), fn(F0, "", add("n"))))]),
     ("C3 bad: f({ f({}) })", False, [func("nest", [("f", "read", FH)], run("f", fn(F0, "", run("f", fn(F0, ""))))), main()]),

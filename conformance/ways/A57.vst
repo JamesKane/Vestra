@@ -1,0 +1,13 @@
+// A57: change what a Span views, while a view made through that Span is live
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+public func caseBody() {
+    var x: UInt8 = 1
+    var y: UInt8 = 2
+    var s = Span.of(x)
+    let t = Span.of(s[0])
+    s = Span.of(y)      // legal: `t` does not go through `s`
+    x = 3 // @bad
+    let seen = t[0]
+}

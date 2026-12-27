@@ -11,6 +11,7 @@ This directory contains the architecture, high-level component design, and imple
 | [03-roadmap.md](03-roadmap.md) | Phased implementation plan from SwiftPM/LLVM scaffolding through full `conformance/run.py` compliance, native host execution, bare-metal targets, and `vestra audit` tooling, plus risk register and spec coordination notes. |
 | [04-compiler-gaps.md](04-compiler-gaps.md) | What the checker enforces and misses as of 2026-12-05, and the plan to close the gaps before code generation. |
 | [05-core-calculus.md](05-core-calculus.md) | A small tested model of the view, exclusivity and linearity rules (SPEC §5.3-§5.5) and `nonescaping` closures (§7.4): four holes in the former §5.3 rule 6 and the simpler rule that replaced it, and three gaps in the closure rules. Most of it is proved in Lean (a callee that rearranges the views behind its parameter only in part), in [proofs/](../proofs/README.md). |
+| [06-model-coverage.md](06-model-coverage.md) | For reviewers: each rule of SPEC §5.3-§5.5, §5.7 and `nonescaping` closures (§7.4), whether `core.py` and the Lean checker have it, and where they differ from the text. |
 
 ## Reference Specifications
 

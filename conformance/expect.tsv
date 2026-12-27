@@ -84,6 +84,9 @@ A53	ways/A53.vst	reject	added	pass	exclusivity	7.4	Was a hole: H6 of docs/05.
 A54	ways/A54.vst	reject	added	pass	slot-not-empty	5.7	Was a hole: H7 of docs/05.
 A55	ways/A55.vst	reject	added	pass	view-escapes	5.4	Was a hole: H8 of docs/05.
 A56	ways/A56.vst	reject	added	pass	exclusivity	5.4	Was a hole: H9 of docs/05.
+A57	ways/A57.vst	reject	added	pass	exclusivity	5.4	Was a hole: M1 of docs/06.
+A58	ways/A58.vst	reject	added	pass	view-escapes	5.4	Was a hole: M8 of docs/06.
+A59	ways/A59.vst	reject	added	pass	exclusivity	5.4	Was a hole: M9 of docs/06.
 X1	extra/X1.vst	reject	extra	pass	interrupt-row	8.2	
 X2	extra/X2.vst	reject	extra	invalid-control	use-after-move	7.3	A RawCell holder is not Sendable, so both variants are rejected.
 X3	extra/X3.vst	accept	extra	pass			

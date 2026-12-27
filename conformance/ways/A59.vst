@@ -1,0 +1,20 @@
+// A59: use what a closure captured, while a struct still holds the closure
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+nonescaping struct Job {
+    var run: nonescaping () -> Unit
+}
+
+func wrap(_ f: sink nonescaping () -> Unit) -> Job {
+    Job(run: f)
+}
+
+public func caseBody() {
+    var n = 0
+    var job = wrap({ n = 1 })
+    let r = Span.of(n) // @bad
+    job.run()
+    let seen = r[0] // @bad
+    let after = n
+}

@@ -530,7 +530,7 @@ Closures are written `{ params => body }`. How they capture outer variables is d
   var total = 0
   forEach(scores.span(), { x => total += x })
   ```
-  Because such a closure may change what it borrowed, it must never run inside itself. So if a function receives one, it can call it as often as it likes, but it cannot `copy` it. If you store one in a struct, you need `inout` access to the struct to call it. (Closures marked `@shareable` change nothing, so neither limit applies to them.)
+  Because such a closure may change what it borrowed, it must never run inside itself. So if a function receives one, it can call it as often as it likes, but it cannot `copy` it. If you store one in a struct, you need `inout` access to the struct to call it. (Closures marked `@shareable` change nothing, so neither limit applies to them.) What it borrowed is free again when the call ends, unless the function hands back something that still holds the closure; then it stays locked for as long as you use that.
 - **Escaping closures** (stored in a struct, returned, or sent to another thread): copy or move their captures into their own inline value. Because each closure keeps its own concrete size, you never get a surprise heap allocation; functions accept them via a generic bound like `func later[F: linear () -> Unit](_ job: sink F)`.
 - **Once-only closures (`linear`):** Guaranteed to run exactly once, so they can consume `linear` values (like retiring a `Loan` inside a `withLock` callback or a scheduled job).
 - **Plain function pointers (`fn(Int) -> Int`):** Just a single code address with no captures — compatible with C callbacks when marked `@extern("C")`.
