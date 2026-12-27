@@ -229,6 +229,7 @@ extension TypeChecker {
                 if let mSym = s.methods[name], case .func(let f) = symbols[mSym] {
                     checkVisibility(of: mSym, name: name, at: span)
                     calleeFuncSymbol[exprID] = mSym
+                    requireExtensionBounds(f, subst, name: name, at: span)
                     if !f.genericParams.isEmpty {
                         pendingGenericFunc[exprID] = (mSym, args)
                     }
@@ -242,6 +243,7 @@ extension TypeChecker {
                 if let mSym = e.methods[name], case .func(let f) = symbols[mSym] {
                     checkVisibility(of: mSym, name: name, at: span)
                     calleeFuncSymbol[exprID] = mSym
+                    requireExtensionBounds(f, subst, name: name, at: span)
                     return funcType(of: f, subst: subst)
                 }
                 diagnostics.error(.noMember, "enum `\(e.name)` has no member `\(name)`", at: span)
@@ -435,6 +437,18 @@ extension TypeChecker {
         default:
             diagnostics.error(.noMember, "type `\(types.format(inner, symbols: symbols))` has no static member `\(name)`", at: span)
             return types.errorType
+        }
+    }
+
+    /// A method of a generic extension exists where the extension's bounds hold (§7.2).
+    private func requireExtensionBounds(_ f: FuncSymbol, _ subst: [SymbolID: TypeArg], name: String, at span: SourceSpan) {
+        for (param, bounds) in f.extensionBounds {
+            guard case .type(let argument) = subst[param] else { continue }
+            for bound in bounds {
+                guard case .nominal(let proto, _) = types[bound],
+                      !rules.conforms(argument, to: proto, typeParamBounds: typeParamBounds) else { continue }
+                diagnostics.error(.noMember, "`\(name)` needs `\(types.format(argument, symbols: symbols))` to be `\(symbols.name(of: proto))`", at: span)
+            }
         }
     }
 

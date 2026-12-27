@@ -219,6 +219,7 @@ public final class VILBuilder {
             }
         }
         bind(fSym.genericParams)
+        for (param, bounds) in fSym.extensionBounds { typeParamBounds[param, default: []] += bounds }
 
         let ctx = FnLowerCtx(
             builder: self,

@@ -99,6 +99,8 @@ public struct ConformanceInfo: Sendable {
     public let assocBindings: [String: TypeID]
     public let methods: [String: SymbolID]
     public let span: SourceSpan
+    /// What a generic extension asks of the target's arguments (§7.2).
+    public var needs: [AssertedNeed] = []
 }
 
 public struct StructSymbol: Sendable {
@@ -193,6 +195,9 @@ public struct FuncSymbol: Sendable {
     /// The `@stack(max:)` of a protocol requirement (§12.7).
     public var stackBudget: UInt64? = nil
     public var isVariadic: Bool = false
+    /// The bounds the generic `extension` that declares a method adds to the
+    /// target's parameters, which hold in its body and are asked of a caller.
+    public var extensionBounds: [SymbolID: [TypeID]] = [:]
     public var isBuiltin: Bool = false
 }
 

@@ -247,6 +247,7 @@ public struct SemaRules {
         switch types[typeID] {
         case .nominal(let sym, _):
             return hasExplicitConformance(target: .nominal(sym), protoSym: protoSym)
+                && meetsNeeds(typeID, protoSym, typeParamBounds: typeParamBounds)
         case .primitive(let p):
             return hasExplicitConformance(target: .primitive(p), protoSym: protoSym)
         case .typeParam(let tpSym):
@@ -301,6 +302,15 @@ public struct SemaRules {
             return false
         default:
             return false
+        }
+    }
+
+    private func meetsNeeds(_ typeID: TypeID, _ protoSym: SymbolID, typeParamBounds: [SymbolID: [TypeID]]) -> Bool {
+        guard case .nominal(let sym, let args) = types[typeID],
+              let info = symbols.conformances[ConformanceKey(target: .nominal(sym), protocolSym: protoSym)] else { return true }
+        return info.needs.allSatisfy { need in
+            guard need.argument < args.count, case .type(let argument) = args[need.argument] else { return true }
+            return conforms(argument, to: need.marker, typeParamBounds: typeParamBounds)
         }
     }
 

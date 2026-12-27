@@ -1138,3 +1138,32 @@ struct Guard { var n: Int
     let (_, bad, _) = checkSources(files: [("bad.vst", "module bad\ntypealias L = L\nfunc k(_ a: L) {}")])
     #expect(bad.hasErrors)
 }
+
+@Test func genericExtensionsAndDerivesHoldWhereTheirBoundsDo() {
+    let source = """
+    module m
+    protocol Show { func show() -> Int }
+    struct A {}
+    extension A: Show { func show() -> Int { 1 } }
+    struct B {}
+    struct Box[T] { let value: T }
+    extension[T: Show] Box[T]: Show {
+        func show() -> Int { self.value.show() }
+    }
+    struct Pair[T] { let a: T
+     let b: T }
+    derive[T: Eq](Eq) for Pair[T]
+    func use_[S: Show](_ s: S) -> Int { s.show() }
+    """
+    let (_, ok, sm) = checkSources(files: [("ok.vst", source + """
+
+    func f(_ b: Box[A]) -> Int { use_(b) + b.show() }
+    func g(a: Pair[Int], b: Pair[Int]) -> Bool { a == b }
+    """)])
+    #expect(!ok.hasErrors, "\(ok.renderAll(using: sm))")
+    for use in ["func f(_ b: Box[B]) -> Int { use_(b) }", "func f(_ b: Box[B]) -> Int { b.show() }",
+                "func f(a: Pair[B], b: Pair[B]) -> Bool { a == b }"] {
+        let (_, bad, _) = checkSources(files: [("bad.vst", source + "\n" + use)])
+        #expect(bad.hasErrors, "\(use)")
+    }
+}

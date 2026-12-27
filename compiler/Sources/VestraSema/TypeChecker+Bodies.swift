@@ -195,6 +195,9 @@ extension TypeChecker {
 
     func checkFuncBody(_ fn: FuncDecl, symID: SymbolID, ownerType: SymbolID?) {
         guard let body = fn.body, case .func(let fSym) = symbols[symID] else { return }
+        let savedBounds = typeParamBounds
+        defer { typeParamBounds = savedBounds }
+        for (param, bounds) in fSym.extensionBounds { typeParamBounds[param, default: []] += bounds }
         let savedGen = pushGenericScope(fSym.genericParams)
         let savedRet = currentReturnType
         let savedThrows = currentThrowsType

@@ -570,17 +570,17 @@ extension TypeChecker {
     }
 
     /// The bounds a generic extension states, against the arguments of its target.
-    private func assertedNeeds(of ext: ExtensionDecl) -> [AssertedNeed] {
-        guard case .named(_, let targetArgs) = currentAST.arena[ext.targetType].kind else { return [] }
+    private func assertedNeeds(_ generics: [GenericParam], of target: TypeExprID, at span: SourceSpan) -> [AssertedNeed] {
+        guard case .named(_, let targetArgs) = currentAST.arena[target].kind else { return [] }
         var needs: [AssertedNeed] = []
-        for generic in ext.generics {
+        for generic in generics {
             guard case .type(let name, let bound) = generic.kind,
                   let position = targetArgs.firstIndex(where: { arg in
                       guard case .type(let t) = arg.kind, case .named(let path, _) = currentAST.arena[t].kind else { return false }
                       return path.joined == name
                   })
             else {
-                unimplemented("a generic `extension` whose parameters are not the target's arguments", at: ext.span)
+                unimplemented("a generic `extension` whose parameters are not the target's arguments", at: span)
                 continue
             }
             for marker in resolveBounds(bound) {
@@ -590,13 +590,65 @@ extension TypeChecker {
         return needs
     }
 
+    /// The bounds `extension[T: P] Box[T]` puts on the parameters of `Box`. Each of
+    /// its parameters must be, by name, an argument of the target.
+    func extensionBounds(
+        _ generics: [GenericParam], of target: TypeExprID, where whereClause: [WhereConstraint], at span: SourceSpan
+    ) -> [SymbolID: [TypeID]] {
+        if !whereClause.isEmpty { unimplemented("a `where` clause on a generic `extension` or `derive`", at: span) }
+        guard case .named(_, let targetArgs) = currentAST.arena[target].kind else {
+            unimplemented("a generic `extension` of this type", at: span)
+            return [:]
+        }
+        func isArgument(_ name: String) -> Bool {
+            targetArgs.contains { arg in
+                switch arg.kind {
+                case .type(let t):
+                    if case .named(let path, _) = currentAST.arena[t].kind { return path.joined == name }
+                    return false
+                case .expr(let e):
+                    if case .ident(name) = currentAST.arena[e].kind { return true }
+                    return false
+                default:
+                    return false
+                }
+            }
+        }
+        var added: [SymbolID: [TypeID]] = [:]
+        for generic in generics {
+            let name: String
+            var bound: TypeExprID? = nil
+            switch generic.kind {
+            case .type(let n, let b): (name, bound) = (n, b)
+            case .constant(let n, _): name = n
+            default:
+                unimplemented("this parameter of a generic `extension`", at: span)
+                continue
+            }
+            guard isArgument(name), let param = genericScope[name] else {
+                unimplemented("a generic `extension` whose parameters are not the target's arguments", at: span)
+                continue
+            }
+            let bounds = resolveBounds(bound)
+            if !bounds.isEmpty { added[param] = bounds }
+        }
+        return added
+    }
+
     func resolveExtensionDecl(_ ext: ExtensionDecl) {
         // Of generic extensions, only an `@asserted` marker conformance is checked.
-        if !ext.generics.isEmpty && !(ext.members.isEmpty && ext.attributes.contains { $0.name == "asserted" }) {
-            unimplemented("a generic `extension`", at: ext.span)
-        }
+        let isMarkerAssertion = ext.members.isEmpty && ext.attributes.contains { $0.name == "asserted" }
         let savedGen = pushExtensionGenericScope(for: ext.targetType)
         let targetTy = resolveType(ext.targetType)
+        let savedBounds = typeParamBounds
+        defer { typeParamBounds = savedBounds }
+        var addedBounds: [SymbolID: [TypeID]] = [:]
+        var needs: [AssertedNeed] = []
+        if !ext.generics.isEmpty && !isMarkerAssertion {
+            addedBounds = extensionBounds(ext.generics, of: ext.targetType, where: ext.whereClause, at: ext.span)
+            for (param, bounds) in addedBounds { typeParamBounds[param, default: []] += bounds }
+            needs = assertedNeeds(ext.generics, of: ext.targetType, at: ext.span)
+        }
         let conformanceTarget: ConformanceTarget?
         let targetOriginModule: ModuleID?
         let ownerSym: SymbolID?
@@ -654,7 +706,7 @@ extension TypeChecker {
                     at: ext.span
                 )
             }
-            let needs = assertedNeeds(of: ext)
+            let needs = assertedNeeds(ext.generics, of: ext.targetType, at: ext.span)
             symbols.updateSymbol(targetSym) { kind in
                 switch kind {
                 case .struct(var s):
@@ -685,6 +737,14 @@ extension TypeChecker {
                 if case .function(let fn) = currentAST.arena[mDeclID].kind {
                     let mSymID = createAndResolveMethod(fn, ownerType: ownerSym ?? symbols.typeSym)
                     declSymbols[currentFile]?[mDeclID] = mSymID
+                    if !addedBounds.isEmpty {
+                        symbols.updateSymbol(mSymID) { kind in
+                            if case .func(var f) = kind {
+                                f.extensionBounds = addedBounds
+                                kind = .func(f)
+                            }
+                        }
+                    }
                     if !fn.attributes.contains(where: { $0.name == "when" }), let targetSym = ownerSym,
                        hasMember(fn.name, of: targetSym) {
                         diagnostics.error(.typeMismatch, "a second member named `\(fn.name)`: there is no overloading", at: fn.span)
@@ -765,7 +825,8 @@ extension TypeChecker {
                     isRetroactive: isRetroactive,
                     assocBindings: assocBindings,
                     methods: extMethods,
-                    span: ext.span
+                    span: ext.span,
+                    needs: needs
                 )
                 if !symbols.registerConformance(key: key, info: info) {
                     diagnostics.error(
@@ -841,7 +902,20 @@ extension TypeChecker {
     }
 
     func resolveDeriveDecl(_ d: DeriveDecl) {
+        let savedGen = pushExtensionGenericScope(for: d.targetType)
+        let savedBounds = typeParamBounds
+        defer {
+            genericScope = savedGen
+            typeParamBounds = savedBounds
+        }
         let targetTy = resolveType(d.targetType)
+        var needs: [AssertedNeed] = []
+        if !d.generics.isEmpty {
+            for (param, bounds) in extensionBounds(d.generics, of: d.targetType, where: d.whereClause, at: d.span) {
+                typeParamBounds[param, default: []] += bounds
+            }
+            needs = assertedNeeds(d.generics, of: d.targetType, at: d.span)
+        }
         guard case .nominal(let targetSym, let targetArgs) = types[targetTy] else {
             diagnostics.error(
                 .typeMismatch,
@@ -975,7 +1049,8 @@ extension TypeChecker {
                     isRetroactive: false,
                     assocBindings: [:],
                     methods: [:],
-                    span: d.span
+                    span: d.span,
+                    needs: needs
                 )
                 if !symbols.registerConformance(key: key, info: info) {
                     diagnostics.error(
