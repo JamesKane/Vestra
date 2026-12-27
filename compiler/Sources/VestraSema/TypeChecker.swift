@@ -66,7 +66,9 @@ public final class TypeChecker {
     /// The field type a reflective default is being checked for (§10).
     var reflectedField: TypeID?
     /// The records that adopt each protocol's reflective defaults, and where.
-    var adoptions: [(protocolSym: SymbolID, target: TypeID, fields: [TypeID], span: SourceSpan)] = []
+    var adoptions: [(protocolSym: SymbolID, target: TypeID, bounds: [SymbolID: [TypeID]], span: SourceSpan)] = []
+    var reflectedFieldIsLet = false
+    var pendingDerives: [(file: FileID, module: ModuleID, ast: SourceFileAST, decl: DeriveDecl)] = []
     var currentReturnType: TypeID
     /// The type the first `return` of a function returning `some P` gave: there is one.
     var opaqueReturn: TypeID? = nil
@@ -259,6 +261,10 @@ public final class TypeChecker {
     }
 
     public func check(libFiles: [SourceFileAST], sourceFiles: [SourceFileAST]) -> TypedProgram {
+        onLargeStack { checkProgram(libFiles: libFiles, sourceFiles: sourceFiles) }
+    }
+
+    private func checkProgram(libFiles: [SourceFileAST], sourceFiles: [SourceFileAST]) -> TypedProgram {
         symbols.updateSymbol(symbols.cfgOsSym) { kind in
             guard case .enum(var systems) = kind else { return }
             for name in build.systems where !systems.cases.contains(where: { $0.name == name }) {
@@ -322,6 +328,12 @@ public final class TypeChecker {
         isResolvingDeclarations = true
         for ast in allFiles {
             resolveDeclarations(in: ast)
+        }
+        for derive in pendingDerives {
+            currentFile = derive.file
+            currentModule = derive.module
+            currentAST = derive.ast
+            resolveDeriveDecl(derive.decl)
         }
         breakProtocolCycles()
         isResolvingDeclarations = false

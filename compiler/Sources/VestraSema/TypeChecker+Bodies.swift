@@ -29,43 +29,64 @@ extension TypeChecker {
     /// A reflective default is checked again for each type of field it is adopted
     /// over: `self[f]` is of that type, and `Self.make` must produce it (§10).
     func checkAdoptedDefaults(in files: [SourceFileAST]) {
-        for adoption in adoptions {
-            guard case .protocol(let proto) = symbols[adoption.protocolSym] else { continue }
-            for (name, adopted) in proto.reflectiveDefaults.sorted(by: { $0.key < $1.key }) {
-                guard let ast = files.first(where: { $0.fileID == adopted.fileID }),
-                      case .function(let fn) = ast.arena[adopted.declID].kind else { continue }
-                currentFile = ast.fileID
-                currentModule = fileModules[ast.fileID]!
-                currentAST = ast
-                pendingBuiltinCalls = [:]
-                caseLabels = [:]
-                pendingGenericFunc = [:]
-                calleeFuncSymbol = allCalleeFuncSymbols[ast.fileID] ?? [:]
-                typeNames = []
-                writtenElements = [:]
-                pendingOwner = [:]
-                comptimeHeads = []
-                let savedGen = pushGenericScope(proto.genericParams)
-                let savedSelf = currentSelfType
-                currentSelfType = nominalSelfType(symID: adoption.protocolSym, genericParams: proto.genericParams)
-                var seen: Set<TypeID> = []
-                for field in adoption.fields where seen.insert(field).inserted {
-                    let before = diagnostics.diagnostics.count
-                    reflectedField = field
-                    isInReflectiveDefault = true
-                    checkFuncBody(fn, symID: adopted.symID, ownerType: adoption.protocolSym)
-                    isInReflectiveDefault = false
-                    reflectedField = nil
-                    if diagnostics.diagnostics.count > before {
-                        diagnostics.error(
-                            .typeMismatch,
-                            "`\(types.format(adoption.target, symbols: symbols))` cannot adopt `\(name)` from `\(proto.name)`: it does not check for a field of type `\(types.format(field, symbols: symbols))` (§10)",
-                            at: adoption.span)
+        var jobs: [(adoption: Int, name: String, field: TypeID, isLet: Bool)] = []
+        for (index, adoption) in adoptions.enumerated() {
+            guard case .protocol(let proto) = symbols[adoption.protocolSym],
+                  case .nominal(let target, let args) = types[adoption.target],
+                  case .struct(let record) = symbols[target] else { continue }
+            let subst = rules.buildSubstitution(params: record.genericParams, args: args)
+            for name in proto.reflectiveDefaults.keys.sorted() {
+                var seen: Set<String> = []
+                for field in record.fields {
+                    let type = rules.substitute(field.type, with: subst)
+                    if seen.insert("\(type.rawValue) \(!field.isMutable)").inserted {
+                        jobs.append((index, name, type, !field.isMutable))
                     }
                 }
-                genericScope = savedGen
-                currentSelfType = savedSelf
             }
+        }
+        // The flow checks read the types of the last pass over a body, so the
+        // types that are most restricted go last.
+        func rank(_ type: TypeID) -> Int {
+            rules.isCopyable(type) ? 0 : rules.isDiscardable(type) ? 1 : 2
+        }
+        for job in jobs.enumerated().sorted(by: { (rank($0.element.field), $0.offset) < (rank($1.element.field), $1.offset) }).map(\.element) {
+            let adoption = adoptions[job.adoption]
+            guard case .protocol(let proto) = symbols[adoption.protocolSym], let adopted = proto.reflectiveDefaults[job.name],
+                  let ast = files.first(where: { $0.fileID == adopted.fileID }),
+                  case .function(let fn) = ast.arena[adopted.declID].kind else { continue }
+            currentFile = ast.fileID
+            currentModule = fileModules[ast.fileID]!
+            currentAST = ast
+            pendingBuiltinCalls = [:]
+            caseLabels = [:]
+            pendingGenericFunc = [:]
+            calleeFuncSymbol = allCalleeFuncSymbols[ast.fileID] ?? [:]
+            typeNames = []
+            writtenElements = [:]
+            pendingOwner = [:]
+            comptimeHeads = []
+            let savedGen = pushGenericScope(proto.genericParams)
+            let savedSelf = currentSelfType, savedBounds = typeParamBounds
+            currentSelfType = nominalSelfType(symID: adoption.protocolSym, genericParams: proto.genericParams)
+            typeParamBounds = adoption.bounds
+            let before = diagnostics.diagnostics.count
+            reflectedField = job.field
+            reflectedFieldIsLet = job.isLet
+            isInReflectiveDefault = true
+            checkFuncBody(fn, symID: adopted.symID, ownerType: adoption.protocolSym)
+            isInReflectiveDefault = false
+            reflectedFieldIsLet = false
+            reflectedField = nil
+            if diagnostics.diagnostics.count > before {
+                diagnostics.error(
+                    .typeMismatch,
+                    "`\(types.format(adoption.target, symbols: symbols))` cannot adopt `\(job.name)` from `\(proto.name)`: it does not check for a field of type `\(types.format(job.field, symbols: symbols))` (§10)",
+                    at: adoption.span)
+            }
+            typeParamBounds = savedBounds
+            genericScope = savedGen
+            currentSelfType = savedSelf
         }
     }
 

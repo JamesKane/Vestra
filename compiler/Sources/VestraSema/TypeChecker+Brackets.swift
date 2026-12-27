@@ -138,6 +138,9 @@ extension TypeChecker {
                         at: span
                     )
                 }
+                if baseTy != currentSelfType && baseTy != types.errorType {
+                    diagnostics.error(.typeMismatch, "`value[field]` needs a value of `Self`, which the field belongs to (§10)", at: span)
+                }
                 return reflectedField ?? types.errorType
             }
             if !types.isInteger(idxTy) && idxTy != types.errorType {

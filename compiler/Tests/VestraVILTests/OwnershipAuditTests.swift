@@ -166,4 +166,20 @@ struct OwnershipAuditTests {
         #expect(!accepted("comptime func eat[T: Discardable](_ x: sink T) {}\nunique struct T { let x: Int }\nprotocol W { comptime func b() { let t = T(x: 1)\n eat[T](t)\n eat[T](t) } }"))
         #expect(!accepted("protocol W { comptime func b() -> Int { let x: Int\n x } }"))
     }
+
+    @Test("A reflective default reads fields of `Self`, and moves or assigns none it may not")
+    func reflectedFields() {
+        let dup = "protocol Dup { comptime func dup() -> Self { Self.make({ f => self[f] }) } }\n"
+        #expect(!accepted(dup + "unique struct T { let x: Int }\nstruct P { let t: T }\nderive(Dup) for P"))
+        #expect(accepted(dup + "struct P { let a: Int }\nderive(Dup) for P"))
+        #expect(!accepted("protocol W { comptime func b(_ o: Q) { for f in Type.of(Self).fields { let x = o[f] } } }\nstruct Q { let z: Bool }\nstruct P { let a: Int }\nderive(W) for P"))
+        #expect(!accepted("protocol W { comptime inout func z() { for f in Type.of(Self).fields { self[f] = 0 } } }\nstruct P { let a: Int }\nderive(W) for P"))
+    }
+
+    @Test("A `derive` is checked wherever its type and protocol are written")
+    func deriveOrder() {
+        let zero = "protocol Zero { comptime static func zero() -> Self { Self.make({ f => 0 }) } }\n"
+        #expect(!accepted(zero + "derive(Zero) for B\nstruct B { let x: Bool }"))
+        #expect(!accepted("derive(Zero) for B\nstruct B { let x: Bool }\n" + zero))
+    }
 }

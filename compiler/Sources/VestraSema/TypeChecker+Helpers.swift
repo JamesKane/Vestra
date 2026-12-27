@@ -8,7 +8,17 @@ extension TypeChecker {
 
     /// Whether the place may be written. `throughView` asks only that the `MutSpan`
     /// in it may be written through (§5.3 rule 3).
+    /// `self[f]` names a `let` field in this pass over a reflective default.
+    private func refuseReflectedLet(_ exprID: ExprID, at span: SourceSpan) {
+        if case .bracketApply(_, let args) = currentAST.arena[exprID].kind,
+           args.count == 1, case .arg(let index) = args[0].kind, let type = exprTypes[currentFile]?[index.expr],
+           case .nominal(let sym, _) = types[type], sym == symbols.fieldSym {
+            diagnostics.error(.typeMismatch, "a `let` field cannot be assigned or borrowed `inout` (§6.1)", at: span)
+        }
+    }
+
     func checkMutableLValue(_ exprID: ExprID, at span: SourceSpan, throughView: Bool = false) {
+        if reflectedFieldIsLet { refuseReflectedLet(exprID, at: span) }
         switch currentAST.arena[exprID].kind {
         case .ident(let name):
             if let local = lookupLocal(name) {

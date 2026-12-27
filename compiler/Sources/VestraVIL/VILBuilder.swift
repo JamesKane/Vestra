@@ -18,6 +18,10 @@ public final class VILBuilder {
     }
 
     public func buildAll() -> [VILFunction] {
+        onLargeStack { buildEach() }
+    }
+
+    private func buildEach() -> [VILFunction] {
         var result: [VILFunction] = []
         for fileID in program.fileOrder {
             guard let ast = program.asts[fileID],
@@ -1345,6 +1349,10 @@ private final class FnLowerCtx {
             case .nominal(let sym, _): isIndexable = (sym == builder.program.symbols.spanSym || sym == builder.program.symbols.mutSpanSym)
             default: isIndexable = false
             }
+            // `value[field]` in a reflective default is a field of the value (§10).
+            if !isIndexable, let place = reflectedPlace(baseExpr, args) {
+                return lowerPlaceUse(place, type: ty, mode: mode, span: node.span)
+            }
             if isIndexable {
                 if let place = tryBuildPlace(exprID) {
                     requireCopyOutOfPacked(exprID, type: ty, at: node.span)
@@ -1633,6 +1641,13 @@ private final class FnLowerCtx {
         default:
             return nil
         }
+    }
+
+    private func reflectedPlace(_ base: ExprID, _ args: [BracketArg]) -> Place? {
+        guard args.count == 1, case .arg(let index) = args[0].kind,
+              case .nominal(let sym, _) = builder.program.types[exprType(index.expr)], sym == builder.program.symbols.fieldSym
+        else { return nil }
+        return tryBuildPlace(base)?.appending(.field(name: "$reflected", index: -1))
     }
 
     private func lowerLValuePlace(_ exprID: ExprID) -> Place? {

@@ -398,7 +398,8 @@ extension TypeChecker {
                 resolveExtensionDecl(ext)
 
             case .derive(let d):
-                resolveDeriveDecl(d)
+                // After every type and protocol, wherever they are written.
+                pendingDerives.append((currentFile, currentModule, currentAST, d))
 
             case .const, .comptimeBlock, .typeAlias, .moduleAsm:
                 break
@@ -1381,7 +1382,7 @@ extension TypeChecker {
                 } else {
                     resolvedProtoSyms.append(protoSym)
                     if !proto.reflectiveDefaults.isEmpty {
-                        adoptions.append((protoSym, targetTy, fieldTypes.map(\.type), d.span))
+                        adoptions.append((protoSym, targetTy, typeParamBounds, d.span))
                     }
                     if !proto.comptimeRequirements.isEmpty {
                         protocolComptimeChecks.append(ProtocolComptimeCheck(
