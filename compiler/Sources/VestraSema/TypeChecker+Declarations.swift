@@ -301,6 +301,10 @@ extension TypeChecker {
         for i in 0..<min(astParams.count, info.count) {
             switch astParams[i].kind {
             case .constant(_, let tyExpr):
+                let declared = resolveType(tyExpr)
+                if types.isFloat(declared) || declared == types.strType {
+                    diagnostics.error(.typeMismatch, "a `const` parameter may not be a `\(types.format(declared, symbols: symbols))` (§7.2)", at: currentAST.arena[tyExpr].span)
+                }
                 let ty = resolveType(tyExpr)
                 let sym = info[i].symbol
                 info[i] = GenericParamInfo(symbol: sym, name: info[i].name, kind: .constant(ty))

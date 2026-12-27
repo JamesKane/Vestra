@@ -1200,3 +1200,12 @@ struct Guard { var n: Int
     """)])
     #expect(bad.hasErrors)
 }
+
+@Test func rulesThatWereNotChecked() {
+    for source in ["func a(_ x: Int) -> Int { x ?? 0 }", "func b() { let x = Int\n _ = x }", "func c() { let x = RawMemory\n _ = x }",
+                   "func f[T]() -> Int { 0 }\nfunc g() -> Int { f() }", "struct H[const K: Float64] {}",
+                   "func k(_ x: inout Int = 1) {}", "func k(_ x: Int = true) {}", "func l() { for i in UInt8(0)..<Int16(4) { _ = i } }"] {
+        let (_, bad, _) = checkSources(files: [("bad.vst", "module bad\n" + source)])
+        #expect(bad.hasErrors, "\(source)")
+    }
+}

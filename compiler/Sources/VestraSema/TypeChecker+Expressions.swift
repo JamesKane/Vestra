@@ -666,6 +666,9 @@ extension TypeChecker {
 
     func valueTypeOfSymbol(_ sym: SymbolID, exprID: ExprID) -> TypeID {
         switch symbols[sym] {
+        case .builtinCapability(let name) where !typeNames.contains(exprID):
+            diagnostics.error(.typeMismatch, "`\(name)` is permission, not a value (§8.1)", at: currentAST.arena[exprID].span)
+            return types.errorType
         case .protocol:
             let protoTy = types.intern(.nominal(sym, []))
             useWhileInferring(protoTy)

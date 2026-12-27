@@ -57,7 +57,14 @@ extension TypeChecker {
         case .nilCoalesce:
             let l = checkExpr(lhs, expected: expected.map { types.optional($0) })
             let inner: TypeID
-            if case .optional(let w) = types[l] { inner = w } else { inner = l }
+            if case .optional(let w) = types[l] {
+                inner = w
+            } else {
+                inner = l
+                if l != types.errorType {
+                    diagnostics.error(.typeMismatch, "`??` needs an Optional on its left, found `\(types.format(l, symbols: symbols))`", at: currentAST.arena[lhs].span)
+                }
+            }
             let r = checkExpr(rhs, expected: inner)
             checkAssignable(from: r, to: inner, at: currentAST.arena[rhs].span)
             return inner
@@ -77,6 +84,9 @@ extension TypeChecker {
         case .rangeClosed, .rangeHalfOpen:
             let l = checkExpr(lhs, expected: nil)
             let r = checkExpr(rhs, expected: l == types.intLiteralType ? nil : l)
+            if l != r && types.isInteger(l) && types.isInteger(r) && l != types.intLiteralType && r != types.intLiteralType {
+                diagnostics.error(.typeMismatch, "the ends of a range have one type, not `\(types.format(l, symbols: symbols))` and `\(types.format(r, symbols: symbols))`", at: span)
+            }
             if l != types.errorType && !types.isInteger(l) {
                 diagnostics.error(.typeMismatch, "range endpoint must be an integer, found `\(types.format(l, symbols: symbols))`", at: currentAST.arena[lhs].span)
             }

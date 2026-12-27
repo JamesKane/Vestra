@@ -221,7 +221,32 @@ extension TypeChecker {
         }
     }
 
+    /// A default is evaluated where the argument is left out, so it may not name
+    /// the parameters (§7.1). The row it needs is the caller's.
+    private func checkDefaults(_ fn: FuncDecl, _ fSym: FuncSymbol) {
+        for (param, info) in zip(fn.params, fSym.params) {
+            guard let value = param.defaultValue else { continue }
+            let span = currentAST.arena[value].span
+            if info.mode == .inout {
+                diagnostics.error(.typeMismatch, "an `inout` parameter has no default", at: span)
+                continue
+            }
+            let savedRow = inferredRow, savedScopes = scopes, savedCaps = activeCapabilities
+            inferredRow = []
+            scopes = [[:]]
+            checkAssignable(from: checkExpr(value, expected: info.type), to: info.type, at: span)
+            inferredRow = savedRow
+            scopes = savedScopes
+            activeCapabilities = savedCaps
+        }
+    }
+
     func checkFuncBody(_ fn: FuncDecl, symID: SymbolID, ownerType: SymbolID?) {
+        if case .func(let fSym) = symbols[symID] {
+            let savedGen = pushGenericScope(fSym.genericParams)
+            checkDefaults(fn, fSym)
+            genericScope = savedGen
+        }
         guard let body = fn.body, case .func(let fSym) = symbols[symID] else { return }
         let savedBounds = typeParamBounds
         defer { typeParamBounds = savedBounds }
@@ -424,6 +449,9 @@ extension TypeChecker {
             }
             let rawValTy = checkExpr(valExpr, expected: bound ?? annotated)
             let finalTy = bound != nil ? rawValTy : annotated ?? types.defaultLiteralType(rawValTy)
+            if case .metatype = types[finalTy], !isInComptimeContext {
+                diagnostics.error(.typeMismatch, "a type is a value only at compile time (§10)", at: currentAST.arena[valExpr].span)
+            }
             if let annotated = bound ?? annotated {
                 checkAssignable(from: rawValTy, to: annotated, at: currentAST.arena[valExpr].span)
                 checkFunctionValueViewBounds(exprID: valExpr, targetType: annotated, at: currentAST.arena[valExpr].span)

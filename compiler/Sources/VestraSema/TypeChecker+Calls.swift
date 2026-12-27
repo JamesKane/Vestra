@@ -407,6 +407,14 @@ extension TypeChecker {
 
         // Verify generic protocol bounds on inferred arguments (§7.2, §7.3)
         if isUninstantiatedGeneric, let f = funcInfo {
+            for param in f.genericParams where inferredSubst[param.symbol] == nil && !diagnostics.hasErrors {
+                switch param.kind {
+                case .type, .constant:
+                    diagnostics.error(.typeMismatch, "nothing determines `\(param.name)`: write it, as `\(f.name)[...]` (§7.2)", at: span)
+                case .capabilityRow, .errorSet:
+                    break
+                }
+            }
             verifyGenericBounds(params: f.genericParams, subst: inferredSubst, at: span)
             if let fnSym = calleeFuncSymbol[calleeExpr] { checkThreadLocalAccess(fnSym, inferredSubst, at: span) }
             if let fnSym = calleeFuncSymbol[calleeExpr] {
