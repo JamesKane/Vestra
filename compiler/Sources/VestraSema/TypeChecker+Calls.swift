@@ -393,6 +393,7 @@ extension TypeChecker {
         requireRow(calleeRow, at: span)
         noteSuspension(calleeRow, at: span)
         requireBorrowableArguments(calleeExpr, args)
+        requireExclusiveCapabilities(args, row: calleeRow)
         noteFlow(calleeExpr, calleeTy, args, at: span)
 
         // A call of a `throws(E)` function yields `Result[T, E]` (§9).
@@ -916,6 +917,32 @@ extension TypeChecker {
             checkMutableLValue(recv, at: at, throughView: true)
         default:
             break
+        }
+    }
+
+    /// A capability held `inout` has one user at a time (§8.1): it is not passed
+    /// `inout` beside another use of it, nor passed at all to what takes it `inout`
+    /// from the row.
+    private func requireExclusiveCapabilities(_ args: [CallArg], row: [CapEntry]) {
+        let named: [(capability: TypeID, arg: CallArg)] = args.compactMap { arg in
+            guard case .ident(let name) = currentAST.arena[arg.expr].kind, lookupLocal(name) == nil,
+                  let type = exprTypes[currentFile]?[arg.expr] else { return nil }
+            var capability = type
+            if case .dynBound(let bounds) = types[type], let first = bounds.first { capability = first }
+            return activeCapabilities[capability] == nil ? nil : (capability, arg)
+        }
+        for (index, use) in named.enumerated() {
+            let inRow = row.first { $0.cap == use.capability }
+            let twice = named.enumerated().contains {
+                $0.offset != index && $0.element.capability == use.capability && (use.arg.isInout || $0.element.arg.isInout)
+            }
+            if twice || (inRow.map { use.arg.isInout || $0.isInout } ?? false) {
+                diagnostics.error(
+                    .exclusivity,
+                    "`\(types.format(use.capability, symbols: symbols))` is used twice by this call, once `inout` (§8.1)",
+                    at: use.arg.span)
+                return
+            }
         }
     }
 

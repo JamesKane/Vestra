@@ -1408,3 +1408,11 @@ struct Guard { var n: Int
     let (_, bad, _) = checkSources(files: [("bad.vst", prelude + "func f() { wide() }")])
     #expect(bad.hasErrors)
 }
+
+@Test func inoutCapabilitiesHaveOneUser() {
+    let prelude = "module m\ncapability struct R {}\nfunc one(_ a: inout R) using inout R {}\nfunc plain(_ a: inout R) {}\n"
+    let (_, ok, sm) = checkSources(files: [("ok.vst", prelude + "func f() using inout R { plain(&R) }")])
+    #expect(!ok.hasErrors, "\(ok.renderAll(using: sm))")
+    let (_, bad, _) = checkSources(files: [("bad.vst", prelude + "func f() using inout R { one(&R) }")])
+    #expect(bad.hasErrors)
+}
