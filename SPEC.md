@@ -637,7 +637,7 @@ A capability is one of four kinds of type named in a `using` row:
 ### 8.2 Rows on functions, closures and generics
 
 - `using Cap1, inout Cap2` declares required capabilities in the signature. A call is legal only where every capability in the callee's row is in scope with at least the required mode (an `inout` binding satisfies both `Cap` and `inout Cap`; a `read` binding satisfies only `Cap`).
-- `with` is an expression (evaluating to its block's final expression) and binds lexically. A nested `with` of the same capability shadows the outer one for its block. `with Cap = place` borrows `place` `read` for the block; `with Cap = &place` borrows `place` `inout` for the block; `with Cap = expression` over a temporary owns it for the block (satisfies `read` or `inout`), so the temporary may not be `linear`.
+- `with` is an expression (evaluating to its block's final expression) and binds lexically. A nested `with` of the same capability shadows the outer one for its block. `with Cap = place` borrows `place` `read` for the block; `with Cap = &place` borrows `place` `inout` for the block; `with Cap = expression` over a temporary owns it for the block (satisfies `read` or `inout`), so the temporary may not be `linear`. A view of a capability bound to a place is a view of that place (§5.4): it may leave the block while the place lives, and holds the place as the capability did. Over a temporary, it may not leave the block.
 - **Row polymorphism:** Higher-order functions abstract over unknown capability sets (including their `read`/`inout` modes) with a row parameter, declared `using C` in the generic list:
   `func forEach[T, using C](_ xs: Span[T], _ f: nonescaping (T) using C -> Unit) using C`
 - **Rows are sets.** Order and repetition do not matter; combining `Cap` and `inout Cap` in one row produces `inout Cap`. An explicit row argument is written `using (...)`: `retry[using (Db, inout Log)](...)`, or `using ()` for the empty row.
@@ -1445,6 +1445,7 @@ For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm
 - *Proposed (2026-12-27):* dynamic libraries with a Vestra interface that load with the program (§13.1). An independent review attacked the design twice, but has not seen this wording. No compiler has it.
 - *Accepted (2026-12-27), not yet independently reviewed:* dynamic libraries with a C interface (§13). The types an `@extern` signature may hold are listed, nothing unwinds through Vestra, and `asFunction` turns an address into a foreign function (§12.3).
 - *Accepted (2026-12-27), from a compiler author's questions, not yet independently reviewed:*
+  - A view of a capability bound to a place is a view of the place (§8.2).
   - What a `where` constraint may name, and what the header of an extension may look like (§7.2); a method with a receiver has no `addr`, and braces in an `asm` template are doubled (§12.3); `shuffle` has a declaration (§11).
   - The pins of `dyn P` and of `P` in a row include what `P` inherits (§7.3). Without that, an inherited method returned a value of unknown type.
   - A binding declared without a value gets its first one whole, a `let` once on each path (§5.7); a scrutinee is held while a binding from it is live, and bare names under `inout` bind `inout` at any depth (§5.6); members of a protocol have different names (§7.3).
