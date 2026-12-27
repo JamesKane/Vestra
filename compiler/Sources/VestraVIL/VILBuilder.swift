@@ -306,7 +306,7 @@ public final class VILBuilder {
     public func isImplicitlyCopyable(_ ty: TypeID, typeParamBounds: [SymbolID: [TypeID]] = [:]) -> Bool {
         switch program.types[ty] {
         case .typeParam:
-            return program.rules.conforms(ty, to: program.symbols.trivialProtoSym, typeParamBounds: typeParamBounds)
+            return program.rules.conforms(ty, to: program.symbols.primitiveProtoSym, typeParamBounds: typeParamBounds)
         case .error, .intLiteral, .floatLiteral, .metatype, .module:
             return true
         case .primitive(.str), .dynBound:
@@ -441,14 +441,20 @@ private final class FnLowerCtx {
 
     /// A `linear` temporary that is only looked at is never consumed (§5.5).
     func rejectUnconsumedTemporary(_ value: LoweredValue, of expr: ExprID, at span: SourceSpan) {
-        // An element reached through a view is memory, not a temporary: only what a
-        // call or a literal has just made is one.
-        switch ast.arena[expr].kind {
-        case .call, .try, .tuple, .arrayLiteral: break
-        default: return
-        }
+        guard isTemporary(expr) else { return }
         if value.place == nil && builder.isLinearType(value.type, typeParamBounds: typeParamBounds) {
             builder.diagnostics.error(.linearNotConsumed, "this `linear` temporary is only borrowed, so nothing consumes it: bind it first (§5.5)", at: span)
+        }
+    }
+
+    /// Whether an expression makes a value of its own. An element reached through a
+    /// view is memory, not a temporary.
+    func isTemporary(_ expr: ExprID) -> Bool {
+        switch ast.arena[expr].kind {
+        case .call, .try, .tuple, .arrayLiteral, .if, .match, .do: return true
+        case .forceUnwrap(let inner): return isTemporary(inner)
+        case .binary(let op, _, _): return op == .nilCoalesce
+        default: return false
         }
     }
 
@@ -695,6 +701,18 @@ private final class FnLowerCtx {
         }
         for local in owned {
             body.locals[local.rawValue].kind = .local
+            // An exit above the first mention of it leaves it behind too.
+            for block in body.blocks {
+                switch block.terminator {
+                case .returnValue(_, let span), .throwErr(_, let span):
+                    let ends = block.instructions.contains { inst in
+                        if case .scopeExit(let locals, _) = inst { return locals.contains(local) }
+                        return false
+                    }
+                    if !ends { block.instructions.append(.scopeExit(locals: [local], span: span)) }
+                default: break
+                }
+            }
         }
         return moved
     }
@@ -1063,7 +1081,12 @@ private final class FnLowerCtx {
         switch condition {
         case .expr(let condExpr):
             _ = lowerExpr(condExpr, mode: .read)
-            terminate(.condBr(thenBlock: bodyBB, elseBlock: exitBB))
+            if case .boolLiteral(true) = ast.arena[condExpr].kind {
+                // Control leaves `while true` only by `break` (§7.1).
+                terminate(.br(bodyBB))
+            } else {
+                terminate(.condBr(thenBlock: bodyBB, elseBlock: exitBB))
+            }
             switchToBlock(bodyBB)
             loopStack.append(LoopTargets(label: label, headerBlock: headerBB, exitBlock: exitBB, scopeDepth: scopeDepth, isConsuming: false))
             _ = lowerBlock(body, expectedResult: false)
@@ -1098,6 +1121,7 @@ private final class FnLowerCtx {
 
     private func lowerFor(label: String?, pattern patID: PatternID, isSink: Bool, iterable iterExpr: ExprID, body: Block, span: SourceSpan) {
         let iterVal = lowerExpr(iterExpr, mode: isSink ? .sink : .read)
+        if !isSink { rejectUnconsumedTemporary(iterVal, of: iterExpr, at: ast.arena[iterExpr].span) }
         // An `Iterator` is changed by each step, and what it yields is owned.
         let yielded = builder.program.iteratorLoops[fileID]?[iterExpr]
         let elemTy = yielded ?? elementTypeOfIterable(iterVal.type)
@@ -1209,6 +1233,12 @@ private final class FnLowerCtx {
 
         case .optionalMember(let baseExpr, let fieldName):
             let baseVal = lowerExpr(baseExpr, mode: .read)
+            rejectUnconsumedTemporary(baseVal, of: baseExpr, at: node.span)
+            var wrapped = ty
+            if case .optional(let w) = builder.program.types[ty] { wrapped = w }
+            if mode == .sink, !builder.isImplicitlyCopyable(wrapped, typeParamBounds: typeParamBounds) {
+                builder.diagnostics.error(.moveOutOfBorrow, "cannot move `\(fieldName)` out through `?.`; bind the value with `if let` or `match` (§5.7)", at: node.span)
+            }
             return LoweredValue(operand: .constant("?.\(fieldName)"), type: ty, carried: baseVal.loanFrom)
 
         case .bracketApply(let baseExpr, let args):
@@ -1226,6 +1256,7 @@ private final class FnLowerCtx {
                     return lowerPlaceUse(place, type: ty, mode: mode, span: node.span)
                 }
                 let baseVal = lowerExpr(baseExpr, mode: .read)
+                rejectUnconsumedTemporary(baseVal, of: baseExpr, at: node.span)
                 for a in args { if case .arg(let ca) = a.kind { _ = lowerExpr(ca.expr, mode: .read) } }
                 emitBoundsCheck(baseExpr, args, span: node.span)
                 return LoweredValue(operand: .constant("elem"), type: ty, carried: baseVal.loanFrom)
@@ -1254,10 +1285,14 @@ private final class FnLowerCtx {
             }
             return LoweredValue(operand: .constant("unop"), type: ty, carried: v.loanFrom)
 
+        case .binary(.nilCoalesce, let lhs, let rhs):
+            return lowerCoalesce(lhs, rhs, mode: mode, type: ty, span: node.span)
+
         case .binary(let op, let lhs, let rhs):
-            _ = lowerExpr(lhs, mode: .read)
-            // The right side of `&&`, `||` and `??` may not run (§5.6).
-            if op == .logicalAnd || op == .logicalOr || op == .nilCoalesce {
+            let left = lowerExpr(lhs, mode: .read)
+            rejectUnconsumedTemporary(left, of: lhs, at: ast.arena[lhs].span)
+            // The right side of `&&` and `||` may not run (§5.6).
+            if op == .logicalAnd || op == .logicalOr {
                 let right = fn.addBlock(label: "rhs"), merge = fn.addBlock(label: "rhs.done")
                 terminate(.condBr(thenBlock: right, elseBlock: merge))
                 switchToBlock(right)
@@ -1265,7 +1300,8 @@ private final class FnLowerCtx {
                 terminate(.br(merge))
                 switchToBlock(merge)
             } else {
-                _ = lowerExpr(rhs, mode: .read)
+                let right = lowerExpr(rhs, mode: .read)
+                rejectUnconsumedTemporary(right, of: rhs, at: ast.arena[rhs].span)
             }
             if !cannotTrap(op, by: rhs, of: exprType(lhs)) {
                 emitBinaryArithInst(op: op, type: exprType(lhs), span: node.span)
@@ -1374,6 +1410,31 @@ private final class FnLowerCtx {
         case .comptimeBlock, .comptimeExpr:
             return LoweredValue(operand: .constant("comptime"), type: ty)
         }
+    }
+
+    /// `a ?? b` takes `a`, and `b` only when `a` is `nil` (§5.6, §9).
+    private func lowerCoalesce(_ lhs: ExprID, _ rhs: ExprID, mode: ParamMode, type: TypeID, span: SourceSpan) -> LoweredValue {
+        let copies = builder.isImplicitlyCopyable(type, typeParamBounds: typeParamBounds)
+        let operandMode: ParamMode = copies ? .read : mode
+        func operand(_ expr: ExprID) -> LoweredValue {
+            let value = lowerExpr(expr, mode: operandMode)
+            if operandMode != .sink { rejectUnconsumedTemporary(value, of: expr, at: ast.arena[expr].span) }
+            return value
+        }
+        let held = pendingLinear
+        let left = operand(lhs)
+        if operandMode == .sink { hold(left) }
+        let other = fn.addBlock(label: "rhs"), merge = fn.addBlock(label: "rhs.done")
+        terminate(.condBr(thenBlock: other, elseBlock: merge))
+        switchToBlock(other)
+        let right = operand(rhs)
+        terminate(.br(merge))
+        switchToBlock(merge)
+        pendingLinear = held
+        let dst = makeTemp(type: type, span: span)
+        build(dst, from: [left, right], span: span)
+        emit(.initPlace(Place(root: dst), value: .unit, isNilInit: false, span: span))
+        return LoweredValue(operand: .local(dst), type: type, localID: dst)
     }
 
     /// After a `try`: an error leaves for the innermost `do`, or for the caller.
@@ -1649,8 +1710,17 @@ private final class FnLowerCtx {
 
         // 2. Struct / RawCell / Numeric constructor call
         let calleeTy = exprType(calleeExpr)
-        if case .metatype = builder.program.types[calleeTy] {
-            let values = args.map { lowerExpr($0.expr, mode: .sink) }
+        var constructs = false
+        if case .metatype = builder.program.types[calleeTy] { constructs = true }
+        if case .implicitMember = ast.arena[calleeExpr].kind { constructs = true }
+        if constructs {
+            let held = pendingLinear
+            let values = args.map { arg in
+                let value = lowerExpr(arg.expr, mode: .sink)
+                hold(value)
+                return value
+            }
+            pendingLinear = held
             let tmp = makeTemp(type: resultType, span: span)
             build(tmp, from: values, span: span)
             emit(.initPlace(Place(root: tmp), value: .unit, isNilInit: false, span: span))
@@ -1668,9 +1738,10 @@ private final class FnLowerCtx {
         var callArgs: [VILCallArg] = []
 
 
+        let heldBefore = pendingLinear
         // Calling a `linear` function value consumes it (§7.4).
         let consumesCallee = fSym == nil && builder.isLinearType(exprType(calleeExpr), typeParamBounds: typeParamBounds)
-        if consumesCallee { _ = lowerExpr(calleeExpr, mode: .sink) }
+        if consumesCallee { hold(lowerExpr(calleeExpr, mode: .sink)) }
 
         // What the signature says about where the result's views come from (§5.4).
         var bounded: [BoundedEntry] = []
@@ -1694,7 +1765,16 @@ private final class FnLowerCtx {
         // Evaluate receiver if method call (`obj.method(...)`)
         let rawCallee: ExprID
         if case .bracketApply(let inner, _) = ast.arena[calleeExpr].kind { rawCallee = inner } else { rawCallee = calleeExpr }
-        if !consumesCallee, case .member(let recvExpr, _) = ast.arena[rawCallee].kind {
+        // After `?.` nothing more happens when the receiver is `nil` (§9).
+        var skipped: (block: BlockID, merge: BlockID)? = nil
+        var receiver: ExprID? = nil
+        var isChained = false
+        switch ast.arena[rawCallee].kind {
+        case .member(let base, _): receiver = base
+        case .optionalMember(let base, _): receiver = base; isChained = true
+        default: break
+        }
+        if !consumesCallee, let recvExpr = receiver {
             let recvTy = exprType(recvExpr)
             switch builder.program.types[recvTy] {
             case .module, .metatype:
@@ -1710,7 +1790,14 @@ private final class FnLowerCtx {
                     activeBorrows.append(b)
                     bid = b
                 }
+                if recvMode == .sink { hold(rv) }
                 callArgs.append(VILCallArg(mode: recvMode, operand: rv.operand, borrowID: bid, span: ast.arena[recvExpr].span))
+                if isChained {
+                    let call = fn.addBlock(label: "chain.call")
+                    skipped = (fn.addBlock(label: "chain.nil"), fn.addBlock(label: "chain.done"))
+                    terminate(.condBr(thenBlock: call, elseBlock: skipped!.block))
+                    switchToBlock(call)
+                }
                 // Calling a function held in a field borrows that field, not all of the receiver.
                 if lent == nil {
                     loanArgs.append(loanArgument(rv, mode: recvMode, declaredType: recvTy, contribution: contribution(of: "self"), span: ast.arena[recvExpr].span))
@@ -1763,7 +1850,6 @@ private final class FnLowerCtx {
         }
 
         // Evaluate arguments left-to-right (§5.6), emitting borrows as each arg is evaluated!
-        let heldBefore = pendingLinear
         let slots = fSym.map { argumentSlots(labels: args.map(\.label), params: $0.params) } ?? Array(args.indices)
         for (position, arg) in args.enumerated() {
             let i = slots[position]
@@ -1844,6 +1930,15 @@ private final class FnLowerCtx {
         // End all argument borrows after the call returns (§5.6)
         for b in activeBorrows.reversed() {
             emit(.endBorrow(b, span: span))
+        }
+
+        if let skipped {
+            terminate(.br(skipped.merge))
+            switchToBlock(skipped.block)
+            if let dst { emit(.initPlace(Place(root: dst), value: .nilConst, isNilInit: true, span: span)) }
+            for b in activeBorrows.prefix(1) { emit(.endBorrow(b, span: span)) }
+            terminate(.br(skipped.merge))
+            switchToBlock(skipped.merge)
         }
 
         return LoweredValue(operand: dst.map { .local($0) } ?? .unit, type: resultType, localID: dst)
@@ -1978,7 +2073,24 @@ private final class FnLowerCtx {
         for (i, _) in arms.enumerated() {
             armBBs.append(fn.addBlock(label: "match.arm\(i)"))
         }
-        terminate(.switchEnum(targets: armBBs))
+        // With guards the arms are tried in turn, so that what a failing guard did
+        // reaches the arms below it (§6.2).
+        var testBBs: [BlockID] = []
+        if arms.contains(where: { $0.guardExpr != nil }) {
+            testBBs = arms.indices.map { fn.addBlock(label: "match.test\($0)") }
+            terminate(.br(testBBs[0]))
+            for (i, arm) in arms.enumerated() {
+                switchToBlock(testBBs[i])
+                if i == arms.count - 1 || arm.patterns.allSatisfy(isIrrefutable) {
+                    terminate(.br(armBBs[i]))
+                } else {
+                    terminate(.condBr(thenBlock: armBBs[i], elseBlock: testBBs[i + 1]))
+                }
+            }
+        } else {
+            terminate(.switchEnum(targets: armBBs))
+        }
+        let ownsScrutinee = isSink || (scrutVal.place == nil && isTemporary(scrutinee))
 
         let wantRes = resultType != builder.program.types.unitType
         let dst = wantRes ? makeTemp(type: resultType, span: span) : nil
@@ -1994,6 +2106,9 @@ private final class FnLowerCtx {
                 }
                 _ = lowerExpr(guardExpr, mode: .read)
                 popScope(span: arm.span)
+                let body = fn.addBlock(label: "match.body\(i)")
+                terminate(.condBr(thenBlock: body, elseBlock: i + 1 < arms.count ? testBBs[i + 1] : mergeBB))
+                switchToBlock(body)
             }
 
             pushScope()
@@ -2001,7 +2116,8 @@ private final class FnLowerCtx {
                 var holder: LocalID? = nil
                 if isInout, let place = scrutVal.place { holder = holdScrutinee(place, type: scrutVal.type, span: arm.span) }
                 bindPattern(pat, value: scrutVal, isMutable: false, isBorrowed: !isSink && scrutVal.place != nil, borrowSource: scrutVal.place, span: arm.span, holder: holder)
-            } else if arm.isDefault && isSink && builder.isLinearType(scrutVal.type, typeParamBounds: typeParamBounds) {
+            } else if arm.isDefault && ownsScrutinee && builder.isLinearType(scrutVal.type, typeParamBounds: typeParamBounds)
+                        && defaultMayDiscard(scrutVal.type, after: Array(arms[..<i])) {
                 builder.diagnostics.error(.linearNotConsumed, "`default` cannot discard a `linear` scrutinee (§5.5)", at: arm.span)
             }
             switch arm.body {
@@ -2020,6 +2136,43 @@ private final class FnLowerCtx {
 
         switchToBlock(mergeBB)
         return LoweredValue(operand: dst.map { .local($0) } ?? .unit, type: resultType, localID: dst)
+    }
+
+    private func isIrrefutable(_ pattern: PatternID) -> Bool {
+        switch ast.arena[pattern].kind {
+        case .wildcard, .ident, .letBinding: return true
+        case .inoutBinding(let inner): return isIrrefutable(inner)
+        case .tuple(let elements): return elements.allSatisfy(isIrrefutable)
+        default: return false
+        }
+    }
+
+    /// Whether a `default` below these arms could take a `linear` value with it (§5.5).
+    private func defaultMayDiscard(_ type: TypeID, after arms: [MatchArm]) -> Bool {
+        var named: Set<String> = []
+        for arm in arms where arm.guardExpr == nil {
+            for pattern in arm.patterns {
+                switch ast.arena[pattern].kind {
+                case .optionalSome(let inner) where isIrrefutable(inner): named.insert("some")
+                case .enumCase(let name, let parts) where parts.allSatisfy(isIrrefutable): named.insert(name)
+                default: break
+                }
+            }
+        }
+        switch builder.program.types[type] {
+        case .optional:
+            return !named.contains("some")
+        case .nominal(let sym, let args):
+            guard case .enum(let e) = builder.program.symbols[sym], !e.modifiers.contains(.linear) else { return true }
+            let subst = builder.program.rules.buildSubstitution(params: e.genericParams, args: args)
+            return e.cases.contains { c in
+                !named.contains(c.name) && c.payloads.contains {
+                    builder.isLinearType(builder.program.rules.substitute($0.type, with: subst), typeParamBounds: typeParamBounds)
+                }
+            }
+        default:
+            return true
+        }
     }
 
     private func lowerClosure(params: [String], body: Block, closureType: TypeID, span: SourceSpan) -> LoweredValue {

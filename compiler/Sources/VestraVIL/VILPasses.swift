@@ -224,6 +224,26 @@ public final class VILVerifier {
             }
         }
 
+        /// Only a constant index names one element (§5.7).
+        mutating func setKnownNil(_ place: Place) {
+            if !place.projections.contains(.dynIndex) { nilMap[place] = .knownNil }
+        }
+
+        /// What is known of a value and of its fields goes with it to its new place (§5.7).
+        mutating func carryNil(from operand: VILOperand, to dest: Place) {
+            let source: Place
+            switch operand {
+            case .place(let p): source = p
+            case .local(let l): source = Place(root: l)
+            default: return
+            }
+            for (k, v) in nilMap where v == .knownNil && source.isPrefix(of: k) {
+                var moved = dest
+                for projection in k.projections.dropFirst(source.projections.count) { moved = moved.appending(projection) }
+                setKnownNil(moved)
+            }
+        }
+
         mutating func clearNilOverlapping(_ place: Place) {
             for k in Array(nilMap.keys) where k.overlaps(place) {
                 nilMap.removeValue(forKey: k)
@@ -301,7 +321,7 @@ public final class VILVerifier {
                         } else if let (child, mSpan) = cur.movedChild(of: p) {
                             diagnostics.error(
                                 .useAfterMove,
-                                "field `\(child)` of `inout` parameter `\(local.name)` must be re-initialized before function exit (§5.7)",
+                                "field `\(formatPlace(child, in: fn))` of `inout` parameter `\(local.name)` must be re-initialized before function exit (§5.7)",
                                 at: fn.span,
                                 labels: [DiagnosticLabel(span: mSpan, message: "moved here")]
                             )
@@ -323,12 +343,13 @@ public final class VILVerifier {
         emitDiagnostics: Bool
     ) {
         switch inst {
-        case .initPlace(let p, _, let isNil, _):
+        case .initPlace(let p, let value, let isNil, _):
             state.setInitialized(p)
+            state.clearNilOverlapping(p)
             if isNil {
-                state.nilMap[p] = .knownNil
+                state.setKnownNil(p)
             } else {
-                state.clearNilOverlapping(p)
+                state.carryNil(from: value, to: p)
             }
 
         case .scopeExit(let locals, let span):
@@ -356,8 +377,10 @@ public final class VILVerifier {
                     checkPlaceInitialized(capture.place, state: state, fn: fn, at: span)
                 }
             }
+            // §5.7: a closure that borrows a place `inout` may fill it.
+            for capture in captures where capture.mode == .inoutMut { state.clearNilOverlapping(capture.place) }
 
-        case .assignPlace(let p, _, let isNil, let span):
+        case .assignPlace(let p, let value, let isNil, let span):
             if emitDiagnostics {
                 let info = fn.locals[p.root.rawValue]
                 let rootState = state.initState(of: Place(root: p.root))
@@ -388,10 +411,11 @@ public final class VILVerifier {
                 }
             }
             state.setInitialized(p)
+            state.clearNilOverlapping(p)
             if isNil {
-                state.nilMap[p] = .knownNil
+                state.setKnownNil(p)
             } else {
-                state.clearNilOverlapping(p)
+                state.carryNil(from: value, to: p)
             }
 
         case .readPlace(let p, let span):
@@ -449,9 +473,7 @@ public final class VILVerifier {
             state.setMoved(p, at: span)
             if let dest {
                 state.setInitialized(Place(root: dest))
-                if state.nilMap[p] == .knownNil {
-                    state.nilMap[Place(root: dest)] = .knownNil
-                }
+                state.carryNil(from: .place(p), to: Place(root: dest))
             }
 
         case .copyPlace(let p, let explicit, let dest, let span):
@@ -482,7 +504,7 @@ public final class VILVerifier {
             if emitDiagnostics {
                 checkPlaceInitialized(p, state: state, fn: fn, at: span)
             }
-            state.nilMap[p] = .knownNil
+            state.setKnownNil(p)
             if let dest {
                 state.setInitialized(Place(root: dest))
             }
@@ -503,7 +525,7 @@ public final class VILVerifier {
             }
 
         case .assumeKnownNil(let p, _):
-            state.nilMap[p] = .knownNil
+            state.setKnownNil(p)
 
         case .clearKnownNil(let p, _):
             state.clearNilOverlapping(p)
@@ -645,7 +667,9 @@ public final class VILVerifier {
         let parts: [(String, Int, TypeID)]
         switch program.types[type] {
         case .nominal(let sym, let args):
-            guard case .struct(let s) = program.symbols[sym], !s.modifiers.contains(.linear), !s.hasDeinit else { return false }
+            // A built-in such as `RawCell` holds what no field of it names.
+            guard sym != program.symbols.rawCellSym,
+                  case .struct(let s) = program.symbols[sym], !s.modifiers.contains(.linear), !s.hasDeinit else { return false }
             let subst = program.rules.buildSubstitution(params: s.genericParams, args: args)
             parts = s.fields.enumerated().map { ($1.name, $0, program.rules.substitute($1.type, with: subst)) }
         case .tuple(let elements):
