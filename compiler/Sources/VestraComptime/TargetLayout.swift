@@ -323,7 +323,8 @@ public final class TargetLayout {
 
     private func computeStructLayout(_ s: StructSymbol, args: [TypeArg]) -> TypeLayoutInfo? {
         let subst = rules.buildSubstitution(params: s.genericParams, args: args)
-        let repr = parseRepr(attributes: s.attributes, declFileID: s.declFileID, diagnostics: nil)
+        var repr = parseRepr(attributes: s.attributes, declFileID: s.declFileID, diagnostics: nil)
+        repr.minAlign = max(repr.minAlign, s.minAlign)
 
         // Resolve each field's concrete type, layout, and optional @bits(N)
         struct ResolvedField {
@@ -394,7 +395,9 @@ public final class TargetLayout {
                     if bitCursor % 8 != 0 {
                         bitCursor = ((bitCursor + 7) / 8) * 8
                     }
-                    let byteOff = bitCursor / 8
+                    // `packed(N)` caps each field's alignment at `N`.
+                    let byteOff = alignUp(bitCursor / 8, to: min(f.layout.alignment, s.packLimit))
+                    bitCursor = byteOff * 8
                     fields.append(FieldLayout(
                         name: f.name,
                         type: f.type,
@@ -406,7 +409,7 @@ public final class TargetLayout {
                 }
             }
             let rawBytes = (bitCursor + 7) / 8
-            let align = max(1, repr.minAlign)
+            let align = max(repr.minAlign, resolved.map { min($0.layout.alignment, s.packLimit) }.max() ?? 1)
             let total = alignUp(rawBytes, to: align)
             let hasPad = total > rawBytes || (bitCursor % 8 != 0)
             return TypeLayoutInfo(
@@ -516,7 +519,10 @@ public final class TargetLayout {
                         diagnostics?.error(.typeMismatch, "unknown `@repr` option `\(name)`", at: arg.span)
                     }
                 case .call(let callee, let callArgs):
-                    if case .ident("align") = ast.arena[callee].kind,
+                    // The type checker reads and checks the arguments.
+                    if case .ident("packed") = ast.arena[callee].kind {
+                        opts.isPacked = true
+                    } else if case .ident("align") = ast.arena[callee].kind,
                        let first = callArgs.first,
                        let n = extractPositiveInt(first.expr, in: ast)
                     {
@@ -525,6 +531,8 @@ public final class TargetLayout {
                         } else {
                             diagnostics?.error(.typeMismatch, "`@repr(align(\(n)))` alignment must be a power of two (§6.3)", at: arg.span)
                         }
+                    } else if case .ident("align") = ast.arena[callee].kind {
+                        break
                     } else {
                         diagnostics?.error(.typeMismatch, "invalid `@repr(...)` argument", at: arg.span)
                     }

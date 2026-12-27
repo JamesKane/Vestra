@@ -117,13 +117,15 @@ extension TypeChecker {
         checkVisibility(of: sym, name: path.joined, at: path.span)
         var targetTy: TypeID
         var isMutPtr = false
+        var mayBeMissing = false
         switch symbols[sym] {
         case .staticVar(let sv):
             if sv.isThreadLocal {
                 diagnostics.error(.typeMismatch, "a `@thread_local static` has no `addr`: it is reached only by `\(sv.name).access(f)` (§4.3)", at: path.span)
             }
             targetTy = sv.type
-            isMutPtr = sv.isNoInit
+            isMutPtr = sv.isNoInit || sv.isExtern
+            mayBeMissing = sv.isWeak
         case .func(let f) where indexExpr == nil:
             // §12.3: the address of a function is a function pointer; a handler's
             // cannot be called.
@@ -133,6 +135,10 @@ extension TypeChecker {
                 diagnostics.error(.typeMismatch, "a method with a receiver has no address: write a closure that calls it (§12.3)", at: span)
                 return types.errorType
             }
+            requireFeatures(of: f, at: span)
+            // A foreign function's value has `Extern` in its row (§7.3).
+            var row = f.capabilities
+            if case .function(_, _, _, _, _, let full, _, _) = types[funcType(of: f, subst: [:])] { row = full }
             if !f.genericParams.isEmpty {
                 pendingGenericFunc[exprID] = (sym, [])
                 if let made = instantiatedFunctionValue(exprID, funcType(of: f, subst: [:]), expected: expected, at: span) {
@@ -145,7 +151,7 @@ extension TypeChecker {
             return types.function(
                 traits: FnTraits.pointer.union(.convention(allASTs[f.declFileID].map { conventionIndex(f.attributes, in: $0) } ?? 0)),
                 isNoPanic: f.attributes.contains { $0.name == "nopanic" },
-                params: f.params.map { FnParamType(mode: $0.mode, type: $0.type) }, capabilities: f.capabilities,
+                params: f.params.map { FnParamType(mode: $0.mode, type: $0.type) }, capabilities: row,
                 throwsType: f.throwsType, returnType: f.returnType)
         default:
             diagnostics.error(.typeMismatch, "`addr(...)` requires a `static` declaration, found `\(path.joined)`", at: path.span)
@@ -167,7 +173,8 @@ extension TypeChecker {
             }
         }
         let ptrSym = isMutPtr ? symbols.mutPtrSym : symbols.ptrSym
-        return types.intern(.nominal(ptrSym, [.type(targetTy)]))
+        let pointer = types.intern(.nominal(ptrSym, [.type(targetTy)]))
+        return mayBeMissing ? types.optional(pointer) : pointer
     }
 
     /// Decodes the exact byte length of a `b"..."` literal, handling escapes (`\n`, `\xHH`, `\u{...}`).
@@ -298,6 +305,12 @@ extension TypeChecker {
                 if repeated {
                     diagnostics.error(.typeMismatch, "`\(operand.register)` names two operands (§12.3)", at: operand.span)
                 }
+                // The value has the size of the register that is named.
+                if operand.isRegisterString, let bytes = registerBytes(operand.register),
+                   let type = exprTypes[currentFile]?[operand.expr], type != types.errorType,
+                   let layout = rules.layout(of: types.defaultLiteralType(type)), layout.size != bytes {
+                    diagnostics.error(.typeMismatch, "`\(operand.register)` holds \(bytes) byte(s), and the value has \(layout.size) (§12.3)", at: operand.span)
+                }
             }
         }
         let named = args.reduce(into: names) { found, arg in
@@ -308,6 +321,32 @@ extension TypeChecker {
         if !isVolatile && !hasOutput {
             diagnostics.error(.typeMismatch, "a block with no outputs must be volatile (§12.3)", at: span)
         }
+    }
+
+    /// The size of an integer register, where its name says it.
+    private func registerBytes(_ name: String) -> Int? {
+        if target.triple.hasPrefix("x86_64") {
+            let letters = ["a", "b", "c", "d"], pointers = ["si", "di", "bp", "sp"]
+            if letters.contains(where: { name == $0 + "l" || name == $0 + "h" }) || pointers.contains(where: { name == $0 + "l" }) { return 1 }
+            if letters.contains(where: { name == $0 + "x" }) || pointers.contains(name) { return 2 }
+            if letters.contains(where: { name == "e" + $0 + "x" }) || pointers.contains(where: { name == "e" + $0 }) { return 4 }
+            if letters.contains(where: { name == "r" + $0 + "x" }) || pointers.contains(where: { name == "r" + $0 }) { return 8 }
+            if name.hasPrefix("r"), let n = Int(name.dropFirst().prefix(while: \.isNumber)), (8...15).contains(n) {
+                switch name.drop(while: { $0 == "r" }).drop(while: \.isNumber) {
+                case "b": return 1
+                case "w": return 2
+                case "d": return 4
+                case "": return 8
+                default: return nil
+                }
+            }
+        } else if target.triple.hasPrefix("aarch64") || target.triple.hasPrefix("arm64") {
+            if let n = Int(name.dropFirst()), (0...30).contains(n) {
+                if name.hasPrefix("w") { return 4 }
+                if name.hasPrefix("x") { return 8 }
+            }
+        }
+        return nil
     }
 
     /// A brace of the assembly's own is doubled; a single one encloses the name of
@@ -333,6 +372,9 @@ extension TypeChecker {
         if name == "_" { return }
         if scopes.isEmpty { scopes.append([:]) }
         lateNames.removeAll { $0.scope >= scopes.count || ($0.scope == scopes.count - 1 && $0.name == name) }
+        // A binding of a `dyn` is a read view, `var` or not (§7.3); an `inout`
+        // parameter takes its name out again.
+        if case .dynBound = types[type] { readDynBindings.insert(name) } else { readDynBindings.remove(name) }
         scopes[scopes.count - 1][name] = (type, isMutable, isOwned)
     }
 
@@ -456,6 +498,7 @@ extension TypeChecker {
 
     func verifyGenericBounds(params: [GenericParamInfo], subst: [SymbolID: TypeArg], at span: SourceSpan) {
         for p in params {
+            if case .type(let argument) = subst[p.symbol] { typeArgumentUses.append((p.symbol, argument, span)) }
             if case .const(.list(let positions)) = subst[p.symbol] {
                 for width in shuffleWidths[p.symbol] ?? [] { for position in positions { checkLane(position, within: width, at: span) } }
             }

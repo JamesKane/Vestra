@@ -72,7 +72,8 @@ extension TypeChecker {
         guard threadLocalAccessors[callee] != nil, case .func(let f) = symbols[callee] else { return }
         for param in f.genericParams {
             switch inferred[param.symbol] {
-            case .row(let row) where row.contains(where: { isSuspend($0.cap) }):
+            // An unbounded row parameter may stand for a row with `Suspend` in it.
+            case .row(let row) where row.contains(where: { isSuspend($0.cap) || mayHoldSuspend($0.cap) }):
                 diagnostics.error(.rowBound, "the function given to `access` may not suspend: a fiber could resume on another thread (§4.3)", at: span)
             case .type(let result) where !rules.conforms(result, to: symbols.escapableProtoSym, typeParamBounds: typeParamBounds):
                 diagnostics.error(.viewEscapes, "what `access` returns must be `Escapable`: a view of a thread-local may not leave it (§4.3)", at: span)
@@ -86,6 +87,11 @@ extension TypeChecker {
 }
 
 extension TypeChecker {
+    private func mayHoldSuspend(_ cap: TypeID) -> Bool {
+        guard case .typeParam(let param) = types[cap] else { return false }
+        return (typeParamBounds[param] ?? []).isEmpty
+    }
+
     func isUnsigned(_ type: TypeID) -> Bool {
         if case .primitive(let p) = types[type] { return p.rawValue.hasPrefix("UInt") }
         return false

@@ -44,6 +44,10 @@ extension TypeChecker {
             return types.errorType
         }
 
+        if calleeFuncSymbol[calleeExpr] == symbols.assertSym && !isInComptimeContext {
+            diagnostics.error(.comptimeAssert, "`assert` is a compile-time operation: write it in a `comptime` block (§10)", at: span)
+        }
+
         if calleeFuncSymbol[calleeExpr] == symbols.embedBytesSym {
             for a in args { _ = checkExpr(a.expr, expected: types.strConstType) }
             guard let size = embeddedSize(args) else { return types.errorType }
@@ -54,6 +58,8 @@ extension TypeChecker {
         if let special = pendingBuiltinCalls[calleeExpr] {
             switch special {
             case .numericConvert(let targetTy):
+                // `toChecked` yields `T?`.
+                if case .function(_, _, _, _, _, _, _, let result) = types[calleeTy] { return result }
                 return targetTy ?? types.errorType
             case .typeOf:
                 return types.intern(.nominal(symbols.typeSym, []))
@@ -68,14 +74,16 @@ extension TypeChecker {
                 diagnostics.error(.typeMismatch, "`loadAs` names its type, as in `loadAs[UInt32](at:)`", at: span)
                 return types.errorType
             case .ptrFromAddress(let ptrSym, let elemTy):
-                requireBuiltinCapability(["RawMemory"], operation: "`fromAddress`", at: span)
                 if let arg = args.first {
                     let aTy = checkExpr(arg.expr, expected: types.uintType)
                     checkAssignable(from: aTy, to: types.uintType, at: arg.span)
                 }
                 return types.intern(.nominal(ptrSym, [.type(elemTy)]))
             case .rawMemoryOp(let opParams, let retTy, let opName):
-                requireBuiltinCapability(["RawMemory"], operation: opName, at: span)
+                // A method is gated where it is named; `cast[U]` only here.
+                if case .bracketApply = currentAST.arena[calleeExpr].kind {
+                    requireBuiltinCapability(["RawMemory"], operation: opName, at: span)
+                }
                 var opParams = opParams
                 var retTy = retTy
                 // Without a type argument the element comes from the pointer.
@@ -105,6 +113,11 @@ extension TypeChecker {
                     }
                     if let exp { checkAssignable(from: got, to: exp, at: arg.span) }
                 }
+                // Safe code reads and writes its elements, so they are not views (§12.1).
+                if case .nominal(let view, let viewArgs) = types[retTy], view == symbols.spanSym || view == symbols.mutSpanSym,
+                   case .type(let element) = viewArgs.first, element != types.errorType {
+                    checkPointerElement(element, operation: opName, at: span)
+                }
                 return retTy
             case .ptrCast:
                 diagnostics.error(.typeMismatch, "`cast` needs a type argument: `p.cast[U]()`", at: span)
@@ -121,6 +134,7 @@ extension TypeChecker {
                     if case .nominal(let sym, let targs) = types[ptrTy],
                        (sym == symbols.ptrSym || sym == symbols.mutPtrSym),
                        case .type(let elem) = targs.first {
+                        if let written = writtenElements[calleeExpr] { checkAssignable(from: elem, to: written, at: arg.span) }
                         if !isVolatileWidth(elem) {
                             diagnostics.error(.typeMismatch, "`volatileLoad` cannot load `\(types.format(elem, symbols: symbols))`: an integer or float (§12.2)", at: span)
                         }
@@ -133,9 +147,15 @@ extension TypeChecker {
                 if args.count >= 2 {
                     let ptrTy = checkExpr(args[0].expr, expected: nil)
                     var elemTy: TypeID? = nil
+                    if case .nominal(let sym, _) = types[ptrTy], sym != symbols.mutPtrSym {
+                        diagnostics.error(.typeMismatch, "`volatileStore` writes through a `MutPtr`, not `\(types.format(ptrTy, symbols: symbols))` (§12.2)", at: args[0].span)
+                    } else if case .primitive = types[ptrTy] {
+                        diagnostics.error(.typeMismatch, "`volatileStore` writes through a `MutPtr`, not `\(types.format(ptrTy, symbols: symbols))` (§12.2)", at: args[0].span)
+                    }
                     if case .nominal(let sym, let targs) = types[ptrTy],
                        sym == symbols.mutPtrSym,
                        case .type(let elem) = targs.first {
+                        if let written = writtenElements[calleeExpr] { checkAssignable(from: elem, to: written, at: args[0].span) }
                         if !isVolatileWidth(elem) {
                             diagnostics.error(.typeMismatch, "`volatileStore` cannot store `\(types.format(elem, symbols: symbols))`: an integer or float (§12.2)", at: span)
                         }
@@ -161,7 +181,7 @@ extension TypeChecker {
         if case .optionalMember = currentAST.arena[calleeExpr].kind, case .optional(let inner) = types[calleeTy] {
             signature = inner
         }
-        guard case .function(let calleeTraits, _, _, _, let fnParams, let fnCaps, let fnThrowsTy, let retTy) = types[callableSignature(signature)] else {
+        guard case .function(let calleeTraits, _, _, _, var fnParams, let fnCaps, let fnThrowsTy, let retTy) = types[callableSignature(signature)] else {
             diagnostics.error(.typeMismatch, "cannot call value of type `\(types.format(calleeTy, symbols: symbols))`", at: span)
             return types.errorType
         }
@@ -174,6 +194,12 @@ extension TypeChecker {
         // An `inout` method writes through its receiver.
         if let sym = calleeFuncSymbol[calleeExpr], case .func(let f) = symbols[sym], f.receiverMode == .inout {
             checkInoutReceiver(of: calleeExpr, method: f.name)
+            var target = calleeExpr
+            if case .bracketApply(let inner, _) = currentAST.arena[target].kind { target = inner }
+            if case .member(let receiver, _) = currentAST.arena[target].kind,
+               let type = exprTypes[currentFile]?[receiver], case .dynBound = types[type], isReadDynView(receiver) {
+                diagnostics.error(.typeMismatch, "an `inout` method is called through `dyn` only on an `inout dyn` parameter (§7.3)", at: span)
+            }
         }
 
         checkViewReceiver(of: calleeExpr)
@@ -183,7 +209,7 @@ extension TypeChecker {
         if let sym = calleeFuncSymbol[calleeExpr], case .func(let f) = symbols[sym] {
             funcInfo = f
             if f.ownerType != nil { requireFeatures(of: f, at: span) }
-            if f.attributes.contains(where: { $0.name == "extern" }) {
+            if f.isForeign {
                 requireBuiltinCapability(["Extern"], operation: "calling `@extern` function `\(f.name)`", at: span)
             }
         } else {
@@ -240,7 +266,7 @@ extension TypeChecker {
             }
             let omitted = f.params.indices.filter { f.params[$0].hasDefault && !filled.contains($0) }
             if !omitted.isEmpty, inferredRow == nil, let symbol = calleeFuncSymbol[calleeExpr] {
-                omittedDefaults.append((symbol, omitted, activeCapabilities, span))
+                omittedDefaults.append((symbol, omitted, activeCapabilities, promises, span))
             }
         }
         // A compiler-known operation with no declaration of its own, and a function
@@ -258,7 +284,11 @@ extension TypeChecker {
                 if ["load", "store", "exchange"].contains(member) || member.hasPrefix("fetch") { allowed = ["order"] }
                 if member.hasPrefix("compareExchange") { allowed = ["expected", "desired", "success", "failure", "order"] }
             }
-            if case .function = types[calleeTy] {
+            if let labels = caseLabels[callee] {
+                for (arg, label) in zip(args, labels) where arg.label != label {
+                    diagnostics.error(.typeMismatch, "argument label mismatch: expected \(label.map { "`\($0):`" } ?? "no label")", at: arg.span)
+                }
+            } else if case .function = types[calleeTy] {
                 for arg in args {
                     if let label = arg.label, !allowed.contains(label) {
                         diagnostics.error(.typeMismatch, "argument label mismatch: expected no label, found `\(label):`", at: arg.span)
@@ -279,6 +309,12 @@ extension TypeChecker {
         for i in order {
             let arg = args[i]
             let slot = slots[i]
+            // A numeric literal takes the type the context gives before its default.
+            if rank(i) == 1 {
+                for (v, known) in hint where inferredSubst[v] == nil {
+                    if case .type = known { inferredSubst[v] = known }
+                }
+            }
             if let f = funcInfo, slot < f.params.count {
                 let expectedLabel = f.params[slot].label
                 if expectedLabel != arg.label {
@@ -302,7 +338,15 @@ extension TypeChecker {
             } else if param.mode != .inout && arg.isInout {
                 diagnostics.error(.typeMismatch, "unexpected `&` for non-`inout` parameter", at: arg.span)
             }
-            let paramTy = rules.substitute(param.type, with: inferredSubst)
+            var paramTy = rules.substitute(param.type, with: inferredSubst)
+            // §4.1: the amount of `shiftedWrapping` may be of any integer type.
+            if paramTy == types.intType, case .member(_, "shiftedWrapping") = currentAST.arena[calleeExpr].kind {
+                let found = checkExpr(arg.expr, expected: nil)
+                if types.isInteger(found) && found != types.intLiteralType {
+                    paramTy = found
+                    fnParams[slot] = FnParamType(mode: fnParams[slot].mode, type: found)
+                }
+            }
             var expectedForArg: TypeID? = (isUninstantiatedGeneric && typeContainsAnySymbol(paramTy, in: typeParams)) ? nil : paramTy
             // A parameter bounded by a function type: a closure is checked against the bound.
             var signatureTy = param.type
@@ -399,6 +443,9 @@ extension TypeChecker {
                 }
             }
             argTypes[i] = argTy
+            if param.mode == .inout, case .dynBound = types[paramTy], case .dynBound = types[argTy], isReadDynView(arg.expr) {
+                diagnostics.error(.typeMismatch, "this `dyn` is a read view: only an `inout dyn` parameter is passed on as one (§7.3)", at: arg.span)
+            }
         }
 
         for (v, arg) in hint where inferredSubst[v] == nil { inferredSubst[v] = arg }
@@ -483,6 +530,7 @@ extension TypeChecker {
         }
 
         noteGenericCall(calleeExpr, inferredSubst, at: span)
+        noteMethodOfGenericType(calleeExpr, at: span)
 
         let value = rules.substitute(retTy, with: inferredSubst)
         guard let calleeThrows else { return value }
@@ -626,6 +674,7 @@ extension TypeChecker {
             var subst = rules.buildSubstitution(params: s.genericParams, args: effectiveArgs)
             var inferred: [SymbolID: TypeArg] = [:]
             var providedFields: Set<String> = []
+            var lastIndex = -1
             for (idx, arg) in args.enumerated() {
                 let field: FieldInfo?
                 if let lbl = arg.label {
@@ -634,6 +683,11 @@ extension TypeChecker {
                     field = idx < s.fields.count ? s.fields[idx] : nil
                 }
                 if let field {
+                    let position = s.fields.firstIndex { $0.name == field.name } ?? 0
+                    if position < lastIndex && !providedFields.contains(field.name) {
+                        diagnostics.error(.typeMismatch, "`\(field.name):` is out of order: arguments are written in the order of the fields (§7.1)", at: arg.span)
+                    }
+                    lastIndex = max(lastIndex, position)
                     if !providedFields.insert(field.name).inserted {
                         diagnostics.error(.typeMismatch, "duplicate argument for field `\(field.name)` of `\(s.name)`", at: arg.span)
                     }
@@ -701,6 +755,7 @@ extension TypeChecker {
         default:
             diagnostics.error(.typeMismatch, "`\(name)` borrows a place, not a temporary value", at: args[0].span)
         }
+        requireBorrowable(args[0].expr)
         if isMutable != args[0].isInout {
             diagnostics.error(.typeMismatch, isMutable ? "`MutSpan.of` borrows its place `inout`: write `&`" : "`Span.of` borrows its place `read`", at: args[0].span)
         } else if isMutable {
@@ -770,7 +825,8 @@ extension TypeChecker {
             let strength = ["relaxed": 0, "acquire": 1, "release": 1, "acqRel": 2, "seqCst": 3]
             if failure == "release" || failure == "acqRel" {
                 invalid("a failed compare-exchange cannot take `.\(failure)`")
-            } else if (strength[failure] ?? 0) > (strength[orders["success"] ?? "seqCst"] ?? 3) {
+            } else if (strength[failure] ?? 0) > (strength[orders["success"] ?? "seqCst"] ?? 3)
+                        || failure == "acquire" && orders["success"] == "release" {
                 invalid("the failure ordering is stronger than the success ordering")
             }
         }
@@ -857,6 +913,12 @@ extension TypeChecker {
 
     /// A row given for a row parameter: nothing forbidden (§8.4), and within the
     /// parameter's bound (§8.2).
+    /// A `var` holding a `dyn`: the name may be assigned, what is behind it may not (§7.3).
+    private func isReadDynView(_ expr: ExprID) -> Bool {
+        guard case .ident(let name) = currentAST.arena[expr].kind, let local = lookupLocal(name) else { return false }
+        return local.isMutable && readDynBindings.contains(name)
+    }
+
     func checkRowArgument(_ row: [CapEntry], of param: GenericParamInfo, at span: SourceSpan) {
         guard case .capabilityRow(let bounds) = param.kind else { return checkRow(row, against: [], named: "row parameter `\(param.name)`", at: span) }
         checkRow(row, against: bounds, named: "row parameter `\(param.name)`", at: span)
@@ -912,6 +974,17 @@ extension TypeChecker {
         if !arguments.isEmpty {
             genericCalls.append(GenericCall(callee: callee, arguments: arguments, span: span))
         }
+    }
+
+    /// A method with no parameters of its own is still made for each instantiation
+    /// of its type, with whatever it asserts (§10).
+    private func noteMethodOfGenericType(_ callee: ExprID, at span: SourceSpan) {
+        guard case .member(let base, _) = currentAST.arena[callee].kind,
+              let symbol = calleeFuncSymbol[callee], case .func(let f) = symbols[symbol],
+              f.genericParams.isEmpty, let owner = f.ownerType, var type = exprTypes[currentFile]?[base] else { return }
+        if case .metatype(let inner) = types[type] { type = inner }
+        guard case .nominal(owner, let args) = types[type], !args.isEmpty, isConcreteTypeArgs(args) else { return }
+        genericInstantiations.append(GenericInstantiation(symbol: symbol, typeArgs: [], ownerArgs: args, span: span))
     }
 
     /// What is passed `&` or viewed is borrowed where it is.

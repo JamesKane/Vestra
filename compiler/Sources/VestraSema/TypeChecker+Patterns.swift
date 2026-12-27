@@ -6,6 +6,45 @@ import VestraSyntax
 extension TypeChecker {
     // MARK: - Patterns & Match Exhaustiveness
 
+    /// What a `let` or `var` takes apart has to match every value.
+    func checkIrrefutable(_ patID: PatternID, type: TypeID) {
+        let node = currentAST.arena[patID]
+        func refuse() {
+            diagnostics.error(.typeMismatch, "this pattern may not match: use `if let`, `guard let` or `match` (§5.6)", at: node.span)
+        }
+        switch node.kind {
+        case .intLiteral, .floatLiteral, .stringLiteral, .byteCharLiteral, .boolLiteral, .nilLiteral, .optionalSome:
+            refuse()
+        case .path(let path):
+            if path.parts.count > 1 { refuse() }
+        case .enumCase(_, let subpatterns):
+            if case .nominal(let sym, _) = types[type], case .enum(let e) = symbols[sym], e.cases.count > 1 { refuse() }
+            for sub in subpatterns { checkIrrefutable(sub, type: types.errorType) }
+        case .tuple(let elements):
+            if case .tuple(let found) = types[type], found.count == elements.count {
+                for (element, type) in zip(elements, found) { checkIrrefutable(element, type: type) }
+            }
+        default:
+            break
+        }
+    }
+
+    func checkDistinctBindings(_ patID: PatternID, _ names: inout Set<String>) {
+        let node = currentAST.arena[patID]
+        switch node.kind {
+        case .ident(let name), .letBinding(let name):
+            if name != "_" && !names.insert(name).inserted {
+                diagnostics.error(.typeMismatch, "`\(name)` is bound twice in this pattern", at: node.span)
+            }
+        case .tuple(let elements), .enumCase(_, let elements):
+            for element in elements { checkDistinctBindings(element, &names) }
+        case .inoutBinding(let inner), .optionalSome(let inner):
+            checkDistinctBindings(inner, &names)
+        default:
+            break
+        }
+    }
+
     func bindPattern(_ patID: PatternID, type: TypeID, isMutable: Bool) {
         let node = currentAST.arena[patID]
         switch node.kind {
@@ -38,8 +77,12 @@ extension TypeChecker {
             bindPattern(sub, type: member, isMutable: isMutable)
         case .wildcard:
             break
-        case .intLiteral:
+        case .intLiteral(let raw, let negated):
             checkAssignable(from: types.intLiteralType, to: type, at: node.span)
+            checkLiteralRange(raw, negated: negated, type, at: node.span)
+            if negated, case .primitive(let p) = types[type], p.rawValue.hasPrefix("UInt"), raw != "0" {
+                diagnostics.error(.typeMismatch, "`-\(raw)` does not fit `\(p.rawValue)`", at: node.span)
+            }
         case .floatLiteral:
             checkAssignable(from: types.floatLiteralType, to: type, at: node.span)
         case .stringLiteral:
@@ -82,6 +125,10 @@ extension TypeChecker {
             if case .nominal(let sym, let args) = types[type], case .enum(let e) = symbols[sym] {
                 if let c = e.cases.first(where: { $0.name == caseName }) {
                     let subst = rules.buildSubstitution(params: e.genericParams, args: args)
+                    // A bare `.name` omits the payload; a written one is complete (§6.2).
+                    if !subpats.isEmpty && subpats.count != c.payloads.count {
+                        diagnostics.error(.typeMismatch, "case `.\(caseName)` has \(c.payloads.count) value(s), and the pattern takes \(subpats.count)", at: node.span)
+                    }
                     for (p, payload) in zip(subpats, c.payloads) {
                         bindPattern(p, type: rules.substitute(payload.type, with: subst), isMutable: isMutable)
                     }
@@ -124,6 +171,10 @@ extension TypeChecker {
                             "cannot destructure field `\(fp.name)` of `\(s.name)`: field is \(fInfo.visibility.rawValue)",
                             at: fp.span
                         )
+                    }
+                    // §6.3: reading a field, by pattern too.
+                    if s.isUnion, case let kind = currentAST.arena[fp.pattern].kind, !{ if case .wildcard = kind { return true }; return false }() {
+                        requireBuiltinCapability(["RawMemory"], operation: "reading a field of a union", at: fp.span)
                     }
                     if inInoutPattern && (isMutable || isInoutPattern(fp.pattern)) && (!fInfo.isMutable || s.isUnion) {
                         diagnostics.error(.typeMismatch, s.isUnion
@@ -200,6 +251,7 @@ extension TypeChecker {
         let span = currentAST.arena[expr].span
         if isPlaceExpr(expr) {
             checkMutableLValue(expr, at: span)
+            requireBorrowable(expr)
         } else {
             diagnostics.error(.typeMismatch, "`inout` bindings need a mutable place, not a temporary value (§5.6)", at: span)
         }

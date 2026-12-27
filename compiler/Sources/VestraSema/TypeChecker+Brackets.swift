@@ -18,6 +18,11 @@ extension TypeChecker {
                 diagnostics.error(.typeMismatch, "`toWrapping` converts between integer types only (§4.2)", at: span)
             }
             pendingBuiltinCalls[exprID] = .numericConvert(targetType: targetTy)
+            if targetTy != types.errorType && !types.isInteger(targetTy) && !types.isFloat(targetTy) {
+                if case .typeParam = types[targetTy] {} else {
+                    diagnostics.error(.typeMismatch, "a conversion goes from a number to a number, not to `\(types.format(targetTy, symbols: symbols))` (§4.1)", at: span)
+                }
+            }
             if case .member(_, let conversion) = currentAST.arena[baseExpr].kind {
                 if conversion == "toChecked" { return types.function(returnType: types.optional(targetTy)) }
                 if conversion == "toSaturating" && targetTy != types.errorType && !types.isInteger(targetTy) {
@@ -27,11 +32,25 @@ extension TypeChecker {
             return types.function(returnType: targetTy)
         }
 
+        // `volatileLoad[T](p)` names what it moves.
+        switch pendingBuiltinCalls[baseExpr] {
+        case .volatileLoad, .volatileStore:
+            pendingBuiltinCalls[exprID] = pendingBuiltinCalls[baseExpr]
+            calleeFuncSymbol[exprID] = calleeFuncSymbol[baseExpr]
+            writtenElements[exprID] = args.first.map { resolveBracketArgAsType($0) }
+            return baseTy
+        default:
+            break
+        }
+
         // `bytes.loadAs[T](at: i)`
         if case .loadAs = pendingBuiltinCalls[baseExpr] {
             let target = args.first.map { resolveBracketArgAsType($0) } ?? types.errorType
             if target != types.errorType && !rules.conforms(target, to: symbols.trivialProtoSym, typeParamBounds: typeParamBounds) {
                 diagnostics.error(.typeMismatch, "`loadAs` needs a `Trivial` type (§4.2)", at: span)
+            } else {
+                // The bytes may be anything, so the type takes the rules of an `as` target.
+                rules.checkBitCast(source: target, target: target, fromFile: currentFile, fromModule: currentModule, at: span, diagnostics: diagnostics, targetOnly: true)
             }
             return types.function(params: [FnParamType(mode: .read, type: types.intType)], returnType: types.optional(target))
         }
@@ -162,7 +181,17 @@ extension TypeChecker {
         let saved = allowsErrorSetParam
         allowsErrorSetParam = true
         defer { allowsErrorSetParam = saved }
-        return types.errorMembers(types.errorSet(members.map { resolveType($0) }))
+        let resolved = members.map { member -> TypeID in
+            let type = resolveType(member)
+            switch types[type] {
+            case .array, .tuple, .optional, .dynBound, .someBound, .function:
+                diagnostics.error(.typeMismatch, "an error is a struct, enum or primitive, not `\(types.format(type, symbols: symbols))` (§9)", at: currentAST.arena[member].span)
+                return types.errorType
+            default:
+                return type
+            }
+        }
+        return types.errorMembers(types.errorSet(resolved))
     }
 
     func resolveBracketArgAsTypeArg(_ arg: BracketArg) -> TypeArg {
@@ -208,6 +237,10 @@ extension TypeChecker {
                 return types.intern(.nominal(sym, []))
             }
             return types.errorType
+        case .bracketApply(let base, let args):
+            // A generic type written with its arguments inside brackets.
+            guard case .nominal(let sym, _) = types[resolveExprAsType(base)] else { return types.errorType }
+            return types.intern(.nominal(sym, args.map { resolveBracketArgAsTypeArg($0) }))
         default:
             return types.errorType
         }

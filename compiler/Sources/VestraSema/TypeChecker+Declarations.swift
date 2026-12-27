@@ -165,6 +165,7 @@ extension TypeChecker {
             )
             sym.isThreadLocal = st.attributes.contains { $0.name == "thread_local" }
             sym.isExtern = st.attributes.contains { $0.name == "extern" }
+            sym.isWeak = sym.isExtern && st.attributes.contains { $0.name == "weak" }
             let id = symbols.addSymbol(.staticVar(sym))
             registerTopLevel(id, named: st.name, in: moduleID, attrs: st.attributes, at: st.span)
             declSymbols[ast.fileID]?[declID] = id
@@ -442,19 +443,39 @@ extension TypeChecker {
         sym.consts = consts
         sym.hasDeinit = hasDeinit
         checkNoLinearDeinit(sym.modifiers, hasDeinit: hasDeinit, at: s.span)
-        sym.isUnion = s.attributes.contains { attribute in
-            attribute.name == "repr" && attribute.args.contains {
-                if case .ident("union") = currentAST.arena[$0.expr].kind { return true }
-                return false
-            }
-        }
-        sym.isPacked = s.attributes.contains { attribute in
-            attribute.name == "repr" && attribute.args.contains {
-                if case .ident("packed") = currentAST.arena[$0.expr].kind { return true }
-                return false
-            }
-        }
+        applyRepr(s.attributes, to: &sym, at: s.span)
         symbols.updateSymbol(symID) { $0 = .struct(sym) }
+    }
+
+    /// §6.3: `C`, `packed`, `packed(N)` and `union` each choose a layout, and a struct
+    /// has at most one; `align(N)` may be added to any.
+    private func applyRepr(_ attributes: [Attribute], to sym: inout StructSymbol, at span: SourceSpan) {
+        var layouts = 0
+        for attribute in attributes where attribute.name == "repr" {
+            if attribute.args.isEmpty {
+                diagnostics.error(.typeMismatch, "`@repr` names a layout or an alignment (§6.3)", at: attribute.span)
+            }
+            for argument in attribute.args {
+                switch currentAST.arena[argument.expr].kind {
+                case .ident("C"): sym.isC = true; layouts += 1
+                case .ident("union"): sym.isUnion = true; layouts += 1
+                case .ident("packed"): sym.isPacked = true; layouts += 1
+                case .call(let callee, let args) where args.count == 1:
+                    guard case .ident(let what) = currentAST.arena[callee].kind, what == "packed" || what == "align" else { break }
+                    if what == "packed" { sym.isPacked = true; layouts += 1 }
+                    _ = checkExpr(args[0].expr, expected: types.intType)
+                    guard case .int(let n) = evalConstExpr(args[0].expr), n > 0, n & (n - 1) == 0 else {
+                        diagnostics.error(.typeMismatch, "`@repr(\(what)(N))` needs a constant power of two (§6.3)", at: argument.span)
+                        break
+                    }
+                    if what == "packed" { sym.packLimit = Int(n) } else { sym.minAlign = max(sym.minAlign, Int(n)) }
+                default: break
+                }
+            }
+        }
+        if layouts > 1 {
+            diagnostics.error(.typeMismatch, "a struct has at most one of `C`, `packed`, `packed(N)` and `union` (§6.3)", at: span)
+        }
     }
 
     /// A `linear` type is consumed explicitly and has no `deinit` (§5.5).
@@ -470,6 +491,10 @@ extension TypeChecker {
     }
 
     func checkNoLinearDeinit(_ modifiers: [StructModifier], hasDeinit: Bool, at span: SourceSpan) {
+        // Its life may be shortened to its last use, which must not be observable.
+        if hasDeinit && modifiers.contains(.nonescaping) {
+            diagnostics.error(.typeMismatch, "a `nonescaping` type has no `deinit` (§5.4)", at: span)
+        }
         if hasDeinit && modifiers.contains(.linear) {
             diagnostics.error(.typeMismatch, "a `linear` type has no `deinit` (§5.5)", at: span)
         }
@@ -722,6 +747,14 @@ extension TypeChecker {
                 typeParamBounds[param, default: []] += bounds
             }
         }
+        // Every argument is one of them, so overlap can be read from the header.
+        func isOther(_ name: String) -> Bool {
+            !declared.contains(name) && (PrimitiveKind(rawValue: name) != nil
+                || symbols[currentModule].members[name] != nil || symbols[symbols.coreModuleID].members[name] != nil)
+        }
+        if arguments.contains(where: { $0.map(isOther) ?? true }) {
+            diagnostics.error(.typeMismatch, "an argument of an extended type is one of the extension's own parameters (§7.2)", at: currentAST.arena[target].span)
+        }
         for case .some(let name) in arguments where !declared.contains(name) && genericScope[name] != nil {
             diagnostics.error(.typeMismatch, "an `extension` or `derive` declares every parameter it names: `\(name)` is not declared (§7.2)", at: span)
         }
@@ -788,7 +821,7 @@ extension TypeChecker {
                 diagnostics.error(.typeMismatch, "a conformance to `\(path.joined)` is written `@asserted` (§7.3)", at: at)
             }
         }
-        if let targetSym = ownerSym, case .struct(let s) = symbols[targetSym], s.declModuleID != currentModule,
+        if let targetSym = ownerSym, case .struct(let s) = symbols[targetSym], !rules.samePackage(s.declModuleID, currentModule),
            s.attributes.contains(where: { $0.name == "sealed" }) {
             diagnostics.error(.typeMismatch, "`\(s.name)` is `@sealed`: only its own module extends it (§7.3)", at: ext.span)
         }
@@ -899,7 +932,7 @@ extension TypeChecker {
                 guard case .nominal(let protoSym, _) = types[confTy],
                       case .protocol(let proto) = symbols[protoSym] else { continue }
 
-                if proto.isSealed && proto.declModuleID != currentModule {
+                if proto.isSealed && !rules.samePackage(proto.declModuleID, currentModule) {
                     diagnostics.error(
                         .typeMismatch,
                         "cannot conform `\(types.format(targetTy, symbols: symbols))` to `@sealed` protocol `\(proto.name)` outside its defining module",
@@ -907,8 +940,8 @@ extension TypeChecker {
                     )
                 }
 
-                let isLocalTarget = (targetOriginModule == currentModule)
-                let isLocalProto = (proto.declModuleID == currentModule)
+                let isLocalTarget = targetOriginModule.map { rules.samePackage($0, currentModule) } ?? false
+                let isLocalProto = rules.samePackage(proto.declModuleID, currentModule)
                 if !isLocalTarget && !isLocalProto && !isRetroactive && !isAsserted {
                     diagnostics.error(
                         .typeMismatch,
@@ -1436,6 +1469,7 @@ extension TypeChecker {
         for (symID, decl, file) in pendingWritableResults {
             guard case .func(let sym) = symbols[symID] else { continue }
             currentFile = file
+            checkBoundedList(sym, decl: decl)
             checkWritableResult(sym, decl: decl)
         }
         for file in files {
@@ -1559,6 +1593,60 @@ extension TypeChecker {
         }
     }
 
+    /// §5.4: what `@bounded` may list.
+    private func checkBoundedList(_ sym: FuncSymbol, decl: FuncDecl) {
+        let results = [sym.returnType] + (sym.throwsType.map { [$0] } ?? [])
+        /// §5.8: not move-only, at any depth.
+        func isCopyable(_ type: TypeID, _ seen: Set<TypeID> = []) -> Bool {
+            if seen.contains(type) { return true }
+            if case .nominal(let s, _) = types[type] {
+                if s == symbols.mutSpanSym { return false }
+                if s == symbols.spanSym { return true }
+                switch symbols[s] {
+                case .struct(let d) where d.modifiers.contains(.unique) || d.modifiers.contains(.linear) || d.modifiers.contains(.capability): return false
+                case .enum(let d) where d.modifiers.contains(.unique) || d.modifiers.contains(.linear): return false
+                default: break
+                }
+            }
+            return rules.directHeldTypes(of: type).allSatisfy { isCopyable($0, seen.union([type])) }
+        }
+        func mayHoldDyn(_ type: TypeID) -> Bool {
+            switch types[type] {
+            case .dynBound, .typeParam, .assocType: return true
+            case .optional(let inner): return mayHoldDyn(inner)
+            case .tuple(let elements): return elements.contains(where: mayHoldDyn)
+            default: return false
+            }
+        }
+        for attribute in decl.attributes where attribute.name == "bounded" {
+            for argument in attribute.args {
+                let type: TypeID, mode: ParamMode
+                switch allASTs[currentFile]?.arena[argument.expr].kind {
+                case .ident(let name):
+                    guard let param = sym.params.first(where: { $0.name == name }) else { continue }
+                    (type, mode) = (param.type, param.mode)
+                case .selfLower:
+                    guard let owner = sym.ownerType else { continue }
+                    (type, mode) = (types.intern(.nominal(owner, [])), sym.receiverMode ?? .read)
+                default:
+                    continue
+                }
+                if argument.label == "by" {
+                    let exempt = mode == .read ? isExemptFromViewBound(type) : mode == .sink && rules.isEscapable(type)
+                    if exempt {
+                        diagnostics.error(.viewEscapes, "`by:` lists an argument that is never a source of the result (§5.4)", at: argument.span)
+                    }
+                } else if argument.label == "through" {
+                    if !isCopyable(type) || !results.allSatisfy({ isCopyable($0) }) {
+                        diagnostics.error(.viewEscapes, "`through:` needs a `Copyable` parameter, result and error (§5.4)", at: argument.span)
+                    } else if results.contains(where: mayHoldDyn) || mayHoldDyn(type) {
+                        diagnostics.error(.viewEscapes, "`through:` needs types that are provably free of `dyn` (§5.4)", at: argument.span)
+                    }
+                }
+            }
+        }
+    }
+
     private func isExemptFromViewBound(_ type: TypeID) -> Bool {
         switch types[type] {
         case .primitive(let p): return p != .str
@@ -1578,6 +1666,10 @@ extension TypeChecker {
     /// `@panic_handler @nopanic func f(_: StrConst, _: UInt32) -> Never` (§9).
     func checkPanicHandler(_ sym: FuncSymbol, at span: SourceSpan) {
         guard sym.attributes.contains(where: { $0.name == "panic_handler" }) else { return }
+        if let other = panicHandler, other != span {
+            diagnostics.error(.typeMismatch, "a program has one `@panic_handler` (§9)", at: span)
+        }
+        panicHandler = span
         let fits = sym.attributes.contains { $0.name == "nopanic" }
             && sym.params.count == 2 && sym.params.allSatisfy { $0.label == nil && $0.mode == .read }
             && sym.params[0].type == types.strConstType && types.format(sym.params[1].type, symbols: symbols) == "UInt32"
@@ -1627,6 +1719,9 @@ extension TypeChecker {
             handledWithout.insert(attribute.span)
             return attribute.args.map { argument in
                 let capability = resolveExprAsType(argument.expr)
+                if capability == types.errorType {
+                    diagnostics.error(.noMember, "`@without` names no capability here (§8.5)", at: currentAST.arena[argument.expr].span)
+                }
                 requireCapability(capability, at: attribute.span)
                 return capability
             }

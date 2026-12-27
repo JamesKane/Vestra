@@ -10,6 +10,13 @@ public struct SemaRules {
     public let target: TargetConfig
     /// What a `where` clause says of an associated member of a parameter (§7.2).
     public var projectionBounds: [TypeID: [TypeID]] = [:]
+    /// The package each module of a manifest build is in.
+    public var modulePackage: [ModuleID: String] = [:]
+
+    /// Without a manifest, each module stands for a package of its own.
+    public func samePackage(_ a: ModuleID, _ b: ModuleID) -> Bool {
+        a == b || (modulePackage[a] != nil && modulePackage[a] == modulePackage[b])
+    }
     /// A member some `where` fixes, further than one step from its parameter.
     public var projectionPins: [TypeID: TypeID] = [:]
     /// Whether a `const` predicate holds; the checker evaluates it.
@@ -52,8 +59,11 @@ public struct SemaRules {
         fromModule: ModuleID
     ) -> Bool {
         switch visibility {
-        case .public, .package:
+        case .public:
             return true
+        case .package:
+            // Without a manifest there is nothing to tell packages apart by.
+            return modulePackage[declModuleID] == modulePackage[fromModule]
         case .internal:
             return declModuleID == fromModule
         case .private:
@@ -289,6 +299,11 @@ public struct SemaRules {
         typeParamBounds: [SymbolID: [TypeID]] = [:]
     ) -> Bool {
         if typeID == types.errorType || assumes(typeID, protoSym) { return true }
+        // A protocol capability is `Sendable` or `Shareable` only if it refines the marker (§8.2).
+        if protoSym == symbols.sendableProtoSym || protoSym == symbols.shareableProtoSym,
+           case .nominal(let symbol, _) = types[typeID], case .protocol = symbols[symbol] {
+            return protocolInherits(symbol, from: protoSym)
+        }
 
         // Check explicit bounds on a generic type parameter FIRST (so `[M: Discardable]` or `[T: Trivial]` works!).
         if case .typeParam(let tpSym) = types[typeID], let bounds = typeParamBounds[tpSym] {
@@ -784,9 +799,22 @@ public struct SemaRules {
             if case .struct(let s) = symbols[sym] {
                 let subst = buildSubstitution(params: s.genericParams, args: args)
                 let fieldTypes = s.fields.map { substitute($0.type, with: subst) }
-                if s.isPacked { return packedLayout(of: s, fieldTypes: fieldTypes) }
-                let isC = s.attributes.contains { $0.name == "repr" }
-                return aggregateLayout(of: fieldTypes, reorder: !isC)
+                let base: TypeLayout?
+                if s.isUnion {
+                    let layouts = fieldTypes.compactMap { layout(of: $0) }
+                    guard layouts.count == fieldTypes.count else { return nil }
+                    let size = layouts.map(\.size).max() ?? 0, align = layouts.map(\.align).max() ?? 1
+                    base = TypeLayout(size: alignUp(size, to: align), align: align,
+                                      hasPadding: layouts.contains { $0.hasPadding || $0.size < alignUp(size, to: align) })
+                } else if s.isPacked {
+                    base = packedLayout(of: s, fieldTypes: fieldTypes)
+                } else {
+                    base = aggregateLayout(of: fieldTypes, reorder: !s.isC)
+                }
+                // `@repr(align(N))` raises the alignment and rounds the size up.
+                guard let base, s.minAlign > base.align else { return base }
+                let size = alignUp(base.size, to: s.minAlign)
+                return TypeLayout(size: size, align: s.minAlign, hasPadding: base.hasPadding || size != base.size)
             }
             if case .enum(let e) = symbols[sym] {
                 if let rawTy = e.rawType, e.cases.allSatisfy({ $0.payloads.isEmpty }) {
@@ -831,12 +859,18 @@ public struct SemaRules {
             } else {
                 guard let l = layout(of: type) else { return nil }
                 if bit % 8 != 0 { hasPad = true }
-                bit = (bit + 7) / 8 * 8 + l.size * 8
+                // `packed(N)` caps each field's alignment at `N`.
+                let align = min(l.align, s.packLimit), byte = (bit + 7) / 8
+                if alignUp(byte, to: align) != byte { hasPad = true }
+                bit = alignUp(byte, to: align) * 8 + l.size * 8
                 if l.hasPadding { hasPad = true }
             }
         }
         if bit % 8 != 0 { hasPad = true }
-        return TypeLayout(size: (bit + 7) / 8, align: 1, hasPadding: hasPad)
+        let align = fieldTypes.compactMap { layout(of: $0)?.align }.map { min($0, s.packLimit) }.max() ?? 1
+        let size = alignUp((bit + 7) / 8, to: align)
+        if size != (bit + 7) / 8 { hasPad = true }
+        return TypeLayout(size: size, align: align, hasPadding: hasPad)
     }
 
     private func aggregateLayout(of memberTypes: [TypeID], reorder: Bool) -> TypeLayout? {
@@ -902,7 +936,8 @@ public struct SemaRules {
         fromFile: FileID,
         fromModule: ModuleID,
         at span: SourceSpan,
-        diagnostics: DiagnosticEngine
+        diagnostics: DiagnosticEngine,
+        targetOnly: Bool = false
     ) {
         if source == types.errorType || targetTy == types.errorType { return }
 
@@ -981,6 +1016,7 @@ public struct SemaRules {
             )
             return
         }
+        if targetOnly { return }
         if srcLayout.size != dstLayout.size {
             diagnostics.error(
                 .invalidCast,
@@ -1012,7 +1048,7 @@ public struct SemaRules {
         case .nominal(let sym, _):
             switch symbols[sym] {
             case .struct(let s):
-                let ordered = s.attributes.contains { $0.name == "repr" }
+                let ordered = s.isC || s.isPacked || s.isUnion
                 if s.fields.count >= 2 && !ordered { return false }
                 return directHeldTypes(of: typeID).allSatisfy { hasFixedLayout($0) }
             case .enum(let e):

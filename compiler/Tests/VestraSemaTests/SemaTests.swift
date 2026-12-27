@@ -1457,3 +1457,47 @@ struct Guard { var n: Int
     func f() { let p = addr(C.get) }
     """).contains("type-mismatch"))
 }
+
+// MARK: - Audit findings
+
+private func auditErrors(_ source: String) -> [String] {
+    let (_, diag, _) = checkSources(files: [("audit.vst", "module probe.audit\n" + source)])
+    return diag.diagnostics.map(\.message)
+}
+
+@Test(arguments: [
+    ("func f(a: Int, a: Int) {}", "two parameters are named"),
+    ("func f(_ t: (Int, Int)) -> Int { let (a, a) = t\n a }", "bound twice"),
+    ("func f(_ t: Int?) -> Int { let v? = t\n v }", "may not match"),
+    ("func f() { let x = nil\n _ = x }", "type of `nil`"),
+    ("struct S { var x: Int\n var y: Int }\nfunc f() -> S { S(y: 1, x: 2) }", "out of order"),
+    ("func f() throws([2]Int) {}", "named type"),
+    ("unique struct T { var x: Int }\n@repr(packed) struct A { var a: T }", "packed struct is `Trivial`"),
+    ("@repr(packed) struct R { var x: UInt8\n var a: UInt32 }\nfunc f(_ r: R) { _ = Span.of(r.a) }", "misaligned"),
+    ("func f() -> UInt8 { 200 + 100 }", "does not fit"),
+    ("func f() -> Int { Int.max + 1 }", "does not fit"),
+    ("func f() -> Float32 { 1e100 }", "does not fit"),
+    ("enum E { case a(src: Int), b }\nfunc f() -> E { E.a(1) }", "label mismatch"),
+    ("enum E { case a(Int, Int), b }\nfunc f(_ e: E) -> Int { match e { case .a(let x): x; case .b: 0 } }", "the pattern takes 1"),
+    ("nonescaping struct V { var s: Span[Int]\n deinit {} }", "has no `deinit`"),
+    ("func die() -> Never { while true {} }\n@bounded(by: n) func f(_ n: Int) -> Span[Int] { die() }", "never a source"),
+    ("protocol Show { inout func bump() }\nfunc f(_ d: dyn Show) { var e = d\n e.bump() }", "inout dyn"),
+    ("func f() { assert(1 == 2, \"no\") }", "compile-time operation"),
+    ("@without(Nothing) func f() {}", "names no capability"),
+])
+func auditRejected(source: String, expected: String) {
+    let messages = auditErrors(source)
+    #expect(messages.contains { $0.contains(expected) }, "\(messages)")
+}
+
+@Test(arguments: [
+    "func g[T: Trivial](_ a: T) -> T { a }\nfunc f() -> UInt8 { let x: UInt8 = g(5)\n x }",
+    "func f(_ a: [4]Float32) -> [4]Float32 { var x = a\n x += a\n x }",
+    "func f(_ a: [4]Int32) -> [4]Int32 { var b = a\n b &= a\n b }",
+    "func f(_ a: UInt32, _ n: UInt8) -> UInt32 { a.shiftedWrapping(right: n) }",
+    "func f(_ a: Int8) -> Int8 { a.addingSaturating(1) }",
+    "protocol Show { inout func bump() }\nfunc h(_ d: inout dyn Show) { d.bump() }",
+])
+func auditAccepted(source: String) {
+    #expect(auditErrors(source).isEmpty, "\(auditErrors(source))")
+}

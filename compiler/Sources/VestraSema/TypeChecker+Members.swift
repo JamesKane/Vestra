@@ -39,6 +39,9 @@ extension TypeChecker {
                         returnType: types.intern(.tuple([baseTy, types.boolType]))
                     )
                 }
+                if name == "addingSaturating" || name == "subtractingSaturating" || name == "multiplyingSaturating" {
+                    return types.function(isNoPanic: true, params: [FnParamType(mode: .read, type: baseTy)], returnType: baseTy)
+                }
                 if name == "dividingChecked" || name == "remainderChecked" {
                     return types.function(
                         isNoPanic: true,
@@ -337,6 +340,14 @@ extension TypeChecker {
 
         case .someBound(let bounds), .dynBound(let bounds):
             if let methodTy = lookupProtocolMethod(in: bounds, selfType: baseTy, name: name, exprID: exprID, at: span) {
+                // §7.3: what is behind a `dyn` is borrowed, and its type is not known.
+                if case .dynBound = types[baseTy], let symbol = calleeFuncSymbol[exprID], case .func(let f) = symbols[symbol] {
+                    if f.receiverMode == .sink {
+                        diagnostics.error(.typeMismatch, "the `sink` method `\(name)` cannot be called through `dyn` (§7.3)", at: span)
+                    } else if f.isStatic {
+                        diagnostics.error(.typeMismatch, "the `static` member `\(name)` cannot be called through `dyn` (§7.3)", at: span)
+                    }
+                }
                 return methodTy
             }
             diagnostics.error(.noMember, "type `\(types.format(baseTy, symbols: symbols))` has no member `\(name)`", at: span)
@@ -515,6 +526,7 @@ extension TypeChecker {
                     if c.payloads.isEmpty { return inner }
                     let subst = rules.buildSubstitution(params: e.genericParams, args: args)
                     let ps = c.payloads.map { FnParamType(mode: .sink, type: rules.substitute($0.type, with: subst)) }
+                    caseLabels[exprID] = c.payloads.map(\.label)
                     return types.function(params: ps, returnType: inner)
                 }
                 if let mSym = e.staticMethods[name], case .func(let f) = symbols[mSym] {

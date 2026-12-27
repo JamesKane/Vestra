@@ -166,15 +166,12 @@ extension TypeChecker {
 
     /// A shift by an amount out of range, or a division by zero, written out.
     func checkConstantOperand(_ op: BinaryOp, _ type: TypeID, _ rhs: ExprID) {
+        if op == .shl || op == .shr { return checkConstantShift(rhs, of: type) }
         guard case .intLiteral(let raw) = currentAST.arena[rhs].kind,
               case .int(let value) = parseIntConstValue(raw), types.isInteger(type) else { return }
         let at = currentAST.arena[rhs].span
         if op == .div || op == .rem {
             if value == 0 { diagnostics.error(.typeMismatch, "division by zero", at: at) }
-        } else if op == .shl || op == .shr, case .primitive(let p) = types[type] {
-            let name = p.rawValue
-            let width = name.hasSuffix("8") ? 8 : name.hasSuffix("16") ? 16 : name.hasSuffix("32") ? 32 : 64
-            if value >= width { diagnostics.error(.typeMismatch, "a shift amount is below the width, \(width)", at: at) }
         }
     }
 
@@ -193,9 +190,10 @@ extension TypeChecker {
     func checkAtomicElement(_ element: TypeID, at span: SourceSpan) {
         func isWord(_ type: TypeID) -> Bool {
             switch types[type] {
-            case .primitive(let p): return p.isInteger || type == types.boolType
+            case .primitive(let p): return p.isInteger && !p.rawValue.hasSuffix("128") || type == types.boolType
             case .nominal(let sym, _): return sym == symbols.ptrSym || sym == symbols.mutPtrSym
-            case .typeParam, .error: return true
+            case .typeParam(let param): atomicParams.insert(param); return true
+            case .error: return true
             default: return false
             }
         }
@@ -216,8 +214,78 @@ extension TypeChecker {
     func isVolatileWidth(_ type: TypeID) -> Bool {
         switch types[type] {
         case .primitive(let p): return p.isInteger || p.isFloat
-        case .typeParam, .error: return true
+        case .typeParam(let param): volatileParams.insert(param); return true
+        case .error: return true
         default: return false
+        }
+    }
+
+    /// Checks each argument for a type parameter that an atomic or volatile access
+    /// is made at, through however many generics pass it on (§12.2).
+    /// §6.3: every field of a packed struct is `Trivial`.
+    func checkPackedFields() {
+        for symbol in symbols.symbols {
+            guard case .struct(let s) = symbol, s.isPacked else { continue }
+            var bounds = typeParamBounds
+            for param in s.genericParams {
+                if case .type(let own) = param.kind { bounds[param.symbol] = own }
+            }
+            for field in s.fields where field.type != types.errorType
+                && !rules.conforms(field.type, to: symbols.trivialProtoSym, typeParamBounds: bounds) {
+                currentFile = field.declFileID
+                diagnostics.error(.typeMismatch, "every field of a packed struct is `Trivial`, and `\(field.name)` is not (§6.3)", at: field.span)
+            }
+        }
+    }
+
+    func checkElementArguments() {
+        var uses = typeArgumentUses
+        for call in genericCalls {
+            for (param, argument) in call.arguments {
+                if case .type(let type) = argument { uses.append((param, type, call.span)) }
+            }
+        }
+        var changed = true
+        while changed {
+            changed = false
+            for use in uses {
+                guard case .typeParam(let inner) = types[use.argument] else { continue }
+                if atomicParams.contains(use.param) && atomicParams.insert(inner).inserted { changed = true }
+                if volatileParams.contains(use.param) && volatileParams.insert(inner).inserted { changed = true }
+            }
+        }
+        var reported: Set<SourceSpan> = []
+        for use in uses.sorted(by: { ($0.span.fileID.rawValue, $0.span.start) < ($1.span.fileID.rawValue, $1.span.start) }) {
+            if case .typeParam = types[use.argument] { continue }
+            if atomicParams.contains(use.param), reported.insert(use.span).inserted {
+                checkAtomicElement(use.argument, at: use.span)
+            }
+            if volatileParams.contains(use.param), !isVolatileWidth(use.argument), reported.insert(use.span).inserted {
+                diagnostics.error(.typeMismatch, "`\(types.format(use.argument, symbols: symbols))` cannot be loaded or stored volatile: an integer or float (§12.2)", at: use.span)
+            }
+        }
+    }
+}
+
+extension TypeChecker {
+    /// No protocol refines itself. A cycle is reported and cut, so that what walks
+    /// the refinements ends.
+    func breakProtocolCycles() {
+        for index in 0..<symbols.symbols.count {
+            let start = SymbolID(UInt32(index))
+            guard case .protocol(let p) = symbols[start] else { continue }
+            var seen: Set<SymbolID> = [], work = p.superProtocols
+            while let next = work.popLast() {
+                guard case .nominal(let symbol, _) = types[next], case .protocol(let parent) = symbols[symbol] else { continue }
+                if symbol == start {
+                    diagnostics.error(.typeMismatch, "protocol `\(p.name)` refines itself", at: p.span)
+                    var cut = p
+                    cut.superProtocols = []
+                    symbols.updateSymbol(start) { $0 = .protocol(cut) }
+                    break
+                }
+                if seen.insert(symbol).inserted { work += parent.superProtocols }
+            }
         }
     }
 }

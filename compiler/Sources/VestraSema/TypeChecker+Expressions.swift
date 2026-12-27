@@ -19,6 +19,17 @@ extension TypeChecker {
         } else {
             ty = checkExprInner(exprID, expected: expected)
         }
+        // §6.3: a `dyn P` borrows where the value is.
+        if let expected, case .dynBound = types[expected], case .member = currentAST.arena[exprID].kind {
+            if case .dynBound = types[ty] {} else { requireBorrowable(exprID) }
+        }
+        if case .member = currentAST.arena[exprID].kind {
+            switch pendingBuiltinCalls[exprID] {
+            case .ptrFromAddress: requireBuiltinCapability(["RawMemory"], operation: "`fromAddress`", at: currentAST.arena[exprID].span)
+            case .rawMemoryOp(_, _, let name): requireBuiltinCapability(["RawMemory"], operation: name, at: currentAST.arena[exprID].span)
+            default: break
+            }
+        }
         exprTypes[currentFile]?[exprID] = ty
         if let expected, changesShape(ty, to: expected) { coercions[currentFile, default: [:]][exprID] = expected }
         requireNoFloat(ty, at: currentAST.arena[exprID].span)
@@ -63,10 +74,14 @@ extension TypeChecker {
             }
             return types.intLiteralType
 
-        case .floatLiteral:
+        case .floatLiteral(let raw):
             if let exp = expected {
                 let target = unwrapOptionalIfNeeded(exp)
                 if case .primitive(let p) = types[target], p.isFloat {
+                    let value = Double(raw.replacingOccurrences(of: "_", with: "")) ?? 0
+                    if value.isInfinite || (p == .float32 && Float(value).isInfinite) {
+                        diagnostics.error(.typeMismatch, "`\(raw)` does not fit `\(p.rawValue)`", at: node.span)
+                    }
                     return target
                 }
             }
@@ -152,6 +167,7 @@ extension TypeChecker {
                 if !types.isNumeric(opTy) && opTy != types.errorType || isUnsigned(opTy) {
                     diagnostics.error(.typeMismatch, "unary `-` requires a signed integer or a float, found `\(types.format(opTy, symbols: symbols))`", at: node.span)
                 }
+                if case .intLiteral = currentAST.arena[operand].kind {} else { checkConstantRange(exprID, opTy) }
                 return opTy
             case .bitNot:
                 let opTy = checkExpr(operand, expected: expected)
@@ -162,7 +178,9 @@ extension TypeChecker {
             }
 
         case .binary(let op, let lhs, let rhs):
-            return checkBinaryExpr(op: op, lhs: lhs, rhs: rhs, expected: expected, at: node.span)
+            let result = checkBinaryExpr(op: op, lhs: lhs, rhs: rhs, expected: expected, at: node.span)
+            if [.add, .sub, .mul, .div, .rem, .shl].contains(op) { checkConstantRange(exprID, result) }
+            return result
 
         case .bitCast(let inner, let targetTypeExpr):
             let targetTy = resolveType(targetTypeExpr)
@@ -335,7 +353,12 @@ extension TypeChecker {
                     }
                     mode = written
                 }
+                // §7.4: a type is left out only where a function type is expected.
+                if !hasExpectedSignature && !(head.map { i < $0.paramTypes.count && $0.paramTypes[i] != nil } ?? false) {
+                    diagnostics.error(.typeMismatch, "nothing gives the type of `\(pName)`: write it (§7.4)", at: node.span)
+                }
                 bindLocal(pName, type: pTy, isMutable: mode == .inout, isOwned: mode == .sink)
+                if mode == .inout { readDynBindings.remove(pName) }
                 paramFnTypes.append(FnParamType(mode: mode, type: pTy))
             }
             // The row is that of the type the closure is checked against, never that of
@@ -348,6 +371,9 @@ extension TypeChecker {
             let savedOuter = outerCapabilities
             outerCapabilities = savedCaps
             defer { outerCapabilities = savedOuter }
+            for entry in expectedRow where isCapabilityForbidden(entry.cap) {
+                diagnostics.error(.forbiddenCapability, "this closure's row holds `\(types.format(entry.cap, symbols: symbols))`, which the module forbids (§8.4)", at: node.span)
+            }
             activeCapabilities = Dictionary(expectedRow.map { ($0.cap, $0.isInout) }, uniquingKeysWith: { $0 || $1 })
             // `using (...)` in the head captures capabilities of the place it is written.
             for item in head?.capturedRow ?? [] {
@@ -650,7 +676,7 @@ extension TypeChecker {
             }
             let vTy = types.defaultLiteralType(checkExpr(valExpr, expected: elemExpected))
             _ = checkExpr(countExpr, expected: types.intType)
-            let count = evalConstExpr(countExpr) ?? .unevaluated("repeat")
+            let count = arrayLength(countExpr)
             return types.array(element: vTy, count: count)
 
         case .tuple(let elems):
@@ -797,7 +823,10 @@ extension TypeChecker {
         }
         let target = unwrapOptionalIfNeeded(exp)
         if case .nominal(let sym, _) = types[target], case .enum(let e) = symbols[sym] {
-            if e.cases.contains(where: { $0.name == name }) {
+            if let found = e.cases.first(where: { $0.name == name }) {
+                if !found.payloads.isEmpty {
+                    diagnostics.error(.typeMismatch, "`.\(name)` takes \(found.payloads.count) value(s): write them (§6.2)", at: span)
+                }
                 return target
             }
             diagnostics.error(.noMember, "enum `\(e.name)` has no case `.\(name)`", at: span)

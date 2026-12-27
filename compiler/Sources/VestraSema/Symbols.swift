@@ -143,6 +143,11 @@ public struct StructSymbol: Sendable {
     /// Declared `@repr(packed)`.
     public var isUnion: Bool = false
     public var isPacked: Bool = false
+    /// The `N` of `@repr(packed(N))`, 1 for `packed`.
+    public var packLimit: Int = 1
+    /// The `N` of `@repr(align(N))`.
+    public var minAlign: Int = 1
+    public var isC: Bool = false
     public var isAssertedSendable: Bool = false
     public var isAssertedShareable: Bool = false
     public var assertedSendableNeeds: [AssertedNeed] = []
@@ -271,6 +276,8 @@ public struct StaticSymbol: Sendable {
     /// Declared `@thread_local`.
     public var isThreadLocal: Bool = false
     public var isExtern: Bool = false
+    /// `@weak`: the symbol may be missing, so its address is an Optional (§4.3).
+    public var isWeak: Bool = false
 }
 
 public struct TypeAliasSymbol: Sendable {
@@ -324,6 +331,8 @@ public final class SymbolTable {
     public let spanSym: SymbolID
     public let mutSpanSym: SymbolID
     public let rawCellSym: SymbolID
+    /// What `a..<b` and `a..b` make (§7.5). No program can write its name.
+    public let rangeSym: SymbolID
     public let fiberSym: SymbolID
     public let atomicSym: SymbolID
     public let memoryOrderSym: SymbolID
@@ -449,6 +458,14 @@ public final class SymbolTable {
         let spanSym = addBuiltinStruct("Span", modifiers: [.nonescaping], typeParams: ["T"])
         let mutSpanSym = addBuiltinStruct("MutSpan", modifiers: [.unique, .nonescaping], typeParams: ["T"])
         let rawCellSym = addBuiltinStruct("RawCell", typeParams: ["T"])
+        let rangeSym = addBuiltinStruct("$Range", typeParams: ["T"])
+        if case .struct(var range) = syms[Int(rangeSym.rawValue)], let param = range.genericParams.first {
+            range.fields = ["lower", "upper"].map {
+                FieldInfo(name: $0, visibility: .private, isMutable: false, type: types.intern(.typeParam(param.symbol)),
+                          declFileID: dummyFile, declModuleID: coreMod, span: dummySpan)
+            }
+            syms[Int(rangeSym.rawValue)] = .struct(range)
+        }
         let atomicSym = addBuiltinStruct("Atomic", modifiers: [.unique], typeParams: ["T"])
         let memoryOrderSym = addBuiltinEnum("MemoryOrder", cases: ["relaxed", "acquire", "release", "acqRel", "seqCst"])
         let typeKindSym = addBuiltinEnum(
@@ -701,6 +718,7 @@ public final class SymbolTable {
         self.spanSym = spanSym
         self.mutSpanSym = mutSpanSym
         self.rawCellSym = rawCellSym
+        self.rangeSym = rangeSym
         self.fiberSym = fiberSym
         self.atomicSym = atomicSym
         self.memoryOrderSym = memoryOrderSym

@@ -22,25 +22,6 @@ extension TypeChecker {
         return Int(text)
     }
 
-    /// The `N` of `@repr(packed)` or `@repr(packed(N))`.
-    private func packing(of s: StructSymbol, in fileID: FileID) -> Int? {
-        guard let ast = allASTs[fileID] else { return nil }
-        for attribute in s.attributes where attribute.name == "repr" {
-            for argument in attribute.args {
-                switch ast.arena[argument.expr].kind {
-                case .ident("packed"): return 1
-                case .call(let callee, let args):
-                    if case .ident("packed") = ast.arena[callee].kind, let first = args.first,
-                       case .intLiteral(let text) = ast.arena[first.expr].kind {
-                        return Int(text)
-                    }
-                default: break
-                }
-            }
-        }
-        return nil
-    }
-
     /// A field that may sit at an address no pointer to it could use, or anything
     /// inside one, is only read as a copy or assigned.
     func requireBorrowable(_ expr: ExprID) {
@@ -48,8 +29,8 @@ extension TypeChecker {
         while true {
             switch currentAST.arena[current].kind {
             case .member(let base, _):
-                if let (owner, info) = field(current), let limit = packing(of: owner, in: info.declFileID),
-                   bitWidth(of: info) != nil || (rules.layout(of: info.type)?.align ?? .max) > limit {
+                if let (owner, info) = field(current), owner.isPacked,
+                   bitWidth(of: info) != nil || (rules.layout(of: info.type)?.align ?? .max) > owner.packLimit {
                     diagnostics.error(.misalignedBorrow, "`\(info.name)` may be misaligned in `\(owner.name)`: it can be copied or assigned, not borrowed (§6.3)", at: currentAST.arena[expr].span)
                     return
                 }

@@ -94,7 +94,7 @@ extension TypeChecker {
                 reject("an `@extern` function cannot throw: C cannot receive an error")
             }
             for entry in signature.row {
-                guard case .nominal(let sym, _) = types[entry.cap], symbols.builtinCapabilities.values.contains(sym) else {
+                guard case .nominal(let sym, _) = types[entry.cap], symbols.builtinCapabilities.values.contains(sym), !isSuspend(entry.cap) else {
                     reject("an `@extern` function takes only built-in markers: C cannot pass `\(types.format(entry.cap, symbols: symbols))`")
                     continue
                 }

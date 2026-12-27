@@ -146,7 +146,7 @@ extension TypeChecker {
 
         case .array(let countExpr, let elemExpr):
             let elem = resolveType(elemExpr)
-            let count = evalConstExpr(countExpr) ?? .unevaluated("len")
+            let count = arrayLength(countExpr)
             return types.array(element: elem, count: count)
 
         case .optional(let inner):
@@ -295,7 +295,14 @@ extension TypeChecker {
         allowsErrorSetParam = true
         defer { allowsErrorSetParam = saved }
         guard case .errorSet(let members) = currentAST.arena[expr].kind else {
-            return types.errorSet([resolveType(expr)])
+            let only = resolveType(expr)
+            switch types[only] {
+            case .array, .tuple, .optional, .dynBound, .someBound, .function:
+                diagnostics.error(.typeMismatch, "an error is a named type, not `\(types.format(only, symbols: symbols))` (§9)", at: currentAST.arena[expr].span)
+            default:
+                break
+            }
+            return types.errorSet([only])
         }
         let resolved = members.map { member -> TypeID in
             let ty = resolveType(member)
@@ -479,6 +486,39 @@ extension TypeChecker {
             return nil
         default:
             return nil
+        }
+    }
+
+    /// §11: the length of an array is known at compile time and is not negative.
+    func arrayLength(_ expr: ExprID) -> ConstArgValue {
+        if let value = evalConstExpr(expr) {
+            guard case .int(let n) = value, n < 0 else { return value }
+            diagnostics.error(.typeMismatch, "an array length is not negative (§11)", at: currentAST.arena[expr].span)
+            return .unevaluated("len")
+        }
+        requireConstantNames(expr)
+        return .unevaluated("len")
+    }
+
+    /// Reports a name in a constant expression that no compile-time value has.
+    private func requireConstantNames(_ expr: ExprID) {
+        let node = currentAST.arena[expr]
+        switch node.kind {
+        case .ident(let name):
+            if lookupLocal(name) != nil {
+                diagnostics.error(.typeMismatch, "an array length is known at compile time, and `\(name)` is not (§11)", at: node.span)
+            } else if genericScope[name] == nil && symbols[currentModule].members[name] == nil
+                        && symbols[symbols.coreModuleID].members[name] == nil && fileImports[currentFile]?[name] == nil
+                        && PrimitiveKind(rawValue: name) == nil {
+                diagnostics.error(.noMember, "cannot find `\(name)` in scope", at: node.span)
+            }
+        case .unary(_, let inner):
+            requireConstantNames(inner)
+        case .binary(_, let lhs, let rhs):
+            requireConstantNames(lhs)
+            requireConstantNames(rhs)
+        default:
+            break
         }
     }
 

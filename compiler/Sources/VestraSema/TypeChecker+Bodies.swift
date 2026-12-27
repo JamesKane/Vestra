@@ -11,6 +11,7 @@ extension TypeChecker {
         currentModule = fileModules[ast.fileID]!
         currentAST = ast
         pendingBuiltinCalls = [:]
+        caseLabels = [:]
         pendingGenericFunc = [:]
         calleeFuncSymbol = [:]
 
@@ -37,6 +38,9 @@ extension TypeChecker {
         }
         guard let asmSym = symbols.builtinCapabilities["Asm"] else { return }
         let asm = types.intern(.nominal(asmSym, []))
+        if isCapabilityForbidden(asm) {
+            diagnostics.error(.forbiddenCapability, "module-level `asm` is rejected under `forbid Asm` (§12.3)", at: node.span)
+        }
         let saved = activeCapabilities
         activeCapabilities[asm] = false
         pushScope()
@@ -247,7 +251,9 @@ extension TypeChecker {
             inferredRow = []
             scopes = [[:]]
             activeCapabilities = [:]
+            let called = Set(calleeFuncSymbol.keys)
             checkAssignable(from: checkExpr(value, expected: info.type), to: info.type, at: span)
+            defaultCallees[symID, default: [:]][index] = calleeFuncSymbol.filter { !called.contains($0.key) }.map(\.value)
             defaultRows[symID, default: [:]][index] = inferredRow ?? []
             inferredRow = savedRow
             scopes = savedScopes
@@ -255,9 +261,39 @@ extension TypeChecker {
         }
     }
 
+    private func methodSymbol(_ name: String, of symbol: SymbolID) -> SymbolID? {
+        switch symbols[symbol] {
+        case .struct(let s): return s.methods[name]
+        case .enum(let e): return e.methods[name]
+        default: return nil
+        }
+    }
+
+    /// The promises of the body being checked (§8.5, §9.1, §12.3).
+    var promises: Promises {
+        Promises(without: currentWithout, noFloat: isInNoFloatFunction, noPanic: isInNoPanicFunction)
+    }
+
+    /// For what is run without being written as a call.
+    func requirePromises(_ promises: Promises, of symbol: SymbolID, _ what: String, at span: SourceSpan) {
+        guard case .func(let f) = symbols[symbol], !f.isBuiltin else { return }
+        for cap in promises.without where !f.without.contains(cap) {
+            diagnostics.error(.forbiddenCapability, "\(what) `\(f.name)`, which is not `@without(\(types.format(cap, symbols: symbols)))` (§8.5)", at: span)
+        }
+        if promises.noFloat && !f.attributes.contains(where: { $0.name == "nofp" }) {
+            diagnostics.error(.typeMismatch, "\(what) `\(f.name)`, which is not `@nofp` (§12.3)", at: span)
+        }
+        if promises.noPanic && !f.attributes.contains(where: { $0.name == "nopanic" }) {
+            diagnostics.error(.noPanicViolation, "\(what) `\(f.name)`, which is not `@nopanic` (§9.1)", at: span)
+        }
+    }
+
     /// A default is evaluated in the caller's capability row (§7.1).
     func checkOmittedDefaults() {
         for call in omittedDefaults {
+            for callee in Set(call.parameters.flatMap { defaultCallees[call.function]?[$0] ?? [] }) {
+                requirePromises(call.promises, of: callee, "a default argument evaluated here calls", at: call.span)
+            }
             let needed = call.parameters.flatMap { defaultRows[call.function]?[$0] ?? [] }
             for entry in needed {
                 if let isInout = call.active[entry.cap], isInout || !entry.isInout { continue }
@@ -289,6 +325,9 @@ extension TypeChecker {
         for param in fSym.genericParams.map(\.symbol) + Array(fSym.extensionBounds.keys) { assumeRequirements(of: param) }
         let savedGen = pushGenericScope(fSym.genericParams)
         let savedRet = currentReturnType
+        let savedOpaque = opaqueReturn
+        opaqueReturn = nil
+        defer { opaqueReturn = savedOpaque }
         let savedThrows = currentThrowsType
         let savedStatic = isInStaticMethod
         let savedInterrupt = isInInterruptHandler
@@ -333,9 +372,15 @@ extension TypeChecker {
         functionsWithBody.insert(symID)
         defer { currentNode = savedNode; localFunctions = savedFunctions }
 
+        var named: Set<String> = []
+        for p in fSym.params where p.name != "_" && !named.insert(p.name).inserted {
+            diagnostics.error(.typeMismatch, "two parameters are named `\(p.name)`", at: fn.span)
+        }
+
         pushScope()
         for (i, p) in fSym.params.enumerated() {
             bindLocal(p.name, type: p.type, isMutable: p.mode == .inout, isOwned: p.mode == .sink)
+            if p.mode == .inout { readDynBindings.remove(p.name) }
             localFunctions[p.name] = .parameter(symID, i)
         }
         asmHere = []
@@ -347,8 +392,10 @@ extension TypeChecker {
         for entry in fSym.capabilities where !usedCapabilities.contains(entry.cap) {
             diagnostics.warning(.unusedCapability, "`\(fSym.name)` never uses `\(types.format(entry.cap, symbols: symbols))` (§8.1)", at: fn.span)
         }
-        if fSym.returnType != types.unitType && bodyTy != types.neverType && bodyTy != types.errorType && completes(block: body) {
+        // A `@naked` function's `asm` returns for it (§12.3).
+        if fSym.returnType != types.unitType && !fn.attributes.contains(where: { $0.name == "naked" }) && bodyTy != types.neverType && bodyTy != types.errorType && completes(block: body) {
             checkAssignable(from: bodyTy, to: fSym.returnType, at: body.span)
+            checkOpaqueReturn(bodyTy, at: body.span)
         }
         popScope()
 
@@ -362,6 +409,19 @@ extension TypeChecker {
         activeCapabilities = savedCaps
         isInComptimeContext = savedComptime
         genericScope = savedGen
+    }
+
+    /// §7.3: `some P` is one concrete type, the same at every `return`.
+    private func checkOpaqueReturn(_ type: TypeID, at span: SourceSpan) {
+        guard case .someBound = types[currentReturnType], type != types.errorType, type != types.neverType else { return }
+        let concrete = types.defaultLiteralType(type)
+        guard let first = opaqueReturn else {
+            opaqueReturn = concrete
+            return
+        }
+        if first != concrete {
+            diagnostics.error(.typeMismatch, "a `some` result is one concrete type: here `\(types.format(concrete, symbols: symbols))`, elsewhere `\(types.format(first, symbols: symbols))` (§7.3)", at: span)
+        }
     }
 
     /// An `asm` block's use of the stack is unknown, so it may not be in a function
@@ -454,7 +514,9 @@ extension TypeChecker {
         case .assign(let target, _, let value): return completes(expr: target) && completes(expr: value)
         case .while: return !endlessLoops[currentFile, default: []].contains(stmtID)
         case .with(_, let body, _): return completes(block: body)
-        case .for, .asm, .defer, .declare: return true
+        case .asm(let args, _):
+            return !args.contains { if case .options(let names) = $0.kind { return names.contains("noreturn") }; return false }
+        case .for, .defer, .declare: return true
         }
     }
 
@@ -502,6 +564,10 @@ extension TypeChecker {
             }
             let rawValTy = checkExpr(valExpr, expected: bound ?? annotated)
             let finalTy = bound != nil ? rawValTy : annotated ?? types.defaultLiteralType(rawValTy)
+            // A literal with no context type is an `Int`, and fits one.
+            if annotated == nil && rawValTy == types.intLiteralType, case .intLiteral(let raw) = currentAST.arena[valExpr].kind {
+                checkLiteralRange(raw, negated: false, types.intType, at: currentAST.arena[valExpr].span)
+            }
             if case .metatype = types[finalTy], !isInComptimeContext {
                 diagnostics.error(.typeMismatch, "a type is a value only at compile time (§10)", at: currentAST.arena[valExpr].span)
             }
@@ -510,7 +576,13 @@ extension TypeChecker {
                 checkFunctionValueViewBounds(exprID: valExpr, targetType: annotated, at: currentAST.arena[valExpr].span)
             }
             let value = flowValue(valExpr)
+            if case .nilLiteral = currentAST.arena[valExpr].kind, annotated == nil {
+                diagnostics.error(.typeMismatch, "the type of `nil` is not known here: write it (§9)", at: currentAST.arena[valExpr].span)
+            }
             bindPattern(pat, type: finalTy, isMutable: isMut)
+            checkIrrefutable(pat, type: finalTy)
+            var bound_: Set<String> = []
+            checkDistinctBindings(pat, &bound_)
             switch currentAST.arena[pat].kind {
             case .ident(let name), .letBinding(let name): localFunctions[name] = value
             default: break
@@ -529,13 +601,21 @@ extension TypeChecker {
                 checkMutableLValue(target, at: currentAST.arena[target].span)
             }
             let valTy = checkExpr(value, expected: targetTy)
-            if op != .assign && targetTy != types.errorType {
+            // §11: on vectors, `+ - * /` of floats and `/ % & | ^` of integers.
+            var lane: TypeID? = nil
+            if op != .assign, case .array(let element, _) = types[targetTy] { lane = element }
+            let laneAllowed = lane.map { element in
+                types.isFloat(element) ? [.addAssign, .subAssign, .mulAssign, .divAssign].contains(op)
+                    : types.isInteger(element) && [.divAssign, .remAssign, .bitAndAssign, .bitOrAssign, .bitXorAssign].contains(op)
+            } ?? false
+            if op != .assign && targetTy != types.errorType && !laneAllowed {
                 switch op {
                 case .addAssign, .subAssign, .mulAssign, .divAssign, .remAssign:
                     if !types.isNumeric(targetTy) {
                         diagnostics.error(.typeMismatch, "compound assignment `\(op.rawValue)` requires numeric type, found `\(types.format(targetTy, symbols: symbols))`", at: node.span)
                     }
                 case .bitAndAssign, .bitOrAssign, .bitXorAssign, .shlAssign, .shrAssign:
+                    if op == .shlAssign || op == .shrAssign { checkConstantShift(value, of: targetTy) }
                     if !types.isInteger(targetTy) {
                         diagnostics.error(.typeMismatch, "bitwise assignment `\(op.rawValue)` requires integer type, found `\(types.format(targetTy, symbols: symbols))`", at: node.span)
                     }
@@ -582,6 +662,7 @@ extension TypeChecker {
             } else if let expr {
                 let got = checkExpr(expr, expected: currentReturnType)
                 checkAssignable(from: got, to: currentReturnType, at: currentAST.arena[expr].span)
+                checkOpaqueReturn(got, at: currentAST.arena[expr].span)
             } else if currentReturnType != types.unitType && currentReturnType != types.errorType {
                 diagnostics.error(
                     .typeMismatch,
@@ -620,14 +701,15 @@ extension TypeChecker {
             switch types[iterTy] {
             case .array(let e, _): elemTy = e
             case .nominal(let sym, let args) where (sym == symbols.spanSym || sym == symbols.mutSpanSym),
-                 .nominal(let sym, let args) where sym == symbols.optionalSym:
+                 .nominal(let sym, let args) where sym == symbols.optionalSym || sym == symbols.rangeSym:
                 if case .type(let t) = args.first { elemTy = t } else { elemTy = types.errorType }
             default:
-                if case .binary(let op, _, _) = currentAST.arena[iterExpr].kind, op == .rangeClosed || op == .rangeHalfOpen {
-                    elemTy = iterTy
-                } else if let element = iteratorElement(iterTy, at: currentAST.arena[iterExpr].span) {
+                if let element = iteratorElement(iterTy, at: currentAST.arena[iterExpr].span) {
                     elemTy = element
                     iteratorLoops[currentFile, default: [:]][iterExpr] = element
+                    if case .nominal(let owner, _) = types[iterTy], let next = methodSymbol("next", of: owner) {
+                        requirePromises(promises, of: next, "this loop calls", at: currentAST.arena[iterExpr].span)
+                    }
                     // `next` takes the iterator `inout`.
                     if isPlaceExpr(iterExpr) { checkMutableLValue(iterExpr, at: currentAST.arena[iterExpr].span) }
                 } else {

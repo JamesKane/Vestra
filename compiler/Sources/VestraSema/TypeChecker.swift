@@ -25,6 +25,15 @@ public final class TypeChecker {
     var suspendingCalls: Set<SourceSpan> = []
     var maybeSuspendingCalls: Set<SourceSpan> = []
     var genericCalls: [GenericCall] = []
+    /// The labels of the case that a callee `E.name` builds.
+    var caseLabels: [ExprID: [String?]] = [:]
+    /// The type written on `volatileLoad[T]` or `volatileStore[T]`, by callee.
+    var writtenElements: [ExprID: TypeID] = [:]
+    /// Type parameters that stand for what an `Atomic` holds, or what is loaded or
+    /// stored volatile: each argument for one is checked (§12.2).
+    var atomicParams: Set<SymbolID> = []
+    var volatileParams: Set<SymbolID> = []
+    var typeArgumentUses: [(param: SymbolID, argument: TypeID, span: SourceSpan)] = []
     var trappingStores: Set<SourceSpan> = []
     /// Where a value is wrapped in an `Optional` or viewed as a `dyn P` or a
     /// `Span`, and the type it takes there.
@@ -51,6 +60,8 @@ public final class TypeChecker {
     var isInComptimeContext: Bool = false
     var isInReflectiveDefault: Bool = false
     var currentReturnType: TypeID
+    /// The type the first `return` of a function returning `some P` gave: there is one.
+    var opaqueReturn: TypeID? = nil
     /// The aliases being expanded, to catch one defined in terms of itself.
     var expandingAliases: Set<SymbolID> = []
     /// The atomic orderings that are constants, however written (§12.2).
@@ -66,6 +77,8 @@ public final class TypeChecker {
     var typeNames: Set<ExprID> = []
     /// The literal about to be negated, and the place about to be assigned.
     var negatedLiteral: ExprID?
+    var panicHandler: SourceSpan?
+    var readDynBindings: Set<String> = []
     var assignedPlace: ExprID?
     /// Set while the patterns of a `match` arm are bound: there a bare identifier
     /// names a constant or a payload-free case (§6.2), and these are those.
@@ -97,7 +110,9 @@ public final class TypeChecker {
     /// What the default of each parameter needs of the row where it is evaluated (§7.1).
     var defaultRows: [SymbolID: [Int: [CapEntry]]] = [:]
     /// Calls that leave defaults to be evaluated, judged once every default is checked.
-    var omittedDefaults: [(function: SymbolID, parameters: [Int], active: [TypeID: Bool], span: SourceSpan)] = []
+    var omittedDefaults: [(function: SymbolID, parameters: [Int], active: [TypeID: Bool], promises: Promises, span: SourceSpan)] = []
+    /// What each parameter's default calls, to be held to the caller's promises.
+    var defaultCallees: [SymbolID: [Int: [SymbolID]]] = [:]
     var inferredErrors: [TypeID]? = nil
     /// The closure literal whose body those belong to.
     var openClosure: ExprID? = nil
@@ -259,6 +274,10 @@ public final class TypeChecker {
             allASTs[ast.fileID] = ast
         }
 
+        for (file, package) in build.packages {
+            if let module = fileModules[file] { rules.modulePackage[module] = package.name }
+        }
+
         // Pass 2a: Resolve imports for every file.
         for ast in allFiles {
             resolveImports(for: ast)
@@ -267,6 +286,7 @@ public final class TypeChecker {
         for ast in allFiles {
             resolveDeclarations(in: ast)
         }
+        breakProtocolCycles()
         for ast in allFiles {
             checkDeclarationRules(in: ast)
         }
@@ -304,6 +324,8 @@ public final class TypeChecker {
         checkWritableResults(allFiles)
         checkSuspendingRequirementsHaveBudgets()
         checkSuspendingRecursion()
+        checkElementArguments()
+        checkPackedFields()
 
         var program = TypedProgram(
             target: target,
@@ -341,4 +363,11 @@ public final class TypeChecker {
         program.boundCapabilities = boundCapabilities
         return program
     }
+}
+
+/// What a body promises not to do.
+struct Promises {
+    var without: [TypeID]
+    var noFloat: Bool
+    var noPanic: Bool
 }

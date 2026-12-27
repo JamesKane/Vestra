@@ -93,7 +93,8 @@ extension TypeChecker {
             if r != types.errorType && !types.isInteger(r) {
                 diagnostics.error(.typeMismatch, "range endpoint must be an integer, found `\(types.format(r, symbols: symbols))`", at: currentAST.arena[rhs].span)
             }
-            return types.defaultLiteralType(l == types.intLiteralType ? r : l)
+            let element = types.defaultLiteralType(l == types.intLiteralType ? r : l)
+            return element == types.errorType ? element : types.intern(.nominal(symbols.rangeSym, [.type(element)]))
 
         case .wrapAdd, .wrapSub, .wrapMul, .bitAnd, .bitOr, .bitXor:
             let l = checkExpr(lhs, expected: expected)
