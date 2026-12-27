@@ -67,4 +67,35 @@ struct OwnershipAuditTests {
     func legal(_ program: String) {
         #expect(accepted(program))
     }
+
+    private static let views = """
+        protocol Show { func show() }
+        struct N { var n: Int }
+        extension N: Show { func show() {} }
+        func use(_ s: Span[Int]) {}
+
+        """
+
+    @Test("Views keep what they view", arguments: [
+        "func f(_ c: Bool) { var a: [2]Int = [0; 2]; var b: [2]Int = [0; 2]; var s = b.span(); while c { s = a.span(); break }; a[0] = 1; use(s) }",
+        "func f() -> dyn Show { var n = N(n: 1); return n }",
+        "func f() { var n = N(n: 1); let d: dyn Show = n; n.n = 2; d.show() }",
+        "func f(_ o: Span[Int]?) -> Span[Int] { var a: [2]Int = [0; 2]; return o ?? a.span() }",
+        "func view[T](_ x: T) -> Span[T] { Span.of(x) }\nfunc f(_ n: Int) -> Span[Int] { view(n + 1) }",
+        "func f() { var w: [2]Int = [0; 2]; var s = w.mutSpan(); var v = MutSpan.of(&s[0]); s[1] = 2; v[0] = 1 }",
+    ])
+    func escapes(_ program: String) {
+        #expect(!accepted(Self.views + program))
+    }
+
+    @Test("Views that are legal", arguments: [
+        "func f() { let n = N(n: 1); let d: dyn Show = n; d.show(); let m = n.n }",
+        "func f() { var w: [2]Int = [0; 2]; var m = w.mutSpan(); let r: Span[Int] = m; use(r); m[0] = 1 }",
+        "func f(_ c: Bool, _ a: sink L) { while c { break }; eat(a) }",
+        "@nopanic func f(_ p: MutPtr[Int]) using RawMemory { p.store(p.load()) }",
+        "func f() { var x: L? = L(id: 1); if let y = x.take() { eat(y) } }",
+    ])
+    func legalViews(_ program: String) {
+        #expect(accepted(Self.views + program))
+    }
 }

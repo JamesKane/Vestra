@@ -106,6 +106,7 @@ public final class TypedProgram {
     public let genericCalls: [GenericCall]
     /// Values stored into a `@bits` field that are checked when the program runs.
     public let trappingStores: Set<SourceSpan>
+    public let coercions: [FileID: [ExprID: TypeID]]
     public let suspendCallees: [SourceSpan: SuspendCallee]
     public let budgetObligations: [BudgetObligation]
     public let deriveSites: [DeriveSite]
@@ -135,6 +136,7 @@ public final class TypedProgram {
         maybeSuspendingCalls: Set<SourceSpan> = [],
         genericCalls: [GenericCall] = [],
         trappingStores: Set<SourceSpan> = [],
+        coercions: [FileID: [ExprID: TypeID]] = [:],
         suspendCallees: [SourceSpan: SuspendCallee] = [:],
         budgetObligations: [BudgetObligation] = [],
         deriveSites: [DeriveSite],
@@ -163,6 +165,7 @@ public final class TypedProgram {
         self.maybeSuspendingCalls = maybeSuspendingCalls
         self.genericCalls = genericCalls
         self.trappingStores = trappingStores
+        self.coercions = coercions
         self.suspendCallees = suspendCallees
         self.budgetObligations = budgetObligations
         self.deriveSites = deriveSites

@@ -178,10 +178,11 @@ struct LoanAnalysis {
         _ p: Place, _ mode: BorrowMode, overwrite: Bool = false, cause: Spoil.Cause? = nil, at span: SourceSpan
     ) {
         if !overwrite { use(p.root, at: span) }
+        let p = widened(p)
         for (id, loans) in state.locals where loans.spoiled == nil {
             let conflicts = loans.bound.contains { held in
                 guard case .place(let q) = held.source else { return false }
-                return (mode == .inoutMut || held.access == .inoutMut) && p.overlaps(q, isUnionAt: isUnionPlace)
+                return (mode == .inoutMut || held.access == .inoutMut) && p.overlaps(widened(q), isUnionAt: isUnionPlace)
             }
             if conflicts, fn.locals[id.rawValue].name.hasPrefix("$cap") {
                 // No later use is needed: the block itself is the use.
@@ -269,6 +270,21 @@ struct LoanAnalysis {
     private func refuse(_ bound: Set<Held>, at span: SourceSpan) {
         guard !bound.isEmpty, reporting, !diagnostics.diagnostics.contains(where: { $0.primarySpan == span }) else { return }
         diagnostics.error(.viewEscapes, "this view cannot be stored here: it may not live as long as where it would be put (§5.4)", at: span)
+    }
+
+    /// A constant index through a view names no element apart from the others.
+    private func widened(_ place: Place) -> Place {
+        var prefix = Place(root: place.root), result = Place(root: place.root)
+        for projection in place.projections {
+            let type = typeOfPlace(prefix)
+            prefix = prefix.appending(projection)
+            if case .constIndex = projection, isSpan(type) || isMutSpan(type) {
+                result = result.appending(.dynIndex)
+            } else {
+                result = result.appending(projection)
+            }
+        }
+        return result
     }
 
     private func isInoutPattern(_ id: LocalID) -> Bool {

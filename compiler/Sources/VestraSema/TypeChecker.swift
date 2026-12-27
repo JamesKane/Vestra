@@ -26,6 +26,9 @@ public final class TypeChecker {
     var maybeSuspendingCalls: Set<SourceSpan> = []
     var genericCalls: [GenericCall] = []
     var trappingStores: Set<SourceSpan> = []
+    /// Where a value is wrapped in an `Optional` or viewed as a `dyn P` or a
+    /// `Span`, and the type it takes there.
+    var coercions: [FileID: [ExprID: TypeID]] = [:]
     var suspendCallees: [SourceSpan: SuspendCallee] = [:]
     var budgetObligations: [BudgetObligation] = []
     var handledThreadbound: Set<SourceSpan> = []
@@ -326,6 +329,7 @@ public final class TypeChecker {
             maybeSuspendingCalls: maybeSuspendingCalls,
             genericCalls: genericCalls,
             trappingStores: trappingStores,
+            coercions: coercions,
             suspendCallees: suspendCallees,
             budgetObligations: budgetObligations,
             deriveSites: deriveSites,

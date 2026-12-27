@@ -20,8 +20,26 @@ extension TypeChecker {
             ty = checkExprInner(exprID, expected: expected)
         }
         exprTypes[currentFile]?[exprID] = ty
+        if let expected, changesShape(ty, to: expected) { coercions[currentFile, default: [:]][exprID] = expected }
         requireNoFloat(ty, at: currentAST.arena[exprID].span)
         return ty
+    }
+
+    private func changesShape(_ source: TypeID, to target: TypeID) -> Bool {
+        if source == target || source == types.errorType || source == types.neverType { return false }
+        switch types[target] {
+        case .dynBound:
+            if case .dynBound = types[source] { return false }
+            return true
+        case .optional:
+            if case .optional = types[source] { return false }
+            return true
+        case .nominal(let sym, _) where sym == symbols.spanSym:
+            if case .nominal(let from, _) = types[source] { return from == symbols.mutSpanSym }
+            return false
+        default:
+            return false
+        }
     }
 
     func checkExprInner(_ exprID: ExprID, expected: TypeID?) -> TypeID {
