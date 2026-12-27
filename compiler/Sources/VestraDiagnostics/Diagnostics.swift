@@ -105,6 +105,10 @@ public final class DiagnosticEngine {
 
     public init() {}
 
+    public func removeAll() {
+        diagnostics = []
+    }
+
     public func emit(_ diagnostic: Diagnostic) {
         diagnostics.append(diagnostic)
     }

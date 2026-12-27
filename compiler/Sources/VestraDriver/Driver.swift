@@ -20,6 +20,10 @@ public struct DriverOptions: Sendable {
     public var libFiles: [String]
     public var inputFiles: [String]
     public var build: BuildInputs
+    /// The folder of the package to check, in place of a list of files.
+    public var package: String? = nil
+    public var target: String? = nil
+    public var allTargets = false
 
     public init(command: Command, libFiles: [String] = [], inputFiles: [String] = [], build: BuildInputs = BuildInputs()) {
         self.build = build
@@ -56,6 +60,9 @@ public enum Driver {
         var libs: [String] = []
         var inputs: [String] = []
         var build = BuildInputs()
+        var package: String? = nil
+        var target: String? = nil
+        var allTargets = false
         var i = 0
         while i < args.count {
             let arg = args[i]
@@ -64,6 +71,15 @@ public enum Driver {
                     return DriverOptions(command: .error("`--lib` requires a file path argument"))
                 }
                 libs.append(args[i + 1])
+                i += 2
+            } else if arg == "--all-targets" {
+                allTargets = true
+                i += 1
+            } else if arg == "--package" || arg == "--target" {
+                guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
+                    return DriverOptions(command: .error("`\(arg)` requires an argument"))
+                }
+                if arg == "--package" { package = args[i + 1] } else { target = args[i + 1] }
                 i += 2
             } else if arg == "--release" {
                 build.profile = "release"
@@ -94,7 +110,17 @@ public enum Driver {
             build.packageRoot = (first as NSString).deletingLastPathComponent
             if build.packageRoot == "" { build.packageRoot = "." }
         }
-        return DriverOptions(command: cmd, libFiles: libs, inputFiles: inputs, build: build)
+        var options = DriverOptions(command: cmd, libFiles: libs, inputFiles: inputs, build: build)
+        options.package = package
+        options.target = target
+        options.allTargets = allTargets
+        if package != nil && (cmd != .check || !inputs.isEmpty || !libs.isEmpty || build.packageRoot != nil) {
+            return DriverOptions(command: .error("`--package` goes with `check`, and takes the files from the manifest"))
+        }
+        if package == nil && (target != nil || allTargets) {
+            return DriverOptions(command: .error("`--target` and `--all-targets` go with `--package`"))
+        }
+        return options
     }
 
     /// Executes the requested CLI command and returns a process exit code.
@@ -128,12 +154,66 @@ public enum Driver {
           dump-vil [--lib <file.vst>]... <file.vst>...  Lower and print VIL CFG for Vestra sources
           version                                       Print compiler version
 
-        Build inputs, until there is a package manifest:
+        A package, from its `Vestra.toml`:
+          check --package <dir> [--target <name> | --all-targets]
+
+        Build inputs, which a manifest may also state:
           --feature <name>     Turn on `cfg.has(name)`
           --option <key=value> Give `cfg.option(key)` a value
           --release            Build the `release` profile
           --package-root <dir> What `embedBytes` paths are relative to (default: the first file's folder)
         """
+
+    private static func runPackageCheck(_ directory: String, options: DriverOptions) -> Int32 {
+        let sources = SourceManager()
+        let diagnostics = DiagnosticEngine()
+        func finish() -> Int32 {
+            if !diagnostics.diagnostics.isEmpty { fputs(diagnostics.renderAll(using: sources) + "\n", stderr) }
+            return diagnostics.hasErrors ? 1 : 0
+        }
+        guard let graph = PackageGraph.load(
+            directory, features: options.build.features, options: options.build.options,
+            sources: sources, diagnostics: diagnostics), !diagnostics.hasErrors else { return finish() }
+
+        var asts: [SourceFileAST] = []
+        var packageOfFile: [FileID: String] = [:]
+        var libraries: Set<FileID> = []
+        for file in graph.files {
+            let parsed = loadAndParse(paths: [file.path], sources: sources, diagnostics: diagnostics)
+            for ast in parsed {
+                if let declared = ast.moduleName?.joined, declared != file.module {
+                    diagnostics.error(.closedModule, "`[modules]` lists this file under `\(file.module)`, not `\(declared)` (§13.2)", at: ast.moduleName?.span)
+                }
+                packageOfFile[ast.fileID] = file.package
+                if file.package != graph.root.config.name { libraries.insert(ast.fileID) }
+                asts.append(ast)
+            }
+        }
+        if diagnostics.hasErrors { return finish() }
+
+        let check = ManifestCheck(
+            graph: graph, asts: asts, libraries: libraries, packageOfFile: packageOfFile, profile: options.build.profile)
+        // The host, unless one is named.
+        var targets = [options.target ?? "aarch64-macos"]
+        if options.allTargets {
+            targets = graph.root.targets
+            if targets.isEmpty { diagnostics.error(.typeMismatch, "the package lists no `targets` (§13.2)") }
+        }
+        check.checkNames(into: diagnostics)
+        var said: Set<Diagnostic> = []
+        for target in targets {
+            guard graph.targets[target] != nil else {
+                diagnostics.error(.noMember, "`\(target)` is not a target that is known (§13.2)")
+                continue
+            }
+            let found = DiagnosticEngine()
+            check.run(target: target, into: found)
+            for one in found.diagnostics where said.insert(one).inserted { diagnostics.emit(one) }
+        }
+        Attributes.reportUnknown(in: asts, to: diagnostics)
+        diagnostics.flushDeferred()
+        return finish()
+    }
 
     private static func loadAndParse(
         paths: [String],
@@ -180,6 +260,8 @@ public enum Driver {
     private static func runCheck(options: DriverOptions) -> Int32 {
         let sources = SourceManager()
         let diagnostics = DiagnosticEngine()
+
+        if let package = options.package { return runPackageCheck(package, options: options) }
 
         if options.inputFiles.isEmpty {
             diagnostics.error(.ioError, "no input files provided to `vestrac check`")

@@ -201,6 +201,13 @@ public final class TypeChecker {
     }
 
     public func check(libFiles: [SourceFileAST], sourceFiles: [SourceFileAST]) -> TypedProgram {
+        symbols.updateSymbol(symbols.cfgOsSym) { kind in
+            guard case .enum(var systems) = kind else { return }
+            for name in build.systems where !systems.cases.contains(where: { $0.name == name }) {
+                systems.cases.append(EnumCaseInfo(name: name, payloads: [], rawValue: nil, span: systems.cases[0].span))
+            }
+            kind = .enum(systems)
+        }
         for file in libFiles + sourceFiles {
             currentFile = file.fileID
             currentAST = file

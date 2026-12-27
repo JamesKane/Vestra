@@ -141,6 +141,11 @@ let package = Package(
             dependencies: ["VestraCore", "VestraDiagnostics", "VestraSyntax", "VestraSema", "VestraComptime", "VestraVIL"]
         ),
         .testTarget(
+            name: "VestraDriverTests",
+            dependencies: ["VestraCore", "VestraDriver"],
+            swiftSettings: llvmSwiftSettings
+        ),
+        .testTarget(
             name: "VestraLLVMTests",
             dependencies: ["VestraCore", "VestraLLVM"],
             swiftSettings: llvmSwiftSettings

@@ -544,11 +544,12 @@ public final class ComptimeEvaluator {
 
     private func tick(at span: SourceSpan, frame: EvalFrame) throws {
         steps += 1
-        if steps > stepBudget {
+        let budget = program.build.packages[frame.fileID]?.comptimeSteps ?? stepBudget
+        if steps > budget {
             let ctx = frame.instantiationLabel.map { " in `\($0)`" } ?? ""
             throw EvalSignal.fail(
                 tag: .comptimeAssert,
-                message: "comptime evaluation\(ctx) exceeded step budget of \(stepBudget) steps (§10)",
+                message: "comptime evaluation\(ctx) exceeded step budget of \(budget) steps (§10)",
                 span: span
             )
         }
@@ -1376,7 +1377,7 @@ public final class ComptimeEvaluator {
         // `embedBytes(path)` and `embedSize(path)` (§10).
         if case .ident(let name) = frame.ast.arena[calleeExpr].kind, name == "embedBytes" || name == "embedSize",
            args.count == 1, case .string(let path) = try evalExpr(args[0].expr, frame: frame, expectedType: program.types.strConstType),
-           let bytes = program.embedded[path] {
+           let bytes = program.embedded["\(frame.fileID.rawValue):\(path)"] {
             let bits = layout.target.pointerBits
             if name == "embedSize" { return .int(TargetInt(signed: Int64(bytes.count), kind: .int, pointerBits: bits)) }
             return .array(
@@ -1474,10 +1475,10 @@ public final class ComptimeEvaluator {
            case .ident("cfg") = frame.ast.arena[baseExpr].kind
         {
             if mName == "has", let a0 = args.first, case .string(let key) = try evalExpr(a0.expr, frame: frame, expectedType: program.types.strConstType) {
-                return .bool(cfgFeatures.contains(key))
+                return .bool((program.build.packages[frame.fileID]?.features ?? cfgFeatures).contains(key))
             }
             if mName == "option", let a0 = args.first, case .string(let key) = try evalExpr(a0.expr, frame: frame, expectedType: program.types.strConstType) {
-                if let val = cfgOptions[key] {
+                if let val = program.build.packages[frame.fileID].map({ $0.options[key] }) ?? cfgOptions[key] {
                     return .optional(innerType: program.types.strConstType, value: Box(.string(val)))
                 }
                 return .optional(innerType: program.types.strConstType, value: nil)

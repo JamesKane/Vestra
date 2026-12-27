@@ -1,0 +1,243 @@
+import Foundation
+import VestraComptime
+import VestraCore
+import VestraDiagnostics
+import VestraSema
+import VestraSyntax
+import VestraVIL
+
+/// One configuration that a branch is checked against (SPEC §10).
+private struct Configuration: Hashable {
+    let target: String
+    let package: PackageConfig
+    let profile: String
+
+    func describe() -> String {
+        var parts = [target, profile]
+        parts += package.features.sorted().map { "feature \($0)" }
+        parts += package.options.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
+        return parts.joined(separator: ", ")
+    }
+}
+
+/// A package build: its files, checked for the active target, and every branch
+/// that `cfg` leaves out checked once under a configuration that takes it.
+struct ManifestCheck {
+    let graph: PackageGraph
+    let asts: [SourceFileAST]
+    let libraries: Set<FileID>
+    let packageOfFile: [FileID: String]
+    let profile: String
+
+    private func inputs(_ configuration: Configuration?) -> BuildInputs {
+        var build = BuildInputs()
+        build.profile = configuration?.profile ?? profile
+        for (file, name) in packageOfFile {
+            var config = graph.packages[name]!.config
+            if let configuration, configuration.package.name == name { config = configuration.package }
+            build.packages[file] = config
+        }
+        build.noFloat = graph.root.noFloat
+        build.systems = graph.packages.keys.sorted().flatMap { graph.packages[$0]!.targets }.compactMap { graph.targets[$0]?.osName }
+        return build
+    }
+
+    private func checker(_ target: TargetConfig, _ build: BuildInputs, _ diagnostics: DiagnosticEngine) -> TypeChecker {
+        let checker = TypeChecker(diagnostics: diagnostics, target: target)
+        checker.build = build
+        return checker
+    }
+
+    /// The innermost branch around `span`, by its index.
+    private func branch(around span: SourceSpan?, in branches: [(CfgBranch, SourceFileAST)]) -> Int? {
+        guard let span else { return nil }
+        return branches.indices.filter { branches[$0].0.contains(span) }
+            .min { branches[$0].0.span.end - branches[$0].0.span.start < branches[$1].0.span.end - branches[$1].0.span.start }
+    }
+
+    /// The first configuration that takes the branch, in the order §10 gives.
+    private func configuration(for branch: CfgBranch, in ast: SourceFileAST, active: String) -> Configuration? {
+        let package = graph.packages[packageOfFile[ast.fileID]!]!
+        var mentionedFeatures: Set<String> = [], mentionedOptions: Set<String> = [], mentionsProfile = false
+        let guards: [ExprID] = branch.terms.map { term in
+            switch term {
+            case .gate(let expr, _): return expr
+            case .arm(let scrutinee, _, _): return scrutinee
+            }
+        }
+        for expr in guards {
+            let within = ast.arena[expr].span
+            for node in ast.arena.exprs where within.start <= node.span.start && node.span.end <= within.end {
+                if case .member(let base, let name) = node.kind, case .ident("cfg") = ast.arena[base].kind, name == "profile" {
+                    mentionsProfile = true
+                }
+                guard case .call(let callee, let args) = node.kind, args.count == 1,
+                      case .member(let base, let member) = ast.arena[callee].kind, case .ident("cfg") = ast.arena[base].kind,
+                      case .stringLiteral(let raw) = ast.arena[args[0].expr].kind else { continue }
+                let name = String(raw.dropFirst().dropLast())
+                if member == "has" { mentionedFeatures.insert(name) }
+                if member == "option" { mentionedOptions.insert(name) }
+            }
+        }
+
+        // The first-listed varies slowest.
+        var choices: [(PackageConfig, String)] = [(package.config, profile)]
+        for feature in package.config.declaredFeatures where mentionedFeatures.contains(feature) {
+            choices = choices.flatMap { config, profile in
+                [false, true].map { on in
+                    var next = config
+                    if on { next.features.insert(feature) } else { next.features.remove(feature) }
+                    return (next, profile)
+                }
+            }
+        }
+        for option in package.config.declaredOptions where mentionedOptions.contains(option.name) {
+            choices = choices.flatMap { config, profile in
+                option.values.map { value in
+                    var next = config
+                    next.options[option.name] = value
+                    return (next, profile)
+                }
+            }
+        }
+        if mentionsProfile {
+            choices = choices.flatMap { config, _ in ["debug", "release"].map { (config, $0) } }
+        }
+
+        for target in [active] + package.targets.filter({ $0 != active }) {
+            guard let config = graph.targets[target] else { continue }
+            for (packageConfig, profile) in choices {
+                let candidate = Configuration(target: target, package: packageConfig, profile: profile)
+                if checker(config, inputs(candidate), DiagnosticEngine()).takes(branch, in: ast) { return candidate }
+            }
+        }
+        return nil
+    }
+
+    /// `cfg.has` and `cfg.option` name what their own package declares, wherever
+    /// they stand (§13.2).
+    func checkNames(into diagnostics: DiagnosticEngine) {
+        for ast in asts {
+            let package = graph.packages[packageOfFile[ast.fileID]!]!.config
+            for node in ast.arena.exprs {
+                guard case .call(let callee, let args) = node.kind, args.count == 1,
+                      case .member(let base, let member) = ast.arena[callee].kind, case .ident("cfg") = ast.arena[base].kind,
+                      case .stringLiteral(let raw) = ast.arena[args[0].expr].kind else { continue }
+                let name = String(raw.dropFirst().dropLast())
+                if member == "has" && !package.declaredFeatures.contains(name) {
+                    diagnostics.error(.noMember, "package `\(package.name)` declares no feature `\(name)` (§13.2)", at: node.span)
+                }
+                if member == "option" && !package.declaredOptions.contains(where: { $0.name == name }) {
+                    diagnostics.error(.noMember, "package `\(package.name)` declares no option `\(name)` (§13.2)", at: node.span)
+                }
+            }
+        }
+    }
+
+    /// Checks for one active target.
+    func run(target name: String, into diagnostics: DiagnosticEngine) {
+        let target = graph.targets[name]!
+        let branches = asts.flatMap { ast in CfgBranch.collect(ast).map { ($0, ast) } }
+        let active = checker(target, inputs(nil), DiagnosticEngine())
+        let inactive = Set(branches.indices.filter { !active.takes(branches[$0].0, in: branches[$0].1) })
+
+        var groups: [Configuration: Set<Int>] = [:]
+        var order: [Configuration] = []
+        for index in inactive.sorted() {
+            let (branch, ast) = branches[index]
+            guard let chosen = configuration(for: branch, in: ast, active: name) else {
+                diagnostics.error(.typeMismatch, "no configuration that this package lists takes this branch, so it could never be built (§10)", at: branch.span)
+                continue
+            }
+            if groups[chosen] == nil { order.append(chosen) }
+            groups[chosen, default: []].insert(index)
+        }
+
+        // The build itself, without what is said of the branches left out.
+        let typed = pass(target, inputs(nil), into: diagnostics, lower: true) { span in
+            branch(around: span, in: branches).map { !inactive.contains($0) } ?? true
+        }
+        if let typed { checkImages(typed, target: name, into: diagnostics) }
+
+        for configuration in order {
+            let group = groups[configuration]!
+            let found = DiagnosticEngine()
+            _ = pass(graph.targets[configuration.target]!, inputs(configuration), into: found, lower: false) { span in
+                branch(around: span, in: branches).map { group.contains($0) } ?? false
+            }
+            for one in found.diagnostics {
+                diagnostics.emit(Diagnostic(
+                    severity: one.severity, tag: one.tag, message: "\(one.message) (configuration: \(configuration.describe()))",
+                    primarySpan: one.primarySpan, labels: one.labels))
+            }
+        }
+    }
+
+    /// The passes, keeping only the diagnostics that `wanted` picks.
+    private func pass(
+        _ target: TargetConfig, _ build: BuildInputs, into diagnostics: DiagnosticEngine, lower: Bool,
+        wanted: (SourceSpan?) -> Bool
+    ) -> TypedProgram? {
+        let found = DiagnosticEngine()
+        func keep() -> Bool {
+            found.flushDeferred()
+            let kept = found.diagnostics.filter { wanted($0.primarySpan) }
+            found.removeAll()
+            for one in kept { diagnostics.emit(one) }
+            return !kept.contains { $0.severity == .error }
+        }
+        let typed = checker(target, build, found).check(
+            libFiles: asts.filter { libraries.contains($0.fileID) }, sourceFiles: asts.filter { !libraries.contains($0.fileID) })
+        guard keep() else { return nil }
+        _ = ComptimeEvaluator(program: typed, diagnostics: found).runAll()
+        guard keep() else { return nil }
+        if lower {
+            let functions = VILBuilder(program: typed, diagnostics: found).buildAll()
+            VILVerifier(program: typed, diagnostics: found).verifyAll(functions)
+            guard keep() else { return nil }
+        }
+        return typed
+    }
+
+    /// What `[[image]]` says of the program (§13.2).
+    private func checkImages(_ program: TypedProgram, target: String, into diagnostics: DiagnosticEngine) {
+        let handlers = program.symbols.symbols.filter {
+            if case .func(let f) = $0 { return f.attributes.contains { $0.name == "panic_handler" } }
+            return false
+        }.count
+        let freestanding = graph.targets[target]!.triple.contains("-none")
+        for image in graph.root.images where image.targets?.contains(target) ?? true && image.kind != "library" {
+            func error(_ message: String) {
+                diagnostics.error(.typeMismatch, "image `\(image.name)`: \(message)", at: image.span)
+            }
+            let total = handlers + (image.panic == nil ? 0 : 1)
+            if total != 1 {
+                error("a program has exactly one `@panic_handler`, its own or the one `panic` chooses, and this has \(total) (§9)")
+            }
+            guard image.kind == "program" else { continue }
+            if freestanding {
+                if image.entry == nil || image.main != nil { error("a freestanding program has `entry`, not `main` (§13.2)") }
+                continue
+            }
+            guard let main = image.main, image.entry == nil else {
+                error("a program under an operating system has `main`, not `entry` (§13.2)")
+                continue
+            }
+            checkMain(main, program, error)
+        }
+    }
+
+    private func checkMain(_ main: String, _ program: TypedProgram, _ error: (String) -> Void) {
+        let parts = main.split(separator: ".").map(String.init)
+        guard parts.count >= 2, let module = program.symbols.findModule(fullName: parts.dropLast().joined(separator: ".")),
+              let symbol = program.symbols[module].members[parts.last!], case .func(let f) = program.symbols[symbol] else {
+            error("there is no function `\(main)` (§13.2)")
+            return
+        }
+        let int32 = program.types.intern(.primitive(.int32))
+        if f.visibility != .public || !f.params.isEmpty || !f.capabilities.isEmpty || f.throwsType != nil
+            || !(f.returnType == program.types.unitType || f.returnType == int32) || !f.genericParams.isEmpty {
+            error("`\(main)` is `public`, has no parameters, no row and no `throws`, and returns `Unit` or `Int32` (§13.2)")
+        }
+    }
+}

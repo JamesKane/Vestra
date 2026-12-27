@@ -27,7 +27,8 @@ extension TypeChecker {
     /// It calls only `@nofp` functions, directly or through a function type or
     /// requirement so marked.
     func requireNoFloatCallee(_ calleeExpr: ExprID, type: TypeID, at span: SourceSpan) {
-        guard isInNoFloatFunction else { return }
+        // Where the whole build is `@nofp`, every function it calls is.
+        guard isInNoFloatFunction && !build.noFloat else { return }
         let marked: Bool
         if let symbol = calleeFuncSymbol[calleeExpr], case .func(let f) = symbols[symbol] {
             marked = f.isBuiltin || f.attributes.contains { $0.name == "nofp" }

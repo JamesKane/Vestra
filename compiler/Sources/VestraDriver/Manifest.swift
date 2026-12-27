@@ -1,0 +1,386 @@
+import Foundation
+import VestraCore
+import VestraDiagnostics
+import VestraSema
+
+/// One `[[image]]` of the package being built (SPEC §13.2).
+struct Image {
+    var name = ""
+    var kind = ""
+    var targets: [String]? = nil
+    var main: String? = nil
+    var entry: String? = nil
+    var panic: String? = nil
+    var span: SourceSpan
+}
+
+struct Dependency {
+    var name: String
+    var path: String?
+    var features: [String] = []
+    var options: [(String, String)] = []
+    var span: SourceSpan
+}
+
+struct Package {
+    var config: PackageConfig
+    var targets: [String] = []
+    var modules: [(name: String, files: [String])] = []
+    var dependencies: [Dependency] = []
+    var targetDefinitions: [(name: String, base: String, os: String?, span: SourceSpan)] = []
+    var images: [Image] = []
+    var noFloat = false
+    var span: SourceSpan
+}
+
+/// A package and everything it depends on, one build of each.
+struct PackageGraph {
+    var root: Package
+    var packages: [String: Package]
+    var targets: [String: TargetConfig]
+
+    /// The module and file of everything to check, the packages being built last.
+    var files: [(path: String, module: String, package: String)] {
+        let order = packages.keys.sorted().filter { $0 != root.config.name } + [root.config.name]
+        return order.flatMap { name in
+            packages[name]!.modules.flatMap { module in
+                module.files.map { (packages[name]!.config.root + "/" + $0, module.name, name) }
+            }
+        }
+    }
+}
+
+/// Reads one `Vestra.toml`. An unknown key is an error.
+private struct ManifestReader {
+    let file: FileID
+    let directory: String
+    let diagnostics: DiagnosticEngine
+
+    func span(_ offset: Int) -> SourceSpan { SourceSpan(fileID: file, start: UInt32(offset), end: UInt32(offset + 1)) }
+
+    func error(_ message: String, _ offset: Int) {
+        diagnostics.error(.typeMismatch, message + " (§13.2)", at: span(offset))
+    }
+
+    func checkKeys(_ table: TOMLTable, _ known: Set<String>, in what: String) {
+        for key in table.keys where !known.contains(key) { error("unknown key `\(key)` in \(what)", table[key]!.offset) }
+    }
+
+    func string(_ value: TOMLValue?, _ what: String) -> String? {
+        guard let value else { return nil }
+        if case .string(let s) = value.kind { return s }
+        error("\(what) is a string", value.offset)
+        return nil
+    }
+
+    func strings(_ value: TOMLValue?, _ what: String) -> [String] {
+        guard let value else { return [] }
+        guard case .array(let items) = value.kind else {
+            error("\(what) is a list of strings", value.offset)
+            return []
+        }
+        return items.compactMap { string($0, "each of \(what)") }
+    }
+
+    func table(_ value: TOMLValue?, _ what: String) -> TOMLTable? {
+        guard let value else { return nil }
+        if case .table(let t) = value.kind { return t }
+        error("\(what) is a table", value.offset)
+        return nil
+    }
+
+    func tables(_ value: TOMLValue?, _ what: String) -> [(TOMLTable, Int)] {
+        guard let value else { return [] }
+        guard case .array(let items) = value.kind else {
+            error("\(what) is written `[[\(what)]]`", value.offset)
+            return []
+        }
+        return items.compactMap { item in table(item, what).map { ($0, item.offset) } }
+    }
+
+    func boolean(_ value: TOMLValue?, _ what: String) -> Bool? {
+        guard let value else { return nil }
+        if case .boolean(let b) = value.kind { return b }
+        error("\(what) is `true` or `false`", value.offset)
+        return nil
+    }
+
+    func positive(_ value: TOMLValue?, _ what: String) -> Int? {
+        guard let value else { return nil }
+        if case .integer(let n) = value.kind, n > 0 { return Int(n) }
+        error("\(what) is a positive integer", value.offset)
+        return nil
+    }
+
+    /// A path of the package: relative, with `/`, and inside it.
+    func inside(_ path: String, _ offset: Int) -> Bool {
+        var depth = 0
+        for part in path.split(separator: "/", omittingEmptySubsequences: false) {
+            if part == ".." { depth -= 1 } else if part != "." && !part.isEmpty { depth += 1 }
+            if depth < 0 { break }
+        }
+        if path.hasPrefix("/") || path.contains("\\") || depth <= 0 {
+            error("`\(path)` is not a path inside the package", offset)
+            return false
+        }
+        return true
+    }
+
+    func read(_ top: TOMLTable) -> Package? {
+        checkKeys(top, ["package", "option", "modules", "dependencies", "target", "image", "profile", "build"], in: "the manifest")
+        guard let info = table(top["package"], "[package]"), let name = string(info["name"], "`name`") else {
+            error("a manifest has `[package]` with a `name`", 0)
+            return nil
+        }
+        checkKeys(info, ["name", "targets", "features", "forbid", "comptime-steps"], in: "[package]")
+        if name.wholeMatch(of: #/[A-Za-z_][A-Za-z0-9_]*/#) == nil { error("a package's name is one identifier", info["name"]!.offset) }
+        var package = Package(config: PackageConfig(name: name, root: directory), span: span(info["name"]!.offset))
+        package.targets = strings(info["targets"], "`targets`")
+        package.config.declaredFeatures = strings(info["features"], "`features`")
+        package.config.forbid = strings(info["forbid"], "`forbid`")
+        package.config.comptimeSteps = positive(info["comptime-steps"], "`comptime-steps`")
+
+        for (option, offset) in tables(top["option"], "option") {
+            checkKeys(option, ["name", "values"], in: "[[option]]")
+            guard let optionName = string(option["name"], "`name`") else { error("an option has a `name`", offset); continue }
+            let values = strings(option["values"], "`values`")
+            if values.isEmpty { error("an option has `values`", offset); continue }
+            if package.config.declaredOptions.contains(where: { $0.name == optionName }) { error("option `\(optionName)` is declared twice", offset) }
+            package.config.declaredOptions.append((optionName, values))
+        }
+
+        var listed: Set<String> = []
+        if let modules = table(top["modules"], "[modules]") {
+            for module in modules.keys {
+                let value = modules[module]!
+                if module != name && !module.hasPrefix(name + ".") {
+                    error("the name of a module begins with that of its package, `\(name)`", value.offset)
+                }
+                let files = strings(value, "the files of a module").filter { inside($0, value.offset) }
+                for one in files where !listed.insert((one as NSString).standardizingPath).inserted {
+                    error("`\(one)` is listed twice", value.offset)
+                }
+                package.modules.append((module, files))
+            }
+        }
+
+        if let dependencies = table(top["dependencies"], "[dependencies]") {
+            for dependency in dependencies.keys {
+                let offset = dependencies[dependency]!.offset
+                guard let entry = table(dependencies[dependency], "a dependency") else { continue }
+                checkKeys(entry, ["path", "toolchain", "interface", "features", "options"], in: "a dependency")
+                let path = string(entry["path"], "`path`")
+                let toolchain = boolean(entry["toolchain"], "`toolchain`") ?? false
+                let interface = entry["interface"] != nil
+                if [path != nil, toolchain, interface].filter({ $0 }).count != 1 {
+                    error("a dependency has one of `path`, `toolchain = true` and `interface`", offset)
+                }
+                if interface { diagnostics.error(.unimplemented, "a dependency given by an `interface` file is not yet read by this compiler (§13.1)", at: span(offset)) }
+                if toolchain && dependency != "std" && dependency != "core" { error("the toolchain has no package `\(dependency)`", offset) }
+                var read = Dependency(name: dependency, path: path, span: span(offset))
+                read.features = strings(entry["features"], "`features`")
+                if let options = table(entry["options"], "`options`") {
+                    for key in options.keys { if let v = string(options[key], "an option's value") { read.options.append((key, v)) } }
+                }
+                package.dependencies.append(read)
+                package.config.dependencies.insert(dependency)
+            }
+        }
+
+        for (target, offset) in tables(top["target"], "target") {
+            checkKeys(target, ["name", "base", "os", "cpu"], in: "[[target]]")
+            _ = string(target["cpu"], "`cpu`")
+            guard let n = string(target["name"], "`name`"), let base = string(target["base"], "`base`") else {
+                error("a target has a `name` and a `base`", offset)
+                continue
+            }
+            package.targetDefinitions.append((n, base, string(target["os"], "`os`"), span(offset)))
+        }
+
+        for (image, offset) in tables(top["image"], "image") {
+            checkKeys(image, ["name", "targets", "kind", "main", "entry", "exports", "copies", "uses", "c-libraries", "objects", "linker-script", "panic"], in: "[[image]]")
+            var read = Image(span: span(offset))
+            read.name = string(image["name"], "`name`") ?? ""
+            read.kind = string(image["kind"], "`kind`") ?? ""
+            if read.name.isEmpty { error("an image has a `name`", offset) }
+            if !["program", "library", "c-library"].contains(read.kind) { error("`kind` is \"program\", \"library\" or \"c-library\"", offset) }
+            if image["targets"] != nil { read.targets = strings(image["targets"], "`targets`") }
+            read.main = string(image["main"], "`main`")
+            read.entry = string(image["entry"], "`entry`")
+            read.panic = string(image["panic"], "`panic`")
+            if let p = read.panic, !["abort", "hang", "reset"].contains(p) { error("`panic` is \"abort\", \"hang\" or \"reset\"", offset) }
+            for key in ["exports", "copies", "uses", "c-libraries"] { _ = strings(image[key], "`\(key)`") }
+            for one in strings(image["objects"], "`objects`") { _ = inside(one, offset) }
+            if let script = string(image["linker-script"], "`linker-script`") { _ = inside(script, offset) }
+            package.images.append(read)
+        }
+
+        if let profiles = table(top["profile"], "[profile]") {
+            checkKeys(profiles, ["debug", "release"], in: "[profile]")
+            for key in profiles.keys {
+                guard let profile = table(profiles[key], "a profile") else { continue }
+                checkKeys(profile, ["optimize", "debug-info", "stack-factor"], in: "a profile")
+                if let o = string(profile["optimize"], "`optimize`"), !["none", "size", "speed"].contains(o) {
+                    error("`optimize` is \"none\", \"size\" or \"speed\"", profile["optimize"]!.offset)
+                }
+                _ = boolean(profile["debug-info"], "`debug-info`")
+                _ = positive(profile["stack-factor"], "`stack-factor`")
+            }
+        }
+
+        if let build = table(top["build"], "[build]") {
+            checkKeys(build, ["nofp"], in: "[build]")
+            package.noFloat = boolean(build["nofp"], "`nofp`") ?? false
+        }
+
+        checkUnlisted(listed, package.span)
+        return package
+    }
+
+    /// Every `.vst` file below the root is listed, but for those of a nested package.
+    func checkUnlisted(_ listed: Set<String>, _ at: SourceSpan) {
+        guard let all = FileManager.default.enumerator(atPath: directory) else { return }
+        var nested: [String] = []
+        var files: [String] = []
+        while let path = all.nextObject() as? String {
+            if (path as NSString).lastPathComponent == "Vestra.toml" && path != "Vestra.toml" {
+                nested.append((path as NSString).deletingLastPathComponent + "/")
+            } else if path.hasSuffix(".vst") {
+                files.append(path)
+            }
+        }
+        for path in files.sorted() where !listed.contains(path) && !nested.contains(where: { path.hasPrefix($0) }) {
+            diagnostics.error(.closedModule, "`\(path)` is below the package's root and no module lists it (§13.2)", at: at)
+        }
+    }
+}
+
+extension PackageGraph {
+    private static func readPackage(at directory: String, sources: SourceManager, diagnostics: DiagnosticEngine) -> Package? {
+        let path = directory + "/Vestra.toml"
+        guard let file = try? sources.loadFile(at: path) else {
+            diagnostics.error(.ioError, "cannot read `\(path)`")
+            return nil
+        }
+        do {
+            let top = try TOML.parse(String(decoding: sources.file(for: file).bytes, as: UTF8.self))
+            return ManifestReader(file: file, directory: directory, diagnostics: diagnostics).read(top)
+        } catch let error as TOMLError {
+            let at = SourceSpan(fileID: file, start: UInt32(error.offset), end: UInt32(error.offset + 1))
+            diagnostics.error(.syntax, error.message, at: at)
+            return nil
+        } catch {
+            return nil
+        }
+    }
+
+    /// The package in `directory` with its dependencies. `requested` is what the
+    /// command line asks of that package.
+    static func load(
+        _ directory: String, features: Set<String>, options: [String: String],
+        sources: SourceManager, diagnostics: DiagnosticEngine
+    ) -> PackageGraph? {
+        func canonical(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path }
+        let start = canonical(directory)
+        guard let root = readPackage(at: start, sources: sources, diagnostics: diagnostics) else { return nil }
+        var packages = [root.config.name: root]
+        var pending = [root.config.name]
+        while let name = pending.popLast() {
+            for dependency in packages[name]!.dependencies {
+                guard let path = dependency.path else { continue }
+                let at = canonical(packages[name]!.config.root + "/" + path)
+                if let had = packages[dependency.name] {
+                    if had.config.root != at {
+                        diagnostics.error(.typeMismatch, "two packages are named `\(dependency.name)` (§13.2)", at: dependency.span)
+                    }
+                    continue
+                }
+                guard let read = readPackage(at: at, sources: sources, diagnostics: diagnostics) else { continue }
+                if read.config.name != dependency.name {
+                    diagnostics.error(.typeMismatch, "the package there is named `\(read.config.name)`, not `\(dependency.name)` (§13.2)", at: dependency.span)
+                }
+                if packages[read.config.name] != nil {
+                    diagnostics.error(.typeMismatch, "two packages are named `\(read.config.name)` (§13.2)", at: dependency.span)
+                    continue
+                }
+                packages[read.config.name] = read
+                pending.append(read.config.name)
+            }
+        }
+
+        // One build of each: features are joined, and options agree.
+        for name in packages.keys.sorted() {
+            var package = packages[name]!
+            var asked: [(features: [String], options: [(String, String)], byRoot: Bool, span: SourceSpan)] = []
+            for user in packages.keys.sorted() {
+                for dependency in packages[user]!.dependencies where dependency.name == name {
+                    asked.append((dependency.features, dependency.options, user == root.config.name, dependency.span))
+                }
+            }
+            if name == root.config.name { asked.append((features.sorted(), options.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }, true, package.span)) }
+            for request in asked {
+                for feature in request.features {
+                    if !package.config.declaredFeatures.contains(feature) {
+                        diagnostics.error(.noMember, "package `\(name)` declares no feature `\(feature)` (§13.2)", at: request.span)
+                    }
+                    package.config.features.insert(feature)
+                }
+                for (key, value) in request.options {
+                    guard let declared = package.config.declaredOptions.first(where: { $0.name == key }) else {
+                        diagnostics.error(.noMember, "package `\(name)` declares no option `\(key)` (§13.2)", at: request.span)
+                        continue
+                    }
+                    if !declared.values.contains(value) {
+                        diagnostics.error(.typeMismatch, "`\(value)` is not a value of option `\(key)` (§13.2)", at: request.span)
+                    }
+                }
+            }
+            for option in package.config.declaredOptions {
+                let wanted = asked.compactMap { request in
+                    request.options.first { $0.0 == option.name }.map { (value: $0.1, byRoot: request.byRoot) }
+                }
+                if let settled = wanted.last(where: \.byRoot) {
+                    package.config.options[option.name] = settled.value
+                } else {
+                    if Set(wanted.map(\.value)).count > 1 {
+                        diagnostics.error(.typeMismatch, "two packages ask for different values of the option `\(option.name)` of `\(name)` (§13.2)", at: package.span)
+                    }
+                    package.config.options[option.name] = wanted.first?.value ?? option.values[0]
+                }
+            }
+            packages[name] = package
+        }
+
+        var targets = TargetConfig.known
+        var pendingTargets = packages.keys.sorted().flatMap { packages[$0]!.targetDefinitions }
+        var defined: Set<String> = []
+        while let index = pendingTargets.firstIndex(where: { targets[$0.base] != nil }) {
+            let definition = pendingTargets.remove(at: index)
+            if targets[definition.name] != nil && !defined.contains(definition.name) || !defined.insert(definition.name).inserted {
+                diagnostics.error(.typeMismatch, "the target `\(definition.name)` is defined twice (§13.2)", at: definition.span)
+                continue
+            }
+            var config = targets[definition.base]!
+            if let os = definition.os { config.osOverride = os }
+            targets[definition.name] = config
+        }
+        for definition in pendingTargets {
+            diagnostics.error(.noMember, "`\(definition.base)` is not a target that is known (§13.2)", at: definition.span)
+        }
+        for name in packages.keys.sorted() {
+            for target in packages[name]!.targets where targets[target] == nil {
+                diagnostics.error(.noMember, "`\(target)` is not a target that is known (§13.2)", at: packages[name]!.span)
+            }
+        }
+        let images = packages[root.config.name]!.images
+        for (index, image) in images.enumerated() {
+            if images[..<index].contains(where: { $0.name == image.name }) {
+                diagnostics.error(.typeMismatch, "two images are named `\(image.name)` (§13.2)", at: image.span)
+            }
+            for target in image.targets ?? [] where targets[target] == nil {
+                diagnostics.error(.noMember, "`\(target)` is not a target that is known (§13.2)", at: image.span)
+            }
+        }
+        return PackageGraph(root: packages[root.config.name]!, packages: packages, targets: targets)
+    }
+}

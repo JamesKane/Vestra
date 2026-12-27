@@ -22,7 +22,7 @@ extension TypeChecker {
             if let same = sameConfiguration(lhs, rhs) ?? sameConfiguration(rhs, lhs) { return op == .eq ? same : !same }
             fallthrough
         case .call:
-            if let (member, key) = cfgCall(expr), member == "has" { return build.features.contains(key) }
+            if let (member, key) = cfgCall(expr), member == "has" { return build.features(in: currentFile).contains(key) }
             fallthrough
         default:
             if case .bool(let value) = evalConstExpr(expr) { return value }
@@ -34,8 +34,8 @@ extension TypeChecker {
     private func sameConfiguration(_ field: ExprID, _ other: ExprID) -> Bool? {
         if let (member, key) = cfgCall(field), member == "option" {
             switch currentAST.arena[other].kind {
-            case .nilLiteral: return build.options[key] == nil
-            case .stringLiteral(let raw): return build.options[key] == unquoted(raw)
+            case .nilLiteral: return build.option(key, in: currentFile) == nil
+            case .stringLiteral(let raw): return build.option(key, in: currentFile) == unquoted(raw)
             default: return nil
             }
         }
@@ -78,8 +78,9 @@ extension TypeChecker {
                 continue
             }
             let path = unquoted(raw)
-            if embedded[path] != nil { continue }
-            guard let root = build.packageRoot else {
+            let key = "\(ast.fileID.rawValue):\(path)"
+            if embedded[key] != nil { continue }
+            guard let root = build.root(of: ast.fileID) else {
                 diagnostics.error(.ioError, "`\(name)` needs a package root", at: node.span)
                 continue
             }
@@ -93,13 +94,13 @@ extension TypeChecker {
                 diagnostics.error(.ioError, "cannot read `\(path)` under the package root", at: node.span)
                 continue
             }
-            embedded[path] = [UInt8](data)
+            embedded[key] = [UInt8](data)
         }
     }
 
     /// How many bytes the call embeds, if it is one of the two.
     func embeddedSize(_ args: [CallArg]) -> Int? {
         guard args.count == 1, case .stringLiteral(let raw) = currentAST.arena[args[0].expr].kind else { return nil }
-        return embedded[unquoted(raw)]?.count
+        return embedded["\(currentFile.rawValue):\(unquoted(raw))"]?.count
     }
 }

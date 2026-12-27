@@ -209,6 +209,11 @@ extension TypeChecker {
             // An import gated out by `@when` is not looked for (§10).
             if imp.attributes.contains(where: { $0.args.count == 1 && evalConstExpr($0.args[0].expr) == .bool(false) }) { continue }
             let full = imp.path.joined
+            if let package = build.packages[ast.fileID], let first = imp.path.parts.first,
+               first != package.name && !package.dependencies.contains(first) {
+                diagnostics.error(.closedModule, "package `\(first)` is not listed in the `[dependencies]` of `\(package.name)` (§13.2)", at: imp.span)
+                continue
+            }
             if let modID = symbols.findModule(fullName: full) {
                 let short = imp.path.parts.last ?? full
                 map[short] = modID
@@ -226,6 +231,11 @@ extension TypeChecker {
                 if capTy != types.errorType {
                     forbidden.insert(capTy)
                 }
+            }
+        }
+        for name in build.packages[ast.fileID]?.forbid ?? [] {
+            if let capability = symbols.builtinCapabilities[name] {
+                forbidden.insert(types.intern(.nominal(capability, [])))
             }
         }
         fileForbids[ast.fileID] = forbidden

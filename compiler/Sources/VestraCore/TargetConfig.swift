@@ -8,6 +8,8 @@ public struct TargetConfig: Hashable, Sendable {
     public let triple: String
     public let pointerBits: Int
     public let endianness: Endianness
+    /// What `cfg.os` is where a manifest names a system of its own (§13.2).
+    public var osOverride: String? = nil
 
     public init(triple: String, pointerBits: Int, endianness: Endianness = .little) {
         self.triple = triple
@@ -55,6 +57,24 @@ public struct TargetConfig: Hashable, Sendable {
 }
 
 extension TargetConfig {
+    /// The targets the compiler knows by name (§13.2).
+    public static let known: [String: TargetConfig] = {
+        var all: [String: TargetConfig] = [:]
+        for (arch, apple) in [("aarch64", "arm64"), ("x86_64", "x86_64")] {
+            all["\(arch)-macos"] = TargetConfig(triple: "\(apple)-apple-macosx14.0.0", pointerBits: 64)
+        }
+        for arch in ["aarch64", "x86_64", "riscv64"] {
+            all["\(arch)-linux"] = TargetConfig(triple: "\(arch)-unknown-linux-gnu", pointerBits: 64)
+            all["\(arch)-freestanding"] = TargetConfig(triple: "\(arch)-unknown-none-elf", pointerBits: 64)
+        }
+        for arch in ["aarch64", "x86_64"] {
+            all["\(arch)-windows"] = TargetConfig(triple: "\(arch)-pc-windows-msvc", pointerBits: 64)
+        }
+        all["arm-freestanding"] = TargetConfig(triple: "arm-unknown-none-eabi", pointerBits: 32)
+        all["wasm32-freestanding"] = .wasm32
+        return all
+    }()
+
     /// `cfg.arch`, `cfg.os` and `cfg.endian`, as the names of their cases.
     public var archName: String {
         for (prefix, name) in [("arm64", "aarch64"), ("aarch64", "aarch64"), ("x86_64", "x86_64"), ("riscv64", "riscv64"), ("wasm32", "wasm32")]
@@ -63,6 +83,7 @@ extension TargetConfig {
     }
 
     public var osName: String {
+        if let osOverride { return osOverride }
         if triple.contains("macosx") || triple.contains("darwin") { return "macos" }
         if triple.contains("linux") { return "linux" }
         if triple.contains("windows") { return "windows" }
@@ -70,13 +91,57 @@ extension TargetConfig {
     }
 }
 
-/// What a build is given besides its sources. A package manifest is to state these.
+/// The configuration of the package a file belongs to (§13.2).
+public struct PackageConfig: Sendable, Hashable {
+    public var name: String
+    public var root: String
+    public var declaredFeatures: [String] = []
+    /// Each option's values, the first being the default.
+    public var declaredOptions: [(name: String, values: [String])] = []
+    public var features: Set<String> = []
+    public var options: [String: String] = [:]
+    public var forbid: [String] = []
+    public var comptimeSteps: Int? = nil
+    /// The packages its modules may import.
+    public var dependencies: Set<String> = []
+
+    public init(name: String, root: String) {
+        self.name = name
+        self.root = root
+    }
+
+    public static func == (a: PackageConfig, b: PackageConfig) -> Bool {
+        a.name == b.name && a.features == b.features && a.options == b.options
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(name)
+        hasher.combine(features)
+        hasher.combine(options)
+    }
+}
+
+/// What a build is given besides its sources. A package manifest states these;
+/// without one the command line does.
 public struct BuildInputs: Sendable {
     public var profile = "debug"
     public var features: Set<String> = []
     public var options: [String: String] = [:]
     /// What `embedBytes` paths are relative to.
     public var packageRoot: String? = nil
+    /// The package of each file, when there is a manifest.
+    public var packages: [FileID: PackageConfig] = [:]
+    /// Every name `cfg.os` may be compared with.
+    public var systems: [String] = []
+    /// `[build] nofp`: the whole build is `@nofp`.
+    public var noFloat = false
 
     public init() {}
+
+    public func features(in file: FileID) -> Set<String> { packages[file]?.features ?? features }
+    public func option(_ key: String, in file: FileID) -> String? {
+        if let package = packages[file] { return package.options[key] }
+        return options[key]
+    }
+    public func root(of file: FileID) -> String? { packages[file]?.root ?? packageRoot }
 }
