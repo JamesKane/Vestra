@@ -1,0 +1,18 @@
+// X10: divide by a run-time value in a @nopanic function
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+@nopanic
+func seconds(_ ticks: UInt64, rate: UInt64) -> UInt64 {
+    ticks.dividingChecked(rate) ?? 0
+}
+
+@nopanic
+func rest(_ a: Int, _ b: Int) -> Int {
+    if let r = a.remainderChecked(b) { r } else { 0 }
+}
+
+public func caseBody() {
+    let s = seconds(1000, rate: 10)
+    let r = rest(7, 0)
+}

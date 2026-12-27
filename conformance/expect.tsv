@@ -95,6 +95,8 @@ X5	extra/X5.vst	accept	extra	pass		5.4
 X6	extra/X6.vst	accept	extra	pass		5.4	Defines the arena itself, so it does not forbid RawMemory.
 X7	extra/X7.vst	accept	extra	pass		8.2	
 X8	extra/X8.vst	accept	extra	pass		7.4	
+X9	extra/X9.vst	accept	extra	pass		11	Added 2026-12-27.
+X10	extra/X10.vst	accept	extra	pass		4.1	Added 2026-12-27.
 F1	effects/F1.vst	accept	effects	pass		9	
 F2	effects/F2.vst	accept	effects	pass		12.6	
 F3	effects/F3.vst	accept	effects	pass		12.6	

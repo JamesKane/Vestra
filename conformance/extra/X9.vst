@@ -1,0 +1,19 @@
+// X9: a static table of atomics from a repeat literal
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+struct Slot {
+    let owner: Atomic[UInt64]
+    let busy: Atomic[Bool]
+
+    comptime static func empty() -> Slot {
+        Slot(owner: Atomic(0), busy: Atomic(false))
+    }
+}
+
+static slots: [504]Slot = [Slot.empty(); 504]
+
+public func caseBody() {
+    slots[3].owner.store(1)
+    let other = slots[4].owner.load()
+}

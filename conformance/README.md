@@ -120,6 +120,7 @@ code), **blocked** (rests on something the spec does not define),
 | A28–A32, X5 | Written for the fourth review's findings; closed or legal on the author's reading |
 | A33–A44, X6–X8 | Written for the rules added on 2026-12-23; the author's reading only |
 | A45–A59 | Written for later corrections; the author's reading only. The core calculus models what is behind A48–A59 |
+| X9, X10 | Written for the two exceptions to the feature freeze (SPEC.md §16); the author's reading only. The build has not been run on them |
 | X2 | The control is rejected: a type holding a `RawCell` cannot even be moved to another core. Rust accepts this because moving and sharing are separate properties there |
 
 ## Holes in the specification
