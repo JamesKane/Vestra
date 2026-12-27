@@ -20,7 +20,7 @@ struct Held: Hashable {
 }
 
 struct Spoil: Equatable {
-    enum Cause { case read, written, moved, gone }
+    enum Cause { case read, written, moved, gone, frameGone }
     let cause: Cause
     let place: Place
     let at: SourceSpan
@@ -135,6 +135,21 @@ struct LoanAnalysis {
                 bound.formUnion(state.locals[source]?.bound ?? [])
             }
             state.locals[dest] = LocalLoans(bound: bound)
+        case .loanClosure(let dest, let captures, let span):
+            var bound: Set<Held> = []
+            for capture in captures {
+                access(capture.place, capture.mode, at: span)
+                bound.formUnion(held(capture.place, capture.mode))
+            }
+            state.locals[dest] = LocalLoans(bound: bound)
+        case .loanLend(let dest, let place, let span):
+            if !place.projections.isEmpty && !fn.locals[place.root.rawValue].isMutable && !goesThroughView(place) {
+                if reporting && !diagnostics.diagnostics.contains(where: { $0.primarySpan == span }) {
+                    diagnostics.error(.exclusivity, "a `nonescaping` function value held in a field may be used only where that place can be borrowed `inout` (§7.4)", at: span)
+                }
+            }
+            access(place, .inoutMut, at: span)
+            state.locals[dest] = LocalLoans(bound: held(place, .inoutMut))
         case .loanStore(let dest, let value, let span):
             store(dest, value, at: span)
         case .loanCall(let args, let dest, let resultType, let span):
@@ -225,7 +240,7 @@ struct LoanAnalysis {
             refuse(bound, at: span)
         }
         switch fn.locals[id.rawValue].kind {
-        case .param(mode: .read), .param(mode: .inout):
+        case .param(mode: .read), .param(mode: .inout), .closureCapture:
             refuse(bound.filter { $0.source != .own(id) }, at: span)
         default:
             break
@@ -315,7 +330,8 @@ struct LoanAnalysis {
             use(local.id, at: span)
         }
         guard let type, !program.rules.isEscapable(type), case .local(let result) = value else { return }
-        use(result, at: span)
+        // A result that is already spoiled outlived what it views.
+        use(result, at: span, escaping: true)
         for held in state.locals[result]?.bound ?? [] {
             let allowed: Bool
             switch held.source {
@@ -360,17 +376,18 @@ struct LoanAnalysis {
         default: break
         }
         let dying = Place(root: id)
+        let cause: Spoil.Cause = fn.locals[id.rawValue].name.hasPrefix("$frame") ? .frameGone : .gone
         for (other, loans) in state.locals where loans.spoiled == nil && other != id {
             let views = loans.bound.contains { held in
                 if case .place(let q) = held.source { return q.root == id }
                 return false
             }
-            if views { state.locals[other]?.spoiled = Spoil(cause: .gone, place: dying, at: span) }
+            if views { state.locals[other]?.spoiled = Spoil(cause: cause, place: dying, at: span) }
         }
         state.locals[id] = nil
     }
 
-    private mutating func use(_ id: LocalID, at span: SourceSpan) {
+    private mutating func use(_ id: LocalID, at span: SourceSpan, escaping: Bool = false) {
         guard reporting, let spoil = state.locals[id]?.spoiled, reported.insert(id).inserted else { return }
         // The passes this one is replacing may have said so already.
         if diagnostics.diagnostics.contains(where: { $0.primarySpan == span }) { return }
@@ -383,9 +400,10 @@ struct LoanAnalysis {
         case .written: (tag, what) = (.exclusivity, "`\(target)` was changed")
         case .moved: (tag, what) = (.movedWhileBorrowed, "`\(target)` was moved")
         case .gone: (tag, what) = (.viewEscapes, "`\(target)` is gone")
+        case .frameGone: (tag, what) = (.exclusivity, "the block that wrote a closure in it ended")
         }
         diagnostics.error(
-            tag,
+            escaping ? .viewEscapes : tag,
             "cannot use \(name == "" ? "this view" : "`\(name)`"): \(what) while it was viewed (§5.4)",
             at: span,
             labels: [DiagnosticLabel(span: spoil.at, message: "\(what) here")]

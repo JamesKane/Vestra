@@ -309,7 +309,10 @@ private struct LoweredValue {
     /// For a value with no local or place of its own: the locals its views come from.
     let carried: [LocalID]
 
-    var loanFrom: [LocalID] { localID.map { [$0] } ?? place.map { [$0.root] } ?? carried }
+    /// The local that stands for a closure literal, for the loan analysis only.
+    let closureLocal: LocalID?
+
+    var loanFrom: [LocalID] { (localID ?? place?.root ?? closureLocal).map { [$0] } ?? carried }
 
     init(
         operand: VILOperand,
@@ -320,7 +323,8 @@ private struct LoweredValue {
         viewSources: [ViewSource] = [],
         isSplitPiece: Bool = false,
         splitGroupID: Int? = nil,
-        carried: [LocalID] = []
+        carried: [LocalID] = [],
+        closureLocal: LocalID? = nil
     ) {
         self.operand = operand
         self.type = type
@@ -331,6 +335,7 @@ private struct LoweredValue {
         self.isSplitPiece = isSplitPiece
         self.splitGroupID = splitGroupID
         self.carried = carried
+        self.closureLocal = closureLocal
     }
 }
 
@@ -491,10 +496,14 @@ private final class FnLowerCtx {
         _ value: LoweredValue, mode: ParamMode, declaredType: TypeID, contribution: Contribution, span: SourceSpan
     ) -> LoanArg {
         var passed = value.loanFrom.first
-        let root = value.place?.root ?? value.localID
-        if mode != .sink, let place = value.place ?? value.localID.map({ Place(root: $0) }) {
+        let root = value.place?.root ?? value.localID ?? value.closureLocal
+        if mode != .sink, let place = value.place ?? (value.localID ?? value.closureLocal).map({ Place(root: $0) }) {
             let borrow = makeTemp(type: value.type, span: span)
-            emit(.loanBorrow(dest: borrow, place: place, mode: mode == .inout ? .inoutMut : .read, span: span))
+            if isExclusiveFunctionValue(value.type) {
+                emit(.loanLend(dest: borrow, place: place, span: span))
+            } else {
+                emit(.loanBorrow(dest: borrow, place: place, mode: mode == .inout ? .inoutMut : .read, span: span))
+            }
             passed = borrow
         }
         let exempt = mode == .read && builder.isDeclaredTypeExemptFromViewBound(declaredType)
@@ -502,6 +511,45 @@ private final class FnLowerCtx {
             mode: mode, value: passed, root: root, declaredType: declaredType,
             isView: builder.isNonescapingType(value.type, typeParamBounds: typeParamBounds),
             contribution: exempt ? .none : contribution)
+    }
+
+    /// A `nonescaping` function value may change what it borrows, so using it is exclusive (§7.4).
+    func isExclusiveFunctionValue(_ type: TypeID) -> Bool {
+        guard case .function(let traits, _, _, _, _, _, _, _) = builder.program.types[type] else { return false }
+        return !traits.contains(.pointer) && !traits.contains(.named)
+            && builder.isNonescapingType(type, typeParamBounds: typeParamBounds)
+    }
+
+    /// What a closure's body does to the places it captured, one access for each.
+    private func captureLog(_ body: VILFunction) -> [(name: String, projections: [PlaceProjection], mode: BorrowMode)] {
+        var log: [(name: String, projections: [PlaceProjection], mode: BorrowMode)] = []
+        func note(_ place: Place, _ mode: BorrowMode) {
+            guard case .closureCapture(let name, _, _) = body.locals[place.root.rawValue].kind else { return }
+            // An index that is worked out in the body is not known outside it.
+            let path = Array(place.projections.prefix { $0 != .dynIndex })
+            if let i = log.firstIndex(where: { $0.name == name && path.starts(with: $0.projections) }) {
+                if mode == .inoutMut { log[i].mode = mode }
+                return
+            }
+            let inside = log.filter { $0.name == name && $0.projections.starts(with: path) }
+            log.removeAll { $0.name == name && $0.projections.starts(with: path) }
+            log.append((name, path, inside.contains { $0.mode == .inoutMut } ? .inoutMut : mode))
+        }
+        for block in body.blocks {
+            for inst in block.instructions {
+                switch inst {
+                case .readPlace(let p, _), .copyPlace(let p, _, _, _): note(p, .read)
+                case .movePlace(let p, _, _), .destructure(let p, _), .optTake(let p, _, _),
+                     .assignPlace(let p, _, _, _), .optPut(let p, _, _), .optReplace(let p, _, _, _),
+                     .loanStore(let p, _, _), .loanLend(_, let p, _):
+                    note(p, .inoutMut)
+                case .loanBorrow(_, let p, let mode, _): note(p, mode)
+                case .loanClosure(_, let captures, _): for c in captures { note(c.place, c.mode) }
+                default: break
+                }
+            }
+        }
+        return log
     }
 
     func lookupLocal(_ name: String) -> LocalID? {
@@ -1381,6 +1429,10 @@ private final class FnLowerCtx {
         }
         var loanArgs: [LoanArg] = []
 
+        // Calling a function value uses it until the call returns.
+        let lent = fSym == nil && !consumesCallee && isExclusiveFunctionValue(exprType(calleeExpr))
+            ? tryBuildPlace(calleeExpr) : nil
+
         // Evaluate receiver if method call (`obj.method(...)`)
         let rawCallee: ExprID
         if case .bracketApply(let inner, _) = ast.arena[calleeExpr].kind { rawCallee = inner } else { rawCallee = calleeExpr }
@@ -1400,7 +1452,10 @@ private final class FnLowerCtx {
                     bid = b
                 }
                 callArgs.append(VILCallArg(mode: recvMode, operand: rv.operand, borrowID: bid, span: ast.arena[recvExpr].span))
-                loanArgs.append(loanArgument(rv, mode: recvMode, declaredType: recvTy, contribution: contribution(of: "self"), span: ast.arena[recvExpr].span))
+                // Calling a function held in a field borrows that field, not all of the receiver.
+                if lent == nil {
+                    loanArgs.append(loanArgument(rv, mode: recvMode, declaredType: recvTy, contribution: contribution(of: "self"), span: ast.arena[recvExpr].span))
+                }
 
                 // Collect view sources from receiver (§5.4)
                 let bySrcs = computeCallArgViewSources(argVal: rv, declaredType: recvTy, mode: recvMode, resultMayHoldDyn: resultIsNonescaping)
@@ -1412,6 +1467,12 @@ private final class FnLowerCtx {
         } else if fSym == nil && !builder.isLinearType(calleeTy, typeParamBounds: typeParamBounds) {
             // Indirect call through a closure/function variable
             _ = lowerExpr(calleeExpr, mode: .read)
+        }
+
+        if let lent {
+            let borrow = makeTemp(type: exprType(calleeExpr), span: span)
+            emit(.loanLend(dest: borrow, place: lent, span: ast.arena[calleeExpr].span))
+            loanArgs.append(LoanArg(mode: .read, value: borrow, root: lent.root, declaredType: exprType(calleeExpr), isView: true, contribution: .none))
         }
 
         // Determine parameter modes & declared types from FuncSymbol or function type
@@ -1860,6 +1921,23 @@ private final class FnLowerCtx {
         closureFn.computePredecessors()
         fn.nestedClosures.append(closureFn)
 
+        var closureLocal: LocalID? = nil
+        if info == nil {
+            var captures: [LoanCapture] = []
+            for access in captureLog(closureFn) {
+                guard let outer = lookupLocal(access.name) else { continue }
+                captures.append(LoanCapture(place: Place(root: outer, projections: access.projections), mode: access.mode))
+            }
+            // What it captured is kept in the block that wrote it.
+            let frame = declareLocal(name: "$frame\(fn.locals.count)", type: builder.program.types.unitType, isMutable: false, kind: .temp, span: span)
+            pendingTemps.removeLast()
+            scopeLocals[scopeLocals.count - 1].append(frame)
+            captures.append(LoanCapture(place: Place(root: frame), mode: .read))
+            let dest = makeTemp(type: closureType, span: span)
+            emit(.loanClosure(dest: dest, captures: captures, span: span))
+            closureLocal = dest
+        }
+
         // The captures of an escaping closure are copied or moved in where it is written.
         for cap in info?.captures ?? [] {
             guard let outer = lookupLocal(cap.name) else { continue }
@@ -1879,7 +1957,12 @@ private final class FnLowerCtx {
             }
         }
 
-        return LoweredValue(operand: .constant(closureFn.name), type: closureType)
+        if info != nil, builder.isNonescapingType(closureType, typeParamBounds: typeParamBounds) {
+            let dest = makeTemp(type: closureType, span: span)
+            emit(.loanDerive(dest: dest, from: (info?.captures ?? []).compactMap { lookupLocal($0.name) }, span: span))
+            closureLocal = dest
+        }
+        return LoweredValue(operand: .constant(closureFn.name), type: closureType, closureLocal: closureLocal)
     }
 
     // MARK: - Pattern Binding

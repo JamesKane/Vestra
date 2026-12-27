@@ -251,6 +251,12 @@ public struct LoanArg: Equatable, Sendable {
     public let contribution: Contribution
 }
 
+/// What a nonescaping closure borrows of one place (§7.4).
+public struct LoanCapture: Equatable, Sendable {
+    public let place: Place
+    public let mode: BorrowMode
+}
+
 /// VIL SSA/place-based instruction inside a `BasicBlock`.
 public enum VILInstruction: Sendable {
     // Storage & initialization
@@ -283,6 +289,10 @@ public enum VILInstruction: Sendable {
     case loanDerive(dest: LocalID, from: [LocalID], span: SourceSpan)
     /// A value is stored at `dest`, which may be reached through a view.
     case loanStore(dest: Place, value: LocalID?, span: SourceSpan)
+    /// `dest` is a nonescaping closure that holds these borrows.
+    case loanClosure(dest: LocalID, captures: [LoanCapture], span: SourceSpan)
+    /// A function value is used, which is an `inout` access to the place that holds it.
+    case loanLend(dest: LocalID, place: Place, span: SourceSpan)
     /// The result of a call takes its sources from the arguments.
     case loanCall(args: [LoanArg], dest: LocalID?, resultType: TypeID, span: SourceSpan)
     /// The temporaries of a statement end.
@@ -484,6 +494,9 @@ public enum VILPrinter {
         case .loanBorrow(let d, let p, let m, _): return "loan_borrow \(d) = \(m.rawValue) \(p)"
         case .loanDerive(let d, let from, _): return "loan_derive \(d) <- [\(from.map(\.description).joined(separator: ", "))]"
         case .loanStore(let d, let v, _): return "loan_store \(d) <- \(v.map(\.description) ?? "-")"
+        case .loanClosure(let d, let cs, _):
+            return "loan_closure \(d) <- [\(cs.map { "\($0.mode.rawValue) \($0.place)" }.joined(separator: ", "))]"
+        case .loanLend(let d, let p, _): return "loan_lend \(d) = \(p)"
         case .loanCall(let args, let d, _, _):
             return "loan_call \(d.map(\.description) ?? "-") <- [\(args.map { $0.value?.description ?? "-" }.joined(separator: ", "))]"
         case .tempEnd(let ls, _): return "temp_end [\(ls.map(\.description).joined(separator: ", "))]"
