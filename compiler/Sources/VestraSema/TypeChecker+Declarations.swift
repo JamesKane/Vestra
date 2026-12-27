@@ -1034,6 +1034,15 @@ extension TypeChecker {
                 at: span
             )
         }
+        for entry in implFn.capabilities {
+            if case .typeParam = types[entry.cap] { continue }
+            if !reqFn.capabilities.contains(where: { $0.cap == entry.cap && ($0.isInout || !entry.isInout) }) {
+                diagnostics.error(.rowBound, "`\(implFn.name)` requires `\(entry.isInout ? "inout " : "")\(types.format(entry.cap, symbols: symbols))`, which its requirement in `\(protoName)` does not (§7.3)", at: implFn.span)
+            }
+        }
+        if reqFn.attributes.contains(where: { $0.name == "nopanic" }) && !implFn.attributes.contains(where: { $0.name == "nopanic" }) {
+            diagnostics.error(.noPanicViolation, "`\(implFn.name)` must be `@nopanic`, as its requirement is", at: implFn.span)
+        }
         if let bytes = reqFn.stackBudget {
             budgetObligations.append(BudgetObligation(function: implFn.span, bytes: bytes))
         }
@@ -1363,6 +1372,7 @@ extension TypeChecker {
         CapEntry.row(zip(effects.capabilities, effects.inoutCapabilities).map {
             let cap = resolveType($0)
             noteDynamicUse(cap, at: currentAST.arena[$0].span)
+            requireCapability(cap, at: currentAST.arena[$0].span)
             if $1 && isSuspend(cap) {
                 diagnostics.error(.typeMismatch, "`Suspend` is always `read` (§12.7)", at: currentAST.arena[$0].span)
             }

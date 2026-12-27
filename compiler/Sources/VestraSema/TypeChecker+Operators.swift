@@ -4,6 +4,30 @@ import VestraSyntax
 
 // Binary operators and assignability.
 extension TypeChecker {
+    private func checkComparable(_ op: BinaryOp, _ type: TypeID, _ lhs: ExprID, _ rhs: ExprID, at span: SourceSpan) {
+        if case .nilLiteral = currentAST.arena[lhs].kind { return }
+        if case .nilLiteral = currentAST.arena[rhs].kind { return }
+        if type == types.errorType || type == types.intLiteralType || type == types.floatLiteralType { return }
+        let isEquality = op == .eq || op == .neq
+        if case .primitive = types[type] { return }
+        let proto = isEquality ? symbols.eqProtoSym : symbols.ordProtoSym
+        var conforms = rules.conforms(type, to: proto, typeParamBounds: typeParamBounds)
+        // `TypeKind` and the other built-in enums compare natively.
+        if isEquality, case .nominal(let sym, _) = types[type], case .enum(let e) = symbols[sym], e.isBuiltin { conforms = true }
+        if !isEquality {
+            // Arrays and tuples do not conform to `Ord` (§10, §11).
+            switch types[type] {
+            case .array, .tuple: conforms = false
+            default: break
+            }
+        }
+        if !conforms {
+            var hint = ""
+            if !isEquality, case .array = types[type] { hint = ": compare lanes with `laneLt`" }
+            diagnostics.error(.typeMismatch, "`\(types.format(type, symbols: symbols))` does not conform to `\(symbols.name(of: proto))`, which `\(op.rawValue)` needs\(hint)", at: span)
+        }
+    }
+
     // MARK: - Binary Operators & Assignability
 
     func checkBinaryExpr(op: BinaryOp, lhs: ExprID, rhs: ExprID, expected: TypeID?, at span: SourceSpan) -> TypeID {
@@ -26,6 +50,7 @@ extension TypeChecker {
             } else {
                 checkAssignable(from: r, to: l, at: currentAST.arena[rhs].span)
             }
+            checkComparable(op, l == types.intLiteralType || l == types.floatLiteralType ? r : l, lhs, rhs, at: span)
             return types.boolType
 
         case .nilCoalesce:

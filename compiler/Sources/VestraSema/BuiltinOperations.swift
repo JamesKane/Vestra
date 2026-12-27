@@ -84,3 +84,10 @@ extension TypeChecker {
         }
     }
 }
+
+extension TypeChecker {
+    func isUnsigned(_ type: TypeID) -> Bool {
+        if case .primitive(let p) = types[type] { return p.rawValue.hasPrefix("UInt") }
+        return false
+    }
+}

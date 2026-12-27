@@ -104,8 +104,9 @@ extension TypeChecker {
             isInComptimeContext = true
             let expected = c.type.map { resolveType($0) }
             let valTy = expected ?? types.defaultLiteralType(checkExpr(c.value, expected: expected))
-            if expected != nil {
-                _ = checkExpr(c.value, expected: expected)
+            if let expected {
+                let got = checkExpr(c.value, expected: expected)
+                checkAssignable(from: got, to: expected, at: currentAST.arena[c.value].span)
             }
             isInComptimeContext = savedComptime
             if let capName = rules.firstHeldStructCapability(in: valTy) {
@@ -582,6 +583,10 @@ extension TypeChecker {
                 }
                 if b.value == nil, case .nominal(let capSym, _) = types[capTy], unsafeMarkers.contains(capSym) {
                     dischargesUnsafeMarker = true
+                }
+                requireCapability(capTy, at: b.span)
+                if b.value == nil, case .nominal(let capSym, _) = types[capTy], !symbols.builtinCapabilities.values.contains(capSym) {
+                    diagnostics.error(.typeMismatch, "`with \(types.format(capTy, symbols: symbols))` needs a value: only a marker has none (§8.2)", at: b.span)
                 }
                 if let val = b.value {
                     // A protocol capability takes any value of a conforming type (§8.3).

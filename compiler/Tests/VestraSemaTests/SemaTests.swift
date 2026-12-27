@@ -296,7 +296,7 @@ private func checkSources(libs: [(String, String)] = [], files: [(String, String
 
     let (_, irqDiag, _) = checkSources(files: [("irq.vst", """
     module irq
-    public unique struct CanSleep { private let s: UInt8 }
+    public capability struct CanSleep { private let s: UInt8 }
     @interrupt func okIrq() {
         // Safety: register access inside IRQ
         with RawMemory, Mmio, Asm {}
@@ -405,7 +405,7 @@ private func checkSources(libs: [(String, String)] = [], files: [(String, String
 
     let (_, badCapDiag, _) = checkSources(files: [("bad_cap.vst", """
     module bad_cap
-    unique struct Token { private let seal: UInt8 }
+    capability struct Token { private let seal: UInt8 }
     func needs() using Token {}
     struct Wrap { let t: Token }
     static parked: Wrap = Wrap(t: Token(seal: 0))
@@ -426,7 +426,7 @@ private func checkSources(libs: [(String, String)] = [], files: [(String, String
         public func get() -> T { self.value }
     }
 
-    unique struct MyCap {
+    capability struct MyCap {
         private let s: UInt8
         public func ping() -> Int { 1 }
     }
@@ -1000,6 +1000,24 @@ struct Guard { var n: Int
         "func f() { _ = run({ a => 1 }) }",
         "func f() { two() }",
         "func f() { two()\n let x = 1 }",
+    ] {
+        let (_, diag, _) = checkSources(files: [("bad.vst", head + bad)])
+        #expect(diag.hasErrors, "\(bad)")
+    }
+}
+
+@Test func operatorsCapabilitiesAndConformancesAreChecked() {
+    let head = "module m\ncapability struct A { private let t: Unit }\nstruct P { let x: Int }\n"
+    for bad in [
+        "func f(a: P, b: P) -> Bool { a == b }",
+        "func f(a: [2]Int, b: [2]Int) -> Bool { a < b }",
+        "func f(a: UInt8) -> UInt8 { -a }",
+        "const X: Int = true",
+        "func f() using P {}",
+        "func f() using Int {}",
+        "func f() { with A { } }",
+        "protocol Q { func q() }\nextension P: Q { func q() using A {} }",
+        "protocol Q { @nopanic func q() }\nextension P: Q { func q() {} }",
     ] {
         let (_, diag, _) = checkSources(files: [("bad.vst", head + bad)])
         #expect(diag.hasErrors, "\(bad)")

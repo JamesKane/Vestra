@@ -127,8 +127,18 @@ extension TypeChecker {
                 let opTy = checkExpr(operand, expected: types.boolType)
                 checkAssignable(from: opTy, to: types.boolType, at: currentAST.arena[operand].span)
                 return types.boolType
-            case .negate, .bitNot:
-                return checkExpr(operand, expected: expected)
+            case .negate:
+                let opTy = checkExpr(operand, expected: expected)
+                if !types.isNumeric(opTy) && opTy != types.errorType || isUnsigned(opTy) {
+                    diagnostics.error(.typeMismatch, "unary `-` requires a signed integer or a float, found `\(types.format(opTy, symbols: symbols))`", at: node.span)
+                }
+                return opTy
+            case .bitNot:
+                let opTy = checkExpr(operand, expected: expected)
+                if !types.isInteger(opTy) && opTy != types.errorType {
+                    diagnostics.error(.typeMismatch, "`~` requires an integer, found `\(types.format(opTy, symbols: symbols))`", at: node.span)
+                }
+                return opTy
             }
 
         case .binary(let op, let lhs, let rhs):
@@ -747,6 +757,20 @@ extension TypeChecker {
     private func isMarkerCapability(_ cap: TypeID) -> Bool {
         if case .nominal(let sym, _) = types[cap] { return symbols.builtinCapabilities.values.contains(sym) }
         return false
+    }
+
+    func requireCapability(_ cap: TypeID, at span: SourceSpan) {
+        switch types[cap] {
+        case .nominal(let sym, _):
+            if case .protocol = symbols[sym] { return }
+            if case .struct(let s) = symbols[sym], s.modifiers.contains(.capability) { return }
+            if symbols.builtinCapabilities.values.contains(sym) { return }
+        case .typeParam, .error:
+            return
+        default:
+            break
+        }
+        diagnostics.error(.typeMismatch, "`\(types.format(cap, symbols: symbols))` is not a capability (§8)", at: span)
     }
 
     private func requireDiscardableErrors(_ errors: [TypeID], by what: String, at span: SourceSpan) {
