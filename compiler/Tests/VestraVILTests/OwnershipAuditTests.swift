@@ -395,4 +395,10 @@ struct OwnershipAuditTests {
         #expect(accepted("func f() { var a: [3]L? = [nil, nil, nil]\n a = [nil, nil, nil] }"))
         #expect(!accepted("func f() { var a: [2]L? = [nil, nil]\n a = [L(id: 1), nil] }"))
     }
+
+    @Test("`try!` may panic on a `linear` error, which discards nothing")
+    func forceLinearError() {
+        #expect(accepted("func f() throws(L) {}\nfunc g() { try! f() }"))
+        #expect(!accepted("func f() throws(L) {}\nfunc g() { _ = try? f() }"))
+    }
 }

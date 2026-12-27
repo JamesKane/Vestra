@@ -655,7 +655,7 @@ extension TypeChecker {
                 requireDiscardableErrors(thrown, by: "`try?`", at: node.span)
                 return types.optional(types.defaultLiteralType(value))
             case .force:
-                requireDiscardableErrors(thrown, by: "`try!`", at: node.span)
+                // A panic runs nothing, so nothing is discarded (§5.5, §9.1).
                 return value
             }
 
