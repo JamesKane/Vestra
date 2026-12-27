@@ -1,0 +1,9 @@
+// A76: turn an address into a function with no capability
+module probe.driver
+
+func find(_ p: Ptr[UInt8]) using Extern -> @extern("C") fn(Int32) using Extern -> Int32 { // @ok
+func find(_ p: Ptr[UInt8]) -> @extern("C") fn(Int32) using Extern -> Int32 { // @bad
+    p.asFunction[@extern("C") fn(Int32) using Extern -> Int32]()
+}
+
+public func caseBody() {}

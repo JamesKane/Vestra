@@ -1,0 +1,9 @@
+// A75: throw an error into C
+module probe.driver
+
+enum Fault { case low }
+
+@extern("C") public func check(_ n: Int32) -> Int32 { n } // @ok
+@extern("C") public func check(_ n: Int32) throws(Fault) -> Int32 { n } // @bad
+
+public func caseBody() {}

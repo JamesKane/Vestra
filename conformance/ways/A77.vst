@@ -1,0 +1,10 @@
+// A77: turn an address into a function whose type hides that it is foreign
+module probe.driver
+
+func find(_ p: Ptr[UInt8], _ n: Int32) using Extern -> Int32 {
+    let f = p.asFunction[@extern("C") fn(Int32) using Extern -> Int32]() // @ok
+    let f = p.asFunction[@extern("C") fn(Int32) -> Int32]() // @bad
+    f(n)
+}
+
+public func caseBody() {}

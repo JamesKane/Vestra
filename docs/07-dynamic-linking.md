@@ -94,7 +94,7 @@ func reload(_ path: Str) using Load throws(LoadError) -> fn(inout State, Span[Ev
 - **Shared types live on the host's side.** The types in the signature have their home in an image loaded with the program, or in a copied package. Otherwise the program would depend on an image that is not there when it starts.
 - **Authority.** Whoever loads code trusts it with the whole process. `Load` is a `capability struct` of the library, obtained by `Load.trusted() using Extern`, so its root is one audited discharge. A module that must not load code forbids `Load`.
 - `LoadError` has a case for each reason. All checks are made from a table in the file before any of it is mapped, so a failed load leaves nothing behind.
-- **C libraries** are opened separately. `library.findC[F]("name")`, with `F` an `@extern("C") fn` type, takes `Extern`, because nothing checks that the type is right. A C library may run constructors when it is loaded.
+- **C libraries** are opened separately. A lookup gives a `Ptr[UInt8]?`, and `p.asFunction[F]()`, with `F` an `@extern fn` type, takes `Extern`, because nothing checks that the type is right. A C library may run constructors when it is loaded.
 
 **Binding is eager.** There are no lazy stubs, so a first call takes no lock and no extra stack. `@nopanic` code, interrupt handlers and fibers stay as they are. A call goes through one pointer in a table that is read-only after loading.
 
@@ -144,7 +144,7 @@ VectraOS also lets an image **migrate** a state block of an older layout. This d
 
 ## 10. What it adds
 
-- **To the language:** `@export`; `@stack(max:)` on an exported suspending function; the compiler-known `find` and `findC`.
+- **To the language:** `@export`; `@stack(max:)` on an exported suspending function; the compiler-known `find` and `asFunction`.
 - **To the manifest:** dynamic dependencies, and the kind of an image: program, library, loadable, reloadable, or library for a C host.
 - **To the text of SPEC.md:** §4.3 (one home), §7.3 ("a link error" becomes "a link or load error"), §9.1 (what `audit --stack` can know), §12.7 (budgets), §13 (images).
 - **To the toolchain:** interface files, the table in each image, and a loader for each target or an adapter to the system's.

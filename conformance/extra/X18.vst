@@ -1,0 +1,31 @@
+// X18: a C interface with every kind of type it may hold, and a function found by address
+module probe.driver
+
+@repr(C) struct Point {
+    var x: Int32
+    var tag: [4]UInt8
+}
+
+enum Mode: UInt32 {
+    case fast = 1
+    case slow = 2
+}
+
+@extern("C") func draw(_ p: Point, _ out: inout Point, _ mode: Mode, _ name: Ptr[UInt8]?) -> Bool
+@extern("C") func onEvent(_ f: (@extern("C") fn(Int32) -> Unit)?)
+
+@extern("C") public func handle(_ code: Int32) {}
+
+func call(_ p: Ptr[UInt8], _ n: Int32) using Extern -> Int32 {
+    let f = p.asFunction[@extern("C") fn(Int32) using Extern -> Int32]()
+    f(n)
+}
+
+public func caseBody() {
+    var to = Point(x: 0, tag: [0; 4])
+    // Safety: the declarations match the library's header.
+    with Extern {
+        let done = draw(Point(x: 1, tag: [0; 4]), &to, .fast, nil)
+        onEvent(handle)
+    }
+}
