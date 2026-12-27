@@ -25,6 +25,24 @@ struct VILTests {
         return (fns, typed, diags)
     }
 
+    @Test("try yields the value, not the Result it took apart")
+    func tryYieldsTheValue() {
+        let (_, _, diags) = checkVIL("""
+        module t
+        struct Bad { let n: Int }
+        linear struct Token { let n: Int }
+        func nothing() throws(Bad) {}
+        func token() throws(Bad) -> Token { Token(n: 1) }
+        func spend(_ t: sink Token) { let Token(n: _) = t }
+        func f() throws(Bad) {
+            try nothing()
+            let t = try token()
+            spend(t)
+        }
+        """)
+        #expect(!diags.hasErrors, "\(diags.diagnostics.map(\.message))")
+    }
+
     @Test("A defer block runs at every exit after it")
     func deferRunsAtEveryExit() {
         let prelude = """

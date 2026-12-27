@@ -1054,7 +1054,15 @@ private final class FnLowerCtx {
             return LoweredValue(operand: .constant("unwrap"), type: ty, carried: v.loanFrom)
 
         case .try(let kind, let inner):
-            let v = lowerExpr(inner, mode: mode)
+            // The operand is a `Result`, which `try` takes apart.
+            let operand = lowerExpr(inner, mode: .sink)
+            var v = operand
+            if ty != builder.program.types.neverType, let source = operand.localID ?? operand.place?.root {
+                let value = makeTemp(type: ty, span: node.span)
+                emit(.movePlace(operand.localID.map { Place(root: $0) } ?? Place(root: source), dest: value, span: node.span))
+                derive(value, from: [operand], span: node.span)
+                v = LoweredValue(operand: .local(value), type: ty, localID: value)
+            }
             if kind == .force {
                 emit(.tryForce(span: node.span))
             } else if kind == .propagate {
