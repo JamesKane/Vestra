@@ -32,7 +32,7 @@ extension TypeChecker {
         case .typeParam(let param):
             guard protocolDeclaring("Element", in: typeParamBounds[param] ?? []) == iterator else { return nil }
             return projection(of: type, protocolSym: iterator, name: "Element", at: span)
-        case .someBound(let bounds), .dynBound(let bounds):
+        case .someBound(let bounds, _), .dynBound(let bounds):
             guard protocolDeclaring("Element", in: bounds) == iterator else { return nil }
             return rules.resolveAssocType(on: type, protocolSym: iterator, name: "Element")
                 ?? types.intern(.assocType(base: type, protocolSym: iterator, name: "Element"))

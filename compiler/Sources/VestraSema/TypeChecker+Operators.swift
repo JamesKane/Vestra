@@ -158,7 +158,9 @@ extension TypeChecker {
         if case .function = types[dst], let bound = functionBound(of: src) {
             return isAssignable(from: bound, to: dst)
         }
-        if case .someBound(let bounds) = types[dst] {
+        if case .someBound(let bounds, let origin) = types[dst] {
+            // Only the function itself says what is behind its result (§7.3).
+            if let origin, origin.function != opaqueOwner { return false }
             return bounds.allSatisfy { b in
                 if case .function = types[b] { return isAssignable(from: src, to: b) }
                 if case .nominal(let pSym, _) = types[b] {
@@ -319,7 +321,7 @@ extension TypeChecker {
         let bounds: [TypeID]
         switch types[type] {
         case .typeParam(let sym): bounds = typeParamBounds[sym] ?? []
-        case .someBound(let bs): bounds = bs
+        case .someBound(let bs, _): bounds = bs
         default: return nil
         }
         return bounds.first { if case .function = types[$0] { return true } else { return false } }
@@ -333,14 +335,17 @@ extension TypeChecker {
 
     func checkAssignable(from src: TypeID, to dst: TypeID, at span: SourceSpan) {
         switch types[dst] {
-        case .someBound(let bounds), .dynBound(let bounds):
+        case .someBound(let bounds, _), .dynBound(let bounds):
             if src != dst { for bound in bounds { checkPins(of: src, against: bound, at: span) } }
         default:
             break
         }
         if !isAssignable(from: src, to: dst) {
             let unmarked = resultParts(src).map { $0.value == dst } ?? false
-            let hint = unmarked ? "; a call that can throw must be marked with `try`, `try?`, or `try!`" : ""
+            var hint = unmarked ? "; a call that can throw must be marked with `try`, `try?`, or `try!`" : ""
+            if case .someBound(_, let have?) = types[src], case .someBound(_, let wanted?) = types[dst], have != wanted {
+                hint = "; the first is `\(symbols.name(of: have.function))`'s result and the second `\(symbols.name(of: wanted.function))`'s, and each is its own type (§7.3)"
+            }
             diagnostics.error(
                 .typeMismatch,
                 "cannot assign value of type `\(types.format(src, symbols: symbols))` to expected type `\(types.format(dst, symbols: symbols))`\(hint)",

@@ -245,7 +245,7 @@ extension TypeChecker {
             )
 
         case .someBound(let bs):
-            return types.intern(.someBound(bs.map { resolveBound($0) }))
+            return types.intern(.someBound(bs.map { resolveBound($0) }, of: nil))
 
         case .dynBound(let bs):
             let bounds = bs.map { resolveType($0) }
@@ -253,7 +253,7 @@ extension TypeChecker {
             return types.intern(.dynBound(bounds))
 
         case .composition(let bs):
-            return types.intern(.someBound(bs.map { resolveBound($0) }))
+            return types.intern(.someBound(bs.map { resolveBound($0) }, of: nil))
         }
     }
 

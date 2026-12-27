@@ -211,6 +211,10 @@ public final class TypeChecker {
     var pendingGenericFunc: [ExprID: (SymbolID, [TypeArg])] = [:]
     /// The generic type whose arguments a callee leaves to be inferred, by callee.
     var pendingOwner: [ExprID: SymbolID] = [:]
+    /// The function whose `some` result is being checked, and what each one's is.
+    var opaqueOwner: SymbolID? = nil
+    var opaqueDefinitions: [SymbolID: (type: TypeID, span: SourceSpan)] = [:]
+    var opaqueRecurses = false
     /// What asks whether a type conforms waits until every conformance has been
     /// read, so that the order declarations are written in does not matter (§13).
     var deferredChecks: [() -> Void] = []
@@ -328,6 +332,7 @@ public final class TypeChecker {
             checkBodies(in: ast)
         }
         checkOmittedDefaults()
+        checkOpaqueCycles()
 
         var astMap: [FileID: SourceFileAST] = [:]
         var fileOrder: [FileID] = []

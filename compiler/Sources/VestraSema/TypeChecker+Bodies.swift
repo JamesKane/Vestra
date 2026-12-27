@@ -333,8 +333,11 @@ extension TypeChecker {
         let savedGen = pushGenericScope(fSym.genericParams)
         let savedRet = currentReturnType
         let savedOpaque = opaqueReturn
+        let savedOwner = opaqueOwner, savedRecurses = opaqueRecurses
         opaqueReturn = nil
-        defer { opaqueReturn = savedOpaque }
+        opaqueRecurses = false
+        opaqueOwner = symID
+        defer { (opaqueReturn, opaqueOwner, opaqueRecurses) = (savedOpaque, savedOwner, savedRecurses) }
         let savedThrows = currentThrowsType
         let savedStatic = isInStaticMethod
         let savedInterrupt = isInInterruptHandler
@@ -402,7 +405,14 @@ extension TypeChecker {
         // A `@naked` function's `asm` returns for it (§12.3).
         if fSym.returnType != types.unitType && !fn.attributes.contains(where: { $0.name == "naked" }) && bodyTy != types.neverType && bodyTy != types.errorType && completes(block: body) {
             checkAssignable(from: bodyTy, to: fSym.returnType, at: body.span)
-            checkOpaqueReturn(bodyTy, at: body.span)
+        }
+        if case .someBound = types[fSym.returnType] {
+            checkOpaqueTail(body)
+            if let concrete = opaqueReturn {
+                opaqueDefinitions[symID] = (concrete, fn.span)
+            } else if opaqueRecurses {
+                diagnostics.error(.typeMismatch, "nothing gives the `some` result of `\(fn.name)` a concrete type (§7.3)", at: fn.span)
+            }
         }
         popScope()
 
@@ -418,10 +428,61 @@ extension TypeChecker {
         genericScope = savedGen
     }
 
+    /// Results that are only each other have no concrete type.
+    func checkOpaqueCycles() {
+        for start in opaqueDefinitions.keys.sorted() {
+            var seen: Set<SymbolID> = []
+            var current = start
+            while let found = opaqueDefinitions[current], case .someBound(_, let origin?) = types[found.type] {
+                guard seen.insert(current).inserted else { break }
+                current = origin.function
+                if current == start {
+                    diagnostics.error(.typeMismatch, "nothing gives the `some` result of `\(symbols.name(of: start))` a concrete type (§7.3)", at: opaqueDefinitions[start]!.span)
+                    break
+                }
+            }
+        }
+    }
+
+    /// The values a block or an expression may end with, checked one by one, since
+    /// the expression as a whole has the result's own type.
+    private func checkOpaqueTail(_ block: Block) {
+        guard let last = block.statements.last else { return }
+        switch currentAST.arena[last].kind {
+        case .expr(let e): checkOpaqueLeaves(e)
+        case .with(_, let body, _): checkOpaqueTail(body)
+        default: break
+        }
+    }
+
+    private func checkOpaqueLeaves(_ expr: ExprID) {
+        switch currentAST.arena[expr].kind {
+        case .if(_, let thenBlock, let elseBranch?):
+            checkOpaqueTail(thenBlock)
+            switch elseBranch {
+            case .block(let other): checkOpaqueTail(other)
+            case .expr(let other): checkOpaqueLeaves(other)
+            }
+        case .match(_, _, let arms):
+            for arm in arms {
+                switch arm.body {
+                case .stmt(let s): if case .expr(let e) = currentAST.arena[s].kind { checkOpaqueLeaves(e) }
+                case .block(let b): checkOpaqueTail(b)
+                }
+            }
+        default:
+            if let type = exprTypes[currentFile]?[expr] { checkOpaqueReturn(type, at: currentAST.arena[expr].span) }
+        }
+    }
+
     /// §7.3: `some P` is one concrete type, the same at every `return`.
     private func checkOpaqueReturn(_ type: TypeID, at span: SourceSpan) {
         guard case .someBound = types[currentReturnType], type != types.errorType, type != types.neverType else { return }
         let concrete = types.defaultLiteralType(type)
+        if case .someBound(_, let origin?) = types[concrete], origin.function == opaqueOwner {
+            opaqueRecurses = true
+            return
+        }
         guard let first = opaqueReturn else {
             opaqueReturn = concrete
             return
@@ -673,7 +734,7 @@ extension TypeChecker {
             } else if let expr {
                 let got = checkExpr(expr, expected: currentReturnType)
                 checkAssignable(from: got, to: currentReturnType, at: currentAST.arena[expr].span)
-                checkOpaqueReturn(got, at: currentAST.arena[expr].span)
+                if case .someBound = types[currentReturnType] { checkOpaqueLeaves(expr) }
             } else if currentReturnType != types.unitType && currentReturnType != types.errorType {
                 diagnostics.error(
                     .typeMismatch,

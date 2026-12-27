@@ -340,7 +340,7 @@ extension TypeChecker {
             diagnostics.error(.noMember, "type `\(types.format(baseTy, symbols: symbols))` has no member `\(name)`", at: span)
             return types.errorType
 
-        case .someBound(let bounds), .dynBound(let bounds):
+        case .someBound(let bounds, _), .dynBound(let bounds):
             if let methodTy = lookupProtocolMethod(in: bounds, selfType: baseTy, name: name, exprID: exprID, at: span) {
                 // §7.3: what is behind a `dyn` is borrowed, and its type is not known.
                 if case .dynBound = types[baseTy], let symbol = calleeFuncSymbol[exprID], case .func(let f) = symbols[symbol] {

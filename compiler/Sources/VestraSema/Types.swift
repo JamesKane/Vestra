@@ -241,6 +241,12 @@ public struct ClosureInfo: Sendable {
     public let changesCaptures: Bool
 }
 
+/// The function a `some` result belongs to, at the arguments it is called with.
+public struct OpaqueOrigin: Hashable, Sendable {
+    public let function: SymbolID
+    public let arguments: [TypeArg]
+}
+
 public enum TypeKind: Hashable, Sendable {
     case error
     case primitive(PrimitiveKind)
@@ -264,7 +270,8 @@ public enum TypeKind: Hashable, Sendable {
     case closure(Int)
     case typeParam(SymbolID)
     case assocType(base: TypeID, protocolSym: SymbolID, name: String)
-    case someBound([TypeID])
+    /// `some P`; a function's result also says whose it is (§7.3).
+    case someBound([TypeID], of: OpaqueOrigin?)
     case dynBound([TypeID])
     case intLiteral
     case floatLiteral
@@ -511,7 +518,7 @@ public final class TypeTable {
             return symbols.name(of: sym)
         case .assocType(let base, _, let name):
             return "\(format(base, symbols: symbols)).\(name)"
-        case .someBound(let bs):
+        case .someBound(let bs, _):
             return "some \(bs.map { format($0, symbols: symbols) }.joined(separator: " & "))"
         case .dynBound(let bs):
             return "dyn \(bs.map { format($0, symbols: symbols) }.joined(separator: " & "))"

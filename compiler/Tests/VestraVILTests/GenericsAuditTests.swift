@@ -139,4 +139,26 @@ struct GenericsAuditTests {
     func constArithmeticFails(_ program: String) {
         #expect(diagnose(program).count == 1)
     }
+
+    private static let opaque = "protocol P {}\nstruct S {}\nextension S: P {}\nstruct U {}\nextension U: P {}\n"
+
+    @Test("`some P` is one concrete type that its function alone knows (§7.3)", arguments: [
+        "func a() -> some P & Discardable & Escapable { S() }\nfunc b() -> some P & Discardable & Escapable { U() }\nfunc f() { var x = a(); x = b() }",
+        "func a() -> some P & Discardable & Escapable { S() }\nfunc b() -> some P & Discardable & Escapable { S() }\nfunc two[T](_ x: T, _ y: T) {}\nfunc f() { two(a(), b()) }",
+        "func a(_ c: Bool) -> some P & Discardable & Escapable { if c { S() } else { U() } }",
+        "func a(_ c: Bool) -> some P & Discardable & Escapable { match c { case true: S()\n case false: U() } }",
+        "func a(_ n: Int) -> some P & Discardable & Escapable { a(n - 1) }",
+        "func w[T: P & Discardable & Escapable](_ x: sink T) -> some P & Discardable & Escapable { x }\nfunc two[T](_ x: T, _ y: T) {}\nfunc f() { two(w(S()), w(U())) }",
+    ])
+    func opaqueResult(_ program: String) {
+        #expect(diagnose(Self.opaque + program).count == 1)
+    }
+
+    @Test("`some P` results that are legal", arguments: [
+        "func a(_ n: Int) -> some P & Discardable & Escapable { if n > 0 { a(n - 1) } else { S() } }",
+        "func a() -> some P & Discardable & Escapable { S() }\nfunc two[T](_ x: T, _ y: T) {}\nfunc f() { two(a(), a()); var x = a(); x = a() }",
+    ])
+    func opaqueLegal(_ program: String) {
+        #expect(diagnose(Self.opaque + program) == [])
+    }
 }

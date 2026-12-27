@@ -205,6 +205,11 @@ public struct SemaRules {
             return types.intern(.tuple(elems.map { substitute($0, with: subst) }))
         case .errorSet(let members):
             return types.errorSet(members.map { substitute($0, with: subst) }) ?? types.neverType
+        case .someBound(let bounds, let origin?):
+            let arguments = origin.arguments.map { substitute(argument: $0, with: subst) }
+            return types.intern(.someBound(
+                bounds.map { substitute($0, with: subst) },
+                of: OpaqueOrigin(function: origin.function, arguments: arguments)))
         case .closure(let index):
             // A closure checked against a signature with parameters in it (§8.2).
             let info = types.closures[index]
@@ -243,7 +248,7 @@ public struct SemaRules {
 
     public func pin(_ name: String, of protocolSym: SymbolID, on base: TypeID) -> TypeArg? {
         switch types[base] {
-        case .someBound(let bounds), .dynBound(let bounds): return pin(name, of: protocolSym, in: bounds)
+        case .someBound(let bounds, _), .dynBound(let bounds): return pin(name, of: protocolSym, in: bounds)
         default: return nil
         }
     }
@@ -317,7 +322,7 @@ public struct SemaRules {
         switch types[typeID] {
         case .typeParam(let sym):
             have = (typeParamBounds[sym] ?? []).lazy.compactMap { self.protocolArguments(of: protoSym, within: $0) }.first
-        case .someBound(let bounds), .dynBound(let bounds):
+        case .someBound(let bounds, _), .dynBound(let bounds):
             have = bounds.lazy.compactMap { self.protocolArguments(of: protoSym, within: $0) }.first
         case .nominal(let sym, let targs):
             have = conformanceArguments(.nominal(sym), protoSym, targs)
@@ -418,7 +423,7 @@ public struct SemaRules {
                 }
                 return false
             }
-        case .someBound(let bs), .dynBound(let bs):
+        case .someBound(let bs, _), .dynBound(let bs):
             return bs.contains { b in
                 if case .nominal(let bSym, _) = types[b] {
                     return bSym == protoSym || protocolInherits(bSym, from: protoSym)
@@ -615,7 +620,7 @@ public struct SemaRules {
                 return bounds.contains { boundImpliesMarker($0, marker: symbols.discardableProtoSym) }
             }
             return false
-        case .someBound(let bounds):
+        case .someBound(let bounds, _):
             return bounds.contains { boundImpliesMarker($0, marker: symbols.discardableProtoSym) }
         case .nominal(let sym, _):
             switch symbols[sym] {
@@ -638,7 +643,7 @@ public struct SemaRules {
         switch types[type] {
         case .function, .closure: return true
         case .optional(let inner): return isFunctionValue(inner, typeParamBounds: typeParamBounds)
-        case .someBound(let written): bounds = written
+        case .someBound(let written, _): bounds = written
         case .typeParam(let param): bounds = typeParamBounds[param] ?? []
         default: return false
         }
@@ -687,7 +692,7 @@ public struct SemaRules {
             return true
         case .dynBound:
             return false
-        case .someBound(let bounds):
+        case .someBound(let bounds, _):
             return bounds.contains { boundImpliesMarker($0, marker: symbols.escapableProtoSym) }
         case .assocType(_, let protoSym, let name):
             if case .protocol(let p) = symbols[protoSym], let bounds = p.assocTypes[name] ?? p.assocSets[name] {

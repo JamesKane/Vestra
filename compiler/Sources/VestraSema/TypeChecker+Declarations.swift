@@ -1445,7 +1445,19 @@ extension TypeChecker {
                 )
             }
         }
-        let expectedRet = required(reqFn.returnType)
+        var expectedRet = required(reqFn.returnType)
+        // Each conformance has its own type behind the requirement's `some`.
+        if case .someBound(let wanted, _?) = types[expectedRet] {
+            expectedRet = implFn.returnType
+            if case .someBound(let given, _) = types[implFn.returnType], !Set(wanted).isSubset(of: given) {
+                expectedRet = required(reqFn.returnType)
+            } else if case .someBound = types[implFn.returnType] {} else {
+                for case .nominal(let proto, _) in wanted.map({ types[$0] })
+                where !rules.conforms(implFn.returnType, to: proto, typeParamBounds: typeParamBounds) {
+                    expectedRet = required(reqFn.returnType)
+                }
+            }
+        }
         if !isAssignable(from: implFn.returnType, to: expectedRet) {
             diagnostics.error(
                 .typeMismatch,
@@ -1611,6 +1623,19 @@ extension TypeChecker {
         }
         sym.throwsType = resolveThrows(fn.effects.throwsType)
         sym.returnType = fn.returnType.map { resolveType($0) } ?? types.unitType
+        // Two functions' `some P` results are two types (§7.3).
+        if case .someBound(let bounds, nil) = types[sym.returnType] {
+            var params: [GenericParamInfo] = []
+            if let ownerType {
+                switch symbols[ownerType] {
+                case .struct(let s): params = s.genericParams
+                case .enum(let e): params = e.genericParams
+                default: break
+                }
+            }
+            let arguments = (params + sym.genericParams).map { parameterArgument($0) }
+            sym.returnType = types.intern(.someBound(bounds, of: OpaqueOrigin(function: symID, arguments: arguments)))
+        }
         checkPanicHandler(sym, at: fn.span)
 
         // Record any struct capabilities named in `using` rows (§8.3) and check `forbid` (§8.4).

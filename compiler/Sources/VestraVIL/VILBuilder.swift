@@ -1659,7 +1659,7 @@ private final class FnLowerCtx {
         let bounds: [TypeID]
         switch builder.program.types[type] {
         case .typeParam(let param): bounds = typeParamBounds[param] ?? []
-        case .someBound(let written): bounds = written
+        case .someBound(let written, _): bounds = written
         default: return type
         }
         return bounds.first { if case .function = builder.program.types[$0] { return true } else { return false } } ?? type
