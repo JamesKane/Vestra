@@ -56,6 +56,7 @@ public final class TypeChecker {
     var staticNames: [FileID: Set<ExprID>] = [:]
     /// The iterables of `for` loops that go over an `Iterator`, by what each yields.
     var iteratorLoops: [FileID: [ExprID: TypeID]] = [:]
+    var boundCapabilities: [SourceSpan: TypeID] = [:]
     /// The values of `const` parameters while a `where` predicate is evaluated.
     var constBindings: [SymbolID: ConstArgValue] = [:]
     /// Names that are read as types: a callee, or the base of a static member.
@@ -263,7 +264,7 @@ public final class TypeChecker {
         checkSuspendingRequirementsHaveBudgets()
         checkSuspendingRecursion()
 
-        return TypedProgram(
+        var program = TypedProgram(
             target: target,
             types: types,
             symbols: symbols,
@@ -292,5 +293,7 @@ public final class TypeChecker {
             deriveSites: deriveSites,
             protocolComptimeChecks: protocolComptimeChecks
         )
+        program.boundCapabilities = boundCapabilities
+        return program
     }
 }

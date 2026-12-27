@@ -856,3 +856,20 @@ extension VILTests {
         #expect(checkVIL(prelude + "func f(_ g: @extern(\"C\") fn(Int32) -> Int32) { keep(g) }").2.hasErrors)
     }
 }
+
+extension VILTests {
+    @Test func viewsOfARowCapabilityAreTracked() {
+        let prelude = """
+        module m
+        capability struct Pool {
+          var store: [4]UInt8
+          @bounded(by: self) func view() -> Span[UInt8] { self.store.span() }
+        }
+        func use() using inout Pool {}
+
+        """
+        #expect(!checkVIL(prelude + "func f() using inout Pool { let v = Pool.view()\n _ = v[0]\n use() }").2.hasErrors)
+        #expect(checkVIL(prelude + "func f() using inout Pool -> UInt8 { let v = Pool.view()\n use()\n return v[0] }").2.hasErrors)
+        #expect(checkVIL(prelude + "func f() -> Span[UInt8] { var p = Pool(store: [0; 4])\n with Pool = &p { return Pool.view() } }").2.hasErrors)
+    }
+}

@@ -729,6 +729,7 @@ extension TypeChecker {
                     dischargesUnsafeMarker = true
                 }
                 requireCapability(capTy, at: b.span)
+                boundCapabilities[b.span] = capTy
                 if b.value == nil, case .nominal(let capSym, _) = types[capTy], !symbols.builtinCapabilities.values.contains(capSym) {
                     diagnostics.error(.typeMismatch, "`with \(types.format(capTy, symbols: symbols))` needs a value: only a marker has none (§8.2)", at: b.span)
                 }

@@ -257,6 +257,7 @@ public final class VILBuilder {
             )
             ctx.emit(.initPlace(Place(root: pLocal), value: .constant("param"), isNilInit: false, span: fn.span))
         }
+        ctx.declareRow(fSym.capabilities, span: fn.span)
 
         if let body = fn.body {
             var result = ctx.lowerBlock(body, expectedResult: fSym.returnType != program.types.unitType, resultIsDynBorrow: ctx.isDynBoundType(fSym.returnType))
@@ -706,6 +707,40 @@ private final class FnLowerCtx {
         return id
     }
 
+    /// The name a capability of the row goes by, and the type of its value (§8.1).
+    /// A built-in marker has no value, and nothing can view it.
+    func capabilityValue(_ capability: TypeID) -> (name: String, type: TypeID)? {
+        var bare = capability
+        if case .dynBound(let bounds) = builder.program.types[capability], let first = bounds.first { bare = first }
+        guard case .nominal(let sym, _) = builder.program.types[bare],
+              !builder.program.symbols.builtinCapabilities.values.contains(sym) else { return nil }
+        let name = builder.program.symbols.name(of: sym)
+        if name == "Suspend" { return nil }
+        if case .protocol = builder.program.symbols[sym] { return (name, builder.program.types.intern(.dynBound([bare]))) }
+        return (name, bare)
+    }
+
+    /// Each capability of the row is a place of the body's, as a parameter is, so that
+    /// what views it is tracked (§5.4).
+    func declareRow(_ row: [CapEntry], span: SourceSpan) {
+        for entry in row {
+            guard let (name, type) = capabilityValue(entry.cap) else { continue }
+            let local = declareLocal(name: name, type: type, isMutable: entry.isInout, kind: .param(mode: entry.isInout ? .inout : .read), span: span)
+            emit(.initPlace(Place(root: local), value: .constant("param"), isNilInit: false, span: span))
+        }
+    }
+
+    /// The local a `with` binding's capability names inside its block.
+    private func bindCapability(_ binding: WithBinding, depth: Int) -> LocalID? {
+        guard let capability = builder.program.boundCapabilities[binding.span],
+              let (name, type) = capabilityValue(capability) else { return nil }
+        let local = declareLocal(name: name, type: type, isMutable: true, kind: .temp, span: binding.span)
+        pendingTemps.removeLast()
+        scopeLocals[min(depth, scopeLocals.count - 1)].append(local)
+        scopes[scopes.count - 1][name] = local
+        return local
+    }
+
     /// The value built from `values`: it views what they view, and if none of them
     /// can hold a view, it is tied to the scope that built it (§5.4).
     func build(_ dest: LocalID, from values: [LoweredValue], span: SourceSpan) {
@@ -937,10 +972,14 @@ private final class FnLowerCtx {
                         let mode: BorrowMode = wb.isInout ? .inoutMut : .read
                         emit(.beginBorrow(b, p, mode: mode, span: wb.span))
                         borrows.append(b)
-                        let holder = anchor("$cap", depth: scopeDepth, span: wb.span)
+                        let named = bindCapability(wb, depth: scopeDepth)
+                        if let named { emit(.initPlace(Place(root: named), value: .constant("with"), isNilInit: false, span: wb.span)) }
+                        let holder = named ?? anchor("$cap", depth: scopeDepth, span: wb.span)
                         emit(.loanBorrow(dest: holder, place: p, mode: mode, span: wb.span))
                     } else if builder.isLinearType(val.type, typeParamBounds: typeParamBounds) {
                         builder.diagnostics.error(.linearNotConsumed, "`with` binding cannot own a `linear` temporary (§8.2)", at: wb.span)
+                    } else if let holder = bindCapability(wb, depth: scopeDepth) {
+                        emit(.initPlace(Place(root: holder), value: .constant("with"), isNilInit: false, span: wb.span))
                     }
                 }
             }
@@ -1753,6 +1792,19 @@ private final class FnLowerCtx {
 
         }
 
+        var calleeRow = fSym?.capabilities ?? []
+        if fSym == nil, case .function(_, _, _, _, _, let row, _, _) = builder.program.types[calleeTy] { calleeRow = row }
+        for entry in calleeRow {
+            guard let (name, type) = capabilityValue(entry.cap), let local = lookupLocal(name) else { continue }
+            let mode: ParamMode = entry.isInout ? .inout : .read
+            let borrowID = freshBorrow()
+            emit(.beginBorrow(borrowID, Place(root: local), mode: entry.isInout ? .inoutMut : .read, span: span))
+            activeBorrows.append(borrowID)
+            callArgs.append(VILCallArg(mode: mode, operand: .local(local), borrowID: borrowID, span: span))
+            let value = LoweredValue(operand: .local(local), type: type, localID: local, place: Place(root: local))
+            loanArgs.append(loanArgument(value, mode: mode, declaredType: type, contribution: contribution(of: name), span: span))
+        }
+
         // Determine @nopanic status
         let calleeIsNoPanic: Bool
         let isIndirect: Bool
@@ -1971,6 +2023,8 @@ private final class FnLowerCtx {
         let info = builder.program.types.closureInfo(closureType)
         var paramModes: [ParamMode] = []
         var isOnce = false
+        var ownRow: [CapEntry] = []
+        if case .function(_, _, _, _, _, let row, _, _) = builder.program.types[info?.signature ?? closureType] { ownRow = row }
         if case .function(let traits, let np, _, _, let ps, _, let th, let r) = builder.program.types[info?.signature ?? closureType] {
             isOnce = info == nil && traits.contains(.linear)
             isNoPanic = np
@@ -2043,6 +2097,8 @@ private final class FnLowerCtx {
             let pl = cCtx.declareLocal(name: pName, type: pTy, isMutable: mode == .inout, kind: .param(mode: mode), span: span)
             cCtx.emit(.initPlace(Place(root: pl), value: .constant("param"), isNilInit: false, span: span))
         }
+
+        cCtx.declareRow(ownRow, span: span)
 
         let res = cCtx.lowerBlock(body, expectedResult: retTy != builder.program.types.unitType)
         if !cCtx.currentBlockTerminated {

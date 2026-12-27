@@ -88,6 +88,8 @@ public final class TypedProgram {
     public let constantOrderings: [FileID: Set<ExprID>]
     public let staticNames: [FileID: Set<ExprID>]
     public let iteratorLoops: [FileID: [ExprID: TypeID]]
+    /// The capability each `with` binding names.
+    public var boundCapabilities: [SourceSpan: TypeID] = [:]
     public let declaredTypes: [FileID: [StmtID: TypeID]]
     /// The type of the error each `catch` pattern matches.
     public let catchTypes: [FileID: [PatternID: TypeID]]
