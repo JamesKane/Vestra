@@ -348,6 +348,8 @@ private final class FnLowerCtx {
     var scopes: [[String: LocalID]] = [[:]]
     var scopeLocals: [[LocalID]] = [[]]
     var loopStack: [LoopTargets] = []
+    /// The enclosing `do` blocks: where an error goes and which scopes it leaves.
+    var handlerStack: [(dispatch: BlockID, depth: Int)] = []
     var nextBorrowID: Int = 0
     var nextLoopID: Int = 0
     var nextSplitGroupID: Int = 0
@@ -876,6 +878,7 @@ private final class FnLowerCtx {
                 if loopStack.contains(where: { $0.isConsuming }) {
                     builder.diagnostics.error(.linearNotConsumed, "cannot use `try` inside a consuming `for ... in sink` loop (§5.5)", at: node.span)
                 }
+                lowerErrorEdge(span: node.span)
             } else if kind == .optional {
                 // `try?` requires error type to be Discardable (§5.5)
             }
@@ -935,22 +938,7 @@ private final class FnLowerCtx {
             return lowerMatch(isSink: isSink, scrutinee: scrutExpr, arms: arms, resultType: ty, span: node.span)
 
         case .do(let body, let catches):
-            let res = lowerBlock(body, expectedResult: ty != builder.program.types.unitType)
-            for c in catches {
-                let cBB = fn.addBlock(label: "catch")
-                let mergeBB = fn.addBlock(label: "do.merge")
-                if !currentBlockTerminated { terminate(.br(mergeBB)) }
-                switchToBlock(cBB)
-                pushScope()
-                if let pat = c.pattern {
-                    bindPattern(pat, value: LoweredValue(operand: .constant("err"), type: builder.program.types.errorType), isMutable: false, isBorrowed: false, borrowSource: nil, span: c.span)
-                }
-                _ = lowerBlock(c.body, expectedResult: false)
-                if !currentBlockTerminated { popScope(span: c.span); terminate(.br(mergeBB)) }
-                else { scopes.removeLast(); scopeLocals.removeLast() }
-                switchToBlock(mergeBB)
-            }
-            return res ?? LoweredValue(operand: .unit, type: ty)
+            return lowerDo(body: body, catches: catches, resultType: ty, span: node.span)
 
         case .closure(_, let params, let body):
             return lowerClosure(params: params, body: body, closureType: ty, span: node.span)
@@ -958,6 +946,62 @@ private final class FnLowerCtx {
         case .comptimeBlock, .comptimeExpr:
             return LoweredValue(operand: .constant("comptime"), type: ty, viewSources: [.staticData])
         }
+    }
+
+    /// After a `try`: an error leaves for the innermost `do`, or for the caller.
+    private func lowerErrorEdge(span: SourceSpan) {
+        guard !currentBlockTerminated, !handlerStack.isEmpty || fn.throwsType != nil else { return }
+        let before = currentBlock
+        let errBB = fn.addBlock(label: "try.error")
+        let contBB = fn.addBlock(label: "try.ok")
+        terminate(.condBr(thenBlock: contBB, elseBlock: errBB))
+
+        switchToBlock(errBB)
+        if let handler = handlerStack.last {
+            emitAllScopeExits(downTo: handler.depth, span: span)
+            terminate(.br(handler.dispatch))
+        } else {
+            emitAllScopeExits(downTo: 0, span: span)
+            terminate(.throwErr(nil, span: span))
+        }
+
+        switchToBlock(contBB)
+        fn.blocks[contBB.rawValue].continues = before
+    }
+
+    private func lowerDo(body: Block, catches: [CatchClause], resultType: TypeID, span: SourceSpan) -> LoweredValue {
+        let wantRes = resultType != builder.program.types.unitType
+        let dispatchBB = fn.addBlock(label: "catch.dispatch")
+        let mergeBB = fn.addBlock(label: "do.merge")
+        var sources: [ViewSource] = []
+
+        handlerStack.append((dispatchBB, scopeLocals.count))
+        if let value = lowerBlock(body, expectedResult: wantRes) { sources.append(contentsOf: value.viewSources) }
+        handlerStack.removeLast()
+        if !currentBlockTerminated { terminate(.br(mergeBB)) }
+
+        switchToBlock(dispatchBB)
+        let clauseBlocks = catches.count == 1 ? [dispatchBB] : catches.map { _ in fn.addBlock(label: "catch") }
+        if catches.count > 1 { terminate(.switchEnum(targets: clauseBlocks)) }
+        for (clause, block) in zip(catches, clauseBlocks) {
+            switchToBlock(block)
+            pushScope()
+            if let pat = clause.pattern {
+                let errorTy = builder.program.catchTypes[fileID]?[pat] ?? builder.program.types.errorType
+                bindPattern(pat, value: LoweredValue(operand: .constant("err"), type: errorTy), isMutable: false, isBorrowed: false, borrowSource: nil, span: clause.span)
+            }
+            if let value = lowerBlock(clause.body, expectedResult: wantRes) { sources.append(contentsOf: value.viewSources) }
+            if !currentBlockTerminated { popScope(span: clause.span); terminate(.br(mergeBB)) }
+            else { scopes.removeLast(); scopeLocals.removeLast() }
+        }
+
+        switchToBlock(mergeBB)
+        let dst = wantRes ? makeTemp(type: resultType, span: span) : nil
+        if let dst, builder.isNonescapingType(resultType, typeParamBounds: typeParamBounds) {
+            localViewSources[dst] = sources
+            emit(.mintView(dest: dst, sources: sources, isWritable: builder.isWritableViewType(resultType), isSplitPiece: false, splitGroupID: nil, span: span))
+        }
+        return LoweredValue(operand: dst.map { .local($0) } ?? .unit, type: resultType, localID: dst, viewSources: sources)
     }
 
     // MARK: - Place & LValue Lowering
@@ -1722,6 +1766,9 @@ private final class FnLowerCtx {
     ) {
         let pat = ast.arena[patID]
         switch pat.kind {
+        case .typedMember(_, _, let sub):
+            bindPattern(sub, value: value, isMutable: isMutable, isBorrowed: isBorrowed, borrowSource: borrowSource, span: span)
+
         case .wildcard:
             if !isBorrowed && builder.isLinearType(value.type, typeParamBounds: typeParamBounds) {
                 builder.diagnostics.error(.linearNotConsumed, "wildcard `_` cannot discard a `linear` value (§5.5)", at: pat.span)

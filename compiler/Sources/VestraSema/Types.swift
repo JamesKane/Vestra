@@ -157,6 +157,9 @@ public enum TypeKind: Hashable, Sendable {
         throwsType: TypeID?,
         returnType: TypeID
     )
+    /// Two or more error types (SPEC §9). One is that type itself and none is no
+    /// error set at all, so build it with `TypeTable.errorSet`.
+    case errorSet([TypeID])
     case typeParam(SymbolID)
     case assocType(base: TypeID, protocolSym: SymbolID, name: String)
     case someBound([TypeID])
@@ -251,6 +254,20 @@ public final class TypeTable {
         ))
     }
 
+    /// The members of the error set that `type` stands for; `nil` is the empty set.
+    public func errorMembers(_ type: TypeID?) -> [TypeID] {
+        guard let type else { return [] }
+        if case .errorSet(let members) = self[type] { return members }
+        return type == neverType ? [] : [type]
+    }
+
+    /// A set from any mix of types and sets. Order and repetition do not matter.
+    public func errorSet(_ types: [TypeID]) -> TypeID? {
+        let members = Set(types.flatMap { errorMembers($0) }).sorted()
+        if members.count > 1 { return intern(.errorSet(members)) }
+        return members.first
+    }
+
     public func intern(_ kind: TypeKind) -> TypeID {
         if let existing = table[kind] {
             return existing
@@ -343,6 +360,8 @@ public final class TypeTable {
             let th = throwsTy.map { " throws(\(format($0, symbols: symbols)))" } ?? ""
             let using = row.isEmpty ? "" : " using " + row.map { "\($0.isInout ? "inout " : "")\(format($0.cap, symbols: symbols))" }.joined(separator: ", ")
             return "\(prefix)(\(ps))\(using)\(th) -> \(format(ret, symbols: symbols))"
+        case .errorSet(let members):
+            return members.map { format($0, symbols: symbols) }.joined(separator: " | ")
         case .typeParam(let sym):
             return symbols.name(of: sym)
         case .assocType(let base, _, let name):

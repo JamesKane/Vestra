@@ -301,6 +301,9 @@ public final class BasicBlock {
     public var instructions: [VILInstruction] = []
     public var terminator: VILTerminator = .unreachable
     public var predecessors: [BlockID] = []
+    /// The block this one carries straight on from (after a `try`), whose borrows
+    /// are therefore still in force here.
+    public var continues: BlockID? = nil
 
     public init(id: BlockID, label: String) {
         self.id = id

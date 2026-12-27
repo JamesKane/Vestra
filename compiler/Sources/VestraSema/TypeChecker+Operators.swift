@@ -172,7 +172,7 @@ extension TypeChecker {
             let rowFits = row1.allSatisfy { need in
                 row2.contains { $0.cap == need.cap && ($0.isInout || !need.isInout) }
             }
-            let throwsFits = th1 == nil || th1 == th2
+            let throwsFits = Set(types.errorMembers(th1)).isSubset(of: types.errorMembers(th2))
             return rowFits && throwsFits && (np1 || !np2)
                 && zip(p1, p2).allSatisfy { $0.mode == $1.mode && isAssignable(from: $0.type, to: $1.type) }
                 && isAssignable(from: r1, to: r2)

@@ -492,10 +492,18 @@ public final class VILVerifier {
     private func runPass3Exclusivity(_ fn: VILFunction) {
         let liveness = computeBackwardLiveness(fn)
 
+        typealias Borrows = [(id: BorrowID, place: Place, mode: BorrowMode, span: SourceSpan)]
+        typealias Views = [LocalID: (sources: Set<Place>, splitGroupID: Int?, span: SourceSpan)]
+        var atEnd: [BlockID: (Borrows, Views)] = [:]
+
         for bb in fn.blocks {
-            var activeBorrows: [(id: BorrowID, place: Place, mode: BorrowMode, span: SourceSpan)] = []
+            var activeBorrows: Borrows = []
             // Track writable views created in this block: (localID, sources, splitGroupID, span)
-            var writableViews: [LocalID: (sources: Set<Place>, splitGroupID: Int?, span: SourceSpan)] = [:]
+            var writableViews: Views = [:]
+            if let previous = bb.continues, let carried = atEnd[previous] {
+                (activeBorrows, writableViews) = carried
+            }
+            defer { atEnd[bb.id] = (activeBorrows, writableViews) }
 
             for (idx, inst) in bb.instructions.enumerated() {
                 let liveAfter = liveness[bb.id]?[idx] ?? []

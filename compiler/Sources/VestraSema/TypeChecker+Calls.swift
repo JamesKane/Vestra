@@ -107,7 +107,7 @@ extension TypeChecker {
                     at: span
                 )
             }
-            lastCallThrowsType = fnThrowsTy
+            thrownInTry.append(contentsOf: types.errorMembers(fnThrowsTy))
         }
 
         // Check arity (accounting for default parameters on known FuncSymbol)
@@ -238,6 +238,8 @@ extension TypeChecker {
             return typeContainsAnyUnresolvedParam(inner)
         case .tuple(let elems):
             return elems.contains { typeContainsAnyUnresolvedParam($0) }
+        case .errorSet(let members):
+            return members.contains { typeContainsAnyUnresolvedParam($0) }
         case .function(_, _, _, _, let params, _, let th, let ret):
             return params.contains { typeContainsAnyUnresolvedParam($0.type) }
                 || (th.map { typeContainsAnyUnresolvedParam($0) } ?? false)

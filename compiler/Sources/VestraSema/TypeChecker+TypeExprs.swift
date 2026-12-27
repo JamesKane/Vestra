@@ -104,7 +104,7 @@ extension TypeChecker {
 
         case .errorSet(let members):
             for m in members { _ = resolveType(m) }
-            unimplemented("an error set", at: node.span)
+            diagnostics.error(.typeMismatch, "an error set of two or more types is written only in `throws(...)`", at: node.span)
             return types.errorType
 
         case .handlerPointer:
@@ -133,7 +133,7 @@ extension TypeChecker {
                     )
                 }
             }
-            let th = effects.throwsType.map { resolveType($0) }
+            let th = resolveThrows(effects.throwsType)
             let retTy = resolveType(ret)
             genericScope = savedGen
             return types.function(
@@ -156,6 +156,26 @@ extension TypeChecker {
         case .composition(let bs):
             return types.intern(.someBound(bs.map { resolveType($0) }))
         }
+    }
+
+    /// The type written in `throws(...)`: `nil` for none (or `Never`), and an error
+    /// set when it lists several.
+    func resolveThrows(_ expr: TypeExprID?) -> TypeID? {
+        guard let expr else { return nil }
+        guard case .errorSet(let members) = currentAST.arena[expr].kind else {
+            return types.errorSet([resolveType(expr)])
+        }
+        let resolved = members.map { member -> TypeID in
+            let ty = resolveType(member)
+            switch types[ty] {
+            case .nominal, .primitive, .typeParam, .error:
+                break
+            default:
+                diagnostics.error(.typeMismatch, "a member of an error set is a named type, not `\(types.format(ty, symbols: symbols))` (§9)", at: currentAST.arena[member].span)
+            }
+            return ty
+        }
+        return types.errorSet(resolved)
     }
 
     func resolveTypeSymbol(path: DottedName, span: SourceSpan) -> SymbolID? {

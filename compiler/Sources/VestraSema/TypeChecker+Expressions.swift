@@ -198,11 +198,13 @@ extension TypeChecker {
             var isExpectedSendable = false
             var isExpectedNonescaping = false
             var expectedRow: [CapEntry] = []
+            var expectedThrows: TypeID? = nil
             var freshSkolems: [SymbolID] = []
 
             if let exp = expected,
-               case .function(let expSendable, _, let expNonescaping, let expBrands, let fnParams, let expRow, _, let ret) = types[exp] {
+               case .function(let expSendable, _, let expNonescaping, let expBrands, let fnParams, let expRow, let expThrows, let ret) = types[exp] {
                 expectedRow = expRow
+                expectedThrows = expThrows
                 isExpectedSendable = expSendable
                 isExpectedNonescaping = expNonescaping
                 let brandNames = !closureBrands.isEmpty ? closureBrands : expBrands
@@ -242,7 +244,18 @@ extension TypeChecker {
             // the place it is written (§7.4). A body row is not inferred yet.
             let savedCaps = activeCapabilities
             activeCapabilities = Dictionary(expectedRow.map { ($0.cap, $0.isInout) }, uniquingKeysWith: { $0 || $1 })
+            // Errors likewise stop at the closure.
+            let savedThrows = currentThrowsType, savedTry = inTryContext
+            let savedThrown = thrownInTry, savedDo = doErrors
+            currentThrowsType = expectedThrows
+            inTryContext = false
+            thrownInTry = []
+            doErrors = nil
             let bodyTy = checkBlock(body, expected: expectedRet)
+            currentThrowsType = savedThrows
+            inTryContext = savedTry
+            thrownInTry = savedThrown
+            doErrors = savedDo
             activeCapabilities = savedCaps
             popScope()
             _ = scopeDepthAtClosure.popLast()
@@ -318,78 +331,43 @@ extension TypeChecker {
 
         case .try(let kind, let operand):
             let savedTry = inTryContext
-            let savedLastThrows = lastCallThrowsType
+            let savedThrown = thrownInTry
             inTryContext = true
-            lastCallThrowsType = nil
+            thrownInTry = []
             let opTy = checkExpr(operand, expected: kind == .optional ? unwrapOptionalIfNeeded(expected ?? types.errorType) : expected)
-            let thrown = lastCallThrowsType
+            let thrown = thrownInTry
             inTryContext = savedTry
-            lastCallThrowsType = savedLastThrows
+            thrownInTry = savedThrown
             switch kind {
             case .propagate:
-                if let thrown {
-                    if inDoBlock {
-                        caughtErrorTypes.append(thrown)
-                    } else if let enclosingThrows = currentThrowsType {
-                        checkAssignable(from: thrown, to: enclosingThrows, at: node.span)
-                    } else {
-                        diagnostics.error(
-                            .typeMismatch,
-                            "`try` propagates error `\(types.format(thrown, symbols: symbols))` in a function that does not declare `throws(...)`",
-                            at: node.span
-                        )
-                    }
+                if doErrors != nil {
+                    doErrors?.append(contentsOf: thrown)
+                } else {
+                    requirePropagable(thrown, verb: "`try` propagates", at: node.span)
                 }
                 return opTy
             case .optional:
+                requireDiscardableErrors(thrown, by: "`try?`", at: node.span)
                 return types.optional(types.defaultLiteralType(opTy))
             case .force:
+                requireDiscardableErrors(thrown, by: "`try!`", at: node.span)
                 return opTy
             }
 
         case .do(let body, let catches):
-            let savedInDo = inDoBlock
-            let savedCaught = caughtErrorTypes
-            inDoBlock = true
-            caughtErrorTypes = []
-            let bodyTy = checkBlock(body, expected: expected)
-            let errTy = caughtErrorTypes.first ?? types.errorType
-            for otherErr in caughtErrorTypes.dropFirst() where otherErr != errTy && otherErr != types.errorType {
-                diagnostics.error(
-                    .typeMismatch,
-                    "all `try` expressions in one `do` block must have the same error type (found `\(types.format(otherErr, symbols: symbols))`, expected `\(types.format(errTy, symbols: symbols))`)",
-                    at: node.span
-                )
-            }
-            inDoBlock = savedInDo
-            caughtErrorTypes = savedCaught
-            for c in catches {
-                pushScope()
-                if let pat = c.pattern {
-                    bindPattern(pat, type: errTy, isMutable: false)
-                }
-                let catchTy = checkBlock(c.body, expected: expected ?? (bodyTy == types.neverType ? nil : bodyTy))
-                if let targetTy = expected ?? (bodyTy == types.neverType ? nil : bodyTy),
-                   catchTy != types.neverType && targetTy != types.unitType {
-                    checkAssignable(from: catchTy, to: targetTy, at: c.span)
-                }
-                popScope()
-            }
-            return bodyTy
+            return checkDo(body: body, catches: catches, expected: expected, at: node.span)
 
         case .copy(let inner):
             return checkExpr(inner, expected: expected)
 
         case .throw(let inner):
-            if let thTy = currentThrowsType {
-                let got = checkExpr(inner, expected: thTy)
-                checkAssignable(from: got, to: thTy, at: currentAST.arena[inner].span)
-            } else if inDoBlock {
-                let got = types.defaultLiteralType(checkExpr(inner, expected: nil))
-                caughtErrorTypes.append(got)
-            } else {
-                _ = checkExpr(inner, expected: nil)
-                diagnostics.error(.typeMismatch, "`throw` used in a function that does not declare `throws(...)`", at: node.span)
+            // `throw` returns the error from the function; a `do` catches only `try` (§9).
+            let members = types.errorMembers(currentThrowsType)
+            let got = types.defaultLiteralType(checkExpr(inner, expected: members.count == 1 ? members[0] : nil))
+            if members.count == 1 && types.errorMembers(got).count == 1 {
+                checkAssignable(from: got, to: members[0], at: currentAST.arena[inner].span)
+            } else if got != types.errorType {
+                requirePropagable(types.errorMembers(got), verb: "`throw` returns", at: node.span)
             }
             return types.neverType
 
@@ -547,5 +525,108 @@ extension TypeChecker {
 
     private func nonLiteral(_ ty: TypeID) -> TypeID? {
         ty == types.intLiteralType || ty == types.floatLiteralType ? nil : ty
+    }
+
+    private func requirePropagable(_ errors: [TypeID], verb: String, at span: SourceSpan) {
+        let declared = types.errorMembers(currentThrowsType)
+        for error in errors where error != types.errorType && !declared.contains(error) {
+            let name = types.format(error, symbols: symbols)
+            diagnostics.error(
+                .typeMismatch,
+                declared.isEmpty
+                    ? "\(verb) error `\(name)` in a function that does not declare `throws(...)`"
+                    : "\(verb) error `\(name)`, which `throws(\(types.format(currentThrowsType!, symbols: symbols)))` does not contain",
+                at: span
+            )
+        }
+    }
+
+    private func requireDiscardableErrors(_ errors: [TypeID], by what: String, at span: SourceSpan) {
+        for error in errors where !rules.conforms(error, to: symbols.discardableProtoSym, typeParamBounds: [:]) {
+            diagnostics.error(.linearNotConsumed, "\(what) would discard a `linear` error of type `\(types.format(error, symbols: symbols))` (§5.5)", at: span)
+        }
+    }
+
+    /// `do { } catch ...`: the clauses must cover every error the `try`s in the body raise (§9).
+    private func checkDo(body: Block, catches: [CatchClause], expected: TypeID?, at span: SourceSpan) -> TypeID {
+        let savedDo = doErrors
+        doErrors = []
+        let bodyTy = checkBlock(body, expected: expected)
+        let raised = types.errorMembers(types.errorSet(doErrors ?? []))
+        doErrors = savedDo
+
+        var remaining = raised
+        var partial: [TypeID: [PatternID]] = [:]
+        var resultTy = bodyTy
+        for clause in catches {
+            pushScope()
+            if let pat = clause.pattern {
+                let node = currentAST.arena[pat]
+                var bound = types.errorType
+                switch node.kind {
+                case .typedMember(let path, _, let sub):
+                    if let member = errorMember(named: path, in: raised, at: node.span) {
+                        bound = member
+                        bindPattern(sub, type: member, isMutable: false)
+                        if isIrrefutablePattern(sub) {
+                            remaining.removeAll { $0 == member }
+                        } else {
+                            partial[member, default: []].append(sub)
+                        }
+                    } else {
+                        bindPattern(sub, type: types.errorType, isMutable: false)
+                    }
+                case .letBinding, .ident, .wildcard:
+                    bound = types.errorSet(remaining) ?? types.errorType
+                    if case .wildcard = node.kind { requireDiscardableErrors(remaining, by: "`_`", at: node.span) }
+                    bindPattern(pat, type: bound, isMutable: false)
+                    remaining = []
+                default:
+                    if raised.count == 1 {
+                        bound = raised[0]
+                        partial[bound, default: []].append(pat)
+                        if isIrrefutablePattern(pat) { remaining = [] }
+                    } else {
+                        diagnostics.error(.typeMismatch, "a bare `catch` pattern needs a `do` block with exactly one error type; write `T(pattern)`", at: node.span)
+                    }
+                    bindPattern(pat, type: bound, isMutable: false)
+                }
+                catchTypes[currentFile, default: [:]][pat] = bound
+            } else {
+                requireDiscardableErrors(remaining, by: "a `catch` with no pattern", at: clause.span)
+                remaining = []
+            }
+            let target = expected ?? (bodyTy == types.neverType ? nil : bodyTy)
+            let catchTy = checkBlock(clause.body, expected: target)
+            if let target, catchTy != types.neverType && target != types.unitType {
+                checkAssignable(from: catchTy, to: target, at: clause.span)
+            }
+            if resultTy == types.neverType { resultTy = catchTy }
+            popScope()
+        }
+
+        for member in remaining where member != types.errorType {
+            if let patterns = partial[member], exhaustivenessGap(type: member, patterns: patterns) == nil { continue }
+            diagnostics.error(.nonExhaustive, "no `catch` clause handles every `\(types.format(member, symbols: symbols))` this `do` block can throw", at: span)
+        }
+        return resultTy
+    }
+
+    private func errorMember(named path: DottedName, in members: [TypeID], at span: SourceSpan) -> TypeID? {
+        let name = path.joined.split(separator: ".").last.map(String.init) ?? path.joined
+        let found = members.filter { member in
+            switch types[member] {
+            case .nominal(let sym, _): return symbols.name(of: sym) == name
+            case .primitive(let p): return p.rawValue == name
+            default: return false
+            }
+        }
+        if found.count == 1 { return found[0] }
+        diagnostics.error(
+            .typeMismatch,
+            found.isEmpty ? "this `do` block cannot throw `\(path.joined)`" : "`\(path.joined)` names more than one error type here",
+            at: span
+        )
+        return nil
     }
 }

@@ -44,9 +44,11 @@ public final class TypeChecker {
     var mutatedCaptureStack: [[String: SourceSpan]] = []
     var scopeDepthAtClosure: [Int] = []
     var inTryContext: Bool = false
-    var lastCallThrowsType: TypeID? = nil
-    var inDoBlock: Bool = false
-    var caughtErrorTypes: [TypeID] = []
+    /// The error types of the calls under the innermost `try`.
+    var thrownInTry: [TypeID] = []
+    /// What the `try`s of the innermost `do` propagate; `nil` outside a `do`.
+    var doErrors: [TypeID]? = nil
+    var catchTypes: [FileID: [PatternID: TypeID]] = [:]
     var loopStack: [String?] = []
     var genericScope: [String: SymbolID] = [:]
     var scopes: [[String: (type: TypeID, isMutable: Bool)]] = []
@@ -136,6 +138,7 @@ public final class TypeChecker {
             declSymbols: declSymbols,
             symbolDecls: symbolDecls,
             exprTypes: exprTypes,
+            catchTypes: catchTypes,
             calleeFuncSymbols: allCalleeFuncSymbols,
             genericInstantiations: genericInstantiations,
             deriveSites: deriveSites,

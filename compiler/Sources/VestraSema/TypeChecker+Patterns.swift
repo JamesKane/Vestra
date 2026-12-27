@@ -128,33 +128,38 @@ extension TypeChecker {
     }
 
     func checkMatchExhaustiveness(scrutineeType: TypeID, arms: [MatchArm], at span: SourceSpan) {
-        if scrutineeType == types.errorType { return }
-        let hasCatchAll = arms.contains { arm in
-            if arm.isDefault { return true }
-            if arm.guardExpr != nil { return false }
-            return arm.patterns.contains { isIrrefutablePattern($0) }
-        }
+        let hasCatchAll = arms.contains { $0.isDefault }
         if hasCatchAll { return }
+        let patterns = arms.filter { $0.guardExpr == nil }.flatMap(\.patterns)
+        if let gap = exhaustivenessGap(type: scrutineeType, patterns: patterns) {
+            diagnostics.error(.nonExhaustive, gap, at: span)
+        }
+    }
+
+    /// Why the unguarded `patterns` do not cover `scrutineeType`, or `nil` if they do.
+    func exhaustivenessGap(type scrutineeType: TypeID, patterns: [PatternID]) -> String? {
+        if scrutineeType == types.errorType { return nil }
+        if patterns.contains(where: { isIrrefutablePattern($0) }) { return nil }
 
         switch types[scrutineeType] {
         case .primitive(.bool):
             var sawTrue = false
             var sawFalse = false
-            for arm in arms where arm.guardExpr == nil {
-                for pID in arm.patterns {
+            do {
+                for pID in patterns {
                     if case .boolLiteral(true) = currentAST.arena[pID].kind { sawTrue = true }
                     if case .boolLiteral(false) = currentAST.arena[pID].kind { sawFalse = true }
                 }
             }
             if !sawTrue || !sawFalse {
-                diagnostics.error(.nonExhaustive, "non-exhaustive `match` on `Bool`", at: span)
+                return "non-exhaustive `match` on `Bool`"
             }
 
         case .optional:
             var sawNil = false
             var sawSome = false
-            for arm in arms where arm.guardExpr == nil {
-                for pID in arm.patterns {
+            do {
+                for pID in patterns {
                     switch currentAST.arena[pID].kind {
                     case .nilLiteral: sawNil = true
                     case .letBinding, .ident, .wildcard: sawSome = true
@@ -165,14 +170,14 @@ extension TypeChecker {
                 }
             }
             if !sawNil || !sawSome {
-                diagnostics.error(.nonExhaustive, "non-exhaustive `match` on Optional type `\(types.format(scrutineeType, symbols: symbols))`", at: span)
+                return "non-exhaustive `match` on Optional type `\(types.format(scrutineeType, symbols: symbols))`"
             }
 
         case .nominal(let sym, _):
             if case .enum(let e) = symbols[sym] {
                 var covered: Set<String> = []
-                for arm in arms where arm.guardExpr == nil {
-                    for pID in arm.patterns {
+                do {
+                    for pID in patterns {
                         if case .enumCase(let name, _) = currentAST.arena[pID].kind {
                             covered.insert(name)
                         }
@@ -180,18 +185,15 @@ extension TypeChecker {
                 }
                 let missing = e.cases.map(\.name).filter { !covered.contains($0) }
                 if !missing.isEmpty {
-                    diagnostics.error(
-                        .nonExhaustive,
-                        "non-exhaustive `match` on enum `\(e.name)`: missing case(s) \(missing.map { ".\($0)" }.joined(separator: ", "))",
-                        at: span
-                    )
+                    return "non-exhaustive `match` on enum `\(e.name)`: missing case(s) \(missing.map { ".\($0)" }.joined(separator: ", "))"
                 }
             } else {
-                diagnostics.error(.nonExhaustive, "non-exhaustive `match` on `\(types.format(scrutineeType, symbols: symbols))`; add a `default:` arm", at: span)
+                return "non-exhaustive `match` on `\(types.format(scrutineeType, symbols: symbols))`; add a `default:` arm"
             }
 
         default:
-            diagnostics.error(.nonExhaustive, "non-exhaustive `match` on `\(types.format(scrutineeType, symbols: symbols))`; add a `default:` arm", at: span)
+            return "non-exhaustive `match` on `\(types.format(scrutineeType, symbols: symbols))`; add a `default:` arm"
         }
+        return nil
     }
 }

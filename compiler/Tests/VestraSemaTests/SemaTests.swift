@@ -579,3 +579,42 @@ private func checkSources(libs: [(String, String)] = [], files: [(String, String
     #expect(bad.diagnostics.contains { $0.tag == .typeMismatch })
     #expect(bad.diagnostics.contains { $0.tag == .forbiddenCapability })
 }
+
+private let errorTypes = """
+struct DbError { let code: Int }
+struct Timeout { let ms: Int }
+enum NetError { case refused, reset }
+func fetch() throws(DbError | Timeout) -> Int { 1 }
+func dial() throws(NetError) -> Int { 1 }
+
+"""
+
+@Test func errorSetsWidenAndMustBeHandled() {
+    let (_, ok, okSm) = checkSources(files: [("ok.vst", "module ok\n" + errorTypes + """
+    func pass() throws(DbError | Timeout | NetError) -> Int { (try fetch()) + (try dial()) }
+    func recover() throws(DbError) -> Int {
+        do { try fetch() }
+        catch Timeout(let t) { t.ms }
+        catch let e { throw e }
+    }
+    func cases() -> Int {
+        do { try dial() }
+        catch .refused { 1 }
+        catch .reset { 2 }
+    }
+    """)])
+    #expect(!ok.hasErrors, "\(ok.renderAll(using: okSm))")
+
+    for bad in [
+        "func f() throws(DbError) -> Int { try fetch() }",
+        "func f() -> Int { do { try fetch() } catch Timeout(let t) { 0 } }",
+        "func f() -> Int { do { try dial() } catch .refused { 1 } }",
+        "func f() -> Int { do { try fetch() } catch NetError(let e) { 0 } catch { 1 } }",
+        "func f() -> Int { do { throw DbError(code: 1) } catch { 1 } }",
+        "func f(_ g: nonescaping () -> Int) {} func h() throws(DbError | Timeout) { f({ try fetch() }) }",
+        "struct S { let e: DbError | Timeout }",
+    ] {
+        let (_, diag, _) = checkSources(files: [("bad.vst", "module bad\n" + errorTypes + bad)])
+        #expect(diag.hasErrors, "\(bad)")
+    }
+}

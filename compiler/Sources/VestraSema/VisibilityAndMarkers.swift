@@ -70,7 +70,7 @@ public struct SemaRules {
             return [elem]
         case .optional(let inner):
             return [inner]
-        case .tuple(let elems):
+        case .tuple(let elems), .errorSet(let elems):
             return elems
         case .nominal(let sym, let args):
             if sym == symbols.ptrSym || sym == symbols.mutPtrSym || sym == symbols.spanSym || sym == symbols.mutSpanSym {
@@ -145,6 +145,8 @@ public struct SemaRules {
             return types.optional(substitute(inner, with: subst))
         case .tuple(let elems):
             return types.intern(.tuple(elems.map { substitute($0, with: subst) }))
+        case .errorSet(let members):
+            return types.errorSet(members.map { substitute($0, with: subst) }) ?? types.neverType
         case .function(let s, let np, let ne, let br, let ps, let caps, let th, let ret):
             return types.function(
                 isSendable: s,
@@ -784,6 +786,8 @@ public struct SemaRules {
             return mentionsTypeParamOrBrand(inner)
         case .tuple(let elems):
             return elems.contains { mentionsTypeParamOrBrand($0) }
+        case .errorSet(let members):
+            return members.contains { mentionsTypeParamOrBrand($0) }
         case .function(_, _, _, let brands, let params, let caps, let th, let ret):
             if !brands.isEmpty { return true }
             return params.contains { mentionsTypeParamOrBrand($0.type) }

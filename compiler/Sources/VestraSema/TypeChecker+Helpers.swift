@@ -145,7 +145,7 @@ extension TypeChecker {
             isNoPanic: f.isBuiltin || f.attributes.contains { $0.name == "nopanic" },
             params: f.params.map { FnParamType(mode: $0.mode, type: rules.substitute($0.type, with: subst)) },
             capabilities: f.capabilities.map { CapEntry(cap: rules.substitute($0.cap, with: subst), isInout: $0.isInout) },
-            throwsType: f.throwsType.map { rules.substitute($0, with: subst) },
+            throwsType: types.errorSet([f.throwsType.map { rules.substitute($0, with: subst) }].compactMap { $0 }),
             returnType: rules.substitute(f.returnType, with: subst)
         )
     }
@@ -277,7 +277,9 @@ extension TypeChecker {
             case .array(let e, _): walk(e)
             case .optional(let i): walk(i)
             case .tuple(let es): es.forEach(walk)
-            case .function(_, _, _, _, let ps, let cs, let th, let r):
+            case .errorSet(let es):
+                es.forEach(walk)
+        case .function(_, _, _, _, let ps, let cs, let th, let r):
                 ps.forEach { walk($0.type) }
                 cs.map(\.cap).forEach(walk)
                 if let th { walk(th) }
@@ -306,6 +308,7 @@ extension TypeChecker {
             return typeContainsAnySymbol(e, in: set)
         case .optional(let i): return typeContainsAnySymbol(i, in: set)
         case .tuple(let es): return es.contains { typeContainsAnySymbol($0, in: set) }
+        case .errorSet(let es): return es.contains { typeContainsAnySymbol($0, in: set) }
         case .function(_, _, _, _, let ps, let cs, let th, let r):
             return ps.contains { typeContainsAnySymbol($0.type, in: set) }
                 || cs.contains { typeContainsAnySymbol($0.cap, in: set) }

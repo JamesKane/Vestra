@@ -1018,7 +1018,7 @@ extension TypeChecker {
             )
         }
         sym.capabilities = resolveRow(fn.effects)
-        sym.throwsType = fn.effects.throwsType.map { resolveType($0) }
+        sym.throwsType = resolveThrows(fn.effects.throwsType)
         sym.returnType = fn.returnType.map { resolveType($0) } ?? types.unitType
 
         // Record any struct capabilities named in `using` rows (§8.3) and check `forbid` (§8.4).
