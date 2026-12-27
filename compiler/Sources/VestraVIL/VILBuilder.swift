@@ -967,8 +967,9 @@ private final class FnLowerCtx {
                 if isThroughView && !place.projections.isEmpty, let view = viewReached(targetExpr) {
                     // Writing through a MutSpan element (`dst[0] = v`) reads/borrows `dst` inout without overwriting `dst` itself.
                     // The view is only read here, so what is known `nil` through it stands;
-                    // the store is the write.
-                    emit(.readPlace(view, span: node.span))
+                    // the store is the write. A view that is itself a local is used by
+                    // the write, and reading it whole would reach every element.
+                    if !view.projections.isEmpty { emit(.readPlace(view, span: node.span)) }
                 }
                 emit(.assignPlace(place, value: rhsVal.operand, isNilAssign: rhsVal.isNilLiteral, span: node.span))
             }

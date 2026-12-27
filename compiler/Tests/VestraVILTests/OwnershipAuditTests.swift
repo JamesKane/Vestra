@@ -382,4 +382,11 @@ struct OwnershipAuditTests {
     func nestedReadOnlyElements() {
         #expect(accepted("func f(_ a: inout MutSpan[Span[MutSpan[Span[Int]]]]) { a[0] = copy a[1] }"))
     }
+
+    @Test("Writing one element of a view leaves a loan on another's field alone")
+    func disjointElementWrite() {
+        let base = "struct S { var a: Int; var b: Int }\n"
+        #expect(accepted(base + "func f(_ s: sink MutSpan[S]) { var v = MutSpan.of(&s[0].a)\n s[1].b = 2\n v[0] = 1 }"))
+        #expect(!accepted(base + "func f(_ s: sink MutSpan[S]) { var v = MutSpan.of(&s[0].a)\n s[1].a = 2\n v[0] = 1 }"))
+    }
 }
