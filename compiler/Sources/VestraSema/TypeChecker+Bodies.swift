@@ -301,6 +301,9 @@ extension TypeChecker {
         let savedFeatures = cpuFeatures
         defer { cpuFeatures = savedFeatures }
         cpuFeatures = namedFeatures(fn.attributes, in: currentAST)
+        let savedNoPanic = isInNoPanicFunction
+        defer { isInNoPanicFunction = savedNoPanic }
+        isInNoPanicFunction = fn.attributes.contains { $0.name == "nopanic" }
         isInComptimeContext = fn.isComptime || savedComptime
         currentReceiverMode = fn.receiverMode
         loopStack = []

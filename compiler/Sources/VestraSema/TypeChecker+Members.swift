@@ -218,6 +218,12 @@ extension TypeChecker {
                     pendingBuiltinCalls[exprID] = .loadAs
                     return types.function(returnType: types.errorType)
                 }
+                if name == "withElement" || (name == "withMutElement" && sym == symbols.mutSpanSym) {
+                    let (accessor, f) = elementAccessor(of: elemTy, span: baseTy, mutable: name == "withMutElement")
+                    calleeFuncSymbol[exprID] = accessor
+                    pendingGenericFunc[exprID] = (accessor, [])
+                    return funcType(of: f, subst: [:])
+                }
                 if name == "count" { return types.intType }
                 if name == "baseAddress" { return types.uintType }
                 if name == "pointer" {

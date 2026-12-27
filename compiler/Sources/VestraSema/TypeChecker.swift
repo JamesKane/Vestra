@@ -42,6 +42,7 @@ public final class TypeChecker {
     var isInInterruptHandler: Bool = false
     /// The `@cpu` features of the function being checked.
     var cpuFeatures: Set<String> = []
+    var isInNoPanicFunction = false
     var isInComptimeContext: Bool = false
     var isInReflectiveDefault: Bool = false
     var currentReturnType: TypeID
@@ -119,6 +120,7 @@ public final class TypeChecker {
     /// Whether an error-set parameter may be named here.
     var allowsErrorSetParam = false
     var allowsRowProjection = false
+    var elementAccessors: [ElementAccessorKey: SymbolID] = [:]
     /// Inside a `defer` block: how many loops enclose it (§5.5).
     var deferLoopBase: Int? = nil
     /// Types an enclosing `catch` arm has shown an error-set parameter to contain (§9).

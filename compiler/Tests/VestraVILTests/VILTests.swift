@@ -720,3 +720,15 @@ extension VILTests {
         #expect(checkVIL(prelude + "func f() { let c = C(n: 0)\n for x in c {} }").2.hasErrors)
     }
 }
+
+extension VILTests {
+    @Test func elementAccessorsCarryTheClosuresRow() {
+        let prelude = "module m\ncapability struct C {}\nfunc use() using C {}\n"
+        #expect(!checkVIL(prelude + """
+        @nopanic func f(_ s: Span[Int]) -> Int? { s.withElement(at: 0, { x => x &+ 1 }) }
+        func g(_ s: Span[Int]) using C { _ = s.withElement(at: 0, { x => use() }) }
+        """).2.hasErrors)
+        #expect(checkVIL(prelude + "func h(_ s: Span[Int]) { _ = s.withElement(at: 0, { x => use() }) }").2.hasErrors)
+        #expect(checkVIL(prelude + "@nopanic func f(_ s: Span[Int]) -> Int? { s.withElement(at: 0, { x => x + 1 }) }").2.hasErrors)
+    }
+}
