@@ -41,6 +41,9 @@ public final class TypeChecker {
     var isInComptimeContext: Bool = false
     var isInReflectiveDefault: Bool = false
     var currentReturnType: TypeID
+    /// The literal about to be negated, and the place about to be assigned.
+    var negatedLiteral: ExprID?
+    var assignedPlace: ExprID?
     /// Set while the patterns of a `match` arm are bound: there a bare identifier
     /// names a constant or a payload-free case (§6.2), and these are those.
     var inCasePattern = false

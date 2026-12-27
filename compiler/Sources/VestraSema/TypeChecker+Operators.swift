@@ -63,6 +63,7 @@ extension TypeChecker {
 
         case .shl, .shr:
             let l = checkExpr(lhs, expected: expected)
+            defer { checkConstantOperand(op, l, rhs) }
             if l != types.errorType && !types.isInteger(l) {
                 diagnostics.error(.typeMismatch, "shift operator `\(op.rawValue)` requires integer operand, found `\(types.format(l, symbols: symbols))`", at: currentAST.arena[lhs].span)
             }
@@ -103,6 +104,7 @@ extension TypeChecker {
             if l == types.intLiteralType && types.isInteger(r) { result = r }
             else if l == types.floatLiteralType && types.isFloat(r) { result = r }
             else { result = l }
+            checkConstantOperand(op, result, rhs)
             if result != types.errorType && !types.isNumeric(result) {
                 diagnostics.error(.typeMismatch, "arithmetic operator `\(op.rawValue)` requires numeric operands, found `\(types.format(result, symbols: symbols))`", at: span)
             } else if l != types.intLiteralType && l != types.floatLiteralType {

@@ -144,6 +144,9 @@ extension TypeChecker {
             }
             if sym == symbols.ptrSym || sym == symbols.mutPtrSym {
                 let elemTy = args.first.flatMap { if case .type(let t) = $0 { return t } else { return nil } } ?? types.errorType
+                if ["load", "store", "initialize", "take"].contains(name), let at = currentAST.arena[exprID].span as SourceSpan? {
+                    checkPointerElement(elemTy, operation: "`\(name)`", at: at)
+                }
                 if name == "address" {
                     return types.uintType
                 }

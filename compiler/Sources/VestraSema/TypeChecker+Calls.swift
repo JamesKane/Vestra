@@ -74,8 +74,8 @@ extension TypeChecker {
                     if case .nominal(let sym, let targs) = types[ptrTy],
                        (sym == symbols.ptrSym || sym == symbols.mutPtrSym),
                        case .type(let elem) = targs.first {
-                        if elem == types.boolType {
-                            diagnostics.error(.typeMismatch, "`volatileLoad` cannot load `Bool` (§12.2)", at: span)
+                        if !isVolatileWidth(elem) {
+                            diagnostics.error(.typeMismatch, "`volatileLoad` cannot load `\(types.format(elem, symbols: symbols))`: an integer or float (§12.2)", at: span)
                         }
                         return elem
                     }
@@ -89,8 +89,8 @@ extension TypeChecker {
                     if case .nominal(let sym, let targs) = types[ptrTy],
                        sym == symbols.mutPtrSym,
                        case .type(let elem) = targs.first {
-                        if elem == types.boolType {
-                            diagnostics.error(.typeMismatch, "`volatileStore` cannot store `Bool` (§12.2)", at: span)
+                        if !isVolatileWidth(elem) {
+                            diagnostics.error(.typeMismatch, "`volatileStore` cannot store `\(types.format(elem, symbols: symbols))`: an integer or float (§12.2)", at: span)
                         }
                         elemTy = elem
                     }

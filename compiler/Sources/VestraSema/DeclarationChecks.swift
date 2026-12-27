@@ -129,3 +129,82 @@ extension TypeChecker {
         }
     }
 }
+
+extension TypeChecker {
+    /// §4.1: a literal fits the type it takes.
+    func checkLiteralRange(_ raw: String, negated: Bool, _ type: TypeID, at span: SourceSpan) {
+        guard case .primitive(let p) = types[unwrapOptionalIfNeeded(type)], p.isInteger else { return }
+        let name = p.rawValue
+        if name.hasSuffix("128") { return }
+        let width = name.hasSuffix("8") ? 8 : name.hasSuffix("16") ? 16 : name.hasSuffix("32") ? 32 : 64
+        let isSigned = !name.hasPrefix("UInt")
+        let largest: UInt64 = isSigned ? (UInt64(1) << (width - 1)) - (negated ? 0 : 1)
+            : (width == 64 ? .max : (UInt64(1) << width) - 1)
+        let magnitude: UInt64?
+        switch parseIntConstValue(raw) {
+        case .int(let v): magnitude = v.magnitude
+        case .uint(let v): magnitude = v
+        default: magnitude = nil
+        }
+        if magnitude.map({ $0 > largest }) ?? true {
+            diagnostics.error(.typeMismatch, "`\(negated ? "-" : "")\(raw)` does not fit `\(name)`", at: span)
+        }
+    }
+
+    /// A shift by an amount out of range, or a division by zero, written out.
+    func checkConstantOperand(_ op: BinaryOp, _ type: TypeID, _ rhs: ExprID) {
+        guard case .intLiteral(let raw) = currentAST.arena[rhs].kind,
+              case .int(let value) = parseIntConstValue(raw), types.isInteger(type) else { return }
+        let at = currentAST.arena[rhs].span
+        if op == .div || op == .rem {
+            if value == 0 { diagnostics.error(.typeMismatch, "division by zero", at: at) }
+        } else if op == .shl || op == .shr, case .primitive(let p) = types[type] {
+            let name = p.rawValue
+            let width = name.hasSuffix("8") ? 8 : name.hasSuffix("16") ? 16 : name.hasSuffix("32") ? 32 : 64
+            if value >= width { diagnostics.error(.typeMismatch, "a shift amount is below the width, \(width)", at: at) }
+        }
+    }
+
+    /// §12: what may be read or written through a raw pointer, by volatile access or atomically.
+    func checkPointerElement(_ element: TypeID, operation: String, at span: SourceSpan) {
+        func require(_ proto: SymbolID) {
+            if !rules.conforms(element, to: proto, typeParamBounds: typeParamBounds) {
+                diagnostics.error(.typeMismatch, "\(operation) needs `\(types.format(element, symbols: symbols))` to be `\(symbols.name(of: proto))` (§12.1)", at: span)
+            }
+        }
+        require(symbols.escapableProtoSym)
+        if operation == "`load`" { require(symbols.copyableProtoSym) }
+        if operation == "`store`" { require(symbols.discardableProtoSym) }
+    }
+
+    func checkAtomicElement(_ element: TypeID, at span: SourceSpan) {
+        func isWord(_ type: TypeID) -> Bool {
+            switch types[type] {
+            case .primitive(let p): return p.isInteger || type == types.boolType
+            case .nominal(let sym, _): return sym == symbols.ptrSym || sym == symbols.mutPtrSym
+            case .typeParam, .error: return true
+            default: return false
+            }
+        }
+        var allowed = isWord(element)
+        if case .optional(let inner) = types[element], case .nominal(let sym, _) = types[inner] {
+            allowed = sym == symbols.ptrSym || sym == symbols.mutPtrSym
+        }
+        if case .array(let elem, let count) = types[element], elem == types.intern(.primitive(.uint)), count.asInt == 2 {
+            allowed = true
+        }
+        if !allowed {
+            diagnostics.error(.typeMismatch, "`\(types.format(element, symbols: symbols))` has no `Atomic`: only the lock-free primitives and pointers do (§12.2)", at: span)
+        }
+    }
+}
+
+extension TypeChecker {
+    func isVolatileWidth(_ type: TypeID) -> Bool {
+        switch types[type] {
+        case .primitive(let p): return p.isInteger || p.isFloat
+        case .typeParam, .error: return true
+        default: return false
+        }
+    }
+}

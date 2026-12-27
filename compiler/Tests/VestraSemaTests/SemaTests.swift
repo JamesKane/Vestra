@@ -1083,3 +1083,28 @@ struct Guard { var n: Int
         #expect(diag.hasErrors, "\(bad)")
     }
 }
+
+@Test func constantsMemoryAndIterationAreChecked() {
+    let head = "module m\n@repr(union) struct U { var a: UInt32\n var b: Float32 }\n"
+    let (_, ok, sm) = checkSources(files: [("ok.vst", head + """
+    func f() { let a: Int8 = -128
+     var u = U(a: 1, b: 2.0)
+     u.a = 2 }
+    """)])
+    #expect(!ok.hasErrors, "\(ok.renderAll(using: sm))")
+    for bad in [
+        "func f() { let x: UInt8 = 300 }",
+        "func f() { let x: Int8 = 128 }",
+        "func f(a: UInt8) -> UInt8 { a << 8 }",
+        "func f(a: Int) -> Int { a / 0 }",
+        "func f(u: U) -> UInt32 { u.a }",
+        "@noinit static b: [4]UInt8\nfunc f() -> UInt8 { b[0] }",
+        "const X: Atomic[Int] = Atomic(0)",
+        "struct S { var a: Int }\nfunc f(x: Atomic[S]) {}",
+        "struct S { var a: Int }\nfunc f(p: Ptr[S]) using Mmio { _ = volatileLoad(p) }",
+        "func f(a: Int) { for i in a {} }",
+    ] {
+        let (_, diag, _) = checkSources(files: [("bad.vst", head + bad)])
+        #expect(diag.hasErrors, "\(bad)")
+    }
+}

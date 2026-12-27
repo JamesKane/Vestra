@@ -41,6 +41,9 @@ extension TypeChecker {
             if let exp = expected {
                 let target = unwrapOptionalIfNeeded(exp)
                 if case .primitive(let p) = types[target], p.isInteger {
+                    if case .intLiteral(let raw) = node.kind {
+                        checkLiteralRange(raw, negated: negatedLiteral == exprID, target, at: node.span)
+                    }
                     return target
                 }
             }
@@ -95,6 +98,7 @@ extension TypeChecker {
             return resolveImplicitMember(name, expected: expected, at: node.span)
 
         case .member(let baseExpr, let name):
+            defer { requireRawMemoryForUnion(exprID, baseExpr, at: node.span) }
             if let local = threadLocal(baseExpr) {
                 if name == "access" { return threadLocalAccess(local.symbol, local.info, exprID: exprID) }
                 diagnostics.error(.typeMismatch, "a `@thread_local static` is reached only by `\(local.info.name).access(f)` (§4.3)", at: node.span)
@@ -128,6 +132,7 @@ extension TypeChecker {
                 checkAssignable(from: opTy, to: types.boolType, at: currentAST.arena[operand].span)
                 return types.boolType
             case .negate:
+                negatedLiteral = operand
                 let opTy = checkExpr(operand, expected: expected)
                 if !types.isNumeric(opTy) && opTy != types.errorType || isUnsigned(opTy) {
                     diagnostics.error(.typeMismatch, "unary `-` requires a signed integer or a float, found `\(types.format(opTy, symbols: symbols))`", at: node.span)
@@ -675,6 +680,9 @@ extension TypeChecker {
                 diagnostics.error(.typeMismatch, "a `@thread_local static` is reached only by `\(s.name).access(f)` (§4.3)", at: currentAST.arena[exprID].span)
                 return types.errorType
             }
+            if s.isNoInit || s.isExtern {
+                diagnostics.error(.typeMismatch, "`\(s.name)` is not readable as a variable: it is reached through `addr(\(s.name))` (§12.3)", at: currentAST.arena[exprID].span)
+            }
             return s.type
         default:
             return types.errorType
@@ -769,6 +777,13 @@ extension TypeChecker {
             break
         }
         diagnostics.error(.typeMismatch, "`\(types.format(cap, symbols: symbols))` is not a capability (§8)", at: span)
+    }
+
+    /// §6.3: reading a field of a union needs `RawMemory`.
+    private func requireRawMemoryForUnion(_ exprID: ExprID, _ base: ExprID, at span: SourceSpan) {
+        guard assignedPlace != exprID, let baseTy = exprTypes[currentFile]?[base],
+              case .nominal(let sym, _) = types[baseTy], case .struct(let s) = symbols[sym], s.isUnion else { return }
+        requireBuiltinCapability(["RawMemory"], operation: "reading a field of a union", at: span)
     }
 
     private func requireDiscardableErrors(_ errors: [TypeID], by what: String, at span: SourceSpan) {

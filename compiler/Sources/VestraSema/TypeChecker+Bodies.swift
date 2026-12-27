@@ -109,6 +109,11 @@ extension TypeChecker {
                 checkAssignable(from: got, to: expected, at: currentAST.arena[c.value].span)
             }
             isInComptimeContext = savedComptime
+            for proto in [symbols.copyableProtoSym, symbols.discardableProtoSym, symbols.escapableProtoSym]
+            where !rules.conforms(valTy, to: proto, typeParamBounds: typeParamBounds) {
+                diagnostics.error(.typeMismatch, "each use of a `const` writes its value out, so `\(types.format(valTy, symbols: symbols))`, which is not `\(symbols.name(of: proto))`, cannot be one (§4.3)", at: c.span)
+                break
+            }
             if let capName = rules.firstHeldStructCapability(in: valTy) {
                 diagnostics.error(
                     .forbiddenCapability,
@@ -405,7 +410,9 @@ extension TypeChecker {
             return types.unitType
 
         case .assign(let target, let op, let value):
+            if op == .assign { assignedPlace = target }
             let targetTy = checkExpr(target, expected: nil)
+            assignedPlace = nil
             checkMutableLValue(target, at: currentAST.arena[target].span)
             let valTy = checkExpr(value, expected: targetTy)
             if op != .assign && targetTy != types.errorType {
@@ -502,7 +509,14 @@ extension TypeChecker {
                  .nominal(let sym, let args) where sym == symbols.optionalSym:
                 if case .type(let t) = args.first { elemTy = t } else { elemTy = types.errorType }
             default:
-                elemTy = types.intType
+                if case .binary(let op, _, _) = currentAST.arena[iterExpr].kind, op == .rangeClosed || op == .rangeHalfOpen {
+                    elemTy = iterTy
+                } else {
+                    if iterTy != types.errorType {
+                        diagnostics.error(.typeMismatch, "`\(types.format(iterTy, symbols: symbols))` cannot be iterated (§7.5)", at: currentAST.arena[iterExpr].span)
+                    }
+                    elemTy = types.errorType
+                }
             }
             pushScope()
             loopStack.append(label)

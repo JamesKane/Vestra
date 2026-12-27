@@ -44,6 +44,9 @@ extension TypeChecker {
             guard let symID = resolveTypeSymbol(path: path, span: node.span) else {
                 return types.errorType
             }
+            if symID == symbols.atomicSym, gargs.count == 1, case .type(let inner) = gargs[0].kind {
+                checkAtomicElement(resolveType(inner), at: node.span)
+            }
             if symID == symbols.optionalSym, gargs.count == 1, case .type(let inner) = gargs[0].kind {
                 return types.optional(resolveType(inner))
             }

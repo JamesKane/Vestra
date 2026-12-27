@@ -160,6 +160,7 @@ extension TypeChecker {
                 type: types.errorType
             )
             sym.isThreadLocal = st.attributes.contains { $0.name == "thread_local" }
+            sym.isExtern = st.attributes.contains { $0.name == "extern" }
             let id = symbols.addSymbol(.staticVar(sym))
             registerTopLevel(id, named: st.name, in: moduleID, attrs: st.attributes, at: st.span)
             declSymbols[ast.fileID]?[declID] = id
@@ -410,6 +411,12 @@ extension TypeChecker {
         sym.consts = consts
         sym.hasDeinit = hasDeinit
         checkNoLinearDeinit(sym.modifiers, hasDeinit: hasDeinit, at: s.span)
+        sym.isUnion = s.attributes.contains { attribute in
+            attribute.name == "repr" && attribute.args.contains {
+                if case .ident("union") = currentAST.arena[$0.expr].kind { return true }
+                return false
+            }
+        }
         sym.isPacked = s.attributes.contains { attribute in
             attribute.name == "repr" && attribute.args.contains {
                 if case .ident("packed") = currentAST.arena[$0.expr].kind { return true }

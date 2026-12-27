@@ -117,6 +117,7 @@ public struct StructSymbol: Sendable {
     public var hasDeinit: Bool = false
     public var isDeinitNoPanic: Bool = false
     /// Declared `@repr(packed)`.
+    public var isUnion: Bool = false
     public var isPacked: Bool = false
     public var isAssertedSendable: Bool = false
     public var isAssertedShareable: Bool = false
@@ -215,6 +216,7 @@ public struct StaticSymbol: Sendable {
     public var type: TypeID
     /// Declared `@thread_local`.
     public var isThreadLocal: Bool = false
+    public var isExtern: Bool = false
 }
 
 public enum SymbolKind: Sendable {
