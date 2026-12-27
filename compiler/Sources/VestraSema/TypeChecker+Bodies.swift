@@ -20,10 +20,38 @@ extension TypeChecker {
         allCalleeFuncSymbols[ast.fileID] = calleeFuncSymbol
     }
 
+    /// `asm { "..." }` as a declaration (§12.3).
+    private func checkModuleAsm(_ declID: DeclID, _ stmt: StmtID) {
+        let node = currentAST.arena[stmt]
+        guard case .asm(let args, _) = node.kind else { return }
+        for arg in args {
+            switch arg.kind {
+            case .constant, .symbol:
+                break
+            default:
+                diagnostics.error(.typeMismatch, "module-level `asm` takes only `const` and `sym` operands (§12.3)", at: arg.span)
+            }
+        }
+        if !currentAST.arena.commentedDecls.contains(declID) {
+            diagnostics.error(.forbiddenCapability, "module-level `asm` needs a `// Safety:` comment (§12.3)", at: node.span)
+        }
+        guard let asmSym = symbols.builtinCapabilities["Asm"] else { return }
+        let asm = types.intern(.nominal(asmSym, []))
+        let saved = activeCapabilities
+        activeCapabilities[asm] = false
+        pushScope()
+        _ = checkStmt(stmt, expectedExprType: nil)
+        popScope()
+        activeCapabilities = saved
+    }
+
     func checkDeclBody(_ declID: DeclID) {
         switch currentAST.arena[declID].kind {
-        case .typeAlias, .moduleAsm:
-            break  // reported in pass 1
+        case .typeAlias:
+            break
+
+        case .moduleAsm(let stmt):
+            checkModuleAsm(declID, stmt)
 
         case .function(let fn):
             validateWhenAttributes(fn.attributes)
@@ -667,10 +695,15 @@ extension TypeChecker {
             asmHere.append(node.span)
             for arg in args {
                 switch arg.kind {
-                case .input(let ops), .output(let ops), .inout(let ops):
-                    for op in ops { _ = checkExpr(op.expr, expected: nil) }
-                case .lateOutput(let ops):
-                    for op in ops { _ = checkExpr(op.expr, expected: nil) }
+                case .input(let ops):
+                    for op in ops {
+                        _ = checkExpr(op.expr, expected: nil)
+                        if op.isInout { diagnostics.error(.typeMismatch, "an `in:` operand is a value, written without `&` (§12.3)", at: op.span) }
+                    }
+                case .output(let ops), .lateOutput(let ops):
+                    for op in ops { checkAsmResult(op, reads: false) }
+                case .inout(let ops):
+                    for op in ops { checkAsmResult(op, reads: true) }
                 case .constant(let ops):
                     for op in ops {
                         let type = checkExpr(op.expr, expected: nil)

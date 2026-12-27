@@ -215,6 +215,20 @@ extension TypeChecker {
         return true
     }
 
+    /// An `out`, `lateout` or `inout` operand of `asm` writes a mutable place (§12.3).
+    func checkAsmResult(_ operand: AsmOperand, reads: Bool) {
+        let span = currentAST.arena[operand.expr].span
+        if !reads { assignedPlace = operand.expr }
+        _ = checkExpr(operand.expr, expected: nil)
+        assignedPlace = nil
+        if !operand.isInout {
+            diagnostics.error(.typeMismatch, "an operand `asm` writes is written `&place` (§12.3)", at: operand.span)
+        }
+        if reads || !initializesLateLocal(operand.expr, at: span) {
+            checkMutableLValue(operand.expr, at: span)
+        }
+    }
+
     func bindLocal(_ name: String, type: TypeID, isMutable: Bool, isOwned: Bool = false) {
         if name == "_" { return }
         if scopes.isEmpty { scopes.append([:]) }

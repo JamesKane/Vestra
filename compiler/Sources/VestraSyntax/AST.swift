@@ -851,6 +851,8 @@ public struct ASTArena: Sendable {
     public var closureHeads: [ExprID: ClosureHead] = [:]
     /// The `@when` of each module-level `comptime` block and `asm` that has one.
     public var gates: [DeclID: [Attribute]] = [:]
+    /// The module-level `asm` declarations that have a `// Safety:` comment.
+    public var commentedDecls: Set<DeclID> = []
     /// `match inout e` expressions.
     public var inoutMatches: Set<ExprID> = []
 

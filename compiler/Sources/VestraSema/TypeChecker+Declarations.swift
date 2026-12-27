@@ -73,7 +73,7 @@ extension TypeChecker {
             declSymbols[ast.fileID]?[declID] = id
 
         case .moduleAsm:
-            unimplemented("module-level `asm`", at: node.span)
+            break  // checked with the bodies
 
         case .struct(let s):
             var sym = StructSymbol(

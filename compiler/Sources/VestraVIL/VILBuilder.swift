@@ -941,7 +941,32 @@ private final class FnLowerCtx {
             popScope(span: node.span)
             return wantResult ? value : nil
 
-        case .asm:
+        case .asm(let args, _):
+            for arg in args {
+                switch arg.kind {
+                case .input(let ops):
+                    for op in ops { _ = lowerExpr(op.expr, mode: .read) }
+                case .inout(let ops):
+                    for op in ops {
+                        _ = lowerExpr(op.expr, mode: .read)
+                        if let place = lowerLValuePlace(op.expr) {
+                            emit(.assignPlace(place, value: .constant("asm"), isNilAssign: false, span: op.span))
+                        }
+                    }
+                case .output(let ops), .lateOutput(let ops):
+                    for op in ops {
+                        if let place = lowerLValuePlace(op.expr) {
+                            emit(.assignPlace(place, value: .constant("asm"), isNilAssign: false, span: op.span))
+                        }
+                    }
+                default:
+                    break
+                }
+            }
+            if args.contains(where: { if case .options(let names) = $0.kind { return names.contains("noreturn") }; return false }) {
+                // Control never leaves it.
+                terminate(.unreachable)
+            }
             return nil
 
         case .defer(let body):

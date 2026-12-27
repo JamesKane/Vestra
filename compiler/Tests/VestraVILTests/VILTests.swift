@@ -609,3 +609,28 @@ extension VILTests {
         }
     }
 }
+
+extension VILTests {
+    @Test("asm writes its outputs, and stands alone at module level")
+    func inlineAssembly() {
+        let ok = checkVIL("""
+        module m
+        // Safety: a stub
+        asm { "nop" }
+        func f() -> UInt64 {
+            // Safety: reads a register
+            with Asm {
+                var x: UInt64
+                asm(out: [r: &x]) { "mrs {r}, cntvct_el0" }
+                x
+            }
+        }
+        """).2
+        #expect(!ok.hasErrors, "\(ok.diagnostics.map(\.message))")
+        for bad in ["module m\nasm { \"nop\" }",
+                    "module m\n// Safety: x\nasm(in: [a: 1]) { \"nop\" }",
+                    "module m\nfunc f() { // Safety: x\n with Asm { let x: UInt64 = 0\n asm(out: [r: &x]) { \"nop\" } } }"] {
+            #expect(checkVIL(bad).2.hasErrors, "\(bad)")
+        }
+    }
+}

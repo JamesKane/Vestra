@@ -327,6 +327,7 @@ public struct Parser {
             let stmt = parseAsmStmt(startSpan: startSpan)
             let decl = arena.addDecl(DeclNode(kind: .moduleAsm(stmt), span: arena[stmt].span))
                 arena.gates[decl] = attrs
+                if safetyComment != nil { arena.commentedDecls.insert(decl) }
                 return decl
 
         default:

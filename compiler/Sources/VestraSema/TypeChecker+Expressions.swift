@@ -236,12 +236,13 @@ extension TypeChecker {
 
         case .statement(let stmt):
             // A `with` block has the value of its body.
+            if case .asm = currentAST.arena[stmt].kind {
+                return checkStmt(stmt, expectedExprType: expected)
+            }
             if case .with = currentAST.arena[stmt].kind {
                 return checkStmt(stmt, expectedExprType: expected)
             }
-            unimplemented("`asm` used as a value", at: node.span)
-            _ = checkStmt(stmt, expectedExprType: nil)
-            return types.errorType
+            return checkStmt(stmt, expectedExprType: nil)
 
         case .closure(let closureBrands, let params, let body):
             let head = currentAST.arena.closureHeads[exprID]
