@@ -22,13 +22,13 @@ How to read it:
 | – | not there |
 
 "Lean" is the joined checker (`Stores.lean`, `Joined.lean`). Names such as A26, C8 and X5 are programs in
-[cases.py](../experiments/calculus/cases.py). M1 to M12 are the mismatches in §1.
+[cases.py](../experiments/calculus/cases.py). M1 to M14 are the mismatches in §1.
 
 ## 1. Mismatches
 
 None is a program that the models accept and that goes wrong. M1 to M6 were checked by running them on
 `core.py`, and M1, M2, M5 and the moved-in half of M3 on Lean as well. The rest of what is said of Lean, and M7's loop and stores, is from reading. M8 was from reading alone at first; `core.py` can now express it, and gets stuck with the former rule. M1, M8 and M9 were corrected in SPEC.md the same day, with A57 to A59 in
-`conformance/`; they are described here as they stood. M13 was corrected there too, and M2, M5 and M10 in the models. The rest is open.
+`conformance/`; they are described here as they stood. M11 and M13 were corrected there too, and M2, M5 and M10 in the models. The rest is open.
 
 **M1. The text does not say what a borrow through a `Span` holds.** §5.4's table gives `Span.of(a)` "the place `a`, and,
 if `a` is `nonescaping`, `a`'s own bound". Take `a` to be `s[0]`:
@@ -113,7 +113,8 @@ temporary, so no search could show it. *Corrected in `core.py`* the same day (do
 
 **M11. Known `nil` behind a view.** §5.7 tracks "a local, a parameter, or a field path of one". Both models also track `m[0]` for an
 `inout MutSpan[Loan?]`, so `if m[0] == nil { m[0] = nil }` is accepted. **Looser** than the text, and proved safe.
-*Possible correction:* the text could include places reached through `MutSpan`s.
+*Corrected in SPEC.md* on 2026-12-26: §5.7 now includes places reached through a `MutSpan`. What it says of other indexes is from reading
+only, as neither model has arrays. A50 assigned `a[0] = nil` without knowing it to be `nil`, one line before its marked error; it now uses `take()`.
 
 **M12. Raw storage in Lean never ends.** So storing a raw view where the caller sees it is accepted; the text
 and `core.py` refuse it. **Looser.** (A `@disjoint` function without any source was accepted too, until M5 was corrected.) Lean refuses an allocation used after its arena is reset, but its machine would run
@@ -124,6 +125,10 @@ rule 3 lists what makes a `MutSpan` read-only: a `read` parameter, a `let`, and 
 assigning the parameter itself. Both models allow it. A20 moves such a parameter into a `var` before it writes,
 which suggests that it was thought to be read-only. Found on 2026-12-26, while M2 was corrected. *Corrected in SPEC.md* the same day: §5.3
 rule 3 now says that it is allowed.
+
+**M14. Known `nil` goes along with a move.** After `var s: Loan? = nil` and `var u = s`, both models know `u` to be `nil`, and accept `u = nil`.
+§5.7 lists how a place comes to be known, and a move is not in the list. **Looser** than the text, and proved safe. Found on
+2026-12-26, while M11 was corrected, and left open.
 
 **What the machines do not notice.** An error that `try?` drops is not checked for a linear value by `core.py`'s interpreter, so no
 search tests that line of the checker. In Lean, a `main` that returns a linear value is accepted and does not get stuck.
@@ -271,9 +276,10 @@ Neither can form a view into the payload of an optional, so §5.6's rule on that
 | `inout` parameters are whole at every exit | yes | follows | Nothing is moved out through a view. Error paths included |
 | Known `nil`: when it starts | yes | yes | Set to `nil`, after `take`, in `if x == nil`, after `if x != nil { return }` |
 | Known `nil`: on every path | yes | yes | |
+| Known `nil`: not carried by a move | **looser** | **looser** | M14 |
 | Known `nil`: when it ends | yes | yes | Aliases need no rule since H1 was closed |
 | Known `nil`: array elements | – | – | |
-| Known `nil`: only locals, parameters and their fields | **looser** | **looser** | M11 |
+| Known `nil`: behind a `MutSpan` | yes | yes | M11. Other indexes: – |
 | Known `nil`: in a closure | stricter | stricter | M3 |
 
 ## 6. §7.4, `nonescaping` closures
@@ -301,7 +307,7 @@ Neither can form a view into the payload of an optional, so §5.6's rule on that
 
 ## 7. What to check first
 
-1. **The corrections of M1, M8, M9 and M13**, in §5.3, §5.4 and §7.4. Nobody but their author has read the new wording.
+1. **The corrections of M1, M8, M9, M11 and M13**, in §5.3, §5.4, §5.7 and §7.4. Nobody but their author has read the new wording.
 2. **What "stuck" means.** The theorem is only as good as the machine. `Vestra/Stores.lean` (`touch`, `walk`, `step`) and
    `Run` in `core.py` say which programs go wrong.
 3. **Arrays.** Every real buffer is one, and rules 4 and 5 of §5.3 and known `nil` for elements are in neither model.

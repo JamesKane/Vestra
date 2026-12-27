@@ -6,7 +6,7 @@ public func caseBody(_ given: sink model.Grants) {
     var g = given
     var slot: model.LockGuard? = nil
     var a = MutSpan.of(&slot)
-    a[0] = nil
+    if let h = a[0].take() { g.lock.unlock(h) }
     var c = MutSpan.of(&a[0])
     c[0].put(g.lock.guarded())
     a[0] = nil // @bad
