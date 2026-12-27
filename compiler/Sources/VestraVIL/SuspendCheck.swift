@@ -19,6 +19,8 @@ struct SuspendCheck {
     /// Type parameters a value of whose type is live at a suspending call: their
     /// arguments must not be `@threadbound`.
     var mustNotBeThreadbound: Set<SymbolID> = []
+    /// The same of what is given to a `some` parameter.
+    var holdsOpaque = false
     /// The bytes of this frame's locals that are live across each suspending call.
     var keptAcross: [SourceSpan: Int] = [:]
 
@@ -123,6 +125,7 @@ struct SuspendCheck {
         let next = seen.union([type])
         switch program.types[type] {
         case .typeParam(let param): mustNotBeThreadbound.insert(param)
+        case .someBound(_, let origin) where origin == nil || origin?.parameter != nil: holdsOpaque = true
         case .nominal(_, let args):
             for case .type(let argument) in args { noteParameters(of: argument, next) }
         default: break
@@ -170,6 +173,7 @@ struct SuspendCheck {
         switch program.types[type] {
         // An abstract type may have a `deinit`: what it is instantiated with decides.
         case .typeParam: return true
+        case .someBound(_, let origin) where origin == nil || origin?.parameter != nil: return true
         case .someBound(_, let origin?) where program.rules.isThreadbound(type) && origin.parameter == nil: return true
         default: break
         }

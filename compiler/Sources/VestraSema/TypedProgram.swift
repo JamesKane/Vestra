@@ -12,6 +12,13 @@ public struct GenericCall: Sendable {
     public let span: SourceSpan
 }
 
+/// An argument given to a `some` parameter, whose type the callee does not see.
+public struct OpaqueArgument: Sendable {
+    public let callee: SymbolID
+    public let argument: TypeID
+    public let span: SourceSpan
+}
+
 /// What a suspending call needs of the stack beyond its caller's frame (§12.7).
 public enum SuspendCallee: Sendable {
     /// Computed from the body, if the compiler has it.
@@ -108,6 +115,7 @@ public final class TypedProgram {
     /// Calls whose row has a row parameter, which may hold it.
     public let maybeSuspendingCalls: Set<SourceSpan>
     public let genericCalls: [GenericCall]
+    public var opaqueArguments: [OpaqueArgument] = []
     /// Values stored into a `@bits` field that are checked when the program runs.
     public let trappingStores: Set<SourceSpan>
     public let coercions: [FileID: [ExprID: TypeID]]

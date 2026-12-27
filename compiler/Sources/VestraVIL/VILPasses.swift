@@ -26,6 +26,7 @@ public final class VILVerifier {
     /// The type parameters each function, its closures included, needs not to be
     /// thread-bound.
     private var obligations: [SymbolID: Set<SymbolID>] = [:]
+    private var opaqueHolders: Set<SymbolID> = []
     private var verifying: SymbolID? = nil
 
     private var keptAcross: [SymbolID: [SourceSpan: Int]] = [:]
@@ -74,27 +75,37 @@ public final class VILVerifier {
     private func checkInstantiations(_ functions: [VILFunction]) {
         var reported: Set<SourceSpan> = []
         var changed = true
+        func enclosing(_ span: SourceSpan) -> SymbolID? {
+            functions.first(where: {
+                $0.span.fileID == span.fileID && $0.span.start <= span.start && span.end <= $0.span.end
+            })?.symbol
+        }
+        // Whether what stands for an abstract type here must itself not be threadbound.
+        func passOn(_ argument: TypeID, _ span: SourceSpan) {
+            guard let caller = enclosing(span) else { return }
+            if case .someBound(_, let origin) = program.types[argument], origin == nil || origin?.parameter != nil, opaqueHolders.insert(caller).inserted { changed = true }
+            for inner in typeParameters(of: argument) where obligations[caller, default: []].insert(inner).inserted {
+                changed = true
+            }
+        }
+        func refuse(_ argument: TypeID, _ span: SourceSpan) {
+            guard reported.insert(span).inserted else { return }
+            diagnostics.error(
+                .threadboundSuspend,
+                "`\(program.types.format(argument, symbols: program.symbols))` is `@threadbound`, and what is called holds it across a suspending call (§12.7)",
+                at: span)
+        }
         while changed {
             changed = false
+            for given in program.opaqueArguments where opaqueHolders.contains(given.callee) {
+                if program.rules.isThreadbound(given.argument) { refuse(given.argument, given.span) }
+                else { passOn(given.argument, given.span) }
+            }
             for call in program.genericCalls {
                 for param in obligations[call.callee] ?? [] {
                     guard case .type(let argument) = call.arguments[param] else { continue }
-                    if program.rules.isThreadbound(argument) {
-                        if reported.insert(call.span).inserted {
-                            diagnostics.error(
-                                .threadboundSuspend,
-                                "`\(program.types.format(argument, symbols: program.symbols))` is `@threadbound`, and what is called holds it across a suspending call (§12.7)",
-                                at: call.span)
-                        }
-                        continue
-                    }
-                    // Still abstract: the caller owes the same.
-                    guard let caller = functions.first(where: {
-                        $0.span.fileID == call.span.fileID && $0.span.start <= call.span.start && call.span.end <= $0.span.end
-                    })?.symbol else { continue }
-                    for inner in typeParameters(of: argument) where obligations[caller, default: []].insert(inner).inserted {
-                        changed = true
-                    }
+                    if program.rules.isThreadbound(argument) { refuse(argument, call.span) }
+                    else { passOn(argument, call.span) }
                 }
             }
         }
@@ -135,6 +146,7 @@ public final class VILVerifier {
         )
         suspend.run()
         if let verifying { obligations[verifying, default: []].formUnion(suspend.mustNotBeThreadbound) }
+        if let verifying, suspend.holdsOpaque { opaqueHolders.insert(verifying) }
         if !fn.isClosure, let sym = fn.symbol { keptAcross[sym] = suspend.keptAcross }
         runPass5NoPanicAndDeinit(fn, stateAtInst: pass1)
 

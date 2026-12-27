@@ -296,4 +296,12 @@ struct OwnershipAuditTests {
     func splitArgument(_ call: String) {
         #expect(!accepted("func f(_ s: inout MutSpan[Int]) { var x = \(call) }"))
     }
+
+    @Test("A threadbound value given to a `some` parameter that is held across a suspension")
+    func threadboundSome() {
+        let base = "protocol P { func get() -> Int }\n@threadbound unique struct G { private let seal: UInt8\n deinit {} }\nextension G: P { func get() -> Int { 1 } }\nstruct A { let v: Int }\nextension A: P { func get() -> Int { self.v } }\nfunc tick() using Suspend { Fiber.pause() }\nfunc hold(_ a: sink some P & Discardable & Escapable) using Suspend { tick() }\n"
+        #expect(!accepted(base + "func f() using Suspend { hold(G(seal: 0)) }"))
+        #expect(!accepted(base + "func mid(_ a: sink some P & Discardable & Escapable) using Suspend { hold(a) }\nfunc f() using Suspend { mid(G(seal: 0)) }"))
+        #expect(accepted(base + "func f() using Suspend { hold(A(v: 1)) }"))
+    }
 }

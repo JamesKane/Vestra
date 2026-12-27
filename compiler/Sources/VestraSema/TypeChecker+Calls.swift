@@ -584,6 +584,13 @@ extension TypeChecker {
         }
 
         noteGenericCall(calleeExpr, inferredSubst, at: span)
+        if let f = funcInfo, let callee = calleeFuncSymbol[calleeExpr] {
+            for (index, arg) in args.enumerated() where index < slots.count && slots[index] < f.params.count {
+                guard case .someBound(_, nil) = types[f.params[slots[index]].type],
+                      let argument = exprTypes[currentFile]?[arg.expr] else { continue }
+                opaqueArguments.append(OpaqueArgument(callee: callee, argument: argument, span: arg.span))
+            }
+        }
         noteMethodOfGenericType(calleeExpr, at: span)
 
         let value = rules.substitute(retTy, with: inferredSubst)
