@@ -642,6 +642,7 @@ theorem step_sound (I : Inv c s) {q c'} (h : check c q = some c') : Good c' (ste
   | code => exact code_sound I h
   | nil => exact nil_sound I h
   | borrow => exact borrow_sound I h
+  | bind => exact bind_sound I h
   | copy => exact copy_sound I h
   | move => exact move_sound I h
   | pair => exact pair_sound I h

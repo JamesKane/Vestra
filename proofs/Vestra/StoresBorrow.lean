@@ -94,12 +94,14 @@ theorem emb_star {p : Path} : 3 ∈ emb p → p.contains .star = true := by
   cases a <;> simp [Step.num] at h2
   simpa using h1
 
-theorem held_borrow (I : Inv c s) {y p k e T P L nx} (hpl : place c y p k = some (e, T))
-    (hy : c y = some e) (hs : e.spoiled = false) (hP : pt s y (emb p) = some P) (hk : k = .w → P.m = .w)
+/-- The place `y.p`, or what is in it if it is optional: `ρ` is the way there. The checker names `y.p` as the source of both. -/
+theorem held_borrow (I : Inv c s) {y p k e T P L nx ρ} (pre : emb p <+: ρ) (st3 : 3 ∈ ρ → p.contains .star = true)
+    (hT : e.ty.reach ρ = some T) (hsr : e.ty.throughSpan p = true → P.m = .r)
+    (hy : c y = some e) (hs : e.spoiled = false) (hP : pt s y ρ = some P) (hk : k = .w → P.m = .w)
     (keep : ∀ t, Needed c s y p k t → t ∈ L) :
     Held (access c y p k) { s with live := ⟨s.next, P.loc, k⟩ :: L, next := nx }
       (.view ⟨s.next, P.loc, k⟩ (s.next :: P.thr)) ⟨.view k T, lent e T y p k, false, []⟩ := by
-  have hT := place_reach hpl
+  obtain ⟨π, hπ⟩ := id pre
   generalize ht : (⟨s.next, P.loc, k⟩ : Tag) = t
   have t1 : t.id = s.next := by rw [← ht]
   have t2 : t.loc = P.loc := by rw [← ht]
@@ -117,10 +119,10 @@ theorem held_borrow (I : Inv c s) {y p k e T P L nx} (hpl : place c y p k = some
   have wide : ∀ {x q m up}, (p.contains .star = true ∨ T.views = true) → Names e x q m up →
       Names ⟨.view k T, lent e T y p k, false, []⟩ x q m up :=
     fun h ⟨q, j, hb, h1⟩ => ⟨q, j, inc h _ hb, h1⟩
-  have star : ∀ {r Q}, pt s y (emb p ++ r) = some Q → 3 ∈ emb p ++ r → p.contains .star = true ∨ T.views = true := by
+  have star : ∀ {r Q}, pt s y (ρ ++ r) = some Q → 3 ∈ ρ ++ r → p.contains .star = true ∨ T.views = true := by
     intro r Q hQ h3
     rcases List.mem_append.1 h3 with h3 | h3
-    · exact .inl (emb_star h3)
+    · exact .inl (st3 h3)
     · obtain ⟨u, a, _⟩ := ty r Q (pt_split hP hQ)
       cases hv : T.views with
       | true => exact .inr rfl
@@ -128,7 +130,7 @@ theorem held_borrow (I : Inv c s) {y p k e T P L nx} (hpl : place c y p k = some
   -- what the new view reaches is what the place reached
   have org : ∀ {q Q}, hp { s with live := t :: L, next := nx } (.view t (t.id :: P.thr)) q = some Q →
       (q = [] ∧ Q.v = .view t (t.id :: P.thr)) ∨
-      ∃ r Q', q = 3 :: r ∧ pt s y (emb p ++ r) = some Q' ∧ Q'.v = Q.v ∧ Q'.loc = Q.loc ∧
+      ∃ r Q', q = 3 :: r ∧ pt s y (ρ ++ r) = some Q' ∧ Q'.v = Q.v ∧ Q'.loc = Q.loc ∧
         (Q.m = .w → k = .w ∧ Q'.m = .w) ∧ (∀ i ∈ Q'.thr, i ∈ Q.thr) ∧ (3 ∉ r → t.id ∈ Q.thr) := by
     intro q Q h
     rw [hp_live] at h
@@ -182,7 +184,7 @@ theorem held_borrow (I : Inv c s) {y p k e T P L nx} (hpl : place c y p k = some
     · subst hzy
       rw [hy] at a1; cases a1
       -- one way leads on from the other without a view
-      have near : (∃ u, 3 ∉ u ∧ emb p ++ r0 ++ u = r) ∨ (∃ u, 3 ∉ u ∧ r ++ u = emb p ++ r0) := by
+      have near : (∃ u, 3 ∉ u ∧ ρ ++ r0 ++ u = r) ∨ (∃ u, 3 ∉ u ∧ r ++ u = ρ ++ r0) := by
         rcases I.apart z e _ _ _ R hy hs h1 hR hl hc' with ⟨u, hu⟩ | ⟨u, hu⟩
         · exact .inl ⟨u, I.noloop z e _ u _ R hy hs h1 (hu ▸ hR) hl, hu⟩
         · exact .inr ⟨u, I.noloop z e _ u R _ hy hs hR (hu ▸ h1) hl.symm, hu⟩
@@ -196,16 +198,13 @@ theorem held_borrow (I : Inv c s) {y p k e T P L nx} (hpl : place c y p k = some
         | false => rfl
         | true =>
           exfalso
-          obtain ⟨v, hv⟩ := root_get I hy
-          have hP' := hP
-          simp only [pt, hv, Option.bind_some] at hP'
-          have hr : P.m = .r := span_reads hsp (fun r R h => I.typed z e r R hy (.inl hs) (by simp [pt, hv, h])) hP'
+          have hr : P.m = .r := hsr hsp
           obtain ⟨_, g0, _, _, k1, _⟩ := sim (by rfl : _ = Pt.v P) (pt_split hP h1)
           rw [hr, min_r] at k1
           cases hq : Q.m with
           | w => rw [k1] at h4; exact absurd (h4 hq).2 (by simp)
           | r => rw [hq, same.2.2, k1] at hc; cases hc
-      have up : Q'.loc.2 <+: R.loc.2 → emb p ++ r0 <+: r := by
+      have up : Q'.loc.2 <+: R.loc.2 → ρ ++ r0 <+: r := by
         intro hle
         rcases near with ⟨u, _, hu⟩ | ⟨u, h3, hu⟩
         · exact ⟨u, hu⟩
@@ -219,25 +218,25 @@ theorem held_borrow (I : Inv c s) {y p k e T P L nx} (hpl : place c y p k = some
           rw [← hu, hu']; simp
       refine ⟨⟨p, k, by simp [lent, nospan], ?_, fun hm => (h4 hm).1, ?_⟩, ?_, ?_⟩
       · rcases near with ⟨u, _, rfl⟩ | ⟨u, _, hu⟩
-        · exact .inl ⟨r0 ++ u, by simp⟩
-        · exact List.prefix_or_prefix_of_prefix ⟨r0, rfl⟩ ⟨u, hu⟩
+        · exact .inl (pre.trans ⟨r0 ++ u, by simp⟩)
+        · exact List.prefix_or_prefix_of_prefix (pre.trans ⟨r0, rfl⟩) ⟨u, hu⟩
       · intro hle
         rw [← h2] at hle
-        exact (List.prefix_append _ _).trans (up hle)
+        exact pre.trans ((List.prefix_append _ _).trans (up hle))
       · intro i hi
         exact h5 i (same.2.1 ▸ last_mem I hy hs hR hi)
       · intro hle
         rw [← h2] at hle ⊢
         exact ⟨⟨_, _, up hle, h1, rfl⟩, fun hm => same.2.2.trans (h4 hm).2⟩
-    · have st : 3 ∈ emb p ++ r0 ∨ (Q'.loc.1 = y ∧ Q'.thr = [] ∧ Q'.last = none) := by
-        by_cases h3 : 3 ∈ emb p ++ r0
+    · have st : 3 ∈ ρ ++ r0 ∨ (Q'.loc.1 = y ∧ Q'.thr = [] ∧ Q'.last = none) := by
+        by_cases h3 : 3 ∈ ρ ++ r0
         · exact .inl h3
         · obtain ⟨a, b, d, _⟩ := pt_flat h1 h3; exact .inr ⟨by rw [a], b, d⟩
       have away : 3 ∉ r → Q'.loc.1 = z := fun h3 => hl.1.trans (by rw [(pt_flat hR h3).1])
       rcases I.rel y z e g' _ r _ R (Ne.symm hzy) hy a1 (.inl hs) a4 h1 hR hl hc' with ⟨b1, b2, _⟩ | ⟨b1, b2, b3⟩
       · exfalso
         rcases hg with hg | hg
-        · have hc2 := not_made (a5 hg).2 b1
+        · have hc2 := not_made (a5 hg).2 (by rw [← hπ, List.append_assoc] at b1; exact b1)
           cases k with
           | w => rw [conflict_w] at hc2; cases hc2
           | r =>
@@ -302,7 +301,7 @@ theorem held_borrow (I : Inv c s) {y p k e T P L nx} (hpl : place c y p k = some
     simp at hx
     subst hx
     rw [← h2, ← h2'] at hl
-    exact I.noloop y e (emb p ++ r1) r _ _ hy hs h1 (by simpa using h1') hl
+    exact I.noloop y e (ρ ++ r1) r _ _ hy hs h1 (by simpa using h1') hl
   · intro q Q u a z g r R h hv hw hz hg hR hl
     rw [pt_live] at hR
     rcases org h with ⟨rfl, hr⟩ | ⟨r1, Q', rfl, h1, h2, _⟩
@@ -317,7 +316,7 @@ theorem held_borrow (I : Inv c s) {y p k e T P L nx} (hpl : place c y p k = some
     · obtain ⟨g', a1, _, a4, _⟩ := old hz hg
       have hv' := h2.trans hv
       refine (I.reads z y g' e r _ R Q' u a a1 hy a4 hs hR h1 hv' hw hl).imp id (fun h => wide ?_ h.2)
-      by_cases h3 : 3 ∈ emb p ++ r1
+      by_cases h3 : 3 ∈ ρ ++ r1
       · exact star h1 h3
       · right
         obtain ⟨U, b1, b2⟩ := ty r1 Q' (pt_split hP h1)
@@ -333,7 +332,7 @@ theorem held_borrow (I : Inv c s) {y p k e T P L nx} (hpl : place c y p k = some
     rw [← h2] at hl
     rcases I.reads y z e g' _ r _ R u a hy a1 (.inl hs) (a5 hg).1 h1 hR hv hw hl with b | ⟨_, b⟩
     · exact h5 _ b
-    · have := not_made (a5 hg).2 b
+    · have := not_made (a5 hg).2 (by rw [← hπ, List.append_assoc] at b; exact b)
       rw [conflict_comm, conflict_w] at this; cases this
   · intro q Q r R u a h3 h h' hv hw hl
     rcases org h with ⟨rfl, _⟩ | ⟨r1, Q', rfl, h1, _, h2, _, h5, h6⟩
@@ -376,12 +375,20 @@ theorem held_borrow (I : Inv c s) {y p k e T P L nx} (hpl : place c y p k = some
     · split at hb <;> try simp at hb
       simpa [access] using (I.src y e b hy hs hb).2
 
+theorem span_m (I : Inv c s) {y p e P} (hy : c y = some e) (hs : e.spoiled = false) (hP : pt s y (emb p) = some P) :
+    e.ty.throughSpan p = true → P.m = .r := by
+  intro hsp
+  obtain ⟨v, hv⟩ := root_get I hy
+  have hP' := hP
+  simp only [pt, hv, Option.bind_some] at hP'
+  exact span_reads hsp (fun r R h => I.typed y e r R hy (.inl hs) (by simp [pt, hv, h])) hP'
+
 theorem borrow_sound (I : Inv c s) {x k y p c'} (h : check c (.borrow x k y p) = some c') :
     Good c' (step s (.borrow x k y p)) := by
   simp only [check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
   obtain ⟨⟨e, T⟩, h1, h2⟩ := h
   obtain ⟨P, L, q1, hy, hs, hP, hk, _, q7, _⟩ := access_ok I h1
-  have H := held_borrow (nx := s.next + 1) I h1 hy hs hP hk q7
+  have H := held_borrow (nx := s.next + 1) I List.prefix_rfl emb_star (place_reach h1) (span_m I hy hs hP) hy hs hP hk q7
   have I' : Inv (access c y p k) { s with live := ⟨s.next, P.loc, k⟩ :: L, next := s.next + 1 } := by
     refine inv_acc I (by intro x; simp [access]) ?_ (fun t ht => List.mem_cons_of_mem _ (q7 t ht))
     intro x f h
@@ -389,5 +396,28 @@ theorem borrow_sound (I : Inv c s) {x k y p c'} (h : check c (.borrow x k y p) =
     exact ⟨e, h1, h2, h3, fun h => ⟨(h4 h).1, .inr (h4 h).2⟩, h5⟩
   obtain ⟨s', m1, m2⟩ := give I' H h2
   simpa only [Good, step, q1, bind, Res.bind, m1] using m2
+
+/-- §5.6: a view of what is in an optional place. If nothing is, the program stops. -/
+theorem bind_sound (I : Inv c s) {x k y p c'} (h : check c (.bind x k y p) = some c') :
+    Good c' (step s (.bind x k y p)) := by
+  simp only [check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+  obtain ⟨⟨e, U⟩, h1, h2⟩ := h
+  cases U <;> simp only [reduceCtorEq] at h2
+  rename_i T
+  obtain ⟨P, L, q1, hy, hs, hP, hk, hf, q7, _⟩ := access_ok I h1
+  cases hv : P.v <;> rw [hv] at hf <;> simp only [Fits] at hf
+  · simp [step, q1, hv, bind, Res.bind, Good]
+  rename_i w
+  have hP2 : pt s y (emb p ++ [2]) = some { P with loc := (P.loc.1, P.loc.2 ++ [2]), v := w } := by
+    rw [pt_append, hP]; simp [follow, next, hv]
+  have H := held_borrow (nx := s.next + 1) I (ρ := emb p ++ [2]) (T := T) (P := { P with loc := (P.loc.1, P.loc.2 ++ [2]), v := w }) ⟨[2], rfl⟩ (fun h => emb_star (by simpa using h))
+    (by rw [reach_append, place_reach h1]; simp [Ty.reach]) (fun h => (span_m I hy hs hP h : P.m = .r)) hy hs hP2 hk q7
+  have I' : Inv (access c y p k) { s with live := ⟨s.next, (P.loc.1, P.loc.2 ++ [2]), k⟩ :: L, next := s.next + 1 } := by
+    refine inv_acc I (by intro x; simp [access]) ?_ (fun t ht => List.mem_cons_of_mem _ (q7 t ht))
+    intro x f h
+    obtain ⟨e, h1, h2, h3, h4, h5⟩ := access_inv h
+    exact ⟨e, h1, h2, h3, fun h => ⟨(h4 h).1, .inr (h4 h).2⟩, h5⟩
+  obtain ⟨s', m1, m2⟩ := give I' H h2
+  simpa only [Good, step, q1, hv, bind, Res.bind, m1] using m2
 
 end Vestra.Stores

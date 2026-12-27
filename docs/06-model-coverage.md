@@ -22,13 +22,14 @@ How to read it:
 | – | not there |
 
 "Lean" is the joined checker (`Stores.lean`, `Joined.lean`). Names such as A26, C8 and X5 are programs in
-[cases.py](../experiments/calculus/cases.py). M1 to M17 are the mismatches in §1.
+[cases.py](../experiments/calculus/cases.py). M1 to M19 are the mismatches in §1.
 
 ## 1. Mismatches
 
-None is a program that the models accept and that goes wrong. M1 to M6 were checked by running them on
+None is a program that the models accept today and that goes wrong. M10 and M18 were: `core.py` accepted them, and its interpreter could not notice. M1 to M6 were checked by running them on
 `core.py`, and M1, M2, M5 and the moved-in half of M3 on Lean as well. The rest of what is said of Lean, and M7's loop and stores, is from reading. M8 was from reading alone at first; `core.py` can now express it, and gets stuck with the former rule. M1, M8 and M9 were corrected in SPEC.md the same day, with A57 to A59 in
-`conformance/`; they are described here as they stood. M11 and M13 to M17 were corrected there too, and M2, M5 and M10 in the models. The rest is open.
+`conformance/`; they are described here as they stood. M11 and M13 to M17 were corrected there too, and M2, M5 and M10 in the models. On 2026-12-27 M18 and M19 were found, and the rest were
+settled, M3 and M7 by corrections in SPEC.md. None is open.
 
 **M1. The text does not say what a borrow through a `Span` holds.** §5.4's table gives `Span.of(a)` "the place `a`, and,
 if `a` is `nonescaping`, `a`'s own bound". Take `a` to be `s[0]`:
@@ -53,14 +54,16 @@ through a view, that view's bound too; and if the first view on the way is a `Sp
 which writes the capture of a function value as a writable borrow and cannot tell it from `MutSpan.of(&f)`. The example of H1
 broke this rule itself, and now moves its parameter into a `var` first. They have no `let` either: every local is a `var`.
 
-**M3. Known `nil` in a `linear` closure.** §5.7 says that no captured place is known to be `nil` "in the body of a closure that is
+**M3. Known `nil` in a `linear` closure.** §5.7 said that no captured place is known to be `nil` "in the body of a closure that is
 not `linear`", so in a `linear` one it is. Both models forget it for a place captured by borrow. For one that is moved in,
-`core.py` keeps it and Lean forgets it. Stricter, and safe.
+`core.py` keeps it and Lean forgets it. *Corrected in SPEC.md* on 2026-12-27, to what `core.py` does: a captured place that is borrowed is a view of that place, and what is
+known of a place is not known of a view of it. This refuses a few harmless programs, which can use `put`. Lean stays stricter, and safe.
 
 **M4. How deep the rule against planting looks (H8).** §5.4 asks that what the parameter's view reaches "holds no `MutSpan` of
 `nonescaping` elements". By §5.8 a `Span` does not *hold* what it views, so `MutSpan[Span[MutSpan[Str]]]` passes. `core.py`
 looks through the `Span` too, and refuses. Nothing can be written through that inner `MutSpan` (§5.3 rule 3), so the text looks
-right and the model too strict. Lean is stricter than both (step 10).
+right and the model too strict. *Settled* on 2026-12-27: `core.py` now follows the text. A search aimed at such types accepted 26,300 programs, 3,409 of them with
+a function that stores where its caller sees it, and none went wrong. The same search at the types that the rule is for, with the rule off, found 377 bad ones among 5,606. Lean is still stricter (step 10).
 
 **M5. The conditions on declaring `@disjoint`.** The text asks that every source come from a `read` argument, and that
 the result type can hold a view. `core.py` checked the first and not the second. Lean's joined checker checked neither, and its
@@ -69,10 +72,11 @@ author's promise.
 
 **M6. A closure that is not `linear` for a `linear` parameter.** §7.4 allows it, and consumes the value. Neither
 model does; both want the same type. The generated closure is given the expected type, so only passing on a *value* is affected.
+*Settled where the value is used in the block that converts it:* the compiler can wrap it in a `linear` closure that owns it and calls it once, which the rules accept as they are (one example, step 14 of the proofs). A converted value that leaves that block is not covered.
 
 **M7. Where the text is silent.** Code after a `return`: `core.py` refuses it, Lean does not look at it. A loop whose facts do
 not settle: both stop after 20 rounds and refuse. When a store goes through a view, `core.py` skips a source whose type cannot hold a view;
-§5.4 says "each of its sources", which would refuse more. For the last one the text could say so.
+§5.4 said "each of its sources", which would refuse more. *Corrected in SPEC.md* on 2026-12-27. The first two are now in §5.7 as well: code that nothing reaches is an error, as in `core.py`, and a loop has no limit on rounds. The limit in the models only refuses more.
 
 **M8. A view of a temporary `MutSpan`.** §5.4: a `MutSpan` argument passes on its place "when it is a named place or the result may
 hold a `dyn P`". A temporary one is then no source, so the rule that a temporary source ends with the statement does not
@@ -87,8 +91,8 @@ let v = p[0][0]                   // the temporary that `p` views is gone
 
 **The text is too loose.** *Corrected:* its place counts also where the result may hold a view of a
 `nonescaping` value, as it already did for `dyn P`. Then `first(a.mutSpan())` stays as it is. The place always counting would be simpler and
-refuse more. At the time neither model could lend a temporary. `core.py` now can (docs/05 §16); Lean
-still cannot.
+refuse more. At the time neither model could lend a temporary. `core.py` now can (docs/05 §16), and so can Lean
+(step 12), where it is proved that a temporary `MutSpan` need not count otherwise. Other temporaries always do.
 
 **M9. What a function value is bounded by.** §5.4's table has no row for a closure. §7.4 says that its borrows last "exactly as
 long as the call", and that the callee "cannot store or return" it, but no rule forbids that:
@@ -119,6 +123,7 @@ only at first; `core.py` now has arrays and does the same. A50 assigned `a[0] = 
 **M12. Raw storage in Lean never ends.** So storing a raw view where the caller sees it is accepted; the text
 and `core.py` refuse it. **Looser.** (A `@disjoint` function without any source was accepted too, until M5 was corrected.) Lean refuses an allocation used after its arena is reset, but its machine would run
 that, so the theorem says nothing about that rule, nor about unattached views.
+*Settled* on 2026-12-27 for allocations that are written out with a `Span` of their arena (step 12): all of these are then refused, and get stuck if run. A bare raw view in Lean is as before.
 
 **M13. Writing through a view held in a `sink` parameter.** For `_ w: sink MutSpan[Int]`, may the function write `w[0] = 1`? §5.3
 rule 3 lists what makes a `MutSpan` read-only: a `read` parameter, a `let`, and so on. It does not name `sink`, and §5.7 speaks only of
@@ -153,12 +158,17 @@ job.run()                         // reads its captures in the frame of `reader`
 
 **The text was too loose**, and `core.py` with it. No search could notice, as closures owned their captures in its interpreter. Lean has them in the frame, and refused it. Found on
 2026-12-27 by a review (Fable) of a first correction, which had only closed the case of a temporary `w` and gave the program above as a good one. *Corrected in both*
-(A60, A61): the block that wrote a closure is a source of it. With that rule off, `core.py` accepts both bad programs, and both get stuck. The sentence that M8 corrected
+(A60, A61): the block that wrote a closure is a source of it. With that rule off, `core.py` accepts both bad programs, and both get stuck. The search over temporaries then finds a bad program too, after some 2,000; the one over closures found none in 2,845. The sentence that M8 corrected
 now also names thrown errors, and abstract types not known to be `Escapable`.
+
+**M19. What a `defer` may use.** §5.5 said that its block means "exactly what writing that block at each such exit would mean", and also that it runs
+after the locals declared below it are destroyed. A block written at the exit can use a view of such a local. The one that runs later would use it after it is gone. **The text contradicts
+itself.** Found on 2026-12-27 by the same review, by reading. *Corrected in SPEC.md*: the block is taken to stand after those locals are destroyed. No further rule is needed: written out like that in Lean (step 12), the bad program
+is refused by the rules that were there, and gets stuck. `core.py` has no `defer`.
 
 **What the machines do not notice.** An error that `try?` drops is not checked for a linear value by `core.py`'s interpreter, so no
 search tests that line of the checker. In Lean, a `main` that returns a linear value is accepted and does not get stuck.
-Neither can form a view into the payload of an optional, so §5.6's rule on that is untested.
+`core.py` cannot form a view into the payload of an optional. Lean can (step 13), so §5.6's rule on that is proved for an `Optional`, but not compared. For an enum with several payloads it rests on how the enum is written out.
 
 ## 2. §5.3, the Law of Exclusivity
 
@@ -194,7 +204,7 @@ Neither can form a view into the payload of an optional, so §5.6's rule on that
 | `nil`: empty | yes | yes | |
 | Built from parts: all their sources | yes | yes | |
 | Built from no view: unattached | – | – | No `nonescaping` type without a view |
-| Raw mint, tied to its discharge | – | – | `core.py` has allocations from an arena. Raw storage in Lean never ends, so its views are treated like static data: M12 |
+| Raw mint, tied to its discharge | part | part | Allocations from an arena: M12 |
 | `dyn P` | – | – | |
 
 **A call's result**
@@ -208,13 +218,13 @@ Neither can form a view into the payload of an optional, so §5.6's rule on that
 | Declared type, for type parameters | – | – | No generics |
 | `Span` argument: its own bound | yes | yes | |
 | The same passed `inout`: its place as well | yes | yes | |
-| `MutSpan` argument: its bound, and its place if named or viewed | yes | part | M8, A58. In Lean always a named place |
+| `MutSpan` argument: its bound, and its place if named or viewed | yes | yes | M8, A58 |
 | `sink`: own bound if `nonescaping`, else nothing | yes | yes | |
-| A temporary lives to the end of the statement | yes | – | M10 |
+| A temporary lives to the end of the statement | yes | part | M10. A `MutSpan` (step 12) |
 | An `inout` place is held exclusively; own sources as before | yes | yes | |
 | `by:` | yes | yes | Lean always has a list |
-| `through:`, and its conditions | yes | – | A25. Without `dyn`, `@threadbound` and generics |
-| The list is not empty; no exempt argument in it | yes | – | |
+| `through:`, and its conditions | yes | part | Lean has it only for an `inout` parameter that `moves`, so not A25 (`read self`). Without `dyn`, `@threadbound` and generics |
+| The list is not empty; no exempt argument in it | yes | part | In Lean a result that is a view and has an empty list is refused if it is made from anything |
 | Protocol requirements and implementations | – | – | |
 | A function used as a value | – | – | Only closure literals become function values |
 | A result that can write needs a source that can | yes | yes | H1. In Lean the theorem does not need it |
@@ -224,7 +234,7 @@ Neither can form a view into the payload of an optional, so §5.6's rule on that
 
 | Rule | `core.py` | Lean | Note |
 |---|---|---|---|
-| Sources held as the arguments held them | yes | yes | H9, A33, A35 |
+| Sources held as the arguments held them | yes | yes | H9, A33, A35. Both let the caller read what the argument views, if it reads *through* that `MutSpan`. The text does not. It is safe as long as the author keeps obligation 4 of §12.1, which neither tests |
 | Nothing special in the body | yes | yes | |
 | Sources only from `read`; result can hold a view | yes | yes | M5, M12. In Lean the theorem does not need it |
 | Requirements, locks | – | – | |
@@ -234,18 +244,18 @@ Neither can form a view into the payload of an optional, so §5.6's rule on that
 | Rule | `core.py` | Lean | Note |
 |---|---|---|---|
 | A returned view has only the signature's sources | yes | yes | A18, A47 |
-| An unattached view needs at least one source | part | – | For an arena's allocation. Lean: M12 |
+| An unattached view needs at least one source | part | part | For an arena's allocation: M12 |
 | A closure may not return a view of a capture | yes | yes | C11 |
 | A store is into the view and each of its sources | yes | yes | M7 |
 | Sources outlive the destination | yes | yes | |
 | Paths that join: the sources of both | yes | yes | |
 | No place holds a view of itself | yes | yes | Judged by the whole variable |
 | Into what the caller sees, only from that place's own bound | yes | stricter | Each destination alone. Lean: nothing, or by step 10 |
-| Not one part of an argument behind another (H8) | stricter | stricter | M4 |
+| Not one part of an argument behind another (H8) | yes | stricter | M4 |
 | The same through a capture | yes | stricter | |
 | `static`, heap, pointers, escaping closures | – | – | |
 | `put` as a store | yes | yes | |
-| `replace` as a store | – | – | |
+| `replace` as a store | – | follows | `take`, then `put` |
 
 **The rest**
 
@@ -272,17 +282,17 @@ Neither can form a view into the payload of an optional, so §5.6's rule on that
 | A temporary is not passed `read` or `inout` | yes | follows | A linear one; others may be lent |
 | No assignment over a live one | yes | yes | A16 |
 | `_`, `default`, `..`, patterns without a payload | – | – | |
-| `if let` and `while let` | – | – | |
+| `if let` and `while let` | – | yes | Over a place (step 13). Over an owned value: `take` and `!` |
 | `try?` needs a `Discardable` error; so does a `catch` without a pattern | yes | follows | X7, X9. The interpreter does not notice for `try?` |
 | None held by an unfinished expression at a `try` | yes | follows | X5 |
-| Arrays and `sink` loops | yes | – | A table of slots all known `nil` may also be dropped |
+| Arrays and `sink` loops | yes | yes | A table of slots all known `nil` may also be dropped |
 | Structs: by destructuring | yes | yes | |
 | `take`, `put` that traps | yes | yes | |
-| `replace` | – | – | |
+| `replace` | – | follows | |
 | Generics | – | – | |
 | Only a `linear` closure captures one by move | yes | yes | C6 |
 | No `deinit` on a linear type; order of destruction | – | – | |
-| `defer` | – | – | The text defines it by writing the block at each exit |
+| `defer` | – | follows | Its block is written out after the drops of what is declared below it. Examples in step 12, M19 |
 
 ## 5. §5.7, initialization
 
@@ -306,7 +316,7 @@ Neither can form a view into the payload of an optional, so §5.6's rule on that
 | Known `nil`: when it ends | yes | yes | Aliases need no rule since H1 was closed |
 | Known `nil`: array elements | yes | yes | |
 | Known `nil`: behind a `MutSpan` | yes | yes | M11. Other indexes: `core.py` only |
-| Known `nil`: in a closure | stricter | stricter | M3 |
+| Known `nil`: in a closure | yes | stricter | M3 |
 
 ## 6. §7.4, `nonescaping` closures
 
@@ -326,14 +336,32 @@ Neither can form a view into the payload of an optional, so §5.6's rule on that
 | `linear`: moves in what it moves out, borrows the rest | yes | yes | C14 |
 | `linear`: moved captures consumed on every path | yes | yes | C7 |
 | `linear`: not called through `read` or `inout` | follows | follows | In `core.py`, an emptied `inout` slot cannot be filled again |
-| An ordinary one for a `linear` parameter | – | – | M6 |
+| An ordinary one for a `linear` parameter | – | follows | M6 |
 | A named function as a value | – | – | |
 | Brands | – | – | |
 | Two or three words, `@stack` | – | – | Not a safety rule here |
 
-## 7. What to check first
+## 7. Why some rules are in neither model
 
-1. **The corrections of M1, M8, M9, M11 and M13 to M17**, in §5.3, §5.4, §5.7, §7.4 and §7.5. Nobody but their author has read the new wording.
+| Rule | Reason |
+|---|---|
+| Generics, protocols, abstract types | A body is checked against its bounds. Where a type is not known, the text takes it to have more sources and more duties than the type that is filled in. For a store through a parameter (§5.4, H8) it does not say what an unknown type holds; by reading, either answer is safe |
+| `dyn P` | It is a view of the value behind it, and is copied like a `Span`. A type that may hold one counts as a view of something `nonescaping` in M8's rule, and `through` refuses it |
+| `@repr(union)` | All fields are one place, their types are `Trivial`, and no view of one can be made |
+| Static data, pointers, `fn`, `StrConst` | They hold no view, or one of storage that never ends |
+| `deinit`, order of destruction, hidden flags | A type with a `deinit` holds no view, so a `deinit` can use nothing that a view rule protects. It runs at an assignment too. **Not tested** |
+| `defer` | Its block, written at each exit after the later locals are gone (M19). A few examples in Lean; no search |
+| `_`, `default`, `..`, visibility | What may be written, not what is safe once written. For a linear value the text refuses them |
+| Capabilities in the row | Sources like any other argument, by §5.4. The models have no rows |
+| Brands, locks, `@stack` | Other sections' rules |
+| Moving out one field, in Lean | `core.py` has it. In Lean the struct is taken apart |
+| A named `MutSpan` that shrinks in a loop | The text and `core.py` refuse it, as the new span would view the old. Only `chunks` does this |
+
+These are arguments, and nobody has proved them. `deinit` is the one that could most easily hide a mistake.
+
+## 8. What to check first
+
+1. **The corrections of M1, M3, M7 to M9, M11 and M13 to M19**, in §5.3, §5.4, §5.5, §5.7, §7.4 and §7.5. A second AI model (Fable) read them on 2026-12-27, and several were changed after that. No person has read them.
 2. **What "stuck" means.** The theorem is only as good as the machine. `Vestra/Stores.lean` (`touch`, `walk`, `step`) and
    `Run` in `core.py` say which programs go wrong.
 3. **Arrays.** Every real buffer is one. `core.py` has them (docs/05 §18). Lean has arrays, spans, `split` and `next`, for each length

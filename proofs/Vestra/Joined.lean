@@ -1,4 +1,4 @@
-import Vestra.StoresSound
+import Vestra.StoresLapse
 /-
 Steps 4 and 5. The joining of steps 2 and 3: functions, calls and signatures, over structs,
 optionals, and stores through views; branches and loops, and leaving them early. The theorem is in `Vestra/JoinedProof.lean`.
@@ -40,6 +40,7 @@ inductive Stmt
   | panic                                             -- stop the program
   | forget (y : Nat) (p : Path)                       -- nothing, but what is known to be nil at y.p no longer is
   | claim (k : Mode) (y : Nat) (p : Path)             -- nothing, but it is checked as an access to y.p
+  | lapse (x t : Nat)                                 -- drop the view t, through which x was made
   | hide (k x y : Nat)                                -- var x = y, as a closure of signature k
   | callv (once : Bool) (k x y : Nat) (ys : List Nat) -- var x = y(ys...), a closure of signature k
   deriving Repr
@@ -81,6 +82,7 @@ structure Fn where
   params : List Param
   ret : Ty
   by_ : List Nat := []                                -- `@bounded(by: ...)`
+  thru : List Nat := []                               -- `@bounded(through: ...)`, of parameters that move
   disjoint : Bool := false
   body : Stmt
   result : Nat                                        -- the variable returned
@@ -119,7 +121,7 @@ def Prog.closes (P : Prog) (once : Bool) (k : Nat) (t : Ty) : Bool :=
   | some S, .pair (.code g) _ => S.how.isNone == once && (once || !t.linear) &&
     match P.fn g with
     | some F => match F.params with
-      | q :: ps => !q.moves && ps.all (!·.moves) && q.ty == held S.how t && ps == S.params && F.ret == S.ret && F.by_ == S.by_.map (· + 1)
+      | q :: ps => F.thru.isEmpty && !q.moves && ps.all (!·.moves) && q.ty == held S.how t && ps == S.params && F.ret == S.ret && F.by_ == S.by_.map (· + 1)
       | [] => false
     | none => false
   | _, _ => false
@@ -137,6 +139,7 @@ def inFrame (d : Nat) : StmtOf Nat → Stores.Stmt
   | .code x g => .code (d, x) g
   | .nil x t => .nil (d, x) t
   | .borrow x k y p => .borrow (d, x) k (d, y) p
+  | .bind x k y p => .bind (d, x) k (d, y) p
   | .copy x y p => .copy (d, x) (d, y) p
   | .move x y => .move (d, x) (d, y)
   | .pair x y z => .pair (d, x) (d, y) (d, z)
@@ -152,12 +155,12 @@ def inFrame (d : Nat) : StmtOf Nat → Stores.Stmt
 /-- The variables a statement can set. -/
 def sets : Stmt → List Nat
   | .base (.unpack _ y z) => [y, z]
-  | .base (.int x) | .base (.lin x) | .base (.code x _) | .base (.nil x _) | .base (.borrow x ..) | .base (.copy x ..)
+  | .base (.int x) | .base (.lin x) | .base (.code x _) | .base (.nil x _) | .base (.borrow x ..) | .base (.bind x ..) | .base (.copy x ..)
   | .base (.move x _) | .base (.pair x ..) | .base (.take x ..) | .base (.unwrap x _) => [x]
   | .base (.store x ..) | .base (.put x ..) => [x]
   | .base _ => []
   | .raw x _ | .call x .. | .hide _ x _ | .callv _ _ x .. => [x]
-  | .skip | .exit _ | .panic | .forget .. | .claim .. => []
+  | .skip | .exit _ | .panic | .forget .. | .claim .. | .lapse .. => []
   | .seq a b | .ite a b | .ifNil _ _ a b => sets a ++ sets b
   | .loop a | .scope a => sets a
 
@@ -210,16 +213,24 @@ def args (c : Env) : List Nat → Option (Env × List Ent)
     let (c, es) ← args c ys
     if ys.any (fun z => hit e (1, z) [] .w) then none else some (c, e :: es)
 
+/-- What the arguments that move lead to, to write. -/
+def aims (ps : List Param) (es : List Ent) : List (Src × Mode) :=
+  (es.zip ps).flatMap fun q => if q.2.moves then q.1.bound.filter (·.2 == .w) else []
+
+/-- What is held there. -/
+def heldAt (c : Env) (w : List (Src × Mode)) : List (Src × Mode) :=
+  w.flatMap fun b => if b.1.1.1 = 0 then [inside b.1.1.2] else match c b.1.1 with
+    | some f => if f.ty.spans then f.bound.map down else []
+    | none => []
+
 /-- The caller's side of a parameter that moves. The function may put what one slot holds into another. So each
 variable that the arguments may lead to is taken to hold what all of these slots hold, and so is a result made from
 such an argument. A slot may not hold a view of a variable that the arguments lead to, if that has views itself;
 and the slots are all variables of the caller, or all those of one parameter that moves in turn. -/
 def mix (ps : List Param) (c : Env) (es : List Ent) : Option (Env × List Ent) :=
   if ps.all (!·.moves) then some (c, es) else
-  let w := (es.zip ps).flatMap fun q => if q.2.moves then q.1.bound.filter (·.2 == .w) else []
-  let k := w.flatMap fun b => if b.1.1.1 = 0 then [inside b.1.1.2] else match c b.1.1 with
-    | some f => if f.ty.spans then f.bound.map down else []
-    | none => []
+  let w := aims ps es
+  let k := heldAt c w
   if w.all fun b =>
       (b.1.1.1 != 0 || isSlots b && k.all (· == inside b.1.1.2)) &&
       (c b.1.1).all (fun f => !f.ty.spans || !f.spoiled) &&
@@ -233,6 +244,11 @@ def gather (by_ : List Nat) (es : List Ent) : List (Src × Mode) :=
   by_.flatMap fun i => match es[i]? with
     | some e => e.bound
     | none => []
+
+/-- The same, where a parameter may be listed by what it holds alone (`through`). Its place is then no source: `c` and `es` are what
+was known before the call, and what all the slots held stands for each. -/
+def yields (F : Fn) (c : Env) (es es' : List Ent) : List (Src × Mode) :=
+  gather F.by_ es' ++ if F.thru.isEmpty then [] else heldAt c (aims F.params es)
 
 /-- Where two ways meet: what may be a source on either, what is spoiled on either, and what is
 known to be nil on both. -/
@@ -289,6 +305,13 @@ def settle (ns : List Nat) (f : Env → Option Outs) : Nat → Env → Option Ou
 def forgetNils (c : Env) (y : Var) (p : Path) : Env := fun z =>
   (c z).map fun e => if z = y then { e with nils := e.nils.filter (fun n => !overlap n p) } else e
 
+/-- Holds a `MutSpan`, not behind another view. -/
+def canWrite : Ty → Bool
+  | .view m _ => m == .w
+  | .pair a b => canWrite a || canWrite b
+  | .opt t => canWrite t
+  | _ => false
+
 /-- Code that cannot be reached is not looked at. -/
 def check (P : Prog) (ns : List Nat) : Env → Stmt → Option Outs
   | c, .skip => some [some c]
@@ -296,6 +319,12 @@ def check (P : Prog) (ns : List Nat) : Env → Stmt → Option Outs
   | _, .panic => some []
   | c, .forget y p => some [some (forgetNils c (1, y) p)]
   | c, .claim k y p => some [some (access c (1, y) p k)]
+  | c, .lapse x t => do
+    let e ← c (1, x)
+    let f ← c (1, t)
+    let (c, _) ← moveOut c (1, t)
+    if x ≠ t ∧ e.spoiled = false ∧ e.ty.flat ∧ canWrite f.ty ∧ (f.ty.at_ [.star]).isSome then
+      some [some (set c (1, x) (some (e.cut (1, t))))] else none
   | c, .scope a => do
     match ← check P ns c a with
     | d :: e :: r => return (← join? ns d e) :: r
@@ -325,8 +354,8 @@ def check (P : Prog) (ns : List Nat) : Env → Stmt → Option Outs
     let F ← P f
     let (c, es) ← args c ys
     if es.map (·.ty) = F.params.map (·.ty) then do
-      let (c, es) ← mix F.params c es
-      (fresh c (1, x) { ty := F.ret, bound := inner F.ret (gather F.by_ es) }).map ([some ·])
+      let (d, fs) ← mix F.params c es
+      (fresh d (1, x) { ty := F.ret, bound := inner F.ret (yields F c es fs) }).map ([some ·])
     else none
   | c, .hide k x y => do
     let S ← P.sig k
@@ -348,13 +377,6 @@ def Param.came (p : Param) (i : Nat) : List (Src × Mode) :=
 def Fn.start (F : Fn) : Env := fun z =>
   if z.1 = 1 then (F.params[z.2]?).map fun p => { ty := p.ty, bound := inner p.ty (p.came z.2) } else none
 
-/-- Holds a `MutSpan`, not behind another view. -/
-def canWrite : Ty → Bool
-  | .view m _ => m == .w
-  | .pair a b => canWrite a || canWrite b
-  | .opt t => canWrite t
-  | _ => false
-
 /-- §5.4: a result that can write needs a source that can write, or `@disjoint`. -/
 def Fn.writable (F : Fn) : Bool :=
   !canWrite F.ret || F.disjoint || F.by_.any fun i => (F.params[i]?).any (canWrite ·.ty)
@@ -363,7 +385,7 @@ def Fn.writable (F : Fn) : Bool :=
 it lends. -/
 def Fn.gives (F : Fn) (s : Src) : Bool :=
   match s.1.1 with
-  | 0 => F.by_.contains s.1.2
+  | 0 => F.by_.contains s.1.2 || F.thru.contains s.1.2 && s.2 == [.star]
   | 1 => F.by_.contains s.1.2 && (F.params[s.1.2]?).any (·.lent) && s.2.contains .star
   | _ => false
 
@@ -394,6 +416,7 @@ def assigns (own : Nat → Option Ty) : Stmt → Bool
   | .base (.store y p _) | .base (.put y p _) | .base (.use .w y p) => (own y).isSome && !p.contains .star
   | .base (.take x y p) => (own x).isSome || (own y).isSome && !p.contains .star
   | .base (.borrow x .w y p) => (own x).isSome || (own y).any fun t => !p.contains .star && !isFun (t.at_ p)
+  | .base (.bind x .w y p) => (own x).isSome || (own y).isSome && !p.contains .star
   | .seq a b | .ite a b | .ifNil _ _ a b => assigns own a || assigns own b
   | .loop a | .scope a => assigns own a
   | q => (sets q).any fun x => (own x).isSome
@@ -430,6 +453,7 @@ def exec (callee : Callee) (n d : Nat) : St → Stmt → Res (Nat × St)
   | s, .exit k => .ok (k + 1, s)
   | _, .panic => .trap
   | s, .forget .. | s, .claim .. => .ok (0, s)
+  | s, .lapse _ t => (step s (.drop (d, t))).bind fun s => .ok (0, s)
   | s, .scope a => (exec callee n d s a).bind fun r => .ok (r.1 - 1, r.2)
   | s, .seq a b => (exec callee n d s a).bind fun r => if r.1 = 0 then exec callee n d r.2 b else .ok r
   | s, .ite a b => if (pick s).1 then exec callee n d (pick s).2 a else exec callee n d (pick s).2 b

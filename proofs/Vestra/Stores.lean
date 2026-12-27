@@ -34,6 +34,7 @@ abbrev Path := List Step
 inductive StmtOf (V : Type)
   | int (x : V) | lin (x : V) | nil (x : V) (t : Ty) | code (x : V) (g : Nat)
   | borrow (x : V) (k : Mode) (y : V) (p : Path)
+  | bind (x : V) (k : Mode) (y : V) (p : Path)   -- a view of what is in the optional place y.p
   | copy (x : V) (y : V) (p : Path)
   | move (x y : V)
   | pair (x y z : V)                       -- var x = P(y, z), both moved
@@ -189,6 +190,13 @@ def check (c : Env) : Stmt → Option Env
     fresh (access c y p k) x { ty := .view k t, bound :=
       (if e.ty.throughSpan p then [] else [((y, p), k)]) ++
       (if p.contains .star || t.views then e.bound else []) }
+  | .bind x k y p => do
+    let (e, t) ← place c y p k
+    match t with
+    | .opt t => fresh (access c y p k) x { ty := .view k t, bound :=
+      (if e.ty.throughSpan p then [] else [((y, p), k)]) ++
+      (if p.contains .star || t.views then e.bound else []) }
+    | _ => none
   | .copy x y p => do
     let (e, t) ← place c y p .r
     let nils := e.nils.filterMap fun n => if p.isPrefixOf n then some (n.drop p.length) else none
@@ -354,6 +362,14 @@ def step (s : St) : Stmt → Res St
     let (s, l, thr, _) ← at_ s y p k
     let t : Tag := ⟨s.next, l, k⟩
     bind_ { s with live := t :: s.live, next := s.next + 1 } x (.view t (t.id :: thr))
+  | .bind x k y p => do
+    let (s, l, thr, v) ← at_ s y p k
+    match v with
+    | .some_ _ =>
+      let t : Tag := ⟨s.next, (l.1, l.2 ++ [2]), k⟩
+      bind_ { s with live := t :: s.live, next := s.next + 1 } x (.view t (t.id :: thr))
+    | .nil => .trap
+    | _ => .stuck
   | .copy x y p => do
     let (s, _, _, v) ← at_ s y p .r
     bind_ s x v

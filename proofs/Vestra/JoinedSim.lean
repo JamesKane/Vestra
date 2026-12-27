@@ -681,6 +681,29 @@ theorem step_sim {st : St} (I : Inv G st) (S : Sim d σ G0 T N c G) {q c'} (kp :
               rw [ite_eq_left (by simp only [Bool.or_eq_true] at ht ⊢; exact ht.imp id tu.views)]; exact h)
           · cases hs) (.view tu))
     exact ⟨G', ⟨_, k1, k2⟩, k3⟩
+  | bind x k y p =>
+    refine old ?_
+    simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
+    obtain ⟨⟨e, t⟩, h1, h2⟩ := h
+    cases t <;> simp only [reduceCtorEq] at h2
+    obtain ⟨g, u', k1, tv, span, R, _, _⟩ := S.place h1
+    obtain ⟨u, rfl, tu⟩ := tv.opt_inv
+    obtain ⟨G', k2, k3⟩ := (S.access y p k).fresh h2 (g := { ty := .view k u, bound :=
+      (if g.ty.throughSpan p then [] else [(((d, y), p), k)]) ++ (if p.contains .star || u.views then g.bound else []) })
+      (.new (fun _ h => h) (by
+        intro s hs
+        rcases List.mem_append.1 hs with hs | hs
+        · rw [span] at hs
+          split at hs <;> simp at hs
+          rename_i ht
+          subst hs
+          exact .inr (.inl ⟨y, k, rfl, by simp [ht], id⟩)
+        · split at hs
+          · rename_i ht
+            exact (R.img s hs).mono fun a h => List.mem_append_right _ (by
+              rw [ite_eq_left (by simp only [Bool.or_eq_true] at ht ⊢; exact ht.imp id tu.views)]; exact h)
+          · cases hs) (.view tu))
+    exact ⟨G', ⟨_, k1, k2⟩, k3⟩
   | copy x y p =>
     refine old ?_
     simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
