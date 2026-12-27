@@ -9,6 +9,8 @@ same rules and run by the same machine. A frame is part of a variable's name.
 - **When a function is checked**, its own variables are `(1, x)`, and `(0, i)` stands for
   whatever parameter `i` came with (`own(i)` in docs/05-core-calculus.md). No variable
   `(0, i)` exists: it is only a source.
+- **A parameter that `moves`** may have the views behind it rearranged. What it came with is then two
+  sources: the slots that it leads to (`slots i`), and what they held (`inside i`).
 - **When it runs** in frame `d`, its variables are `(d, x)`, and `(0, n)` is storage that raw
   code hands out.
 
@@ -70,6 +72,7 @@ def do_ (a b : Stmt) : Stmt := .scope (block [.scope (block [a, .exit 1]), b])
 structure Param where
   ty : Ty
   lent : Bool := false                                -- `read` or `inout`: the place is the caller's
+  moves : Bool := false                               -- the function may rearrange the views behind it
   deriving Repr, DecidableEq
 
 structure Fn where
@@ -108,13 +111,13 @@ def capsOf : Option Mode → Ty → Option Ty
 
 /-- `t` is the captures of a closure of signature `k`: the code `g`, and what is captured. The body `g` is a
 function that takes the captures first, and then what the signature says. Its result may not come from
-the captures. Only a `linear` closure holds anything linear. -/
+the captures, and it rearranges nothing. Only a `linear` closure holds anything linear. -/
 def Prog.closes (P : Prog) (once : Bool) (k : Nat) (t : Ty) : Bool :=
   match P.sig k, t with
   | some S, .pair (.code g) _ => S.how.isNone == once && (once || !t.linear) &&
     match P.fn g with
     | some F => match F.params with
-      | q :: ps => q.ty == held S.how t && ps == S.params && F.ret == S.ret && F.by_ == S.by_.map (· + 1)
+      | q :: ps => !q.moves && ps.all (!·.moves) && q.ty == held S.how t && ps == S.params && F.ret == S.ret && F.by_ == S.by_.map (· + 1)
       | [] => false
     | none => false
   | _, _ => false
@@ -160,14 +163,40 @@ def Fn.names (F : Fn) : List Nat := List.range F.params.length ++ sets F.body
 
 /-! ## The checker -/
 
-/-- §5.4: nothing that has a source is stored where the caller sees it. This is stricter than
-the specification, which lets a parameter that holds one view rearrange what is behind it. And a
-closure is not assigned to a place that has one, nor put into an optional place. -/
+def slots (i : Nat) : Src × Mode := (((0, i), [.fst]), .w)
+def inside (i : Nat) : Src × Mode := (((0, i), [.star]), .r)
+def isSlots (b : Src × Mode) : Bool := b == slots b.1.1.2
+
+/-- The source of a copy: of what came from the slots of a parameter, it is what they hold. -/
+def mark (b : Src × Mode) : Src × Mode := if isSlots b then inside b.1.1.2 else b
+
+/-- The way can only lead to slots of a parameter, if to any: what else `e` may write holds no `Span`. -/
+def leads (c : Env) (e : Ent) : Bool := e.bound.all fun b =>
+  b.2 == .r || if b.1.1.1 = 0 then isSlots b else (c b.1.1).all (!·.ty.spans)
+
+/-- As in step 3, but for a copy out of the slots behind a parameter. -/
+def basic (c : Env) : StmtOf Nat → Option Env
+  | .copy x y p => match place c (1, y) p .w with
+    | some (e, t) => if p.contains .star && t.still && leads c e then
+        fresh (access c (1, y) p .r) (1, x) ⟨t, inner t (e.bound.map mark), false,
+          e.nils.filterMap fun n => if p.isPrefixOf n then some (n.drop p.length) else none⟩
+      else Stores.check c (inFrame 1 (.copy x y p))
+    | none => Stores.check c (inFrame 1 (.copy x y p))
+  | q => Stores.check c (inFrame 1 q)
+
+/-- A value with bound `b` may be stored behind `e`: it is what the slots of a parameter held, and `e` leads to
+the slots of that parameter, or to variables of the function itself. -/
+def returns (b : List (Src × Mode)) (e : Ent) : Bool :=
+  b.all (fun a => a == inside a.1.1.2) && e.bound.all fun a =>
+    a.2 == .r || a.1.1.1 != 0 || isSlots a && b.all (·.1.1.2 == a.1.1.2)
+
+/-- §5.4: nothing that has a source is stored where the caller sees it, but what the slots of a parameter held
+may go back there. And a closure is not assigned to a place that has one, nor put into an optional place. -/
 def keeps (c : Env) : StmtOf Nat → Bool
   | .nil _ t => plain t
   | .store y p z | .put y p z => (c (1, z)).all (plain ·.ty) &&
     (!p.contains .star || match c (1, y), c (1, z) with
-      | some e, some f => (inner f.ty f.bound).isEmpty || e.bound.all (·.1.1.1 != 0)
+      | some e, some f => (inner f.ty f.bound).isEmpty || e.bound.all (·.1.1.1 != 0) || returns (inner f.ty f.bound) e
       | _, _ => true)
   | _ => true
 
@@ -178,6 +207,24 @@ def args (c : Env) : List Nat → Option (Env × List Ent)
     let (c, e) ← moveOut c (1, y)
     let (c, es) ← args c ys
     if ys.any (fun z => hit e (1, z) [] .w) then none else some (c, e :: es)
+
+/-- The caller's side of a parameter that moves. The function may put what one slot holds into another. So each
+variable that the arguments may lead to is taken to hold what all of these slots hold, and so is a result made from
+such an argument. A slot may not hold a view of a variable that the arguments lead to, if that has views itself;
+and the slots are all variables of the caller, or all those of one parameter that moves in turn. -/
+def mix (ps : List Param) (c : Env) (es : List Ent) : Option (Env × List Ent) :=
+  if ps.all (!·.moves) then some (c, es) else
+  let w := (es.zip ps).flatMap fun q => if q.2.moves then q.1.bound.filter (·.2 == .w) else []
+  let k := w.flatMap fun b => if b.1.1.1 = 0 then [inside b.1.1.2] else match c b.1.1 with
+    | some f => if f.ty.spans then f.bound.map down else []
+    | none => []
+  if w.all fun b =>
+      (b.1.1.1 != 0 || isSlots b && k.all (· == inside b.1.1.2)) &&
+      (c b.1.1).all (fun f => !f.ty.spans || !f.spoiled) &&
+      k.all fun a => a.1.1 != b.1.1 || !(c b.1.1).any (·.ty.views)
+  then some (fun z => (c z).map fun f => if w.any (·.1.1 == z) && f.ty.views then { f with bound := f.bound ++ k } else f,
+    (es.zip ps).map fun q => if q.2.moves then { q.1 with bound := q.1.bound ++ k } else q.1)
+  else none
 
 /-- The bound of a result, from the signature and the arguments alone. -/
 def gather (by_ : List Nat) (es : List Ent) : List (Src × Mode) :=
@@ -264,13 +311,15 @@ def check (P : Prog) (ns : List Nat) : Env → Stmt → Option Outs
       joins ns d e
     | _ => none
   | c, .loop a => settle ns (check P ns · a) 20 c
-  | c, .base q => if keeps c q then (Stores.check c (inFrame 1 q)).map ([some ·]) else none
+  | c, .base q => if keeps c q then (basic c q).map ([some ·]) else none
   | c, .raw x k => (fresh c (1, x) { ty := .view k .int, bound := [] }).map ([some ·])
   | c, .call x f ys => do
     let F ← P f
     let (c, es) ← args c ys
-    if es.map (·.ty) = F.params.map (·.ty) then
-      (fresh c (1, x) { ty := F.ret, bound := inner F.ret (gather F.by_ es) }).map ([some ·]) else none
+    if es.map (·.ty) = F.params.map (·.ty) then do
+      let (c, es) ← mix F.params c es
+      (fresh c (1, x) { ty := F.ret, bound := inner F.ret (gather F.by_ es) }).map ([some ·])
+    else none
   | c, .hide k x y => do
     let S ← P.sig k
     let (c, e) ← moveOut c (1, y)
@@ -283,9 +332,13 @@ def check (P : Prog) (ns : List Nat) : Env → Stmt → Option Outs
     if S.how.isNone = once ∧ es.map (·.ty) = held S.how (.obj once k) :: S.params.map (·.ty) then
       (fresh c (1, x) { ty := S.ret, bound := inner S.ret (gather (S.by_.map (· + 1)) es) }).map ([some ·]) else none
 
+/-- What parameter `i` came with. If nothing can be written through it, its sources are only read. -/
+def Param.came (p : Param) (i : Nat) : List (Src × Mode) :=
+  if p.moves then [slots i, inside i] else [(((0, i), []), if p.ty.still then .r else .w)]
+
 /-- What a function knows when it starts. -/
 def Fn.start (F : Fn) : Env := fun z =>
-  if z.1 = 1 then (F.params[z.2]?).map fun p => { ty := p.ty, bound := inner p.ty [(((0, z.2), []), .w)] } else none
+  if z.1 = 1 then (F.params[z.2]?).map fun p => { ty := p.ty, bound := inner p.ty (p.came z.2) } else none
 
 /-- Holds a `MutSpan`, not behind another view. -/
 def canWrite : Ty → Bool

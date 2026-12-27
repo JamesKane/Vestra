@@ -29,8 +29,8 @@ def callv(f): return ("eval", ("callv", (f,), []))
 def ask(k, x, f): return [f".base (.borrow {x} .{k} {f} [.star])", f".callv false {SIG[k]} {x + 1} {x} []"]
 def lean_fn(params, body, result=99):
     return f"⟨[{', '.join(params)}], .int, [], false, block [{', '.join(body + [f'.base (.int {result})'])}], {result}⟩"
-def P(k): return f"⟨{FT[k]}, false⟩"
-def N(k): return f"⟨.view .{k} .int, true⟩"
+def P(k): return f"⟨{FT[k]}, false, false⟩"
+def N(k): return f"⟨.view .{k} .int, true, false⟩"
 CALLEES = [
     (Fn("twice", [("f", "read", KIND["w"])], INT, [callv("f"), callv("f")]), lean_fn([P("w")], ask("w", 5, 0) + ask("w", 7, 0))),
     (Fn("beside", [("n", "inout", INT), ("f", "read", KIND["w"])], INT, [callv("f"), touch(("inout", ("n",))), callv("f")]),
@@ -163,7 +163,7 @@ class Gen:
             if self.vs[x][1] == O: y = self.new(); body.append(f".base (.unwrap {y} {i})"); i = y
             body.append(f".base (.consume {i})")
         param = env if kind == "once" else f"(.view .{kind} {env})"
-        self.fns[g] = lean_fn([f"⟨{param}, {'false' if kind == 'once' else 'true'}⟩"], body, self.new())
+        self.fns[g] = lean_fn([f"⟨{param}, {'false' if kind == 'once' else 'true'}, false⟩"], body, self.new())
         return ("fn", KIND[kind], [], py), v
     def lty(self, t):
         if t[0] == "fun": return f"({FT[{'': 'w', 'shareable': 'r', 'linear': 'once'}[t[3]]]})"

@@ -13,6 +13,7 @@ import Vestra.StoresSound
 import Vestra.StoresExamples
 import Vestra.StoresFine
 import Vestra.Joined
+import Vestra.StoresKept
 import Vestra.JoinedSim
 import Vestra.JoinedLeave
 import Vestra.JoinedFlow

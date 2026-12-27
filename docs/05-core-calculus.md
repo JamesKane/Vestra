@@ -223,7 +223,7 @@ The first two are now in §5.4. The others went with rule 6.
   that hold no view.
 - **A full proof.** Calls, signatures, structs, optionals, stores through views, branches, loops,
   early exits, `nonescaping` closures and errors are proved in Lean. A callee that rearranges the
-  views behind its parameter is not ([proofs/](../proofs/README.md)). The statement to prove for the rest is: *if every function is accepted, `main`
+  views behind its parameter is proved for slots directly behind it ([proofs/](../proofs/README.md), step 10). The statement to prove for the rest is: *if every function is accepted, `main`
   never gets stuck.* The invariant is that every unspoiled view's tag is alive, and
   that each tag's storage lies under a place in its bound.
 

@@ -2,7 +2,7 @@
 """Compare Vestra/Joined.lean with experiments/calculus/core.py on random programs with calls,
 structs, optionals, stores through views, branches, loops and early exits.
 
-    python3 compare_joined.py [programs] [first seed]
+    python3 compare_joined.py [--moves] [programs] [first seed]
 
 For each function, both must refuse it at the same statement, or both accept it; an `if` or a loop
 counts as one statement. An accepted program is also run on the Lean machine, four times, with
@@ -19,14 +19,20 @@ compared: Python lets it be, as "maybe moved", as long as nothing uses it later.
 compared as a whole, since Lean looks at the results where all the returns meet.
 
 Left out: borrowing through a `Span` that a `read` or `inout` parameter holds. Lean refuses more
-there, since the parameter is itself a view and is named as a source."""
-import pathlib, random, subprocess, sys, tempfile
+there, since the parameter is itself a view and is named as a source.
+
+With --moves, a function that needs it may rearrange the views behind its parameters (`Param.moves`), and
+Python uses the full rule of SPEC.md. Lean is stricter there, so the two are not expected to agree: what
+counts is that no accepted program gets stuck, and what each side refuses alone is counted."""
+import pathlib, random, re, subprocess, sys, tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "experiments" / "calculus"))
 from core import *
 from cases import L1
 
-RULES = Rules(own_stores=False)                   # stores as in `keeps`
+MOVES = "--moves" in sys.argv
+if MOVES: sys.argv.remove("--moves")
+RULES = Rules(own_stores=MOVES)                   # stores as in `keeps`
 L = St("L")
 def Pair(a, b):
     n = f"({show_t(a)},{show_t(b)})"; STRUCTS.setdefault(n, ({"f0": a, "f1": b}, "")); return St(n)
@@ -37,7 +43,7 @@ def lty(t):
     if pair(t): return "(.pair {} {})".format(*map(lty, pair(t)))
     return {INT: ".int", ARENA: ".int", L: ".lin"}[t]
 def size(t): return 1 + sum(map(size, pair(t) or t[1:2] if t[0] in ("opt", "st") and t != L else t[2:3]))
-ALLOC = "(⟨[⟨.view .r .int, true⟩], .view .w .int, [0], true, .raw 1 .w, 1⟩, [.raw 1 .w])"
+ALLOC = "(⟨[⟨.view .r .int, true, false⟩], .view .w .int, [0], true, .raw 1 .w, 1⟩, [.raw 1 .w])"
 
 class Within(Checker):
     """Also checks the start of a branch, where a place is known to be nil."""
@@ -45,6 +51,16 @@ class Within(Checker):
         if s[0] != "know": return super().stmt(s)
         self.access(s[1], "r"); self.vars[s[1][0]].nil.add(s[1])
 R1, W1 = View("r", INT), View("w", INT)
+
+def still(t): return copyable(t) and not holds(t, lambda u: u[0] == "fun")
+def needs_moves(fn, fns):
+    """It is refused if nothing with a source may be stored where the caller sees it."""
+    try: Checker(fns, Rules(own_stores=False)).check(fn); return False
+    except Reject: return MOVES
+def goes_to(lean, h): return re.search(rf"\.call \d+ {h['index']} ", str(lean)) is not None
+def may_move(m, t):
+    t = t if m == "inout" else t[2] if m == "sink" and t[:2] == ("view", "w") else INT
+    return t != INT and nonescaping(t) and still(t)
 
 def some_type(r, d=0):
     k = r.random()
@@ -54,9 +70,10 @@ def some_type(r, d=0):
     return Pair(some_type(r, d + 1), some_type(r, d + 1))
 
 def function(r, i, earlier, pool):
+    tries = 60 if MOVES and i is not None and r.random() < .8 else 0       # look for one that rearranges
     while True:
-        f = attempt(r, i, earlier, pool)
-        if f: return f
+        f = attempt(r, i, earlier, pool); tries -= 1
+        if f and (f["moves"] and (f["good"] or r.random() < .02) or tries < 0): return f
 
 def attempt(r, i, earlier, pool):
     main = i is None
@@ -128,7 +145,30 @@ def attempt(r, i, earlier, pool):
         if how and (r.random() < .04 or ok_so_far()): returned[0] |= how == "return"; return True
         del lean[n:], where[n:], py[m:]; vs.clear(); vs.update(keep); gone.clear(); gone.update(was); count[0] = c
         return False
-    def statement(op=None):
+    def aimed():
+        """Rearrange what is behind a parameter; in `main`, change what a slot viewed, or use what it views."""
+        spans = lambda t: t != INT and nonescaping(t) and still(t)
+        inside = lambda: [(p, u) for p, u in places(spans) if "*" in p and int(p[0][1:]) < len(ps)]
+        k = r.random()
+        if not main and k < .4:
+            c = inside()
+            if c: p, t = r.choice(c); q = lp(p); x = new(t); let(x, ("copy", p), f".base (.copy {x} {q})")
+        elif not main and k < .8:
+            c = [(p, t, z) for p, t in inside() for z in [var(lambda u: u == t)] if z is not None and p != (f"v{z}",)]
+            if c: p, t, z = r.choice(c); emit(f".base (.store {lp(p)} {z})"); py.append(("assign", p, ("move", (f"v{z}",)))); drop(z)
+        elif k < .87:
+            c = [(p, t) for p, t in places(lambda t: t == INT) if "*" in p and not behind_span(p)]
+            if c: p, t = r.choice(c); q = lp(p); x = new(R1); let(x, ("borrow", "r", p), f".base (.borrow {x} .r {q})")
+        elif main and k < .3:
+            y = var(lambda t: t == INT)
+            if y is not None: emit(f".base (.use .w {y} [])"); py.append(("eval", ("call", "touch", [("inout", (f"v{y}",))])))
+        elif main and k < .6:
+            c = [p for p, t in places(lambda t: t == INT) if "*" in p]
+            if c: p = r.choice(c); emit(f".base (.use .r {lp(p)})"); py.append(("eval", ("call", "touch", [("read", p)])))
+        elif main and k < .8: statement("call")
+        else: statement(r.choice(["pair", "borrow", "int"]))
+    def statement(op=None, f=None):
+        if MOVES and op is None and r.random() < .7: return aimed()
         op = op or r.choice(["int", "lin", "nil", "arena"] + ["borrow"] * 5 + ["copy", "copy", "move", "pair", "pair", "unpack", "take", "unwrap"] + ["store"] * 4 + ["put"] * 2 + ["use"] * 4 + ["consume"] + ["call"] * 16 + (["if", "if", "ifnil", "ifnil", "while", "while"] if depth[0] < 2 else []))
         if op == "int": x = new(INT); let(x, ("int",), f".base (.int {x})")
         elif op == "arena": x = new(ARENA); let(x, ("new", ARENA), f".base (.int {x})")
@@ -177,7 +217,7 @@ def attempt(r, i, earlier, pool):
             y = var(lambda t: t == L)
             if y is not None: emit(f".base (.consume {y})"); py.append(("eval", ("call", "touch", [("sink", ("move", (f"v{y}",)))]))); drop(y)
         elif op == "call":
-            f = r.choice(earlier + earlier[1:]); n, keep, c, tmp, a_ = len(lean), dict(vs), count[0], [], []
+            f = f or r.choice(earlier + earlier[1:]); n, keep, c, tmp, a_ = len(lean), dict(vs), count[0], [], []
             for m, t in f["params"]:
                 if m == "sink": g = value(t); g and (tmp.append(g[0]), a_.append(("sink", g[1])))
                 else:
@@ -231,7 +271,49 @@ def attempt(r, i, earlier, pool):
                 if r.random() < .04 or ok_so_far(): break
                 vs.clear(); vs.update(keep[0]); gone.clear(); gone.update(keep[4])
                 count[0] = keep[1]; del lean[keep[2]:], where[keep[2]:], py[keep[3]:]
-    several(r.randrange(4, 18) if main else r.randrange(1, 8))
+    if MOVES and main:                                  # something to call with
+        for _ in range(r.randrange(2, 5)):
+            x = new(INT); let(x, ("int",), f".base (.int {x})")
+            if r.random() < .9: y = new(R1); let(y, ("borrow", "r", (f"v{x}",)), f".base (.borrow {y} .r {x} [])")
+        for _ in range(r.randrange(1, 3)):
+            a, b = var(lambda t: t == R1), var(lambda t: t == R1)
+            if a is not None and b is not None and a != b:
+                x = new(Pair(R1, R1)); let(x, ("make", Pair(R1, R1)[1], [("move", (f"v{a}",)), ("move", (f"v{b}",))]), f".base (.pair {x} {a} {b})"); drop(a); drop(b)
+    several(r.randrange(4, 18) if main and not MOVES else r.randrange(1, 8))
+    def undo(keep):
+        vs.clear(); vs.update(keep[0]); gone.clear(); gone.update(keep[4])
+        count[0] = keep[1]; del lean[keep[2]:], where[keep[2]:], py[keep[3]:]
+    def mark(): return dict(vs), count[0], len(lean), len(py), set(gone)
+    if MOVES and main and r.random() < .8:              # a call that rearranges, a write, and a read of a slot
+        for _ in range(r.choice([1, 1, 2])):
+            for _ in range(60):
+                keep = mark(); movers = [h for h in earlier if h.get("moves") and h["good"]]
+                if not movers: break
+                h = r.choice(movers)
+                for m, t in h["params"]:                # borrow what it needs
+                    if m == "sink" and t[0] == "view":
+                        p, _ = pick(lambda u: u == t[2], t[1] == "w")
+                        if p and not behind_span(p): q = lp(p); x = new(t); let(x, ("borrow", t[1], p), f".base (.borrow {x} .{t[1]} {q})")
+                statement("call", h)
+                if any(h.get("moves") and goes_to(lean[keep[2]:], h) for h in earlier) and ok_so_far(): break
+                undo(keep)
+        for _ in range(r.choice([1, 1, 2])):
+            y = var(lambda t: t == INT); keep = mark()
+            if y is not None:
+                emit(f".base (.use .w {y} [])"); py.append(("eval", ("call", "touch", [("inout", (f"v{y}",))])))
+                if not ok_so_far(): undo(keep)
+        c = [p for p, t in places(lambda t: t == INT) if "*" in p]; r.shuffle(c)
+        for p in c:
+            keep = mark(); emit(f".base (.use .r {lp(p)})"); py.append(("eval", ("call", "touch", [("read", p)])))
+            if not ok_so_far():
+                if r.random() < .4: break
+                undo(keep)
+    elif MOVES and r.random() < (.7 if main else .15):  # one statement that Python refuses, to see whether Lean does
+        for _ in range(40):
+            keep = dict(vs), count[0], len(lean), len(py), set(gone); aimed()
+            if len(py) > keep[3] and not ok_so_far(): break
+            vs.clear(); vs.update(keep[0]); gone.clear(); gone.update(keep[4])
+            count[0] = keep[1]; del lean[keep[2]:], where[keep[2]:], py[keep[3]:]
     for y in [y for y, (t, kind, _) in vs.items() if kind == "var" and t == L and r.random() < .9]:
         emit(f".base (.consume {y})"); py.append(("eval", ("call", "touch", [("sink", ("move", (f"v{y}",)))]))); vs[y] = (L, "temp", "")
     if returned[0] and early != INT:
@@ -250,14 +332,15 @@ def attempt(r, i, earlier, pool):
     use = can if by is None else by
     if nonescaping(ret) and use and all(ps[j][1] == "read" for j in use): dis = r.random() < .6
     fn = Fn("main" if main else f"f{i}", ps, ret, py, None if by is None else [("by", f"v{j}") for j in by], dis)
-    b = lambda x: "true" if x else "false"
-    params = ", ".join(f"⟨{lty(t if m == 'sink' else View('r' if m == 'read' else 'w', t))}, {b(m != 'sink')}⟩" for _, m, t in ps)
+    b = lambda x: "true" if x else "false"; mv = needs_moves(fn, {**BUILTIN, **FNS}) or any(h.get("moves") and goes_to(lean, h) for h in earlier)
+    params = ", ".join(f"⟨{lty(t if m == 'sink' else View('r' if m == 'read' else 'w', t))}, {b(m != 'sink')}, {b(mv and may_move(m, t))}⟩" for _, m, t in ps)
     text = f"⟨[{params}], {lty(ret)}, {use if nonescaping(ret) else []}, {b(dis)}, {'.scope (block body)' if returned[0] else 'block body'}, {R if returned[0] else y}⟩"
     text = f"(let body : List Stmt := [{', '.join(lean)}]; ({text}, body))"
-    return {"fn": fn, "lean": text, "where": where, "params": [(m, t) for _, m, t in ps], "ret": ret, "name": fn.name, "index": i, "early": returned[0]}
+    return {"fn": fn, "lean": text, "where": where, "params": [(m, t) for _, m, t in ps], "ret": ret, "name": fn.name, "index": i, "early": returned[0], "good": not MOVES or not refused_at({**BUILTIN, **FNS}, fn)[0], "moves": mv and any(may_move(m, t) for _, m, t in ps)}
 
 def program(r):
     pool = [some_type(r) for _ in range(r.choice([1, 2, 2, 3]))] + r.choice([[], [R1], [W1], [W1, View("w", W1)], [View("w", R1), R1], [Opt(L), View("w", Opt(L))]])
+    if MOVES: pool = (pool if r.random() < .2 else []) + r.choice([[Pair(R1, R1), R1], [View("w", Pair(R1, R1)), R1], [View("w", R1), R1], [Pair(INT, R1), R1]])
     pool += [t[2] for t in pool if t[0] == "view"]
     fs = [{"params": [("read", ARENA)], "ret": W1, "name": "alloc", "index": 0}]
     for i in range(1, r.randrange(2, 5)): fs.append(function(r, i, fs, pool + [INT]))
@@ -306,7 +389,7 @@ def main():
             if p.returncode: sys.exit(p.stdout[:3000] + p.stderr[:2000])
             out += [l[l.index(" ; ") + 3:] for l in p.stdout.splitlines() if "#" in l and ";" in l]
     assert len(out) == count, (len(out), count)
-    functions = accepted = differ = stuck = whole = calls = flow = exits = trap = unsound = 0
+    alone = {}; moved = used = 0; functions = accepted = differ = stuck = whole = calls = flow = exits = trap = unsound = 0
     for p, line in zip(progs, out):
         line, ran = line.rsplit(" # ", 1); fns = {**BUILTIN, **{g["name"]: g["fn"] for g in p}}; every = True
         for g, got in zip(p, line.split(" ; ")):
@@ -316,12 +399,22 @@ def main():
             functions += 1; accepted += a == 0; every &= a == 0
             calls += a == 0 and ".call" in g["lean"]; flow += a == 0 and "(block [" in g["lean"]
             exits += a == 0 and (".exit" in g["lean"])
-            if (bool(a) != bool(b)) if g["early"] else a != b:
+            moved += a == 0 and g["moves"]; used += a == 0 and any(h["moves"] and goes_to(g["lean"], h) for h in p[:-1])
+            if MOVES:
+                if bool(a) != bool(b): k = ("only Lean refuses, " + ("a call of one that rearranges" if any(h["moves"] and goes_to(g["lean"], h) for h in p[:-1])
+                    else "one that rearranges" if g["moves"] else "one that has no parameter it could rearrange in Lean" if needs_moves(g["fn"], fns) else "other") if a else "only Python refuses: " + why.split(":")[0]); alone.setdefault(k, []).append(g)
+            elif (bool(a) != bool(b)) if g["early"] else a != b:
                 differ += 1
                 if differ <= 4: print(f"lean {a}, python {b} ({why}) of {n}: {g['lean']}\n{show([g['fn']])}")
         whole += every; stuck += not every and "stuck" in ran; trap += every and "trap" in ran
         if every and "stuck" in ran: unsound += 1; print("ACCEPTED AND STUCK\n" + show([g["fn"] for g in p]))
     print(f"{count} programs, {functions} functions: {accepted} accepted ({calls} with calls, {flow} with branches or loops, {exits} with early exits), {functions - accepted} refused; the checkers differ on {differ}")
+    if MOVES:
+        print(f"{moved} accepted functions rearrange the views behind a parameter, {used} call one that may")
+        for k, gs in alone.items(): print(f"  {k}: {len(gs)}")
+        if "-v" in sys.argv:
+            for k, gs in alone.items():
+                for g in gs[:3]: print(k, "\n", g["lean"], "\n" + show([g["fn"]]))
     print(f"{whole} whole programs accepted ({trap} of them trap), {unsound} of them stuck; {stuck} of the others get stuck")
     return bool(differ or unsound)
 

@@ -1,4 +1,4 @@
-import Vestra.Joined
+import Vestra.StoresKept
 /-
 The proof for `Vestra/Joined.lean`, first part. A function is checked alone, with its own
 variables. When it runs, one environment `G` describes every frame at once, and satisfies the
@@ -7,6 +7,7 @@ in `G` (`step_sim`), with bounds that name no more than the function's checker t
 -/
 namespace Vestra.Stores.Joined
 open Vestra (Mode conflict conflict_comm conflict_w)
+open Fine (own_pt)
 
 /-! ## Hidden types -/
 
@@ -70,6 +71,25 @@ theorem Conc.copyable {t u} (h : Conc t u) : t.copyable = true → u.copyable = 
   | pair _ _ iha ihb => simp only [Ty.copyable, Bool.and_eq_true]; exact fun h => ⟨iha h.1, ihb h.2⟩
   | hidden => intro h; cases h
 
+theorem Conc.still {t u} (h : Conc t u) (hs : t.still = true) : u.still = true := by
+  simp only [Ty.still, Bool.and_eq_true] at hs ⊢
+  refine ⟨h.copyable hs.1, ?_⟩
+  have hc := hs.2
+  clear hs
+  induction h with
+  | int | lin | code => rfl
+  | view _ ih => simp only [Ty.calm, Bool.and_eq_true] at hc ⊢; exact ⟨hc.1, ih hc.2⟩
+  | opt _ ih => exact ih hc
+  | pair _ _ iha ihb => simp only [Ty.calm, Bool.and_eq_true] at hc ⊢; exact ⟨iha hc.1, ihb hc.2⟩
+  | hidden => cases hc
+
+theorem Conc.spans {t u} (h : Conc t u) : u.spans = true → t.spans = true := by
+  induction h with
+  | int | lin | code | view => exact id
+  | opt _ ih => exact ih
+  | pair _ _ iha ihb => simp only [Ty.spans, Bool.or_eq_true]; exact Or.imp iha ihb
+  | hidden => intro _; rfl
+
 theorem Conc.pair_inv {a b u} (h : Conc (.pair a b) u) : ∃ a' b', u = .pair a' b' ∧ Conc a a' ∧ Conc b b' := by
   cases h with | pair h1 h2 => exact ⟨_, _, rfl, h1, h2⟩
 theorem Conc.opt_inv {t u} (h : Conc (.opt t) u) : ∃ t', u = .opt t' ∧ Conc t t' := by
@@ -124,19 +144,23 @@ theorem Conc.at_ {t u} (h : Conc t u) : ∀ {p v m}, t.at_ p = some (v, m) →
 
 /-! ## What is known of a run -/
 
-/-- `s` is allowed for by the bound `b` of a function whose frame is `d`: it is storage from raw
-code, a variable that `b` names, or one of the sources that a parameter in `b` came with. -/
-def Img (d : Nat) (σ : Nat → List (Src × Mode)) (b : List (Src × Mode)) (s : Src × Mode) : Prop :=
-  s.1.1.1 = 0 ∨ (∃ y, s.1.1 = (d, y) ∧ (((1, y), s.1.2), s.2) ∈ b) ∨
-    ∃ a ∈ b, a.1.1.1 = 0 ∧ s ∈ σ a.1.1.2
+/-- What each source `(0, i)` stands for: by parameter, and by which part of what it came with. -/
+abbrev Came := Nat → Path → List (Src × Mode)
 
-structure Rel (d : Nat) (σ : Nat → List (Src × Mode)) (e g : Ent) : Prop where
+/-- `s` is allowed for by the bound `b` of a function whose frame is `d`: it is storage from raw
+code, a variable that `b` names, or one of the sources that a parameter in `b` came with. What
+is held for reading may be allowed for more. -/
+def Img (d : Nat) (σ : Came) (b : List (Src × Mode)) (s : Src × Mode) : Prop :=
+  s.1.1.1 = 0 ∨ (∃ y m, s.1.1 = (d, y) ∧ (((1, y), s.1.2), m) ∈ b ∧ (s.2 = .w → m = .w)) ∨
+    ∃ a ∈ b, a.1.1.1 = 0 ∧ ∃ m, (s.1, m) ∈ σ a.1.1.2 a.1.2 ∧ (s.2 = .w → m = .w ∧ a.2 = .w)
+
+structure Rel (d : Nat) (σ : Came) (e g : Ent) : Prop where
   ty : Conc e.ty g.ty
   nils : ∀ n ∈ e.nils, n ∈ g.nils
   fine : e.spoiled = false → g.spoiled = false
   img : ∀ s ∈ g.bound, Img d σ e.bound s
 
-def RelO (d : Nat) (σ : Nat → List (Src × Mode)) : Option Ent → Option Ent → Prop
+def RelO (d : Nat) (σ : Came) : Option Ent → Option Ent → Prop
   | some e, some g => Rel d σ e g
   | none, none => True
   | _, _ => False
@@ -149,22 +173,32 @@ def Grown (z : Var) : Option Ent → Option Ent → Prop
   | none, some _ => z.1 = 0
   | some _, none => False
 
+/-- What is known of the slots that a parameter leads to, when the function starts: each holds what `inside` says,
+for reading, and no slot is a source of that. -/
+structure Slots (σ : Came) (G0 : Env) : Prop where
+  read : ∀ i, ∀ b ∈ σ i [.star], b.2 = .r
+  hold : ∀ i, ∀ s ∈ σ i [.fst], s.2 = .w → ∀ f, G0 s.1.1 = some f → f.ty.views = true →
+    ∀ b ∈ σ i [.star], b ∈ f.bound ∧ b.1.1 ≠ s.1.1
+  all : ∀ i, ∀ s ∈ σ i [.fst], s.2 = .w → ∀ f, G0 s.1.1 = some f → f.ty.spans = true →
+    f.spoiled = false ∧ ∀ b ∈ f.bound, down b ∈ σ i [.star]
+
 /-- `c` is what the function in frame `d` knows, and `G` describes every frame. `G0` is `G` as it
 was when the function started, `N` bounds the storage handed out, and nothing in `T` exists. -/
-structure Sim (d : Nat) (σ : Nat → List (Src × Mode)) (G0 : Env) (T : Var → Prop) (N : Nat) (c G : Env) : Prop where
+structure Sim (d : Nat) (σ : Came) (G0 : Env) (T : Var → Prop) (N : Nat) (c G : Env) : Prop where
   pos : 1 ≤ d
-  below : ∀ i, ∀ s ∈ σ i, s.1.1.1 < d
+  below : ∀ i p, ∀ s ∈ σ i p, s.1.1.1 < d
+  slots : Slots σ G0
   loc : ∀ y, RelO d σ (c (1, y)) (G (d, y))
   out : ∀ z : Var, z.1 < d → Grown z (G0 z) (G z)
   low : ∀ (z : Var) g, z.1 < d → G z = some g → g.spoiled = false → ∀ s ∈ g.bound, s.1.1.1 < d
   ghost : ∀ n g, G (0, n) = some g → g.ty = .int ∧ n < N ∧ g.bound = []
   up : ∀ z : Var, z.1 > d → T z → G z = none
 
-variable {d : Nat} {σ : Nat → List (Src × Mode)} {G0 c G : Env} {T : Var → Prop} {N : Nat}
+variable {d : Nat} {σ : Came} {G0 c G : Env} {T : Var → Prop} {N : Nat}
 
 theorem Img.mono {b b' s} (h : ∀ a ∈ b, a ∈ b') : Img d σ b s → Img d σ b' s
   | .inl a => .inl a
-  | .inr (.inl ⟨y, a, b⟩) => .inr (.inl ⟨y, a, h _ b⟩)
+  | .inr (.inl ⟨y, m, a, b, k⟩) => .inr (.inl ⟨y, m, a, h _ b, k⟩)
   | .inr (.inr ⟨a, b, e⟩) => .inr (.inr ⟨a, h _ b, e⟩)
 
 theorem RelO.left {e g} (h : RelO d σ (some e) g) : ∃ g', g = some g' ∧ Rel d σ e g' := by
@@ -181,20 +215,25 @@ theorem RelO.none_ {g} (h : RelO d σ none g) : g = none := by
   | some => exact h.elim
 
 /-- A source in the function's own frame is one its checker knows. -/
-theorem Sim.own (S : Sim d σ G0 T N c G) {b s y} (h : Img d σ b s) (hy : s.1.1 = (d, y)) : (((1, y), s.1.2), s.2) ∈ b := by
+theorem Sim.own (S : Sim d σ G0 T N c G) {b s y} (h : Img d σ b s) (hy : s.1.1 = (d, y)) :
+    ∃ m, (((1, y), s.1.2), m) ∈ b ∧ (s.2 = .w → m = .w) := by
   have := S.pos
-  rcases h with h | ⟨z, h1, h2⟩ | ⟨a, _, _, h3⟩
+  rcases h with h | ⟨z, m, h1, h2, h3⟩ | ⟨a, _, _, m, h3, _⟩
   · rw [hy] at h; simp at h; omega
-  · rw [hy] at h1; simp at h1; subst h1; exact h2
-  · have := S.below _ s h3; rw [hy] at this; simp at this
+  · rw [hy] at h1; simp at h1; subst h1; exact ⟨m, h2, h3⟩
+  · have := S.below _ _ _ h3; simp only [hy] at this; exact absurd this (Nat.lt_irrefl _)
 
 theorem Sim.hit (S : Sim d σ G0 T N c G) {e g y p k} (R : Rel d σ e g) (h : hit e (1, y) p k = false) :
     hit g (d, y) p k = false := by
   simp only [Stores.hit, List.any_eq_false] at h ⊢
   intro s hs hh
   simp only [Bool.and_eq_true, beq_iff_eq] at hh
-  have := h _ (S.own (R.img s hs) hh.1.1)
-  simp [hh.1.2, hh.2] at this
+  obtain ⟨m, h1, h2⟩ := S.own (R.img s hs) hh.1.1
+  have := h _ h1
+  have hm : conflict k m = true := by
+    have := hh.2
+    cases k <;> cases hs : s.2 <;> cases m <;> simp_all [conflict]
+  simp [hh.1.2, hm] at this
 
 theorem not_hit_low {g : Ent} {x p k} (h : ∀ s ∈ g.bound, s.1.1 ≠ x) : hit g x p k = false := by
   simp only [Stores.hit, List.any_eq_false]
@@ -204,7 +243,7 @@ theorem not_hit_low {g : Ent} {x p k} (h : ∀ s ∈ g.bound, s.1.1 ≠ x) : hit
 
 theorem Sim.access (S : Sim d σ G0 T N c G) (y p k) :
     Sim d σ G0 T N (access c (1, y) p k) (access G (d, y) p k) := by
-  refine ⟨S.pos, S.below, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨S.pos, S.below, S.slots, ?_, ?_, ?_, ?_, ?_⟩
   · intro z
     have h := S.loc z
     simp only [Stores.access]
@@ -256,7 +295,7 @@ theorem Sim.access (S : Sim d σ G0 T N c G) (y p k) :
 theorem Sim.set (S : Sim d σ G0 T N c G) {a b} (x) (h : RelO d σ a b) :
     Sim d σ G0 T N (set c (1, x) a) (set G (d, x) b) := by
   have p := S.pos
-  refine ⟨S.pos, S.below, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨S.pos, S.below, S.slots, ?_, ?_, ?_, ?_, ?_⟩
   · intro z
     by_cases hz : z = x
     · subst hz; simpa using h
@@ -357,7 +396,7 @@ theorem Sim.addNils (S : Sim d σ G0 T N c G) (y ns) {ms : List Path} (h : ∀ n
   have same : ∀ z : Var, z ≠ (d, y) → Stores.addNils G (d, y) ms z = G z := by
     intro z hz; simp only [Stores.addNils, hz, ite_false]; cases G z <;> rfl
   have p := S.pos
-  refine ⟨S.pos, S.below, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨S.pos, S.below, S.slots, ?_, ?_, ?_, ?_, ?_⟩
   · intro z
     have hl := S.loc z
     simp only [Stores.addNils]
@@ -380,11 +419,79 @@ theorem Sim.addNils (S : Sim d σ G0 T N c G) (y ns) {ms : List Path} (h : ∀ n
   · intro n g; rw [same (0, n) (by simp; omega)]; exact S.ghost n g
   · intro z hz; rw [same z (by intro h; rw [h] at hz; simp at hz)]; exact S.up z hz
 
-/-- A store through a place. Where the function may have reached a caller's variables, nothing with a
-source is stored, so they gain nothing but storage from raw code. -/
+/-- What may be stored behind `e`, if it has the bound `b`. -/
+def May (b : List (Src × Mode)) (e : Ent) : Prop := b = [] ∨ (∀ a ∈ e.bound, a.1.1.1 ≠ 0) ∨ returns b e = true
+
+theorem Sim.noghost (S : Sim d σ G0 T N c G) {z : Var} (hz : z.1 = 0) : (G z).any (·.ty.views) = false := by
+  cases hg : G z with
+  | none => rfl
+  | some g => simp [(S.ghost z.2 g (by rw [← hg, ← hz])).1, Ty.views]
+
+/-- A caller's variable that a store may arrive at holds already what is stored, unless that is from raw code. -/
+theorem Sim.far (S : Sim d σ G0 T N c G) {e g : Ent} {y : Nat} {p : Path} {b bg : List (Src × Mode)} (R : Rel d σ e g) (hb : ∀ s ∈ bg, Img d σ b s)
+    (keep : p.contains .star = true → May b e) {z : Var} (hz : z.1 < d) (h1 : isDestW g (d, y) p z = true)
+    (h2 : (G z).any (·.ty.views) = true) {s : Src × Mode} (hs : s ∈ bg) :
+    s.1.1.1 = 0 ∨ ∃ f, G0 z = some f ∧ s ∈ f.bound ∧ s.1.1 ≠ z := by
+  have pp := S.pos
+  simp only [isDestW, Bool.or_eq_true, beq_iff_eq, Bool.and_eq_true, List.any_eq_true] at h1
+  rcases h1 with h1 | ⟨h1, a, h3, h4, hw⟩
+  · rw [h1] at hz; simp at hz
+  rcases R.img a h3 with h | ⟨w, _, h, _⟩ | ⟨a', h5, h6, m, h7, h8⟩
+  · rw [S.noghost (z := z) (by rw [← h4]; exact h)] at h2; cases h2
+  · rw [← h4, h] at hz; simp at hz
+  obtain ⟨rfl, hw'⟩ := h8 hw
+  rcases keep h1 with k | k | k
+  · rw [k] at hb
+    rcases hb s hs with h | ⟨_, _, _, h, _⟩ | ⟨_, h, _⟩
+    · exact .inl h
+    · cases h
+    · cases h
+  · exact absurd h6 (k a' h5)
+  · simp only [returns, Bool.and_eq_true, List.all_eq_true, beq_iff_eq, Bool.or_eq_true, bne_iff_ne] at k
+    obtain ⟨k1, k2⟩ := k
+    rcases hb s hs with h | ⟨w, _, _, h, _⟩ | ⟨b', h, _, m, h9, h10⟩
+    · exact .inl h
+    · have := k1 _ h; simp [inside] at this
+    · right
+      rcases k2 a' h5 with (k | k) | ⟨k, h'⟩
+      · rw [hw'] at k; cases k
+      · exact absurd h6 k
+      · have e1 := k1 b' h
+        have e2 : a' = Joined.slots a'.1.1.2 := by simpa [isSlots] using k
+        have e3 := h' b' h
+        have p1 : b'.1.2 = [.star] := by rw [e1]; rfl
+        have p2 : a'.1.2 = [.fst] := by rw [e2]; rfl
+        have p3 : b'.2 = .r := by rw [e1]; rfl
+        rw [p1, e3] at h9
+        rw [p2] at h7
+        have hs2 : s.2 = .r := by
+          cases hs : s.2 with
+          | r => rfl
+          | w => have := (h10 hs).2; rw [p3] at this; cases this
+        have hm : m = .r := S.slots.read _ _ h9
+        have hsm : s ∈ σ a'.1.1.2 [.star] := by
+          have : s = (s.1, m) := Prod.ext rfl (hs2.trans hm.symm)
+          rw [this]; exact h9
+        have ho := S.out z hz
+        cases hg : G z with
+        | none => rw [hg] at h2; cases h2
+        | some g1 =>
+          rw [hg] at h2 ho
+          cases h0 : G0 z with
+          | none =>
+            rw [h0] at ho
+            have := S.noghost (z := z) ho
+            rw [hg, h2] at this; cases this
+          | some f =>
+            rw [h0] at ho
+            have := S.slots.hold _ _ h7 rfl f (by rw [← h0, ← h4]) (by rw [← ho.1]; simpa using h2) s hsm
+            exact ⟨f, rfl, this.1, by rw [← h4]; exact this.2⟩
+
+/-- A store through a place. -/
 theorem Sim.spread (S : Sim d σ G0 T N c G) {e g y p b bg c'} (R : Rel d σ e g)
-    (hb : ∀ s ∈ bg, Img d σ b s) (keep : p.contains .star = true → b = [] ∨ ∀ a ∈ e.bound, a.1.1.1 ≠ 0)
-    (h : spread c e (1, y) p b = some c') : ∃ G', spread G g (d, y) p bg = some G' ∧ Sim d σ G0 T N c' G' := by
+    (hb : ∀ s ∈ bg, Img d σ b s) (keep : p.contains .star = true → May b e)
+    (h : spread c e (1, y) p b = some c') : Sim d σ G0 T N c' (spreadW G g (d, y) p bg) ∧
+      ∀ a ∈ bg, ∀ f, G a.1.1 = some f → f.ty.views = true → isDestW g (d, y) p a.1.1 = false := by
   have pp := S.pos
   simp only [Stores.spread] at h
   split at h <;> simp at h
@@ -392,84 +499,54 @@ theorem Sim.spread (S : Sim d σ G0 T N c G) {e g y p b bg c'} (R : Rel d σ e g
   simp only [Bool.not_eq_true, List.any_eq_false] at hn
   subst h
   -- where the value goes, by both accounts
-  have dest : ∀ z, isDest g (d, y) p (d, z) = true → isDest e (1, y) p (1, z) = true := by
+  have dest : ∀ z, isDestW g (d, y) p (d, z) = true → isDest e (1, y) p (1, z) = true := by
     intro z hz
-    simp only [isDest, Bool.or_eq_true, beq_iff_eq, Prod.mk.injEq, true_and, Bool.and_eq_true, List.any_eq_true] at hz ⊢
-    refine hz.imp id fun ⟨h1, s, h2, h3⟩ => ⟨h1, _, S.own (R.img s h2) h3, rfl⟩
+    simp only [isDestW, isDest, Bool.or_eq_true, beq_iff_eq, Prod.mk.injEq, true_and, Bool.and_eq_true, List.any_eq_true] at hz ⊢
+    refine hz.imp id fun ⟨h1, s, h2, h3, _⟩ => ?_
+    obtain ⟨m, h4, _⟩ := S.own (R.img s h2) h3
+    exact ⟨h1, _, h4, rfl⟩
   have views : ∀ z, (G (d, z)).any (·.ty.views) = true → (c (1, z)).any (·.ty.views) = true := by
     intro z
     have hl := S.loc z
     cases hc : c (1, z) with
     | none => rw [hc] at hl; rw [hl.none_]; exact id
     | some e => rw [hc] at hl; obtain ⟨g, hg, R⟩ := hl.left; rw [hg]; simpa using R.ty.views
-  have noghost : ∀ z : Var, z.1 = 0 → (G z).any (·.ty.views) = false := by
-    intro z hz
-    cases hg : G z with
-    | none => rfl
-    | some g => simp [(S.ghost z.2 g (by rw [← hg, ← hz])).1, Ty.views]
-  -- a caller's variable that is reached
-  have far : ∀ z : Var, z.1 < d → isDest g (d, y) p z = true → (G z).any (·.ty.views) = true → b = [] := by
-    intro z hz h1 h2
-    simp only [isDest, Bool.or_eq_true, beq_iff_eq, Bool.and_eq_true, List.any_eq_true] at h1
-    rcases h1 with h1 | ⟨h1, s, h3, h4⟩
-    · rw [h1] at hz; simp at hz
-    · rcases keep h1 with k | k
-      · exact k
-      · rcases R.img s h3 with h | ⟨w, h, _⟩ | ⟨a, h5, h6, _⟩
-        · rw [noghost z (by rw [← h4]; exact h)] at h2; cases h2
-        · rw [← h4, h] at hz; simp at hz
-        · exact absurd h6 (k a h5)
-  have ok : (bg.any fun s => isDest g (d, y) p s.1.1 && (G s.1.1).any (·.ty.views)) = false := by
-    simp only [List.any_eq_false, Bool.and_eq_true, not_and]
-    intro s hs h1 h2
-    rcases hb s hs with h | ⟨w, h, h3⟩ | ⟨a, h3, h4, h5⟩
-    · rw [noghost _ h] at h2; exact absurd h2 (by simp)
-    · have := hn _ h3
-      rw [h] at h1 h2
-      simp [dest w h1, views w h2] at this
-    · rw [far _ (S.below _ s h5) h1 h2] at h3; cases h3
-  refine ⟨_, by simp only [Stores.spread, ok]; rfl, S.pos, S.below, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨⟨S.pos, S.below, S.slots, ?_, ?_, ?_, ?_, ?_⟩, ?_⟩
   · intro z
     have hl := S.loc z
     have hv := views z
-    by_cases h1 : (isDest g (d, y) p (d, z) && (G (d, z)).any (·.ty.views)) = true
-    · have h1' := h1
-      simp only [Bool.and_eq_true] at h1'
-      have h2 : isDest e (1, y) p (1, z) = true ∧ (c (1, z)).any (·.ty.views) = true :=
-        ⟨dest z h1'.1, hv h1'.2⟩
-      simp only [h1, ite_eq_left h2, ite_true]
-      cases hc : c (1, z) with
-      | none => rw [hc] at hl; rw [hl.none_]; trivial
-      | some e1 =>
-        rw [hc] at hl
-        obtain ⟨g1, hg, R1⟩ := hl.left
-        rw [hg]
+    simp only [spreadW]
+    cases hc : c (1, z) with
+    | none => rw [hc] at hl; rw [hl.none_]; trivial
+    | some e1 =>
+      rw [hc] at hl
+      obtain ⟨g1, hg, R1⟩ := hl.left
+      rw [hg, hc] at hv
+      simp only [hg, Option.map_some, Option.any_some]
+      by_cases h1 : (isDestW g (d, y) p (d, z) && g1.ty.views) = true
+      · have h1' := h1
+        simp only [Bool.and_eq_true] at h1'
+        have h2 : isDest e (1, y) p (1, z) = true ∧ e1.ty.views = true := ⟨dest z h1'.1, by simpa using hv (by simpa using h1'.2)⟩
+        simp only [h1, h2.1, h2.2, and_self, ite_true]
         refine ⟨R1.ty, R1.nils, R1.fine, fun s hs => ?_⟩
         rcases List.mem_append.1 hs with hs | hs
         · exact (R1.img s hs).mono fun a h => List.mem_append_left _ h
         · exact (hb s hs).mono fun a h => List.mem_append_right _ h
-    · simp only [h1, Bool.false_eq_true, ite_false, Option.map_id_fun', id]
-      by_cases h2 : isDest e (1, y) p (1, z) = true ∧ (c (1, z)).any (·.ty.views) = true
-      · simp only [ite_eq_left h2]
-        cases hc : c (1, z) with
-        | none => rw [hc] at hl; rw [hl.none_]; trivial
-        | some e1 =>
-          rw [hc] at hl
-          obtain ⟨g1, hg, R1⟩ := hl.left
-          rw [hg]
-          exact ⟨R1.ty, R1.nils, R1.fine, fun s hs => (R1.img s hs).mono fun a h => List.mem_append_left _ h⟩
-      · simp only [ite_eq_right h2, Option.map_id_fun', id]; exact hl
+      · simp only [h1, Bool.false_eq_true, ite_false]
+        split
+        · exact ⟨R1.ty, R1.nils, R1.fine, fun s hs => (R1.img s hs).mono fun a h => List.mem_append_left _ h⟩
+        · exact R1
   · intro z hz
     have h := S.out z hz
-    by_cases h1 : (isDest g (d, y) p z && (G z).any (·.ty.views)) = true
-    · have h1' := h1
-      simp only [Bool.and_eq_true] at h1'
-      have hb0 := far z hz h1'.1 h1'.2
-      simp only [h1, ite_true]
-      cases hg : G z with
-      | none => rw [hg] at h; exact h
-      | some g1 =>
-        rw [hg] at h
+    simp only [spreadW]
+    cases hg : G z with
+    | none => rw [hg] at h; exact h
+    | some g1 =>
+      rw [hg] at h
+      simp only [Option.map_some]
+      split
+      · rename_i h1
+        simp only [Bool.and_eq_true] at h1
         cases h0 : G0 z with
         | none => rw [h0] at h; exact h
         | some e1 =>
@@ -478,14 +555,12 @@ theorem Sim.spread (S : Sim d σ G0 T N c G) {e g y p b bg c'} (R : Rel d σ e g
           refine ⟨a, n, f, fun s hs => ?_⟩
           rcases List.mem_append.1 hs with hs | hs
           · exact i s hs
-          · have := hb s hs; rw [hb0] at this
-            rcases this with h | ⟨_, _, h⟩ | ⟨_, h, _⟩
+          · rcases S.far R hb keep hz h1.1 (by simp [hg, h1.2]) hs with h | ⟨f, h, h', _⟩
             · exact .inr h
-            · cases h
-            · cases h
-    · simp only [h1, Bool.false_eq_true, ite_false, Option.map_id_fun', id]; exact h
+            · rw [h0] at h; cases h; exact .inl h'
+      · exact h
   · intro z g1 hz h hs s hsb
-    simp only [Option.map_eq_some_iff] at h
+    simp only [spreadW, Option.map_eq_some_iff] at h
     obtain ⟨g2, hg, h⟩ := h
     split at h
     · rename_i h1
@@ -493,35 +568,73 @@ theorem Sim.spread (S : Sim d σ G0 T N c G) {e g y p b bg c'} (R : Rel d σ e g
       subst h
       rcases List.mem_append.1 hsb with k | k
       · exact S.low z g2 hz hg hs s k
-      · have := hb s k; rw [far z hz h1.1 h1.2] at this
-        rcases this with h | ⟨_, _, h⟩ | ⟨_, h, _⟩
+      · rcases hb s k with h | ⟨w, _, h, hw, _⟩ | ⟨_, _, _, m, h, _⟩
         · omega
-        · cases h
-        · cases h
+        · rcases S.far R hb keep hz h1.1 (by simp [hg, h1.2]) k with h' | ⟨f, h0, h', _⟩
+          · omega
+          · -- what the caller's variable held came from below
+            have ho := S.out z hz
+            rw [h0, hg] at ho
+            exfalso
+            rcases keep (by
+              have := h1.1
+              simp only [isDestW, Bool.or_eq_true, beq_iff_eq, Bool.and_eq_true] at this
+              exact (this.resolve_left (by intro h; rw [h] at hz; simp at hz)).1) with k' | k' | k'
+            · rw [k'] at hw; cases hw
+            · have := h1.1
+              simp only [isDestW, Bool.or_eq_true, beq_iff_eq, Bool.and_eq_true, List.any_eq_true] at this
+              rcases this with this | ⟨_, a, a1, a2, _⟩
+              · rw [this] at hz; simp at hz
+              · rcases R.img a a1 with a3 | ⟨_, _, a3, _⟩ | ⟨a', a3, a4, _⟩
+                · have := S.noghost (z := z) (by rw [← a2]; exact a3)
+                  rw [hg] at this; simp [h1.2] at this
+                · rw [← a2, a3] at hz; simp at hz
+                · exact k' a' a3 a4
+            · simp only [returns, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at k'
+              have := k'.1 _ hw
+              simp [inside] at this
+        · have := S.below _ _ _ h; exact this
     · subst h; exact S.low z g2 hz hg hs s hsb
   · intro n g1 h
-    simp only [Option.map_eq_some_iff] at h
+    simp only [spreadW, Option.map_eq_some_iff] at h
     obtain ⟨g2, hg, h⟩ := h
     have := S.ghost n g2 hg
     split at h
     · rename_i h1
-      simp only [Bool.and_eq_true, noghost (0, n) rfl, Bool.false_eq_true, and_false] at h1
+      simp only [Bool.and_eq_true, this.1, Ty.views, Bool.false_eq_true, and_false] at h1
     · subst h; exact this
   · intro z hz ht
-    simp [S.up z hz ht]
+    simp [spreadW, S.up z hz ht]
+  · intro a ha f hf hv
+    cases h1 : isDestW g (d, y) p a.1.1 with
+    | false => rfl
+    | true =>
+      exfalso
+      rcases hb a ha with h | ⟨w, m, h, h3, _⟩ | ⟨a', _, _, m, h5, _⟩
+      · have := S.noghost h
+        rw [hf] at this; simp [hv] at this
+      · have := hn _ h3
+        rw [h] at h1 hf
+        have hw := views w (by simp [hf, hv])
+        simp [dest w h1, hw] at this
+      · rcases S.far R hb keep (S.below _ _ _ h5) h1 (by simp [hf, hv]) ha with h | ⟨_, _, _, h⟩
+        · have := S.noghost h
+          rw [hf] at this; simp [hv] at this
+        · exact h rfl
 
 /-! ## Every statement but calls and raw code -/
 
 theorem keep_of {y z : Nat} {p : Path} {c1 e f} (h : moveOut c (1, z) = some (c1, f)) (hy : c1 (1, y) = some e)
     (k : (!p.contains .star || match c (1, y), c (1, z) with
-      | some e, some f => (inner f.ty f.bound).isEmpty || e.bound.all (·.1.1.1 != 0)
-      | _, _ => true) = true) (hp : p.contains .star = true) : f.bound = [] ∨ ∀ a ∈ e.bound, a.1.1.1 ≠ 0 := by
+      | some e, some f => (inner f.ty f.bound).isEmpty || e.bound.all (·.1.1.1 != 0) || returns (inner f.ty f.bound) e
+      | _, _ => true) = true) (hp : p.contains .star = true) : May f.bound e := by
   obtain ⟨f0, h0, _, rfl, rfl⟩ := moveOut_inv h
   have hne : ((1, y) : Var) ≠ (1, z) := by intro h; rw [h] at hy; simp at hy
   rw [set_ne _ _ hne] at hy
   obtain ⟨e0, h1, _, hb, _⟩ := access_inv hy
   simp only [hp, h1, h0, Bool.not_true, Bool.false_or, Bool.or_eq_true, List.isEmpty_iff, List.all_eq_true, bne_iff_ne] at k
-  rw [hb]; exact k
+  simp only [May, returns, hb] at k ⊢
+  exact or_assoc.1 k
 
 theorem keep_plain {z : Nat} {c1 f} {q : Bool} (h : moveOut c (1, z) = some (c1, f)) (k : ((c (1, z)).all (plain ·.ty) && q) = true) :
     plain f.ty = true ∧ q = true := by
@@ -537,15 +650,18 @@ theorem wrap {α} {o : Option α} {v} {f : α → Option Env} {Q : Env → Prop}
 
 theorem ne_iff {a b : Nat} : ((1, a) : Var) = (1, b) ↔ ((d, a) : Var) = (d, b) := by simp
 
-theorem step_sim (S : Sim d σ G0 T N c G) {q c'} (kp : keeps c q = true) (h : Stores.check c (inFrame 1 q) = some c') :
-    ∃ G', Stores.check G (inFrame d q) = some G' ∧ Sim d σ G0 T N c' G' := by
+theorem step_sim {st : St} (I : Inv G st) (S : Sim d σ G0 T N c G) {q c'} (kp : keeps c q = true)
+    (h : Stores.check c (inFrame 1 q) = some c') : ∃ G', Good G' (step st (inFrame d q)) ∧ Sim d σ G0 T N c' G' := by
+  have old : (∃ G', Stores.check G (inFrame d q) = some G' ∧ Sim d σ G0 T N c' G') →
+      ∃ G', Good G' (step st (inFrame d q)) ∧ Sim d σ G0 T N c' G' := fun ⟨G', a, b⟩ => ⟨G', step_sound I a, b⟩
   have nil_ : ∀ {b : List (Src × Mode)}, ∀ s ∈ ([] : List (Src × Mode)), Img d σ b s := fun s h => by cases h
   cases q with
-  | int x => exact S.fresh h (.new (fun _ h => h) nil_ .int)
-  | lin x => exact S.fresh h (.new (fun _ h => h) nil_ .lin)
-  | code x g => exact S.fresh h (.new (fun _ h => h) nil_ .code)
-  | nil x t => exact S.fresh h (.new (fun _ h => h) nil_ (.opt (.refl t kp)))
+  | int x => refine old ?_; exact S.fresh h (.new (fun _ h => h) nil_ .int)
+  | lin x => refine old ?_; exact S.fresh h (.new (fun _ h => h) nil_ .lin)
+  | code x g => refine old ?_; exact S.fresh h (.new (fun _ h => h) nil_ .code)
+  | nil x t => refine old ?_; exact S.fresh h (.new (fun _ h => h) nil_ (.opt (.refl t kp)))
   | borrow x k y p =>
+    refine old ?_
     simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
     obtain ⟨⟨e, t⟩, h1, h2⟩ := h
     obtain ⟨g, u, k1, tu, span, R, _, _⟩ := S.place h1
@@ -558,7 +674,7 @@ theorem step_sim (S : Sim d σ G0 T N c G) {q c'} (kp : keeps c q = true) (h : S
           split at hs <;> simp at hs
           rename_i ht
           subst hs
-          exact .inr (.inl ⟨y, rfl, by simp [ht]⟩)
+          exact .inr (.inl ⟨y, k, rfl, by simp [ht], id⟩)
         · split at hs
           · rename_i ht
             exact (R.img s hs).mono fun a h => List.mem_append_right _ (by
@@ -566,6 +682,7 @@ theorem step_sim (S : Sim d σ G0 T N c G) {q c'} (kp : keeps c q = true) (h : S
           · cases hs) (.view tu))
     exact ⟨G', ⟨_, k1, k2⟩, k3⟩
   | copy x y p =>
+    refine old ?_
     simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
     obtain ⟨⟨e, t⟩, h1, h2⟩ := h
     obtain ⟨g, u, k1, tu, _, R, _, _⟩ := S.place h1
@@ -580,6 +697,7 @@ theorem step_sim (S : Sim d σ G0 T N c G) {q c'} (kp : keeps c q = true) (h : S
         exact List.mem_filterMap.2 ⟨m, R.nils m hm, by simpa using hn⟩) (R.inner tu) tu)
     exact ⟨G', ⟨_, k1, by simpa only [tu.copyable ht, ite_true] using k2⟩, k3⟩
   | move x y =>
+    refine old ?_
     simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
     obtain ⟨⟨c1, e⟩, h1, h2⟩ := h
     obtain ⟨G1, g, k1, R, S1, _⟩ := S.moveOut h1
@@ -589,6 +707,7 @@ theorem step_sim (S : Sim d σ G0 T N c G) {q c'} (kp : keeps c q = true) (h : S
     obtain ⟨G', k2, k3⟩ := S1.fresh h2 R
     exact ⟨G', ⟨_, k1, by simp only [← ne_iff (d := d), hxy, ite_false]; exact k2⟩, k3⟩
   | pair x y z =>
+    refine old ?_
     simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
     obtain ⟨⟨c1, e⟩, h1, ⟨c2, f⟩, h2, h3⟩ := h
     obtain ⟨G1, g, k1, R, S1, _⟩ := S.moveOut h1
@@ -613,6 +732,7 @@ theorem step_sim (S : Sim d σ G0 T N c G) {q c'} (kp : keeps c q = true) (h : S
     simp only [S.hit R a, Prod.mk.injEq, true_and, b, e]
     exact k3
   | unpack x y z =>
+    refine old ?_
     simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
     obtain ⟨⟨c1, e⟩, h1, h2⟩ := h
     obtain ⟨G1, g, k1, R, S1, _⟩ := S.moveOut h1
@@ -629,6 +749,7 @@ theorem step_sim (S : Sim d σ G0 T N c G) {q c'} (kp : keeps c q = true) (h : S
     rw [ite_eq_right (by simpa using hn)]
     exact Option.bind_eq_some_iff.2 ⟨_, k2, k3⟩
   | take x y p =>
+    refine old ?_
     simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
     obtain ⟨⟨e, t⟩, h1, h2⟩ := h
     obtain ⟨g, u, k1, tu, _, R, _, _⟩ := S.place h1
@@ -640,6 +761,7 @@ theorem step_sim (S : Sim d σ G0 T N c G) {q c'} (kp : keeps c q = true) (h : S
       (g := { ty := .opt u, bound := inner (.opt u) g.bound }) (.new (fun _ h => h) (R.inner tu) tu)
     exact ⟨G', ⟨_, k1, k2⟩, k3⟩
   | unwrap x y =>
+    refine old ?_
     simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
     obtain ⟨⟨c1, e⟩, h1, h2⟩ := h
     obtain ⟨G1, g, k1, R, S1, _⟩ := S.moveOut h1
@@ -651,6 +773,7 @@ theorem step_sim (S : Sim d σ G0 T N c G) {q c'} (kp : keeps c q = true) (h : S
     obtain ⟨G', k2, k3⟩ := S1.fresh h2 (g := { ty := u, bound := g.bound }) (.new (fun _ h => h) R.img tu)
     exact ⟨G', ⟨_, k1, by simp only [hg, Prod.mk.injEq, true_and, hxy, ite_false]; exact k2⟩, k3⟩
   | use k y p =>
+    refine old ?_
     simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
     obtain ⟨⟨e, t⟩, h1, h2⟩ := h
     obtain ⟨g, u, k1, tu, _, R, _, _⟩ := S.place h1
@@ -660,6 +783,7 @@ theorem step_sim (S : Sim d σ G0 T N c G) {q c'} (kp : keeps c q = true) (h : S
     subst h2
     exact ⟨_, ⟨_, k1, by simp only [tu.plain (by rw [ht]; rfl), ht, ite_true]⟩, S.access y p k⟩
   | drop x =>
+    refine old ?_
     simp only [inFrame, Stores.check] at h ⊢
     split at h <;> try simp at h
     rename_i e he
@@ -668,6 +792,7 @@ theorem step_sim (S : Sim d σ G0 T N c G) {q c'} (kp : keeps c q = true) (h : S
     obtain ⟨g, hg, R⟩ := hl.left
     exact ⟨_, by simp only [hg, R.ty.consumed R.nils hc, ite_true]; rfl, (S.access x [] .w).set x (by trivial)⟩
   | consume x =>
+    refine old ?_
     simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
     obtain ⟨⟨c1, e⟩, h1, h2⟩ := h
     obtain ⟨G1, g, k1, R, S1, _⟩ := S.moveOut h1
@@ -677,16 +802,17 @@ theorem step_sim (S : Sim d σ G0 T N c G) {q c'} (kp : keeps c q = true) (h : S
     subst h2
     exact ⟨_, ⟨_, k1, by simp only [R.ty.plain (by rw [ht]; rfl), ht, ite_true]⟩, S1⟩
   | store y p z =>
-    simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
-    obtain ⟨⟨c1, f⟩, h1, h2⟩ := h
-    obtain ⟨G1, g, k1, R, S1, fs⟩ := S.moveOut h1
-    obtain ⟨kt, kp⟩ := keep_plain h1 kp
-    have gt : g.ty = f.ty := R.ty.plain kt
-    simp only at h2
-    refine wrap k1 ?_
-    simp only
     by_cases hp : p = []
-    · simp only [hp, ite_true] at h2 ⊢
+    · refine old ?_
+      simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
+      obtain ⟨⟨c1, f⟩, h1, h2⟩ := h
+      obtain ⟨G1, g, k1, R, S1, fs⟩ := S.moveOut h1
+      obtain ⟨kt, kp⟩ := keep_plain h1 kp
+      have gt : g.ty = f.ty := R.ty.plain kt
+      simp only at h2
+      refine wrap k1 ?_
+      simp only
+      simp only [hp, ite_true] at h2 ⊢
       have hl := S1.loc y
       cases hy : c1 (1, y) with
       | none =>
@@ -709,7 +835,12 @@ theorem step_sim (S : Sim d σ G0 T N c G) {q c'} (kp : keeps c q = true) (h : S
         rw [ite_eq_right]
         simp only [R1.ty.plain (by rw [hn.1.1]; exact kt), gt, hn.1.1, S1.hit R hn.2, consumed_mono R1.nils (by simpa [hn.1.1] using hn.1.2)]
         simp
-    · simp only [hp, ite_false, Option.bind_eq_some_iff] at h2 ⊢
+    · simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+      obtain ⟨⟨c1, f⟩, h1, h2⟩ := h
+      obtain ⟨G1, g, k1, R, S1, fs⟩ := S.moveOut h1
+      obtain ⟨kt, kp⟩ := keep_plain h1 kp
+      have gt : g.ty = f.ty := R.ty.plain kt
+      simp only [hp, ite_false, Option.bind_eq_some_iff] at h2
       obtain ⟨⟨e, t⟩, h3, h4⟩ := h2
       obtain ⟨g1, u, k3, tu, _, R1, hy, hg⟩ := S1.place h3
       simp only at h4
@@ -718,26 +849,24 @@ theorem step_sim (S : Sim d σ G0 T N c G) {q c'} (kp : keeps c q = true) (h : S
       simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Bool.not_eq_true, Bool.not_eq_true', Bool.not_eq_false,
           ne_eq, Classical.not_not] at hn
       obtain rfl := tu.plain (by rw [hn.1.1]; exact kt)
-      refine wrap k3 ?_
-      simp only
-      rw [ite_eq_right (by
-        simp only [gt, hn.1.1, S1.hit R hn.2, consumed_mono R1.nils (by simpa [hn.1.1] using hn.1.2)]
-        simp)]
       have nn : ∀ n ∈ f.nils.map (p ++ ·), n ∈ g.nils.map (p ++ ·) := by
         intro n h; simp only [List.mem_map] at h ⊢; exact h.imp fun m ⟨a, b⟩ => ⟨R.nils m a, b⟩
+      have hu : u = g.ty := hn.1.1.trans gt.symm
+      rw [hu] at k3
+      have go := fun {c2} => store_at (c2 := c2) I k1 hp k3 (by rw [← hu]; exact consumed_mono R1.nils (by simpa using hn.1.2)) (S1.hit R hn.2)
       split at h4
       · rename_i ht
         obtain ⟨c2, h5, h6⟩ := Option.bind_eq_some_iff.1 h4
         simp only [Option.some.injEq] at h6
         subst h6
-        obtain ⟨G2, a, b⟩ := (S1.access y p .w).spread R1 R.img (keep_of h1 hy kp) h5
-        exact ⟨_, by simp only [ht, ite_true]; exact Option.bind_eq_some_iff.2 ⟨G2, a, rfl⟩, b.addNils y _ nn⟩
+        obtain ⟨a, b⟩ := (S1.access y p .w).spread R1 R.img (keep_of h1 hy kp) h5
+        exact ⟨_, go (.inr (.inr ⟨rfl, b⟩)), a.addNils y _ nn⟩
       · rename_i ht
         simp only [Option.some.injEq] at h4
         subst h4
-        exact ⟨_, by simp only [ht]; rfl, (S1.access y p .w).addNils y _ nn⟩
+        exact ⟨_, go (.inr (.inl ⟨by rw [← hu]; simpa using ht, rfl⟩)), (S1.access y p .w).addNils y _ nn⟩
   | put y p z =>
-    simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h ⊢
+    simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
     obtain ⟨⟨c1, f⟩, h1, ⟨e, t⟩, h3, h4⟩ := h
     obtain ⟨G1, g, k1, R, S1, fs⟩ := S.moveOut h1
     obtain ⟨kt, kp⟩ := keep_plain h1 kp
@@ -748,18 +877,95 @@ theorem step_sim (S : Sim d σ G0 T N c G) {q c'} (kp : keeps c q = true) (h : S
     rename_i hn
     simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Bool.not_eq_true, ne_eq, Classical.not_not] at hn
     obtain rfl := tu.plain (by rw [hn.1]; exact kt)
-    suffices k : ∃ G', (if (decide (u ≠ .opt g.ty) || hit g (d, y) p .w) = true then none
-        else if u.views = true then spread (Stores.access G1 (d, y) p .w) g1 (d, y) p g.bound
-          else some (Stores.access G1 (d, y) p .w)) = some G' ∧ Sim d σ G0 T N c' G' by
-      obtain ⟨G', a, b⟩ := k; exact ⟨G', ⟨_, k1, _, k3, a⟩, b⟩
-    rw [ite_eq_right (by simp only [gt, hn.1, S1.hit R hn.2]; simp)]
+    have go := fun {c2} => put_at (c' := c2) I k1 k3 (by rw [gt, hn.1]) (S1.hit R hn.2)
     split at h4
-    · rename_i ht
-      simp only [ht, ite_true]
-      exact (S1.access y p .w).spread R1 R.img (keep_of h1 hy kp) h4
+    · obtain ⟨a, b⟩ := (S1.access y p .w).spread R1 R.img (keep_of h1 hy kp) h4
+      exact ⟨_, go (.inr (.inr ⟨rfl, b⟩)), a⟩
     · rename_i ht
       simp only [Option.some.injEq] at h4
       subst h4
-      exact ⟨_, by simp only [ht]; rfl, S1.access y p .w⟩
+      exact ⟨_, go (.inr (.inl ⟨by simpa using ht, rfl⟩)), S1.access y p .w⟩
+
+theorem place_read {e t} {y : Var} {p} (h : place c y p .w = some (e, t)) : place c y p .r = some (e, t) := by
+  simp only [Stores.place] at h ⊢
+  split at h <;> try cases h
+  split at h <;> try cases h
+  split at h <;> simp_all
+
+/-- What is copied out of the slots of a parameter is what they held, by both accounts. -/
+theorem basic_sim {st : St} (I : Inv G st) (S : Sim d σ G0 T N c G) {q c'} (kp : keeps c q = true)
+    (h : basic c q = some c') : ∃ G', Good G' (step st (inFrame d q)) ∧ Sim d σ G0 T N c' G' := by
+  cases q
+  case copy x y p =>
+    simp only [basic] at h
+    split at h
+    case h_2 => exact step_sim I S kp h
+    rename_i e t hw
+    split at h
+    case isFalse => exact step_sim I S kp h
+    rename_i hc
+    simp only [Bool.and_eq_true] at hc
+    obtain ⟨⟨h3, ct⟩, hl⟩ := hc
+    obtain ⟨g, u, k1, tu, _, R, _, hg⟩ := S.place hw
+    have k2 := place_read k1
+    have cu := tu.still ct
+    obtain ⟨P, L, q1, hy, hs, hP, _, _, q7, _⟩ := access_ok I k2
+    obtain ⟨P', _, _, _, _, hP', hm, _⟩ := access_ok I k1
+    rw [hP] at hP'; cases hP'
+    obtain ⟨b, hb, e1, e2, f, hf, hfT⟩ := landedW I hy hs hP (List.mem_map.2 ⟨.star, List.contains_iff_mem.1 h3, rfl⟩) (hm rfl) (place_reach k2)
+    -- the source of the value, by both accounts
+    have key : ∃ B, Held (Stores.access G (d, y) p .r) { st with live := L } P.v ⟨u, B, false, nilsAt g.nils p⟩ ∧
+        (u.views = true → ∀ s ∈ B, Img d σ (e.bound.map mark) s) := by
+      cases hv : u.views with
+      | false => exact ⟨_, held_copy I k2 (by simp only [Ty.still, Bool.and_eq_true] at cu; exact cu.1) hy hs hP q7, by simp⟩
+      | true =>
+        have hsp : f.ty.spans = true := still_spans hfT (own_pt (pt_get hP)).1 cu hv
+        have out : ∃ i, (P.loc.1, Mode.w) ∈ (σ i [.fst]).map (fun b => (b.1.1, b.2)) ∧ slots i ∈ e.bound := by
+          simp only [leads, List.all_eq_true, Bool.or_eq_true, beq_iff_eq] at hl
+          rcases R.img b hb with h0 | ⟨w, m, h0, h1, h2⟩ | ⟨a, h1, h0, m, h2, h4⟩
+          · rw [e1] at h0
+            have := (S.ghost P.loc.1.2 f (by rw [← hf, ← h0])).1
+            rw [this] at hsp; cases hsp
+          · have := (hl _ h1).resolve_left (by simp [h2 e2])
+            have hw := S.loc w
+            rw [← h0, e1, hf] at hw
+            obtain ⟨e', he', R'⟩ := hw.right
+            simp [he', R'.ty.spans hsp] at this
+          · obtain ⟨rfl, ha⟩ := h4 e2
+            have := (hl _ h1).resolve_left (by simp [ha])
+            simp only [h0, ite_true, isSlots, beq_iff_eq] at this
+            refine ⟨a.1.1.2, List.mem_map.2 ⟨_, by rw [this] at h2; exact h2, by simp [e1]⟩, this ▸ h1⟩
+        obtain ⟨i, hi, hie⟩ := out
+        obtain ⟨b', hb', hbe⟩ := List.mem_map.1 hi
+        simp only [Prod.mk.injEq] at hbe
+        have hlow : P.loc.1.1 < d := by rw [← hbe.1]; exact S.below _ _ _ hb'
+        have ho := S.out _ hlow
+        rw [hf] at ho
+        cases h0 : G0 P.loc.1 with
+        | none =>
+          rw [h0] at ho
+          have := (S.ghost P.loc.1.2 f (by rw [← hf]; congr 1; exact Prod.ext ho.symm rfl)).1
+          rw [this] at hsp; cases hsp
+        | some f0 =>
+          rw [h0] at ho
+          obtain ⟨a1, _, a3, a4⟩ := ho
+          obtain ⟨fs, fb⟩ := S.slots.all i b' hb' hbe.2 f0 (by rw [hbe.1]; exact h0) (by rw [← a1]; exact hsp)
+          refine ⟨_, held_down I k2 cu hy hs hP q7 hf (a3.1 fs), fun _ s hs => ?_⟩
+          obtain ⟨a, ha, rfl⟩ := List.mem_map.1 hs
+          rcases a4 a ha with h | h
+          · refine .inr (.inr ⟨inside i, List.mem_map.2 ⟨_, hie, by simp [mark, isSlots, slots]⟩, rfl, .r, fb a h, by simp [down]⟩)
+          · exact .inl h
+    obtain ⟨B, H, hB⟩ := key
+    obtain ⟨G', k3, k4⟩ := (S.access y p .r).fresh h (g := ⟨u, inner u B, false, nilsAt g.nils p⟩) (.new (by
+        intro n hn
+        obtain ⟨m, hm, hn⟩ := List.mem_filterMap.1 hn
+        exact List.mem_filterMap.2 ⟨m, R.nils m hm, by simpa using hn⟩) (by
+        intro s hs
+        obtain ⟨hv, hs⟩ := inner_mem hs
+        simp only [Stores.inner, tu.views hv, ite_true]
+        exact hB hv s hs) tu)
+    obtain ⟨s', m1, m2⟩ := give (inv_access I q7) H.trim k3
+    exact ⟨G', by simpa only [Good, inFrame, step, q1, bind, Res.bind, m1] using m2, k4⟩
+  all_goals exact step_sim I S kp h
 
 end Vestra.Stores.Joined

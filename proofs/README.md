@@ -9,6 +9,7 @@ python3 compare.py 100000        # compares the Lean checkers with
 python3 compare_calls.py 30000   # experiments/calculus/core.py
 python3 compare_stores.py 60000
 python3 compare_joined.py 30000
+python3 compare_joined.py --moves 20000
 python3 compare_closures.py 20000
 python3 compare_errors.py 15000
 ```
@@ -127,7 +128,7 @@ Stricter than SPEC.md:
 
 - A callee stores nothing that has a source where the caller sees it (`keeps`). §5.4 lets a
   parameter that holds one view rearrange what is behind it, as in sorting a
-  `MutSpan[Str]`, or a cursor passed `inout` that advances itself. That is tested, not proved.
+  `MutSpan[Str]`, or a cursor passed `inout` that advances itself. Step 10 adds most of that.
 - Borrowing through a `Span` that a `read` or `inout` parameter holds also names the parameter.
 
 As in step 2, a `read` or `inout` parameter is a view made just before the call, and
@@ -234,14 +235,50 @@ program that the finer checker accepts never gets stuck.** So two slots behind o
 and a cursor may be moved on, and afterwards nothing new is known to be in the slots. The machine, the invariant
 and the proofs of steps 3 to 8 are unchanged.
 
-- It is about straight-line code. `Vestra/Joined.lean` still uses the rule of step 3, so a function that is given
-  `p` as a parameter is not covered (`keeps`, step 4).
+- It is about straight-line code. Step 10 carries it to functions that are given `p` as a parameter.
 - `take` has the rule of step 3. A finer one like that for `copy` is tested, weakly, and not proved: what is taken
   may be able to write, and the invariant does not say that two variables cannot each be made from the other.
 - On 20,000 random programs of this shape the finer rule accepts 1,778 that the rule of step 3 refuses, and refuses
   2,630 that run without getting stuck. On those and 20,000 general ones it refuses none that the rule of step 3 accepts.
 
+## Step 10, the same behind a parameter: proved
+
+`Vestra/Joined.lean` again, with `Vestra/StoresKept.lean` (theorem `sound`, as before). A parameter may be marked
+`moves`. The function may then copy a view out of the slots behind it, and store there what it found in them.
+So it can swap two slots, move a cursor on, or lend the slots to another such function. **If every function is accepted,
+`main` never gets stuck**, together with all of steps 2 to 8.
+
+Inside the function such a parameter has two sources, not one: its slots, and what they hold. A copy out
+of the slots is made from the second alone. At the call (`mix`), every variable that the argument may lead
+to is taken to hold what all of those slots hold. The machine is unchanged; how a function's account relates to the
+run is new. No hole was found.
+
+What is stricter than SPEC.md:
+
+- The slots are those directly behind the parameter. In an `inout MutSpan[Span[Int]]` they are one `MutSpan` further, and
+  are not covered.
+- What the slots hold may be copied and holds no `MutSpan` and no function value, at any depth.
+- Where an argument may lead to one of several variables, each is taken to hold afterwards what any of them held. SPEC.md
+  does not do this, and `Vestra/JoinedExamples.lean` has a correct program that is refused for it.
+- One call is not given both slots of its own caller's variables and slots of its caller's parameter.
+- A slot is not passed if it holds a view of a variable that the arguments also lead to and that holds views itself.
+- The parameters of closures cannot be marked. `take` has the rule of step 3.
+
+The conditions at the call are what the proof uses. We broke each of the five in turn, and found no program that was then
+accepted and got stuck: the older rules refused the bad ones already. So they may be stricter than needed. The
+condition inside the function, that what one parameter's slots hold is not stored behind another (H8), is needed.
+
 ## Do these prove the rules we test?
+
+`compare_joined.py --moves` lets functions rearrange, and sets `core.py` to the full rule of SPEC.md. Lean is stricter,
+so the two do not agree everywhere, and what counts is the other direction. On 20,000
+programs, 60,009 functions, Lean refused 2,662 that `core.py` accepts, and accepted none that `core.py` refuses. It accepted
+12,134 functions that may rearrange and 2,076 that call one. None of the 4,827 programs accepted as a whole got stuck.
+
+That last number is weak evidence. With the rule on what may be stored broken on purpose in Lean, in two ways, 10,000 programs
+showed 3 and 44 functions that only `core.py` refuses, and no program that got stuck. So the search notices a loose
+rule by the verdicts, and hardly by running. A first version noticed even less, as it took back nearly every
+statement that `core.py` refuses. That such a program does get stuck is shown by `across` in `Vestra/JoinedExamples.lean`.
 
 `compare_errors.py` compares written-out errors with `core.py`, which has `Result`, `try`, `throw`, `do`/`catch` and
 `match` as rules of their own. On 15,000 programs, 45,060 functions, 13,540 of them refused and 12,186 accepted that
@@ -295,7 +332,7 @@ checkers are compared, not the two machines.
 ## What it does not show
 
 - Escaping closures, and that a compiler finds the captures of a closure correctly.
-- Stores of views through a parameter, which §5.4 allows in part (see steps 4 and 9).
+- All the stores of views through a parameter that §5.4 allows (see step 10 for what is left out).
 - That the model says what SPEC.md says. A person has to judge that.
 - That real `RawMemory` code keeps its promises. Step 2 says what two kinds of it owe
   (`Fn.core`), and that this is enough.

@@ -108,22 +108,31 @@ theorem held_access (I : Inv c s) {w f z y p e T L l thr v} (H : Held c s w f) (
 
 /-! ## The checker's state after a store -/
 
+/-- As `spread`, but only where the store may arrive. -/
+def spreadW (c : Env) (e : Ent) (y : Var) (p : Path) (b : List (Src × Mode)) : Env := fun d =>
+  (c d).map fun f => if isDestW e y p d && f.ty.views then { f with bound := f.bound ++ b } else f
+
+/-- The ways to say what is known after a value with bound `b` is stored. The checker of step 3 uses the first two. -/
+def Spreads (c1 : Env) (e : Ent) (y : Var) (p : Path) (T : Ty) (b : List (Src × Mode)) (c2 : Env) : Prop :=
+  (T.views = true ∧ spread c1 e y p b = some c2) ∨ (T.views = false ∧ c2 = c1) ∨
+    (c2 = spreadW c1 e y p b ∧ ∀ a ∈ b, ∀ f, c1 a.1.1 = some f → f.ty.views = true → isDestW e y p a.1.1 = false)
+
 /-- `c1` is the state after the access, `c'` what the checker makes of it. -/
 theorem mk_put {c1 c2 : Env} {s1 : St} {y p e e1 P T w g} (I : Inv c1 s1) (hy : c1 y = some e1) (hs : e1.spoiled = false)
     (he : e1.bound = e.bound) (hP : pt s1 y (emb p) = some P) (hm : P.m = .w) (hT : e1.ty.reach (emb p) = some T)
     (quiet : ∀ z f, z ≠ y → c1 z = some f → f.spoiled = false → hit f y p .w = false)
     (W : Held c1 s1 w g) (gT : g.ty = T) (gq : hit g y p .w = false)
     (nl : ∀ n ∈ e1.nils, ¬ Along (emb n) (emb p))
-    (sp : (T.views = true ∧ spread c1 e y p g.bound = some c2) ∨ (T.views = false ∧ c2 = c1)) :
+    (sp : Spreads c1 e y p T g.bound c2) :
     Put c1 s1 (addNils c2 y (g.nils.map (p ++ ·))) y p e1 P T w g := by
-  have dq : ∀ z, isDest e1 y p z = isDest e y p z := by intro z; simp [isDest, he]
+  have dq : ∀ z, isDestW e1 y p z = isDestW e y p z := by intro z; simp [isDestW, he]
   -- what became of each entry
   have key : ∀ z, (c2 z).isSome = (c1 z).isSome ∧ ∀ f2, c2 z = some f2 → ∃ f, c1 z = some f ∧ f2.ty = f.ty ∧
       f2.spoiled = f.spoiled ∧ f2.nils = f.nils ∧ (∀ b ∈ f.bound, b ∈ f2.bound) ∧
       (∀ b ∈ f2.bound, b ∈ f.bound ∨ b ∈ g.bound ∧ b.1.1 ≠ z) ∧
-      (T.views = true → f.ty.views = true → isDest e1 y p z = true → ∀ b ∈ g.bound, b ∈ f2.bound ∧ b.1.1 ≠ z) := by
+      (T.views = true → f.ty.views = true → isDestW e1 y p z = true → ∀ b ∈ g.bound, b ∈ f2.bound ∧ b.1.1 ≠ z) := by
     intro z
-    rcases sp with ⟨hv, h⟩ | ⟨hv, rfl⟩
+    rcases sp with ⟨hv, h⟩ | ⟨hv, rfl⟩ | ⟨rfl, hn⟩
     · simp only [spread] at h
       split at h
       · cases h
@@ -148,9 +157,27 @@ theorem mk_put {c1 c2 : Env} {s1 : St} {y p e e1 P T w g} (I : Inv c1 s1) (hy : 
         · rename_i hd
           subst h2
           refine ⟨f, hf, rfl, rfl, rfl, fun _ h => h, fun _ h => .inl h, fun _ h1 h2 => absurd ?_ hd⟩
-          simp [hf, h1, ← dq, h2]
+          simp [hf, h1, isDestW.dest (e := e) (by rw [← dq]; exact h2)]
     · exact ⟨rfl, fun f2 h2 => ⟨f2, h2, rfl, rfl, rfl, fun _ h => h, fun _ h => .inl h,
         fun h => by rw [hv] at h; cases h⟩⟩
+    · refine ⟨by simp [spreadW], fun f2 h2 => ?_⟩
+      simp only [spreadW, Option.map_eq_some_iff] at h2
+      obtain ⟨f, hf, h2⟩ := h2
+      have ne : isDestW e y p z = true → f.ty.views = true → ∀ b ∈ g.bound, b.1.1 ≠ z := by
+        intro h1 h3 b hb h4
+        have := hn b hb f (h4 ▸ hf) h3
+        rw [h4, h1] at this; cases this
+      split at h2
+      · rename_i hd
+        simp only [Bool.and_eq_true] at hd
+        subst h2
+        exact ⟨f, hf, rfl, rfl, rfl, fun b hb => List.mem_append_left _ hb, fun b hb =>
+          (List.mem_append.1 hb).imp id (fun hb => ⟨hb, ne hd.1 hd.2 b hb⟩), fun _ _ _ b hb =>
+          ⟨List.mem_append_right _ hb, ne hd.1 hd.2 b hb⟩⟩
+      · rename_i hd
+        subst h2
+        refine ⟨f, hf, rfl, rfl, rfl, fun _ h => h, fun _ h => .inl h, fun _ h1 h2 => absurd ?_ hd⟩
+        simp [h1, ← dq, h2]
   refine ⟨I, hy, hs, hP, hm, hT, quiet, W, gT, gq, ?_, ?_⟩
   · intro x; rw [← (key x).1]; simp [addNils]
   · intro z f' h
@@ -375,8 +402,8 @@ theorem take_sound (I : Inv c s) {x y p c'} (h : check c (.take x y p) = some c'
       (by rw [pt_live (n := s.next)]; exact hP) (hm rfl) (by rw [k4]; exact place_reach h1) after_quiet held_nil rfl rfl k5
       (by
         cases hv : (Ty.opt A).views with
-        | true => exact .inl ⟨rfl, spread_nil⟩
-        | false => exact .inr ⟨rfl, rfl⟩)
+        | true => exact .inl ⟨hv, spread_nil⟩
+        | false => exact .inr (.inl ⟨hv, rfl⟩))
     simpa using this
   have V := H.held_out.trim
   simp only [k3] at V
@@ -451,25 +478,17 @@ theorem held_some {v e} (V : Held c s v e) : Held c s (.some_ v) ⟨.opt e.ty, e
   · exact V.nilw
   · exact V.src
 
-theorem put_sound (I : Inv c s) {y p z c'} (h : check c (.put y p z) = some c') : Good c' (step s (.put y p z)) := by
-  simp only [check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
-  obtain ⟨⟨c0, f⟩, h0, ⟨e, T⟩, h1, h2⟩ := h
-  simp only at h1 h2
-  split at h2
-  case isTrue => cases h2
-  rename_i hn
-  simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Bool.not_eq_true, ne_eq, Decidable.not_not] at hn
-  obtain ⟨rfl, hh⟩ := hn
+/-- A `put`, whatever the way to say where the value may be afterwards. -/
+theorem put_at (I : Inv c s) {y p z c' c0 f e T} (h0 : moveOut c z = some (c0, f)) (h1 : place c0 y p .w = some (e, T))
+    (hn : T = .opt f.ty) (hh : hit f y p .w = false) (sp : Spreads (access c0 y p .w) e y p T f.bound c') :
+    Good c' (step s (.put y p z)) := by
+  subst hn
   obtain ⟨w, k1, I0, W0, cz, qz, fs⟩ := take_ok I h0
   obtain ⟨P, L, q1, hy, hs, hP, hm, hf, q7, _⟩ := access_ok I0 h1
   have W1 := held_some (held_access I0 W0 cz qz fs h1 hh q1)
   obtain ⟨e1, r1, r2, r3, r4, r5⟩ := after (p := p) I0 hy hs
   have H := mk_put (e := e) (c2 := c') (inv_access I0 q7) r1 r2 r3
-    (by rw [pt_live (n := (s.gone z).next)]; exact hP) (hm rfl) (by rw [r4]; exact place_reach h1) after_quiet W1 rfl hh r5
-    (by
-      split at h2
-      · rename_i hv; exact .inl ⟨hv, h2⟩
-      · rename_i hv; exact .inr ⟨by simpa using hv, by simpa using h2.symm⟩)
+    (by rw [pt_live (n := (s.gone z).next)]; exact hP) (hm rfl) (by rw [r4]; exact place_reach h1) after_quiet W1 rfl hh r5 sp
   have := H.inv
   simp only [List.map_nil, addNils_nil] at this
   have hv : P.v = .nil ∨ ∃ u, P.v = .some_ u := by cases h : P.v <;> simp_all [Fits]
@@ -479,7 +498,46 @@ theorem put_sound (I : Inv c s) {y p z c'} (h : check c (.put y p z) = some c') 
   · rw [hv] at q1
     simp only [Good, step, k1, bind, Res.bind, q1]
 
+theorem put_sound (I : Inv c s) {y p z c'} (h : check c (.put y p z) = some c') : Good c' (step s (.put y p z)) := by
+  simp only [check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+  obtain ⟨⟨c0, f⟩, h0, ⟨e, T⟩, h1, h2⟩ := h
+  simp only at h1 h2
+  split at h2
+  case isTrue => cases h2
+  rename_i hn
+  simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Bool.not_eq_true, ne_eq, Decidable.not_not] at hn
+  refine put_at I h0 h1 hn.1 hn.2 ?_
+  split at h2
+  · rename_i hv; exact .inl ⟨hv, h2⟩
+  · rename_i hv; exact .inr (.inl ⟨by simpa using hv, by simpa using h2.symm⟩)
+
 /-! ## Store -/
+
+/-- A store into a place of a variable, whatever the way to say where the value may be afterwards. -/
+theorem store_at (I : Inv c s) {y p z c0 f e c2} (h0 : moveOut c z = some (c0, f)) (hp : ¬ p = [])
+    (h1 : place c0 y p .w = some (e, f.ty)) (hc : consumed e.nils p f.ty = true) (hh : hit f y p .w = false)
+    (sp : Spreads (access c0 y p .w) e y p f.ty f.bound c2) :
+    Good (addNils c2 y (f.nils.map (p ++ ·))) (step s (.store y p z)) := by
+  obtain ⟨w, k1, I0, W0, cz, qz, fs⟩ := take_ok I h0
+  obtain ⟨P, L, q1, hy, hs, hP, hm, hf, q7, _⟩ := access_ok I0 h1
+  have hT := place_reach h1
+  have hl : P.v.leaks = false := by
+    refine no_leak (s := s.gone z) hc ?_ ?_
+    · intro q R h3 hq
+      obtain ⟨R', _, a, b, _⟩ := sim (P' := P) (by rfl) hq
+      have := I0.typed y e _ R' hy (.inl hs) (pt_join hP a)
+      rw [reach_append, hT, b] at this
+      exact this
+    · intro q R h3 hq hR
+      obtain ⟨R', _, a, b, _⟩ := sim (P' := P) (by rfl) hR
+      rw [← b]
+      exact I0.nils y e _ R' hy hq (.inl hs) (emb_append p q ▸ pt_join hP a)
+  have W1 := held_access I0 W0 cz qz fs h1 hh q1
+  obtain ⟨e1, r1, r2, r3, r4, r5⟩ := after (p := p) I0 hy hs
+  have H := mk_put (e := e) (c2 := c2) (inv_access I0 q7) r1 r2 r3
+    (by rw [pt_live (n := (s.gone z).next)]; exact hP) (hm rfl) (by rw [r4]; exact hT) after_quiet W1 rfl hh r5 sp
+  have := H.inv
+  simpa [Good, step, k1, bind, Res.bind, hp, q1, hl] using this
 
 theorem store_sound (I : Inv c s) {y p z c'} (h : check c (.store y p z) = some c') : Good c' (step s (.store y p z)) := by
   simp only [check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
@@ -564,35 +622,15 @@ theorem store_sound (I : Inv c s) {y p z c'} (h : check c (.store y p z) = some 
     simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Bool.not_eq_true, ne_eq, Decidable.not_not,
       Bool.not_eq_true', Bool.not_eq_false] at hn
     obtain ⟨⟨rfl, hc⟩, hh⟩ := hn
-    have sp : ∃ c2, ((f.ty.views = true ∧ spread (access c0 y p .w) e y p f.bound = some c2) ∨
-        (f.ty.views = false ∧ c2 = access c0 y p .w)) ∧ addNils c2 y (f.nils.map (p ++ ·)) = c' := by
+    have sp : ∃ c2, Spreads (access c0 y p .w) e y p f.ty f.bound c2 ∧ addNils c2 y (f.nils.map (p ++ ·)) = c' := by
       split at h2
       · rename_i hv
         obtain ⟨c2, h2, h3⟩ := Option.bind_eq_some_iff.1 h2
         exact ⟨c2, .inl ⟨hv, h2⟩, Option.some.inj h3⟩
       · rename_i hv
-        exact ⟨_, .inr ⟨by simpa using hv, rfl⟩, Option.some.inj h2⟩
+        exact ⟨_, .inr (.inl ⟨by simpa using hv, rfl⟩), Option.some.inj h2⟩
     obtain ⟨c2, sp, h3⟩ := sp
-    obtain ⟨P, L, q1, hy, hs, hP, hm, hf, q7, _⟩ := access_ok I0 h1
-    have hT := place_reach h1
-    have hl : P.v.leaks = false := by
-      refine no_leak (s := s.gone z) hc ?_ ?_
-      · intro q R h3 hq
-        obtain ⟨R', _, a, b, _⟩ := sim (P' := P) (by rfl) hq
-        have := I0.typed y e _ R' hy (.inl hs) (pt_join hP a)
-        rw [reach_append, hT, b] at this
-        exact this
-      · intro q R h3 hq hR
-        obtain ⟨R', _, a, b, _⟩ := sim (P' := P) (by rfl) hR
-        rw [← b]
-        exact I0.nils y e _ R' hy hq (.inl hs) (emb_append p q ▸ pt_join hP a)
-    have W1 := held_access I0 W0 cz qz fs h1 hh q1
-    obtain ⟨e1, r1, r2, r3, r4, r5⟩ := after (p := p) I0 hy hs
-    have H := mk_put (e := e) (c2 := c2) (inv_access I0 q7) r1 r2 r3
-      (by rw [pt_live (n := (s.gone z).next)]; exact hP) (hm rfl) (by rw [r4]; exact hT) after_quiet W1 rfl hh r5 sp
-    have := H.inv
-    rw [h3] at this
-    simpa [Good, step, k1, bind, Res.bind, hp, q1, hl] using this
+    exact h3 ▸ store_at I h0 hp h1 hc hh sp
 
 /-! ## The theorem -/
 

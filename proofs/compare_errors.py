@@ -47,7 +47,7 @@ class Write:
         if not self.dead: self.go(self.int(), INT, "ok")
         f = self.f; use = [i for i, (x, m, t) in enumerate(f.params) if not (m == "read" and t == INT or m == "sink" and not nonescaping(t))]
         b = lambda v: str(v).lower()
-        ps = ", ".join(f"⟨{lty(t if m == 'sink' else View('r' if m == 'read' else 'w', t))}, {b(m != 'sink')}⟩" for _, m, t in f.params)
+        ps = ", ".join(f"⟨{lty(t if m == 'sink' else View('r' if m == 'read' else 'w', t))}, {b(m != 'sink')}, false⟩" for _, m, t in f.params)
         return f"⟨[{ps}], {lty(f.out)}, {use if nonescaping(f.out) else []}, false, .scope (block [{', '.join(self.out)}]), {self.R}⟩"
     def new(self): self.n += 1; return self.n - 1
     def b(self, q): self.out.append(f".base (.{q})")

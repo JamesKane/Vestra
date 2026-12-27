@@ -71,6 +71,25 @@ def Ty.copyable : Ty → Bool
   | .opt t => t.copyable
   | .lin | .code _ | .obj .. => false
 
+/-- Reaches no `MutSpan` and no closure. -/
+def Ty.calm : Ty → Bool
+  | .view m t => m == .r && t.calm
+  | .pair a b => a.calm && b.calm
+  | .opt t => t.calm
+  | .obj .. => false
+  | _ => true
+
+/-- May be copied, and nothing can be written through it. -/
+def Ty.still (t : Ty) : Bool := t.copyable && t.calm
+
+/-- Holds a `Span`, not behind another view. Of a closure nothing is known. -/
+def Ty.spans : Ty → Bool
+  | .view m _ => m == .r
+  | .pair a b => a.spans || b.spans
+  | .opt t => t.spans
+  | .obj .. => true
+  | _ => false
+
 def Mode.min : Mode → Mode → Mode
   | .w, m => m
   | .r, _ => .r
@@ -95,6 +114,9 @@ structure Ent where
   deriving Repr
 
 abbrev Env := Var → Option Ent
+
+/-- The same source, for reading only. -/
+def down (b : Src × Mode) : Src × Mode := (b.1, .r)
 
 def overlap (p q : Path) : Bool := p.isPrefixOf q || q.isPrefixOf p
 

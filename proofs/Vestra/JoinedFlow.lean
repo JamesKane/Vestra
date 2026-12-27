@@ -149,7 +149,7 @@ theorem LeO.trans {a b c} (h : LeO a b) (k : LeO b c) : LeO a c := by
 
 theorem Sim.forget [Known] {d σ G0 T N c c' G} (S : Sim d σ G0 T N c G) (h : ∀ y, LeO (c (1, y)) (c' (1, y))) :
     Sim d σ G0 T N c' G := by
-  refine ⟨S.pos, S.below, fun y => ?_, S.out, S.low, S.ghost, S.up⟩
+  refine ⟨S.pos, S.below, S.slots, fun y => ?_, S.out, S.low, S.ghost, S.up⟩
   have a := S.loc y
   have b := h y
   cases h1 : c (1, y) <;> cases h2 : c' (1, y) <;> cases h3 : G (d, y) <;> rw [h1] at a b <;> rw [h2] at b <;> rw [h3] at a <;>

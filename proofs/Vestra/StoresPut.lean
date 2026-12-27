@@ -185,6 +185,14 @@ theorem self_append {a u : List Nat} (h : a ++ u <+: a) : u = [] := by
 
 /-! ## The write -/
 
+/-- Where a store may arrive: `y`, and what `y` names that it may write. `isDest` is wider. -/
+def isDestW (e : Ent) (y : Var) (p : Path) (d : Var) : Bool :=
+  d == y || p.contains .star && e.bound.any fun b => b.1.1 == d && b.2 == .w
+
+theorem isDestW.dest {e y p d} (h : isDestW e y p d = true) : isDest e y p d = true := by
+  simp only [isDestW, isDest, Bool.or_eq_true, Bool.and_eq_true, List.any_eq_true] at h ⊢
+  exact h.imp id fun ⟨a, b, c, d⟩ => ⟨a, b, c, d.1⟩
+
 /-- What the checker makes sure of before `w`, held as `g`, is written to the place `y.p`,
 and what it then knows as `c'`. -/
 structure Put (c : Env) (s : St) (c' : Env) (y : Var) (p : Path) (e : Ent) (P : Pt) (T : Ty) (w : Val) (g : Ent) : Prop where
@@ -201,7 +209,7 @@ structure Put (c : Env) (s : St) (c' : Env) (y : Var) (p : Path) (e : Ent) (P : 
   dom : ∀ x, (c' x).isSome = (c x).isSome
   ent : ∀ z f', c' z = some f' → ∃ f, c z = some f ∧ f'.ty = f.ty ∧ f'.spoiled = f.spoiled ∧
     (∀ b ∈ f.bound, b ∈ f'.bound) ∧ (∀ b ∈ f'.bound, b ∈ f.bound ∨ b ∈ g.bound ∧ b.1.1 ≠ z) ∧
-    (T.views = true → f.ty.views = true → isDest e y p z = true → ∀ b ∈ g.bound, b ∈ f'.bound ∧ b.1.1 ≠ z) ∧
+    (T.views = true → f.ty.views = true → isDestW e y p z = true → ∀ b ∈ g.bound, b ∈ f'.bound ∧ b.1.1 ≠ z) ∧
     (∀ n ∈ f'.nils, (n ∈ f.nils ∧ (z = y → ¬ Along (emb n) (emb p))) ∨ (z = y ∧ ∃ n', n = p ++ n' ∧ n' ∈ g.nils))
 
 variable {c' : Env} {y : Var} {p : Path} {e g : Ent} {P : Pt} {T : Ty} {w : Val}
@@ -238,13 +246,13 @@ theorem maker (H : Put c s c' y p e P T w g) {z f q Q} (hz : z ≠ y) (h : c z =
     rw [(pt_flat H.hP hp).2.1] at this; simp at this
 
 theorem dest (H : Put c s c' y p e P T w g) {z f q Q} (h : c z = some f) (hf : Seen f q)
-    (hQ : pt s z q = some Q) (hl : Near P.loc Q.loc) : isDest e y p z = true := by
+    (hQ : pt s z q = some Q) (hl : Near P.loc Q.loc) : isDestW e y p z = true := by
   by_cases hz : z = y
-  · simp [isDest, hz]
-  · obtain ⟨⟨⟨r, j, hb, _⟩, _⟩, h3⟩ := H.maker hz h hf hQ hl
+  · simp [isDestW, hz]
+  · obtain ⟨⟨⟨r, j, hb, _, hj, _⟩, _⟩, h3⟩ := H.maker hz h hf hQ hl
     have hs := emb_star h3
-    simp only [isDest, hs, Bool.true_and, Bool.or_eq_true, List.any_eq_true]
-    exact .inr ⟨_, hb, by simp⟩
+    simp only [isDestW, hs, Bool.true_and, Bool.or_eq_true, List.any_eq_true]
+    exact .inr ⟨_, hb, by simp [hj H.hm]⟩
 
 /-- The way `q` from `z` goes through the written place. -/
 def Under (s : St) (P : Pt) (z : Var) (q : List Nat) : Prop :=
