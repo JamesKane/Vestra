@@ -905,7 +905,7 @@ public final class VILVerifier {
                     case .panicCall(let span):
                         diagnostics.error(.noPanicViolation, "`panic` cannot be called from `@nopanic` function `\(fn.name)` (§9.1)", at: span)
                     case .call(_, let calleeName, let isNP, _, _, _, let span) where !isNP:
-                        diagnostics.error(.noPanicViolation, "call to non-`@nopanic` function `\(calleeName)` is forbidden in `@nopanic` function `\(fn.name)` (§9.1)", at: span)
+                        diagnostics.error(.noPanicViolation, "\(calleeName.isEmpty ? "this call is to a function that is not `@nopanic`, which" : "call to non-`@nopanic` function `\(calleeName)`") is forbidden in `@nopanic` function `\(fn.name)` (§9.1)", at: span)
                     default:
                         break
                     }

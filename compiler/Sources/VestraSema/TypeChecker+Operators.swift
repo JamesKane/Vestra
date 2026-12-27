@@ -360,8 +360,12 @@ extension TypeChecker {
             if case .someBound(_, let have?) = types[src], case .someBound(_, let wanted?) = types[dst], have != wanted {
                 hint = "; the first is `\(symbols.name(of: have.function))`'s result and the second `\(symbols.name(of: wanted.function))`'s, and each is its own type (§7.3)"
             }
+            // `nil`, or a branch that is, with nothing to say what it is empty of.
+            var isUntypedNil = false
+            if case .optional(let inner) = types[src] { isUntypedNil = inner == types.errorType }
             diagnostics.error(
                 .typeMismatch,
+                isUntypedNil ? "`nil` is a value of an Optional, not of `\(types.format(dst, symbols: symbols))` (§9)" :
                 "cannot assign value of type `\(types.format(src, symbols: symbols))` to expected type `\(types.format(dst, symbols: symbols))`\(hint)",
                 at: span
             )

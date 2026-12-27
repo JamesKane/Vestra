@@ -72,6 +72,10 @@ extension TypeChecker {
         if let special = pendingBuiltinCalls[calleeExpr] {
             switch special {
             case .numericConvert(let targetTy):
+                if targetTy == nil {
+                    diagnostics.error(.typeMismatch, "a conversion names its target, as in `x.to[UInt8]()` (§4.2)", at: span)
+                    return types.errorType
+                }
                 // `toChecked` yields `T?`.
                 if case .function(_, _, _, _, _, _, _, let result) = types[calleeTy] { return result }
                 return targetTy ?? types.errorType

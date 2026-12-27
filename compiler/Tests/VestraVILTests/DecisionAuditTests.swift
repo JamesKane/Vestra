@@ -185,4 +185,15 @@ struct DecisionAuditTests {
         let later = head + "func g(_ n: Int = s(), a: sink G) {}\nfunc f() using Suspend { g(a: G(n: 1)) }"
         #expect(diagnose(later).isEmpty)
     }
+
+    @Test("Messages name what was written", arguments: [
+        ("@nopanic func f(_ g: nonescaping () -> Unit) { g() }", "`g`"),
+        ("func f(_ b: Bool) { let x = if b { 1 } else { nil }\n _ = x }", "`nil`"),
+        ("func f(_ b: Bool) { let x = match b { case true: 1\n case false: nil }\n _ = x }", "`nil`"),
+        ("func f(_ n: Int) -> Bool { n.toChecked() == nil }", "names its target"),
+    ])
+    func wording(_ program: String, _ part: String) {
+        let found = diagnose(program)
+        #expect(found.count == 1 && found.allSatisfy { $0.contains(part) && !$0.contains("<error>") && !$0.contains("indirect") })
+    }
 }

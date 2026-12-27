@@ -1692,6 +1692,19 @@ private final class FnLowerCtx {
 
     // MARK: - Call Lowering (§5.4, §5.6)
 
+    /// What a call with no declaration of its own is called in a message.
+    private func writtenName(of callee: ExprID) -> String {
+        switch ast.arena[callee].kind {
+        case .ident(let name): return name
+        case .selfLower: return "self"
+        case .member(let base, let name):
+            let owner = writtenName(of: base)
+            return owner.isEmpty ? name : "\(owner).\(name)"
+        case .bracketApply(let base, _): return writtenName(of: base)
+        default: return ""
+        }
+    }
+
     /// What a value of `type` is called as: its own signature, or the function type
     /// that bounds it (§7.2).
     private func signature(of type: TypeID) -> TypeID {
@@ -2103,7 +2116,7 @@ private final class FnLowerCtx {
         let dst = (resultType == builder.program.types.unitType) ? nil : makeTemp(type: resultType, span: span)
         emit(.call(
             calleeSym: calleeSym,
-            calleeName: fSym?.name ?? "indirect",
+            calleeName: fSym?.name ?? writtenName(of: rawCallee),
             isNoPanic: calleeIsNoPanic || isPointerOperation,
             isIndirect: isIndirect,
             args: callArgs,

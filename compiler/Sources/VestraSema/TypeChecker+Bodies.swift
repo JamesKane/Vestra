@@ -658,9 +658,10 @@ extension TypeChecker {
             // On a local `some` hides nothing: it is a bound the value is held to (§7.3).
             var isOpaque = false
             if let annotated, case .someBound = types[annotated] { isOpaque = true }
+            let reportedBefore = diagnostics.diagnostics.count
             let rawValTy = checkExpr(valExpr, expected: bound ?? (isOpaque ? nil : annotated))
             if isOpaque { bound = annotated }
-            let finalTy = bound != nil ? types.defaultLiteralType(rawValTy) : annotated ?? types.defaultLiteralType(rawValTy)
+            var finalTy = bound != nil ? types.defaultLiteralType(rawValTy) : annotated ?? types.defaultLiteralType(rawValTy)
             // A literal with no context type is an `Int`, and fits one.
             if annotated == nil && rawValTy == types.intLiteralType, case .intLiteral(let raw) = currentAST.arena[valExpr].kind {
                 checkLiteralRange(raw, negated: false, types.intType, at: currentAST.arena[valExpr].span)
@@ -671,6 +672,14 @@ extension TypeChecker {
             if let annotated = bound ?? annotated {
                 checkAssignable(from: rawValTy, to: annotated, at: currentAST.arena[valExpr].span)
                 checkFunctionValueViewBounds(exprID: valExpr, targetType: annotated, at: currentAST.arena[valExpr].span)
+            }
+            // An `if` or `match` with `nil` in one branch and no type written.
+            if annotated == nil, bound == nil, case .optional(let inner) = types[finalTy], inner == types.errorType,
+               diagnostics.diagnostics.count == reportedBefore,
+               { if case .nilLiteral = currentAST.arena[valExpr].kind { return false }; return true }()
+            {
+                diagnostics.error(.typeMismatch, "the type of `nil` is not known here: write it (§9)", at: currentAST.arena[valExpr].span)
+                finalTy = types.errorType
             }
             let value = flowValue(valExpr)
             if case .nilLiteral = currentAST.arena[valExpr].kind, annotated == nil {
