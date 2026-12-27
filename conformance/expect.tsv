@@ -87,6 +87,7 @@ A56	ways/A56.vst	reject	added	pass	exclusivity	5.4	Was a hole: H9 of docs/05.
 A57	ways/A57.vst	reject	added	pass	exclusivity	5.4	Was a hole: M1 of docs/06.
 A58	ways/A58.vst	reject	added	pass	view-escapes	5.4	Was a hole: M8 of docs/06.
 A59	ways/A59.vst	reject	added	pass	exclusivity	5.4	Was a hole: M9 of docs/06.
+A62	ways/A62.vst	reject	added	pass	nopanic	9.1	Added 2026-12-27.
 X1	extra/X1.vst	reject	extra	pass	interrupt-row	8.2	
 X2	extra/X2.vst	reject	extra	invalid-control	use-after-move	7.3	A RawCell holder is not Sendable, so both variants are rejected.
 X3	extra/X3.vst	accept	extra	pass			
@@ -97,6 +98,8 @@ X7	extra/X7.vst	accept	extra	pass		8.2
 X8	extra/X8.vst	accept	extra	pass		7.4	
 X9	extra/X9.vst	accept	extra	pass		11	Added 2026-12-27.
 X10	extra/X10.vst	accept	extra	pass		4.1	Added 2026-12-27.
+X11	extra/X11.vst	accept	extra	pass		6.3	Added 2026-12-27.
+X12	extra/X12.vst	accept	extra	pass		12.3	Added 2026-12-27.
 F1	effects/F1.vst	accept	effects	pass		9	
 F2	effects/F2.vst	accept	effects	pass		12.6	
 F3	effects/F3.vst	accept	effects	pass		12.6	

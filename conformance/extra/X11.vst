@@ -1,0 +1,51 @@
+// X11: registers with flags, named constants in patterns, and lossless conversions
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+enum Access: UInt8 {
+    case none = 0
+    case read = 1
+    case write = 2
+    case all = 3
+}
+
+@repr(packed)
+struct Entry {
+    @bits(1) var valid: Bool
+    @bits(2) var access: Access
+    @bits(9) var reserved: UInt16
+    @bits(36) var frame: UInt64
+    @bits(16) var tag: UInt16
+}
+
+enum Fault {
+    case absent
+}
+
+struct Calls {
+    const OPEN: UInt32 = 1
+    const CLOSE: UInt32 = 2
+}
+
+func decode(_ raw: UInt64) -> Entry { raw as Entry }
+
+@nopanic
+func table(_ address: UInt64, core: UInt8) -> Entry {
+    let wide: UInt64 = core.to[UInt64]()
+    Entry(valid: true, access: .read, reserved: 0, frame: (address >> 12) & 0xF_FFFF_FFFF, tag: 0)
+}
+
+func name(_ call: UInt32) -> Int {
+    match call {
+        case Calls.OPEN: 1
+        case Calls.CLOSE: 2
+        default: 0
+    }
+}
+
+func need(_ slot: Int?) throws(Fault) -> Int { slot ?? throw Fault.absent }
+
+public func caseBody() {
+    let e = table(0x8000_0000, core: 1)
+    let n = name(Calls.OPEN)
+}

@@ -1,0 +1,41 @@
+// X12: a naked entry stub, its handler as a symbol, and asm that never returns
+module probe.driver
+
+@repr(C) @repr(align(16))
+struct Frame {
+    var pc: UInt64
+}
+
+@interrupt func handler(_ frame: inout Frame) {}
+
+@naked @interrupt func entry() {
+    // Safety: builds the frame that `handler` takes, and returns with `iretq`.
+    with Asm {
+        asm(const: [size: Type.of(Frame).size], sym: [f: handler]) {
+            "sub rsp, {size}"
+            "mov rdi, rsp"
+            "call {f}"
+            "add rsp, {size}"
+            "iretq"
+        }
+    }
+}
+
+func park() -> Never {
+    // Safety: interrupts stay off, so the core never leaves the loop.
+    with Asm {
+        asm(options: [noreturn]) {
+            "2: hlt"
+            "jmp 2b"
+        }
+    }
+}
+
+func swap(_ cell: Atomic[UInt64], _ old: UInt64) -> Bool {
+    let (stored, found) = cell.compareExchange(expected: old, desired: 1, success: .acqRel)
+    stored
+}
+
+public func caseBody() {
+    let e = addr(entry)
+}

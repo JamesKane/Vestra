@@ -1,0 +1,19 @@
+// A62: store an address in a narrower register field, in code that must not panic
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+@repr(packed)
+struct Entry {
+    @bits(28) var flags: UInt32
+    @bits(36) var frame: UInt64
+}
+
+@nopanic
+func table(_ frame: UInt64) -> Entry {
+    Entry(flags: 0, frame: frame & 0xF_FFFF_FFFF) // @ok
+    Entry(flags: 0, frame: frame) // @bad
+}
+
+public func caseBody() {
+    let e = table(1)
+}
