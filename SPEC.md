@@ -783,7 +783,7 @@ Vestra has **no macro system**. Compile-time programming has two layers:
 | `.errors` | an error set of two or more, as the payload of a `Result` case | `.members` |
 | `.existential` | `dyn P` | |
 
-Every type also has `.name: StrConst`, `.size: Int`, `.alignment: Int` and `.kind`; one that another image exports by name only has just the first (§13.1). `.fields` and `.cases` are compile-time arrays; `.count` on `.array` has type `Int`; each `Field` has `.name: StrConst`, `.type: Type`, `.offset: Int` and `.size: Int` in bytes, and `.bitOffset: Int` and `.bitSize: Int`. For a `@bits` field only the last two are defined, and using the others is a compile error; bits are numbered from the least significant. `Type.of(T).field("name")` is the `Field` of that name, or a compile error, so an offset is asserted in one line: `comptime { assert(Type.of(Regs).field("ctrl").offset == 0x10, "layout") }`.
+Every type also has `.name: StrConst`, `.size: Int`, `.alignment: Int` and `.kind`; one that another image exports by name only has just the first (§13.1). A name does not identify a type across images (§13.4). `.fields` and `.cases` are compile-time arrays; `.count` on `.array` has type `Int`; each `Field` has `.name: StrConst`, `.type: Type`, `.offset: Int` and `.size: Int` in bytes, and `.bitOffset: Int` and `.bitSize: Int`. For a `@bits` field only the last two are defined, and using the others is a compile error; bits are numbered from the least significant. `Type.of(T).field("name")` is the `Field` of that name, or a compile error, so an offset is asserted in one line: `comptime { assert(Type.of(Regs).field("ctrl").offset == 0x10, "layout") }`.
 
 - **Shape is public; values are not.** Reflection lists **every** field, `private` ones included, so a check cannot be evaded by hiding a field. It gives names, types and layout only. Of a type that another image exports by name only, it gives the name (§13.1).
 - Reading a field of a value reflectively (`self[f]`), and building a value field by field (`Self.make({ f => ... })`, called once per field in declaration order), are legal only inside a reflective default adopted by `derive`, where the `derive` site's visibility rule has already been applied. These two operations are defined for records other than unions; reflective defaults over sum types are not.
@@ -1166,7 +1166,7 @@ Such a body keeps the names and conformances it was resolved to in its own packa
 
 An image records the hash of every interface its compiler read. All must be equal to those of the images loaded, or the program does not start. There are no compatible changes: adding a `public` function changes the hash. A program has one stack factor. An image takes it from the interfaces it reads, and a different `stack-factor` in its own manifest is an error. So a debug build that uses the libraries of a release build keeps their factor.
 
-**One home for each package.** A package is in exactly one image, its home, with its `static`s; others import it from there. An image lists the packages it contains, and a second home is refused by the build and by the loader. Two copies of a `static` that guards a device would give it two owners.
+**One home for each package.** A package is in exactly one image, its home, with its `static`s; others import it from there. §13.4 has the one exception, for images opened while the program runs. An image lists the packages it contains, and a second home is refused by the build and by the loader. Two copies of a `static` that guards a device would give it two owners.
 
 **Copied packages.** A package may be copied into several images instead if it declares no `static` of any kind, no module-level `asm`, and no `@symbol` or `@section` item. It is then copied wherever it is contained, and has no home. All copies must be the same build, with equal hashes over their source, configuration, profile, compiler and the interfaces they were compiled against. An image records the hash of each. The types of copies are the same types.
 
@@ -1179,14 +1179,14 @@ An image records the hash of every interface its compiler read. All must be equa
 - A symbol carries the name of its package, and one of the same name elsewhere is never used instead. `@weak` has no effect between images, and the runtime symbols of §13 are hidden in each. Images may import from each other in a circle.
 - The executable has the only `@panic_handler`, or the system's image if the target names one (§13.3), and the others use it.
 - A `@thread_local` whose home is another image is reached through a function of that image, which the compiler calls.
-- A function of a copied package, or one whose body its users compile, may have a different address in each image. Every other function and every `static` has one.
+- A function of a copied package, or one whose body its users compile, may have a different address in each image. Every other function and every `static` has one, except in an image that was opened while the program runs (§13.4).
 - An image is never unloaded. `StrConst`, `fn` values and witness tables may point into it for ever.
 
 `vestra audit` reads the interfaces and audit records of all images of a program. A program that consists of one image is not affected by anything in this section.
 
 ### 13.2 The package manifest
 
-Each package has one file, `Vestra.toml`, at its root, written in TOML 1.0. Paths in it are relative to the root, use `/`, and stay inside it, except those of dependencies. It describes and does not compute: it has no conditions, patterns or environment variables, and **a build runs no code of a package** beyond `comptime` (§10). An unknown key is an error.
+Each package has one file, `Vestra.toml`, at its root, written in TOML 1.0. Paths in it are relative to the root, use `/`, and stay inside it, except those of dependencies, a `system` and a `host`. It describes and does not compute: it has no conditions, patterns or environment variables, and **a build runs no code of a package** beyond `comptime` (§10). An unknown key is an error.
 
 **Facts about the package** hold wherever it is used:
 
@@ -1240,17 +1240,18 @@ stack-factor = 4
 | Key of `[[image]]` | Meaning |
 |---|---|
 | `name`, `targets` | the name, and the targets it is built for if not all of the package's. Two images may share a name if they share no target |
-| `kind` | `"program"`, `"library"` with a Vestra interface (§13.1), or `"c-library"` (§13) |
+| `kind` | `"program"`, `"library"` with a Vestra interface (§13.1), `"c-library"` (§13), or `"loadable"` (§13.4) |
 | `main` | for a program under an operating system, the function it starts with, in the package being built. It has no parameters, no row and no `throws`, and returns `Unit` or `Int32`, the exit status |
 | `entry` | for a freestanding program or the image of a system, instead of `main`: the symbol where it starts |
-| `exports` | for a `library`, or the image of a system (§13.3), the packages whose interface it offers |
+| `exports` | for a `library`, the image of a system (§13.3) or a program that opens images (§13.4), the packages whose interface it offers |
+| `host`, `entries` | for a `loadable` image, the program that opens it, and the packages whose functions can be found (§13.4) |
 | `copies` | packages without a `static` that are copied into the image instead of having one home. An image that uses this one and links the same package gets a copy too |
 | `uses` | for a `program` or `library`, the Vestra libraries it is loaded with: images of this manifest or of a dependency's. A package that one of them exports comes from there, and every other one is linked in |
 | `c-libraries` | the C libraries it is loaded with |
 | `objects`, `linker-script` | object files made by other tools, and a script for the target's linker |
 | `panic` | `"abort"`, `"hang"` or `"reset"`: a `@panic_handler` from the toolchain (§9), for a `program` or `c-library` |
 
-- **A system the compiler does not know.** Where a target's `os` is none that the compiler knows, or it is freestanding, the toolchain cannot tell how a program starts, ends or loads a library. Unless the target names a `system`, `main`, `uses`, `c-libraries`, `panic = "abort"`, the kinds `library` and `c-library`, and `interface` dependencies are errors there: a program has an `entry`, and everything is linked in. §13.3 says what a `system` is.
+- **A system the compiler does not know.** Where a target's `os` is none that the compiler knows, or it is freestanding, the toolchain cannot tell how a program starts, ends or loads a library. Unless the target names a `system`, `main`, `uses`, `c-libraries`, `panic = "abort"`, the kinds `library`, `c-library` and `loadable`, and `interface` dependencies are errors there: a program has an `entry`, and everything is linked in. §13.3 says what a `system` is.
 - `[profile.debug]` and `[profile.release]` are the two values of `cfg.profile`. Each may set `optimize` (`"none"`, `"size"` or `"speed"`), `debug-info` and `stack-factor` (§12.7, 1 if not given).
 - `[build]` holds what is equal for everything linked together: `nofp = true` (§12.3).
 
@@ -1280,6 +1281,77 @@ system = { path = "../root", image = "root" }
 5. It says what becomes of other threads when `vestra_start` has returned.
 
 For systems it knows, the toolchain supplies all this.
+
+### 13.4 Loading while the program runs
+
+A program can open an image of kind `loadable` while it runs, and call functions in it. This serves extensions, and hot reload during development: the host opens a new build beside the old one and calls that from then on.
+
+```toml
+[[image]]
+name = "game-code"
+kind = "loadable"
+host = { path = "../playerdev", image = "player-dev" }
+entries = ["gamecode"]
+```
+
+**The host** is the `program` that opens the image. Naming it makes its package no dependency: nothing can be imported from it by that, and it joins no features. The host is built first, by itself, and the image is compiled against the interface files (§13.1) of the packages that the host or a library loaded with it exports. Those packages, and copied packages that the host's images contain, have the features, options, profile and `[build]` they were built with there; asking for others is an error. So is importing a package that those images contain and neither export nor copy. Every other package in the image is its **own**.
+
+**Restrictions,** checked when the image is built. Several builds of one image may be open at once, and each has its own packages, an exception to §13.1's rule of one home. So:
+
+1. **No state.** An own package has no `static` that is or holds, at any depth, an `Atomic` or a `RawCell`, and none that is `@thread_local`, `@noinit` or `@extern`. It has no module-level `asm` and no `@symbol` or `@section` item. The image has no `objects`, `linker-script`, `c-libraries` or `panic`. An `@extern` function that it declares is one of a C library loaded with the host. State belongs to the host, which passes it in.
+2. **No conformance that could clash.** In each conformance an own package declares, the type constructor or the protocol is from an own package.
+3. **Nobody builds against it.** No interface file is written, and no `uses` or `host` names it.
+
+**Entry points** are the `public` functions, in the packages that `entries` lists, that are not generic, have no `some` in their signature and, if they suspend, declare a budget (§12.7). `entries` lists own packages only. The build warns of a `public` function there that is none.
+
+**The package `image`** comes with the toolchain:
+
+```vestra
+public capability struct Load { ... }          // private field
+extension Load {
+    public static func trusted() using Extern -> Load
+}
+
+public struct Image { ... }                    // private field; Trivial, Sendable, Shareable
+extension Image {
+    public static func open(_ path: Str) using Load throws(LoadError) -> Image
+    public func find[F](_ name: Str) throws(LoadError) -> F
+    public static func check(_ file: Span[UInt8]) throws(LoadError)
+    public static func adopt(at base: Ptr[UInt8]) using Load, Extern throws(LoadError) -> Image
+}
+```
+
+- **`open`** loads a copy of the file, so a later build may replace the file, and opening it again gives another image. It exists on systems that the compiler knows; elsewhere a package of the system's offers what suits it, written with the next two.
+- **`check`** makes the checks below on the bytes of a file. A loader calls it before it maps anything, since a system's own loader may run code of a file that does not fit.
+- **`adopt`** makes them again on an image in memory, and binds what it takes from the program, by its record (§13.3) and never by the name of a symbol. Whoever discharges `Extern` for it promises that a file made by a Vestra compiler is mapped whole at `base` and relocated for it, that every processor can run it, that every thread sees it complete before it can get an `fn` from it, and that it is never unmapped once `adopt` has returned an `Image`.
+- **`LoadError`** is `Discardable`, and says which check failed and for which package.
+
+**The checks.** "The program" here means the images loaded before `main` ran, not others that were opened since. An image is refused unless:
+
+- its compiler, target, fiber reserve, baseline processor, stack factor and settings for a whole build are the program's;
+- every interface it was compiled against, and every copied package it shares with the program, is in the program with an equal hash;
+- none of its own packages is in the program, in any image, exported or not;
+- the C functions it declares are found;
+- the digest in its record is that of the file.
+
+Opening runs no code of the image and changes nothing that the program can see. An image that was refused leaves nothing behind.
+
+**`find`** gives the entry point of that name, written in full with its module and labels, such as `"gamecode.update(_:events:)"`. `F` is an `fn` type, known where the call is compiled and not a type parameter there. It must **equal** the type that `addr` gives for the function (§12.3): parameters with their modes, result, row, errors, convention, budget and promises. Labels are not part of an `fn` type. A type that would only fit is refused, since nothing could adapt it. A type from an own package equals no type in any other image, nor one in another build of the same image.
+
+```vestra
+func reload(_ path: Str) using Load throws(LoadError) -> fn(inout State, Span[Event]) -> Unit {
+    let code = try Image.open(path)
+    return try code.find("gamecode.update(_:events:)")
+}
+```
+
+An `fn` found this way is like any other: it can be stored, sent to another thread, and called for as long as the program runs. A fiber that is suspended in an older build finishes there. An image with many entry points can have one that returns a struct of `fn`s, whose type the host exports.
+
+**Authority.** Code that is loaded is trusted with the whole process, and the checks find an honest mistake, not an attack. A module that must not load code forbids `Load` (§8.4). It can still call `find` on an `Image` that it was given, as with any stored authority (§8.3).
+
+**Identity.** A function or `static` of an own package has another address in each build, and two types in two builds may have one name. So neither an address nor `Type.of(T).name` identifies one across images.
+
+A package may be own in a `loadable` image and linked into another program as usual, so a release needs no loading: its program depends on `gamecode` directly.
 
 ---
 
@@ -1506,7 +1578,7 @@ Binary operators are left-associative, except that comparisons and ranges do not
 
 These are the properties the rules are **designed** to give. None has been proved for the whole language. A model of the view and linearity rules is proved in part (§16), and reviews have found and closed holes in earlier drafts (§16).
 
-For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm`/`Extern` blocks, and assuming that the library types that contain such blocks uphold their own contracts, that every stack has its guard region, §9.1, that fiber runtimes meet the obligations of §12.7, that foreign code keeps what §12.3 asks of it, that the system keeps what §13.3 does, and that the interface files and hashes of all images are what their compiler wrote and were checked as §13.1 says), a conforming implementation guarantees:
+For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm`/`Extern` blocks, and assuming that the library types that contain such blocks uphold their own contracts, that every stack has its guard region, §9.1, that fiber runtimes meet the obligations of §12.7, that foreign code keeps what §12.3 asks of it, that the system keeps what §13.3 does, and that the interface files and hashes of all images are what their compiler wrote and were checked as §13.1 and §13.4 say), a conforming implementation guarantees:
 
 1. **Memory safety:** No use-after-free, no uninitialized reads, no out-of-bounds accesses, no null dereferences, no dangling `nonescaping` views, no invalid values produced by `as`.
 2. **No use-after-move:** Consumed affine bindings (including moved struct fields and `.take()`n slots) are rejected statically.
@@ -1529,7 +1601,7 @@ For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm
 - **† Heap containers of views.** `Vec[Str]` and `HashMap[Str, V]` are rejected, since no view may be written through a pointer. Offsets into the source are the present answer.
 - **† Forked fibers that borrow.** A closure given to `scope.fork` must own what it uses, because an ordinary borrow ends with the call. The candidate is a parameter tied to a scope's brand, whose closure may borrow places and capabilities declared outside the scope until the scope ends.
 - **Destroying a value of abstract type** in `@nopanic` and `@without` code (§8.5, §9.1). Only a type known `Trivial` qualifies, so generic code of that kind cannot drop a `unique` handle that has no `deinit`, or an `Atomic`. The candidates are a derived marker for "destroying it runs no code", or judging it at each instantiation, as `@threadbound` is. Related: a combinator needs one version for each promise.
-- **Dynamic linking: the last part.** Dynamic linking is required (decided 2026-12-27). Libraries with a C interface (§13) and libraries with a Vestra interface that load with the program (§13.1) are specified. Loading one while the program runs, and hot reload, are designed in `docs/07-dynamic-linking.md` and not in this text yet. So is the replacement of a library in a running program, which is off by default and outside the guarantees of §15 unless its author vouches for the change. Also decided: an image is never unloaded, and the state of a hot-reloaded program has its type in the host.
+- **Dynamic linking: the last part.** Dynamic linking is required (decided 2026-12-27). Libraries with a C interface (§13), libraries with a Vestra interface that load with the program (§13.1), and images opened while it runs (§13.4) are specified. The replacement of a library in a running program is designed in `docs/07-dynamic-linking.md` and not in this text yet. It is off by default and outside the guarantees of §15 unless its author vouches for the change. Also decided: an image is never unloaded, and the state of a hot-reloaded program has its type in the host.
 - **Defining C variadic functions,** and checking a layout against C headers.
 - **Front-end definitions:** imports and name qualification, and inference of constant arguments.
 - **Packages:** fetching them, version numbers, and how a test is written.
@@ -1542,6 +1614,7 @@ For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm
   - Contradictions: `as` may give a `@bits(1)` `Bool` or an enum without gaps (§4.2), an `asm` `sym:` operand may name an `@interrupt` handler (§12.3), and `asm` is an expression (§14).
   - Gaps filled: conversions that cannot fail in `@nopanic` code (§9.1), the signatures of `Atomic` (§12.2), combinations of `@repr` (§6.3), `@naked` functions and pinned operands (§12.3), dotted constants in patterns (§6.2), shift amounts (§4.1), and unused type parameters (§7.2).
   - `addr` is a contextual word and no longer a keyword (§3), since it is a common name in kernel code.
+- *Accepted (2026-12-27):* loading images while the program runs (§13.4). The design was independently reviewed, this wording was not, and no compiler has it.
 - *Accepted (2026-12-27):* systems the compiler does not know, the start function and the records of images (§13.3). The design was independently reviewed, this wording was not, and no compiler has it.
 - *Accepted (2026-12-27), from implementing the manifest, not independently reviewed:* which checks an inactive branch gets (§10); `cfg.option` gives a `StrConst`; repeated entries and unknown option values are errors (§13.2).
 - *Corrected (2026-12-27) after an independent review of §12.3, §13, §13.1 and §13.2:* a budget in another image leaves out no closure (§12.7); every conformance that could clash is listed (§13.1); a function pointer that comes from C has `Extern` in its row (§12.3); one stack factor for a program (§13.1); no `main` or dynamic library on a system the compiler does not know, unless the target names one (§13.2, §13.3). The corrected wording has not been reviewed again.
