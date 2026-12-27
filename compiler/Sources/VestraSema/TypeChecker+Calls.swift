@@ -230,12 +230,17 @@ extension TypeChecker {
 
         // Call-site generic type & const inference when explicit `[...]` args were not supplied.
         var inferredSubst: [SymbolID: TypeArg] = [:]
-        let isUninstantiatedGeneric = !(funcInfo?.genericParams.isEmpty ?? true) && pendingGenericFunc[calleeExpr] != nil
+        // `E.case(x)` and `Box.of(x)` also leave the type's own arguments to be inferred.
+        let owner = pendingOwner[calleeExpr]
+        let ownerParams = owner.map { genericParams(of: $0) } ?? []
+        let hasOwnParams = !(funcInfo?.genericParams.isEmpty ?? true) && pendingGenericFunc[calleeExpr] != nil
+        let openParams = ownerParams + (hasOwnParams ? funcInfo?.genericParams ?? [] : [])
+        let isUninstantiatedGeneric = !openParams.isEmpty
         var typeParams: Set<SymbolID> = []
         var rowVars: Set<SymbolID> = []
         var errorVars: Set<SymbolID> = []
-        if isUninstantiatedGeneric, let f = funcInfo {
-            for p in f.genericParams {
+        if isUninstantiatedGeneric {
+            for p in openParams {
                 switch p.kind {
                 case .type, .constant: typeParams.insert(p.symbol)
                 case .capabilityRow: rowVars.insert(p.symbol)
@@ -246,7 +251,7 @@ extension TypeChecker {
         // The type the call is expected to have, used where the arguments say nothing.
         var hint: [SymbolID: TypeArg] = [:]
         if isUninstantiatedGeneric, let expected {
-            unifyGeneric(pattern: retTy, concrete: expected, genericParams: typeParams, subst: &hint)
+            hintFromExpected(pattern: retTy, expected: expected, genericParams: typeParams, into: &hint)
         }
         var rowContributions: [SymbolID: [CapEntry]] = [:]
         var errorContributions: [SymbolID: [TypeID]] = [:]
@@ -298,12 +303,7 @@ extension TypeChecker {
         }
         // A numeric literal waits for the other arguments that are not closures.
         func rank(_ i: Int) -> Int {
-            var expr = args[i].expr
-            if case .unary(.negate, let operand) = currentAST.arena[expr].kind { expr = operand }
-            switch currentAST.arena[expr].kind {
-            case .intLiteral, .floatLiteral: return 1
-            default: return isClosureLiteral(args[i].expr) ? 2 : 0
-            }
+            inferenceRank(args[i].expr)
         }
         let order = args.indices.sorted { (rank($0), $0) < (rank($1), $1) }
         for i in order {
@@ -348,6 +348,10 @@ extension TypeChecker {
                 }
             }
             var expectedForArg: TypeID? = (isUninstantiatedGeneric && typeContainsAnySymbol(paramTy, in: typeParams)) ? nil : paramTy
+            if expectedForArg == nil, needsContext(arg.expr) {
+                let known = rules.substitute(paramTy, with: hint)
+                if !typeContainsAnySymbol(known, in: typeParams) { expectedForArg = known }
+            }
             // A parameter bounded by a function type: a closure is checked against the bound.
             var signatureTy = param.type
             if let bound = functionBound(of: param.type) {
@@ -469,7 +473,7 @@ extension TypeChecker {
         }
 
         let calleeRow = rules.substituteRow(fnCaps, with: inferredSubst)
-        for (v, p) in (funcInfo?.genericParams ?? []).map({ ($0.symbol, $0) }) where rowVars.contains(v) {
+        for (v, p) in openParams.map({ ($0.symbol, $0) }) where rowVars.contains(v) {
             if case .row(let row) = inferredSubst[v] { checkRowArgument(row, of: p, at: span) }
         }
         requireRow(calleeRow, at: span)
@@ -503,22 +507,36 @@ extension TypeChecker {
         }
 
         // Verify generic protocol bounds on inferred arguments (§7.2, §7.3)
-        if isUninstantiatedGeneric, let f = funcInfo {
-            for param in f.genericParams where inferredSubst[param.symbol] == nil && !diagnostics.hasErrors {
+        if isUninstantiatedGeneric {
+            let name = funcInfo?.name ?? owner.map { symbols.name(of: $0) } ?? ""
+            for param in openParams where inferredSubst[param.symbol] == nil && !diagnostics.hasErrors {
                 switch param.kind {
                 case .type, .constant:
-                    diagnostics.error(.typeMismatch, "nothing determines `\(param.name)`: write it, as `\(f.name)[...]` (§7.2)", at: span)
+                    let written = ownerParams.contains { $0.symbol == param.symbol } ? owner.map { symbols.name(of: $0) } ?? name : name
+                    diagnostics.error(.typeMismatch, "nothing determines `\(param.name)`: write it, as `\(written)[...]` (§7.2)", at: span)
                 case .capabilityRow, .errorSet:
                     break
                 }
             }
-            verifyGenericBounds(params: f.genericParams, subst: inferredSubst, at: span)
-            checkPredicates(f.wherePredicates, in: f.declFileID, params: f.genericParams, subst: inferredSubst, at: span)
-            if let fnSym = calleeFuncSymbol[calleeExpr] { checkThreadLocalAccess(fnSym, inferredSubst, at: span) }
-            if let fnSym = calleeFuncSymbol[calleeExpr] {
-                let resolvedArgs = f.genericParams.compactMap { inferredSubst[$0.symbol] }
-                let ownerArgs = pendingGenericFunc[calleeExpr]?.1 ?? []
-                if resolvedArgs.count == f.genericParams.count && isConcreteTypeArgs(resolvedArgs) && isConcreteTypeArgs(ownerArgs) {
+            if let owner, ownerParams.allSatisfy({ inferredSubst[$0.symbol] != nil }) {
+                verifyGenericBounds(params: ownerParams, subst: inferredSubst, at: span)
+                checkTypePredicates(of: owner, subst: inferredSubst, at: span)
+                if let fnSym = calleeFuncSymbol[calleeExpr], case .func(let f) = symbols[fnSym] {
+                    requireExtensionBounds(f, inferredSubst, name: f.name, at: span, method: fnSym)
+                }
+                exprTypes[currentFile]?[calleeExpr] = rules.substitute(calleeTy, with: inferredSubst)
+            }
+            let ownerArgs = owner == nil ? pendingGenericFunc[calleeExpr]?.1 ?? [] : ownerParams.compactMap { inferredSubst[$0.symbol] }
+            let own = hasOwnParams ? funcInfo : nil
+            if let own {
+                verifyGenericBounds(params: own.genericParams, subst: inferredSubst, at: span)
+                checkPredicates(own.wherePredicates, in: own.declFileID, params: own.genericParams, subst: inferredSubst, at: span)
+            }
+            if let f = funcInfo, let fnSym = calleeFuncSymbol[calleeExpr] {
+                if hasOwnParams { checkThreadLocalAccess(fnSym, inferredSubst, at: span) }
+                let resolvedArgs = (own?.genericParams ?? []).compactMap { inferredSubst[$0.symbol] }
+                if resolvedArgs.count == (own?.genericParams.count ?? 0) && ownerArgs.count >= ownerParams.count
+                    && isConcreteTypeArgs(resolvedArgs) && isConcreteTypeArgs(ownerArgs) && !f.isBuiltin {
                     genericInstantiations.append(GenericInstantiation(
                         symbol: fnSym,
                         typeArgs: resolvedArgs,
@@ -535,6 +553,62 @@ extension TypeChecker {
         let value = rules.substitute(retTy, with: inferredSubst)
         guard let calleeThrows else { return value }
         return types.intern(.nominal(symbols.resultSym, [.type(value), .type(calleeThrows)]))
+    }
+
+    // MARK: - Inferring type arguments (§7.2)
+
+    func genericParams(of type: SymbolID) -> [GenericParamInfo] {
+        switch symbols[type] {
+        case .struct(let s): return s.genericParams
+        case .enum(let e): return e.genericParams
+        default: return []
+        }
+    }
+
+    /// A parameter as the argument that stands for itself.
+    func parameterArgument(_ param: GenericParamInfo) -> TypeArg {
+        switch param.kind {
+        case .type: return .type(types.intern(.typeParam(param.symbol)))
+        case .constant: return .const(.param(param.symbol))
+        case .capabilityRow: return .row([CapEntry(cap: types.intern(.typeParam(param.symbol)), isInout: false)])
+        case .errorSet: return .errors([types.intern(.typeParam(param.symbol))])
+        }
+    }
+
+    func checkTypePredicates(of type: SymbolID, subst: [SymbolID: TypeArg], at span: SourceSpan) {
+        switch symbols[type] {
+        case .struct(let s): checkPredicates(s.wherePredicates, in: s.declFileID, params: s.genericParams, subst: subst, at: span)
+        case .enum(let e): checkPredicates(e.wherePredicates, in: e.declFileID, params: e.genericParams, subst: subst, at: span)
+        default: break
+        }
+    }
+
+    /// What the type expected of a result says of the parameters in `pattern`.
+    func hintFromExpected(pattern: TypeID, expected: TypeID, genericParams: Set<SymbolID>, into hint: inout [SymbolID: TypeArg]) {
+        var wanted = expected
+        if case .optional(let inner) = types[expected], case .nominal = types[pattern] { wanted = inner }
+        unifyGeneric(pattern: pattern, concrete: wanted, genericParams: genericParams, subst: &hint)
+    }
+
+    /// An expression that has no type of its own.
+    func needsContext(_ expr: ExprID) -> Bool {
+        switch currentAST.arena[expr].kind {
+        case .implicitMember, .nilLiteral: return true
+        case .arrayLiteral(let elements): return elements.isEmpty
+        case .call(let callee, _): if case .implicitMember = currentAST.arena[callee].kind { return true } else { return false }
+        default: return false
+        }
+    }
+
+    /// Closure literals are inferred from last; a numeric literal waits for the
+    /// other arguments, and so does what needs a type to be read.
+    func inferenceRank(_ expr: ExprID) -> Int {
+        var inner = expr
+        if case .unary(.negate, let operand) = currentAST.arena[expr].kind { inner = operand }
+        switch currentAST.arena[inner].kind {
+        case .intLiteral, .floatLiteral: return 1
+        default: return isClosureLiteral(expr) ? 2 : needsContext(expr) ? 1 : 0
+        }
     }
 
     func isConcreteTypeArgs(_ args: [TypeArg]) -> Bool {
@@ -663,18 +737,18 @@ extension TypeChecker {
                     at: span
                 )
             }
-            // If generic args were omitted on construction (e.g. `Nvme(base: base)`), adopt from `expected` if available.
-            var effectiveArgs = typeArgs
-            if effectiveArgs.isEmpty && !s.genericParams.isEmpty,
-               let exp = expected,
-               case .nominal(let expSym, let expArgs) = types[exp],
-               expSym == sym {
-                effectiveArgs = expArgs
+            // Arguments not written are inferred from the values, and then from `expected` (§7.2).
+            let isOpen = typeArgs.isEmpty && !s.genericParams.isEmpty
+            let open: Set<SymbolID> = isOpen ? Set(s.genericParams.map(\.symbol)) : []
+            var inferred = isOpen ? [:] : rules.buildSubstitution(params: s.genericParams, args: typeArgs)
+            var hint: [SymbolID: TypeArg] = [:]
+            if isOpen, let expected {
+                let pattern = types.intern(.nominal(sym, s.genericParams.map { parameterArgument($0) }))
+                hintFromExpected(pattern: pattern, expected: expected, genericParams: open, into: &hint)
             }
-            var subst = rules.buildSubstitution(params: s.genericParams, args: effectiveArgs)
-            var inferred: [SymbolID: TypeArg] = [:]
             var providedFields: Set<String> = []
             var lastIndex = -1
+            var values: [(arg: CallArg, field: FieldInfo)] = []
             for (idx, arg) in args.enumerated() {
                 let field: FieldInfo?
                 if let lbl = arg.label {
@@ -691,21 +765,7 @@ extension TypeChecker {
                     if !providedFields.insert(field.name).inserted {
                         diagnostics.error(.typeMismatch, "duplicate argument for field `\(field.name)` of `\(s.name)`", at: arg.span)
                     }
-                    var fieldTy = rules.substitute(field.type, with: subst)
-                    // A field of a function-bounded type parameter fixes it to the argument's type.
-                    if effectiveArgs.isEmpty, case .typeParam(let param) = types[field.type],
-                       s.genericParams.contains(where: { $0.symbol == param }),
-                       let bound = functionBound(of: field.type) {
-                        let argTy = checkExpr(arg.expr, expected: isClosureLiteral(arg.expr) ? bound : nil)
-                        checkAssignable(from: argTy, to: bound, at: arg.span)
-                        inferred[param] = .type(argTy)
-                        subst[param] = .type(argTy)
-                        fieldTy = argTy
-                        continue
-                    }
-                    let argTy = checkExpr(arg.expr, expected: fieldTy)
-                    checkAssignable(from: argTy, to: fieldTy, at: arg.span)
-                    checkBitsStore(arg.expr, into: field)
+                    values.append((arg, field))
                 } else {
                     _ = checkExpr(arg.expr, expected: nil)
                     if let lbl = arg.label {
@@ -715,6 +775,35 @@ extension TypeChecker {
                     }
                 }
             }
+            if isOpen { values = values.enumerated().sorted { (inferenceRank($0.element.arg.expr), $0.offset) < (inferenceRank($1.element.arg.expr), $1.offset) }.map(\.element) }
+            var checked: [(arg: CallArg, field: FieldInfo, type: TypeID)] = []
+            for (arg, field) in values {
+                if inferenceRank(arg.expr) == 1 {
+                    for (v, known) in hint where inferred[v] == nil { inferred[v] = known }
+                }
+                let fieldTy = rules.substitute(field.type, with: inferred)
+                let unknown = open.filter { inferred[$0] == nil }
+                var wanted: TypeID? = typeContainsAnySymbol(fieldTy, in: unknown) ? nil : fieldTy
+                // A field of a function-bounded type parameter fixes it to the argument's type.
+                var bound: TypeID?
+                if case .typeParam(let param) = types[field.type], isOpen, open.contains(param),
+                   let found = functionBound(of: field.type) {
+                    bound = found
+                    wanted = isClosureLiteral(arg.expr) ? rules.substitute(found, with: inferred) : nil
+                } else if wanted == nil, needsContext(arg.expr) || isClosureLiteral(arg.expr) {
+                    let known = rules.substitute(fieldTy, with: hint)
+                    if !typeContainsAnySymbol(known, in: unknown) { wanted = known }
+                }
+                let argTy = checkExpr(arg.expr, expected: wanted)
+                if let bound { checkAssignable(from: argTy, to: rules.substitute(bound, with: inferred), at: arg.span) }
+                if isOpen { unifyGeneric(pattern: fieldTy, concrete: types.defaultLiteralType(argTy), genericParams: unknown, subst: &inferred) }
+                checked.append((arg, field, argTy))
+            }
+            for (v, known) in hint where inferred[v] == nil { inferred[v] = known }
+            for (arg, field, argTy) in checked {
+                checkAssignable(from: argTy, to: rules.substitute(field.type, with: inferred), at: arg.span)
+                checkBitsStore(arg.expr, into: field)
+            }
             let missing = s.fields.map(\.name).filter { !providedFields.contains($0) }
             if !missing.isEmpty {
                 diagnostics.error(
@@ -723,11 +812,16 @@ extension TypeChecker {
                     at: span
                 )
             }
-            if effectiveArgs.isEmpty && !inferred.isEmpty {
-                effectiveArgs = s.genericParams.compactMap { inferred[$0.symbol] }
-                if effectiveArgs.count != s.genericParams.count { effectiveArgs = [] }
+            guard isOpen else { return types.intern(.nominal(sym, typeArgs)) }
+            for param in s.genericParams where inferred[param.symbol] == nil {
+                if !diagnostics.hasErrors {
+                    diagnostics.error(.typeMismatch, "nothing determines `\(param.name)`: write it, as `\(s.name)[...]` (§7.2)", at: span)
+                }
+                return types.errorType
             }
-            return types.intern(.nominal(sym, effectiveArgs))
+            verifyGenericBounds(params: s.genericParams, subst: inferred, at: span)
+            checkTypePredicates(of: sym, subst: inferred, at: span)
+            return types.intern(.nominal(sym, s.genericParams.compactMap { inferred[$0.symbol] }))
 
         default:
             diagnostics.error(.typeMismatch, "type `\(types.format(constructedTy, symbols: symbols))` cannot be constructed by call", at: span)

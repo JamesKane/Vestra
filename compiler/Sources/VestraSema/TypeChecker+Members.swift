@@ -492,6 +492,8 @@ extension TypeChecker {
                 if let mSym = s.staticMethods[name], case .func(let f) = symbols[mSym] {
                     checkVisibility(of: mSym, name: name, at: span)
                     calleeFuncSymbol[exprID] = mSym
+                    if args.isEmpty && !s.genericParams.isEmpty { pendingOwner[exprID] = sym }
+                    if !f.genericParams.isEmpty { pendingGenericFunc[exprID] = (mSym, args) }
                     return funcType(of: f, subst: subst)
                 }
                 if let cSym = s.consts[name], case .const(let c) = symbols[cSym] {
@@ -523,15 +525,23 @@ extension TypeChecker {
                 return types.errorType
             case .enum(let e):
                 if let c = e.cases.first(where: { $0.name == name }) {
-                    if c.payloads.isEmpty { return inner }
+                    if c.payloads.isEmpty {
+                        if args.isEmpty && !e.genericParams.isEmpty { pendingOwner[exprID] = sym }
+                        return inner
+                    }
+                    if args.isEmpty && !e.genericParams.isEmpty { pendingOwner[exprID] = sym }
                     let subst = rules.buildSubstitution(params: e.genericParams, args: args)
                     let ps = c.payloads.map { FnParamType(mode: .sink, type: rules.substitute($0.type, with: subst)) }
                     caseLabels[exprID] = c.payloads.map(\.label)
-                    return types.function(params: ps, returnType: inner)
+                    let result = pendingOwner[exprID] == nil ? inner : types.intern(.nominal(sym, e.genericParams.map { parameterArgument($0) }))
+                    return types.function(params: ps, returnType: result)
                 }
                 if let mSym = e.staticMethods[name], case .func(let f) = symbols[mSym] {
                     checkVisibility(of: mSym, name: name, at: span)
-                    return funcType(of: f, subst: [:])
+                    calleeFuncSymbol[exprID] = mSym
+                    if args.isEmpty && !e.genericParams.isEmpty { pendingOwner[exprID] = sym }
+                    if !f.genericParams.isEmpty { pendingGenericFunc[exprID] = (mSym, args) }
+                    return funcType(of: f, subst: rules.buildSubstitution(params: e.genericParams, args: args))
                 }
                 // `E.from(raw:)` yields the case that has the value, if one does (§6.3).
                 if name == "from", let raw = e.rawType {
@@ -551,7 +561,7 @@ extension TypeChecker {
     }
 
     /// A method of a generic extension exists where the extension's bounds hold (§7.2).
-    private func requireExtensionBounds(_ f: FuncSymbol, _ subst: [SymbolID: TypeArg], name: String, at span: SourceSpan, method: SymbolID) {
+    func requireExtensionBounds(_ f: FuncSymbol, _ subst: [SymbolID: TypeArg], name: String, at span: SourceSpan, method: SymbolID) {
         for requirement in methodConstraints[method] ?? [] { checkRequirement(requirement, subst: subst, at: span) }
         if f.genericParams.isEmpty { checkPredicates(f.wherePredicates, in: f.declFileID, params: [], subst: subst, at: span) }
         for (param, bounds) in f.extensionBounds {

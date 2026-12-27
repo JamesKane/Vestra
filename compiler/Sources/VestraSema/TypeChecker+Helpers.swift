@@ -449,6 +449,9 @@ extension TypeChecker {
             }
         case (.optional(let pInner), .optional(let cInner)):
             unifyGeneric(pattern: pInner, concrete: cInner, genericParams: genericParams, subst: &subst)
+        case (.optional(let pInner), _):
+            // A value given where an optional is wanted is wrapped.
+            unifyGeneric(pattern: pInner, concrete: concrete, genericParams: genericParams, subst: &subst)
         case (.array(let pElem, let pCount), .array(let cElem, let cCount)):
             unifyGeneric(pattern: pElem, concrete: cElem, genericParams: genericParams, subst: &subst)
             if case .param(let cSym) = pCount, genericParams.contains(cSym), subst[cSym] == nil {

@@ -36,6 +36,18 @@ extension TypeChecker {
         return ty
     }
 
+    /// `E.name` of a generic enum, with no value to infer from, takes the type
+    /// expected of it (§7.2).
+    private func caseWithoutPayload(_ found: TypeID, exprID: ExprID, expected: TypeID?, at span: SourceSpan) -> TypeID {
+        guard let sym = pendingOwner[exprID], case .nominal(sym, []) = types[found] else { return found }
+        if let expected {
+            let wanted = unwrapOptionalIfNeeded(expected)
+            if case .nominal(sym, _) = types[wanted] { return wanted }
+        }
+        diagnostics.error(.typeMismatch, "nothing determines the arguments of `\(symbols.name(of: sym))`: write them, as `\(symbols.name(of: sym))[...]` (§7.2)", at: span)
+        return types.errorType
+    }
+
     private func changesShape(_ source: TypeID, to target: TypeID) -> Bool {
         if source == target || source == types.errorType || source == types.neverType { return false }
         switch types[target] {
@@ -134,7 +146,8 @@ extension TypeChecker {
                 diagnostics.error(.typeMismatch, "a `@thread_local static` is reached only by `\(local.info.name).access(f)` (§4.3)", at: node.span)
                 return types.errorType
             }
-            return checkMemberAccess(exprID: exprID, baseExpr: baseExpr, name: name, isOptionalChain: false, at: node.span)
+            let found = checkMemberAccess(exprID: exprID, baseExpr: baseExpr, name: name, isOptionalChain: false, at: node.span)
+            return caseWithoutPayload(found, exprID: exprID, expected: expected, at: node.span)
 
         case .optionalMember(let baseExpr, let name):
             return checkMemberAccess(exprID: exprID, baseExpr: baseExpr, name: name, isOptionalChain: true, at: node.span)
@@ -328,6 +341,9 @@ extension TypeChecker {
 
             let savedSkolems = activeSkolems
             activeSkolems.formUnion(freshSkolems)
+            // The body names the brands by the names the closure gave them.
+            let savedBrandScope = genericScope
+            for skolem in freshSkolems { genericScope[symbols.name(of: skolem)] = skolem }
             captureStack.append([:])
             mutatedCaptureStack.append([:])
             movedCaptureStack.append([])
@@ -461,6 +477,7 @@ extension TypeChecker {
             let mutatedCaptures = mutatedCaptureStack.popLast() ?? [:]
             let movedCaptures = movedCaptureStack.popLast() ?? []
             activeSkolems = savedSkolems
+            genericScope = savedBrandScope
 
             // Check brand escape: closure result type cannot mention its own skolem brands (§7.4).
             if !freshSkolems.isEmpty {

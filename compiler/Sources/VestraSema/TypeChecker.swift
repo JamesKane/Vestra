@@ -209,6 +209,8 @@ public final class TypeChecker {
 
     var pendingBuiltinCalls: [ExprID: PendingBuiltinCall] = [:]
     var pendingGenericFunc: [ExprID: (SymbolID, [TypeArg])] = [:]
+    /// The generic type whose arguments a callee leaves to be inferred, by callee.
+    var pendingOwner: [ExprID: SymbolID] = [:]
     var calleeFuncSymbol: [ExprID: SymbolID] = [:]
 
     public init(diagnostics: DiagnosticEngine, target: TargetConfig = .macOSArm64) {

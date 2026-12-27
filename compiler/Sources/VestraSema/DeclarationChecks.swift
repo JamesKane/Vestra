@@ -120,14 +120,6 @@ extension TypeChecker {
             pending += rules.directHeldTypes(of: type)
         }
     }
-
-    private func genericParams(of symbol: SymbolID) -> [GenericParamInfo] {
-        switch symbols[symbol] {
-        case .struct(let s): return s.genericParams
-        case .enum(let e): return e.genericParams
-        default: return []
-        }
-    }
 }
 
 extension TypeChecker {
