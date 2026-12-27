@@ -560,3 +560,24 @@ extension VILTests {
         }
     }
 }
+
+extension VILTests {
+    @Test("A local declared without a value is assigned before it is used")
+    func lateLocals() {
+        let prelude = """
+        module m
+        func run(_ f: nonescaping () -> Unit) { f() }
+        func use_(_ x: Int) {}
+
+        """
+        for body in ["let x: Int\n if c { x = 1 } else { x = 2 }\n use_(x)", "while c { let x: Int\n x = 1\n use_(x) }",
+                     "var x: Int\n x = 1\n x = 2\n use_(x)", "let x: Int\n x = 1\n run({ use_(x) })"] {
+            let diags = checkVIL(prelude + "func f(_ c: Bool) { \(body) }").2
+            #expect(!diags.hasErrors, "\(body): \(diags.diagnostics.map(\.message))")
+        }
+        for body in ["let x: Int\n if c { x = 1 }\n use_(x)", "let x: Int\n while c { x = 1 }", "let x: Int\n x = 1\n x = 2",
+                     "let x: Int\n run({ x = 1 })", "var x: Int\n run({ use_(x) })\n x = 1", "let x: Int\n x += 1"] {
+            #expect(checkVIL(prelude + "func f(_ c: Bool) { \(body) }").2.hasErrors, "\(body)")
+        }
+    }
+}

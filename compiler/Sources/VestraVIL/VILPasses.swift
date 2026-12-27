@@ -331,8 +331,29 @@ public final class VILVerifier {
                 state.clearNilOverlapping(p)
             }
 
+        case .declarePlace(let local, _):
+            let root = Place(root: local)
+            for k in Array(state.initMap.keys) where root.isPrefix(of: k) { state.initMap[k] = nil }
+            for k in Array(state.nilMap.keys) where root.isPrefix(of: k) { state.nilMap[k] = nil }
+            state.initMap[root] = .uninit
+
+        case .loanClosure(_, let captures, let span):
+            if emitDiagnostics {
+                // Places nothing has been said about are the closure's own.
+                for capture in captures where state.initMap[Place(root: capture.place.root)] != nil {
+                    checkPlaceInitialized(capture.place, state: state, fn: fn, at: span)
+                }
+            }
+
         case .assignPlace(let p, _, let isNil, let span):
             if emitDiagnostics {
+                let info = fn.locals[p.root.rawValue]
+                let rootState = state.initState(of: Place(root: p.root))
+                if !p.projections.isEmpty && (rootState == .uninit || rootState == .maybeInit) {
+                    diagnostics.error(.useAfterMove, "`\(info.name)` has no value yet: give it one whole before its parts (§5.7)", at: span)
+                } else if case .local = info.kind, !info.isMutable, p.projections.isEmpty, rootState != .uninit {
+                    diagnostics.error(.typeMismatch, "`let` `\(info.name)` is assigned more than once (§5.7)", at: span)
+                }
                 let pType = resolvePlaceType(p, in: fn)
                 let curInit = state.initState(of: p)
                 let isLive = (curInit == .initialized || curInit == .maybeInit)

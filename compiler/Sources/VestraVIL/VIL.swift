@@ -239,6 +239,8 @@ public struct LoanCapture: Equatable, Sendable {
 /// VIL SSA/place-based instruction inside a `BasicBlock`.
 public enum VILInstruction: Sendable {
     // Storage & initialization
+    /// A local that begins without a value.
+    case declarePlace(LocalID, span: SourceSpan)
     case initPlace(Place, value: VILOperand, isNilInit: Bool, span: SourceSpan)
     case assignPlace(Place, value: VILOperand, isNilAssign: Bool, span: SourceSpan)
     case readPlace(Place, span: SourceSpan)
@@ -450,6 +452,7 @@ public enum VILPrinter {
     private static func formatInst(_ inst: VILInstruction) -> String {
         switch inst {
         case .initPlace(let p, let v, let isNil, _): return "init \(p) = \(v)\(isNil ? " [nil]" : "")"
+        case .declarePlace(let local, _): return "declare %\(local.rawValue)"
         case .assignPlace(let p, let v, let isNil, _): return "assign \(p) = \(v)\(isNil ? " [nil]" : "")"
         case .readPlace(let p, _): return "read \(p)"
         case .movePlace(let p, let d, _): return "move \(p)\(d.map { " -> \($0)" } ?? "")"

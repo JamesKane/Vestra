@@ -416,7 +416,9 @@ extension TypeChecker {
             if op == .assign { assignedPlace = target }
             let targetTy = checkExpr(target, expected: nil)
             assignedPlace = nil
-            checkMutableLValue(target, at: currentAST.arena[target].span)
+            if !(op == .assign && initializesLateLocal(target, at: currentAST.arena[target].span)) {
+                checkMutableLValue(target, at: currentAST.arena[target].span)
+            }
             let valTy = checkExpr(value, expected: targetTy)
             if op != .assign && targetTy != types.errorType {
                 switch op {
@@ -564,8 +566,10 @@ extension TypeChecker {
             return types.unitType
 
         case .declare(let isMutable, let name, let typeExpr):
-            unimplemented("a binding without a value", at: node.span)
-            bindLocal(name, type: resolveType(typeExpr), isMutable: isMutable)
+            let declared = resolveType(typeExpr)
+            declaredTypes[currentFile, default: [:]][stmtID] = declared
+            bindLocal(name, type: declared, isMutable: isMutable)
+            lateNames.append((scopes.count - 1, name))
             return types.unitType
 
         case .with(let bindings, let body, let safetyComment):

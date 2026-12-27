@@ -948,8 +948,10 @@ private final class FnLowerCtx {
             defers.append((scopeDepth, scopeLocals[scopeDepth].count, scopes, body))
             return nil
 
-        case .declare:
-            // Rejected by the type checker as unimplemented; never lowered.
+        case .declare(let isMutable, let name, _):
+            let type = builder.program.declaredTypes[fileID]?[stmtID] ?? builder.program.types.errorType
+            let local = declareLocal(name: name, type: type, isMutable: isMutable, kind: .local, span: node.span)
+            emit(.declarePlace(local, span: node.span))
             return nil
         }
     }

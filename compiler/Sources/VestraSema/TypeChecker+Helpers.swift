@@ -198,9 +198,23 @@ extension TypeChecker {
 
     /// `isOwned` marks a `sink` parameter: not assignable, yet a view in it is the
     /// function's own to write through.
+    /// The first assignment to a `let` declared without a value gives it one; that
+    /// it happens exactly once is checked on the lowered body.
+    func initializesLateLocal(_ target: ExprID, at span: SourceSpan) -> Bool {
+        guard case .ident(let name) = currentAST.arena[target].kind,
+              let index = scopes.lastIndex(where: { $0[name] != nil }),
+              scopes[index][name]?.isMutable == false,
+              lateNames.contains(where: { $0.scope == index && $0.name == name }) else { return false }
+        if scopeDepthAtClosure.contains(where: { index < $0 }) {
+            diagnostics.error(.typeMismatch, "a closure cannot give the captured `\(name)` its value", at: span)
+        }
+        return true
+    }
+
     func bindLocal(_ name: String, type: TypeID, isMutable: Bool, isOwned: Bool = false) {
         if name == "_" { return }
         if scopes.isEmpty { scopes.append([:]) }
+        lateNames.removeAll { $0.scope >= scopes.count || ($0.scope == scopes.count - 1 && $0.name == name) }
         scopes[scopes.count - 1][name] = (type, isMutable, isOwned)
     }
 

@@ -116,6 +116,10 @@ public final class TypeChecker {
     var brokenLoops: Set<Int> = []
     /// The `while true` statements that no `break` leaves.
     var endlessLoops: [FileID: Set<StmtID>] = [:]
+    /// The types of locals declared without a value.
+    var declaredTypes: [FileID: [StmtID: TypeID]] = [:]
+    /// Names declared without a value, in the scope that declares them (§4).
+    var lateNames: [(scope: Int, name: String)] = []
     var genericScope: [String: SymbolID] = [:]
     var scopes: [[String: (type: TypeID, isMutable: Bool, isOwned: Bool)]] = []
 
@@ -215,6 +219,7 @@ public final class TypeChecker {
             symbolDecls: symbolDecls,
             exprTypes: exprTypes,
             constantNames: constantNames,
+            declaredTypes: declaredTypes,
             catchTypes: catchTypes,
             calleeFuncSymbols: allCalleeFuncSymbols,
             genericInstantiations: genericInstantiations,
