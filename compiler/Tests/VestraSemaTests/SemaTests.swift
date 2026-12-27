@@ -526,9 +526,32 @@ private func checkSources(libs: [(String, String)] = [], files: [(String, String
 @Test func attributesAreNeverSilentlyIgnored() {
     let (_, diag, _) = checkSources(files: [("attr.vst", """
     module attr
-    @disjoint func f(_ a: inout Int, _ b: inout Int) {}
+    @threadbound func f() {}
     """)])
-    #expect(diag.diagnostics.contains { $0.tag == .unimplemented && $0.message.contains("@disjoint") })
+    #expect(diag.diagnostics.contains { $0.tag == .unimplemented && $0.message.contains("@threadbound") })
+}
+
+@Test func writableResultsNeedAWritableSource() {
+    let bad = [
+        "func f(_ a: read MutSpan[UInt8]) -> MutSpan[UInt8] { panic(\"x\") }",
+        "@disjoint func f(_ a: inout [4]UInt8) -> MutSpan[UInt8] { a.mutSpan() }",
+        "@disjoint func f(_ a: read [4]UInt8) -> Int { 0 }",
+    ]
+    for source in bad {
+        let (_, diagnostics, _) = checkSources(files: [("bad.vst", "module bad\n" + source)])
+        diagnostics.flushDeferred()
+        #expect(diagnostics.hasErrors, "accepted: \(source)")
+    }
+    let ok = [
+        "func f(_ a: inout [4]UInt8) -> MutSpan[UInt8] { a.mutSpan() }",
+        "func f(_ a: sink MutSpan[UInt8]) -> MutSpan[UInt8] { a }",
+        "@disjoint func f(_ a: read [4]UInt8) -> MutSpan[UInt8] { panic(\"x\") }",
+    ]
+    for source in ok {
+        let (_, diagnostics, sources) = checkSources(files: [("ok.vst", "module ok\n" + source)])
+        diagnostics.flushDeferred()
+        #expect(!diagnostics.hasErrors, "\(diagnostics.renderAll(using: sources))")
+    }
 }
 
 @Test func capabilityStructsAndRowModes() {

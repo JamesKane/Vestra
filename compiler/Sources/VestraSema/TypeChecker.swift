@@ -58,6 +58,9 @@ public final class TypeChecker {
     /// The `@without` promises of the body being checked.
     var currentWithout: [TypeID] = []
     var handledWithout: Set<SourceSpan> = []
+    var handledDisjoint: Set<SourceSpan> = []
+    /// Signatures to hold to the rule for results that can write, once types are known.
+    var pendingWritableResults: [(SymbolID, FuncDecl, FileID)] = []
     /// Set once the body has a value whose destruction cannot be checked against them.
     var reportedWithoutDrop = false
     var errorSetParams: Set<SymbolID> = []
@@ -146,6 +149,7 @@ public final class TypeChecker {
         }
 
         checkUnhandledWithout(libFiles + sourceFiles)
+        checkWritableResults(libFiles + sourceFiles)
 
         return TypedProgram(
             target: target,

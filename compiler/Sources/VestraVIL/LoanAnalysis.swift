@@ -332,7 +332,11 @@ struct LoanAnalysis {
             use(local.id, at: span)
         }
         guard let type, !program.rules.isEscapable(type), case .local(let result) = value else { return }
-        // A result that is already spoiled outlived what it views.
+        // A result that is already spoiled outlived what it views, unless it is a raw
+        // mint leaving its discharge block, which takes the signature's bound.
+        if let spoil = state.locals[result]?.spoiled, isRawMint(spoil.place.root), allowedReturn.allowUnattached {
+            state.locals[result]?.spoiled = nil
+        }
         use(result, at: span, escaping: true)
         for held in state.locals[result]?.bound ?? [] {
             let allowed: Bool
@@ -340,7 +344,7 @@ struct LoanAnalysis {
             case .own(let id): allowed = allowedReturn.allowedParamBounds.contains(id)
             case .place(let p):
                 allowed = allowedReturn.allowedPlaces.contains(p.root)
-                    || isUnattached(p.root) && allowedReturn.allowUnattached
+                    || (isUnattached(p.root) || isRawMint(p.root)) && allowedReturn.allowUnattached
             }
             if !allowed && reporting && !diagnostics.diagnostics.contains(where: { $0.primarySpan == span }) {
                 diagnostics.error(.viewEscapes, "the result views something that `\(fn.name)`'s signature does not let it (§5.4)", at: span)
@@ -350,6 +354,10 @@ struct LoanAnalysis {
 
     private func isUnattached(_ id: LocalID) -> Bool {
         fn.locals[id.rawValue].name.hasPrefix("$unattached")
+    }
+
+    private func isRawMint(_ id: LocalID) -> Bool {
+        fn.locals[id.rawValue].name.hasPrefix("$with")
     }
 
     private func isReadOnlyView(_ ty: TypeID) -> Bool {

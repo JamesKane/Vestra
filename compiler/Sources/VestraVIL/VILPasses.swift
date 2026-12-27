@@ -558,6 +558,7 @@ public final class VILVerifier {
             case .sink:
                 if local.isNonescaping {
                     allowed.allowedParamBounds.insert(local.id)
+                    allowed.allowUnattached = true
                 }
             }
         }

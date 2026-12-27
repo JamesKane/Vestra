@@ -981,6 +981,9 @@ extension TypeChecker {
         for cap in reqFn.without where !implFn.without.contains(cap) {
             diagnostics.error(.forbiddenCapability, "`\(implFn.name)` must be `@without(\(types.format(cap, symbols: symbols)))`, as its requirement is", at: implFn.span)
         }
+        if reqFn.attributes.contains(where: { $0.name == "disjoint" }) && !implFn.attributes.contains(where: { $0.name == "disjoint" }) {
+            diagnostics.error(.needsDisjoint, "`\(implFn.name)` must be `@disjoint`, as its requirement is", at: implFn.span)
+        }
         if reqFn.throwsType != implFn.throwsType {
             diagnostics.error(.typeMismatch, "`throws` clause of `\(implFn.name)` does not match protocol `\(protoName)`", at: span)
         }
@@ -1074,6 +1077,91 @@ extension TypeChecker {
 
         genericScope = savedGen
         symbols.updateSymbol(symID) { $0 = .func(sym) }
+
+        // What the result may write is known only once every type is resolved.
+        for attribute in fn.attributes where attribute.name == "disjoint" { handledDisjoint.insert(attribute.span) }
+        pendingWritableResults.append((symID, fn, currentFile))
+    }
+
+    // MARK: - Results that can write (§5.4)
+
+    func checkWritableResults(_ files: [SourceFileAST]) {
+        for (symID, decl, file) in pendingWritableResults {
+            guard case .func(let sym) = symbols[symID] else { continue }
+            currentFile = file
+            checkWritableResult(sym, decl: decl)
+        }
+        for file in files {
+            currentFile = file.fileID
+            var seen = handledDisjoint
+            for attribute in file.allAttributes where attribute.name == "disjoint" && seen.insert(attribute.span).inserted {
+                unimplemented("`@disjoint` here", at: attribute.span)
+            }
+        }
+    }
+
+    private func checkWritableResult(_ sym: FuncSymbol, decl: FuncDecl) {
+        let results = [sym.returnType] + (sym.throwsType.map { [$0] } ?? [])
+        let isDisjoint = decl.attributes.contains { $0.name == "disjoint" }
+        guard isDisjoint || results.contains(where: { holdsWritableView($0) }) else { return }
+
+        // The sources the signature gives, after `@bounded` (§5.4).
+        let listed = decl.attributes.filter { $0.name == "bounded" }.flatMap { $0.args.compactMap { argument -> String? in
+            switch allASTs[currentFile]?.arena[argument.expr].kind {
+            case .ident(let name): return name
+            case .selfLower: return "self"
+            default: return nil
+            }
+        } }
+        func isListed(_ name: String) -> Bool { listed.isEmpty || listed.contains(name) }
+        var parameters: [(mode: ParamMode, type: TypeID?)] = []
+        if let mode = sym.receiverMode ?? (sym.ownerType != nil && !sym.isStatic ? .read : nil), isListed("self") {
+            parameters.append((mode, nil))
+        }
+        for p in sym.params where isListed(p.name) { parameters.append((p.mode, p.type)) }
+
+        var writable = sym.capabilities.contains { $0.isInout }
+        var owned = false
+        var readSources = !sym.capabilities.isEmpty
+        for (mode, type) in parameters {
+            switch mode {
+            case .inout: writable = true; owned = true
+            case .sink:
+                if let type, holdsWritableView(type) { writable = true }
+                if let type, !rules.isEscapable(type) { owned = true }
+            case .read:
+                // Arguments the default bound exempts are no source (§5.4).
+                if !(type.map(isExemptFromViewBound) ?? false) { readSources = true }
+            }
+        }
+
+        if isDisjoint {
+            if owned || sym.capabilities.contains(where: { $0.isInout }) || !readSources {
+                diagnostics.error(.typeMismatch, "`@disjoint` needs every source to be a `read` argument, receiver or capability (§5.4)", at: decl.span)
+            }
+            if results.allSatisfy({ rules.isEscapable($0) }) {
+                diagnostics.error(.typeMismatch, "`@disjoint` needs a result that can hold a `nonescaping` value (§5.4)", at: decl.span)
+            }
+        } else if !writable {
+            // Deferred, so that what the body does with the result is checked too.
+            diagnostics.deferError(.needsDisjoint, "the result of `\(sym.name)` can write, so it needs an `inout` or writable `sink` source, or `@disjoint` (§5.4)", at: decl.span)
+        }
+    }
+
+    private func isExemptFromViewBound(_ type: TypeID) -> Bool {
+        switch types[type] {
+        case .primitive(let p): return p != .str
+        case .nominal(let s, _): return s == symbols.ptrSym || s == symbols.mutPtrSym
+        default: return false
+        }
+    }
+
+    /// Whether a value of the type holds a `MutSpan` by value (§5.8).
+    private func holdsWritableView(_ type: TypeID, _ seen: Set<TypeID> = []) -> Bool {
+        if seen.contains(type) { return false }
+        if case .nominal(let s, _) = types[type], s == symbols.mutSpanSym { return true }
+        if case .nominal(let s, _) = types[type], s == symbols.spanSym { return false }
+        return rules.directHeldTypes(of: type).contains { holdsWritableView($0, seen.union([type])) }
     }
 
     func checkLinkageForbids(attrs: [Attribute], at span: SourceSpan) {
