@@ -227,4 +227,9 @@ struct OwnershipAuditTests {
     func hidden(_ program: String) {
         #expect(accepted(program))
     }
+
+    @Test("A field that holds no view is borrowed without what its struct views")
+    func plainFieldBorrow() {
+        #expect(accepted("nonescaping struct H { var own: Int; var rest: Span[Int] }\nfunc t(_ a: inout Int, _ b: inout Int) {}\nfunc f() { var x = 1\n var h = H(own: 2, rest: Span.of(x))\n t(&h.own, &x) }"))
+    }
 }

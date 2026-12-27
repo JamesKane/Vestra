@@ -207,7 +207,10 @@ struct LoanAnalysis {
         if !reachesThroughSpan(p) {
             bound.insert(Held(source: .place(p), access: mode))
         }
-        if root.isNonescaping || p.projections.contains(.deref) || isInoutPattern(p.root) {
+        // A field that can hold no view is borrowed without what its struct views (§5.4).
+        let plainField = !p.projections.isEmpty && !goesThroughView(p)
+            && program.rules.conforms(typeOfPlace(p), to: program.symbols.escapableProtoSym)
+        if (root.isNonescaping && !plainField) || p.projections.contains(.deref) || isInoutPattern(p.root) {
             bound.formUnion(state.locals[p.root]?.bound ?? [])
         }
         if fn.capabilityHolders.contains(p.root) {
