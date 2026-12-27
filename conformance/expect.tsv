@@ -117,7 +117,7 @@ A86	ways/A86.vst	reject	added	pass	linear-not-consumed	5.5	Added 2026-12-27.
 A87	ways/A87.vst	reject	added	pass	comptime-assert	11	Added 2026-12-27.
 A88	ways/A88.vst	reject	added	pass	type-mismatch	4.1	Added 2026-12-27.
 A89	ways/A89.vst	reject	added	pass	type-mismatch	11	Added 2026-12-27.
-A90	ways/A90.vst	reject	added	pass	no-member	7.3	Added 2026-12-27.
+A90	ways/A90.vst	reject	added	pass	type-mismatch	7.3	Added 2026-12-27.
 A91	ways/A91.vst	reject	added	pass	type-mismatch	12.3	Added 2026-12-27.
 A92	ways/A92.vst	reject	added	pass	duplicate-conformance	7.3	Added 2026-12-27.
 A93	ways/A93.vst	reject	added	pass	unreachable	6.2	Added 2026-12-27.
