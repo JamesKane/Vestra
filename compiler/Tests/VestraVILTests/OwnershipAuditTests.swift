@@ -289,4 +289,11 @@ struct OwnershipAuditTests {
     func selfInDefaults(_ program: String) {
         #expect(accepted(program))
     }
+
+    @Test("A span being split is not read by the argument", arguments: [
+        "s.split(at: s[0])", "s.chunks(s.count)",
+    ])
+    func splitArgument(_ call: String) {
+        #expect(!accepted("func f(_ s: inout MutSpan[Int]) { var x = \(call) }"))
+    }
 }

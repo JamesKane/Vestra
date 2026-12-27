@@ -1854,7 +1854,21 @@ private final class FnLowerCtx {
                case .nominal(let sym, _) = builder.program.types[recvTy], sym == builder.program.symbols.mutSpanSym
             {
                 let recvVal = lowerExpr(recvExpr, mode: .inout)
+                // The receiver's access lasts while the argument is evaluated (§5.6).
+                var access: LocalID?
+                if let p = recvVal.place {
+                    let temp = makeTemp(type: recvTy, span: span)
+                    emit(.initPlace(Place(root: temp), value: .constant(mName), isNilInit: false, span: span))
+                    emit(.loanBorrow(dest: temp, place: p, mode: .inoutMut, span: span))
+                    access = temp
+                }
                 for a in args { _ = lowerExpr(a.expr, mode: .read) }
+                if let access {
+                    emit(.loanCall(
+                        args: [LoanArg(mode: .inout, value: access, root: recvVal.place?.root, declaredType: recvTy, isView: true, contribution: .none)],
+                        dest: nil, resultType: builder.program.types.unitType, span: span))
+                    emit(.tempEnd([access], span: span))
+                }
                 emit(.splitOrChunks(span: span))
                 let dst = makeTemp(type: resultType, span: span)
                 emit(.initPlace(Place(root: dst), value: .constant(mName), isNilInit: false, span: span))
