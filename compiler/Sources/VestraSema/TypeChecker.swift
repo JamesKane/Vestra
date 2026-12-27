@@ -68,6 +68,9 @@ public final class TypeChecker {
     /// The records that adopt each protocol's reflective defaults, and where.
     var adoptions: [(protocolSym: SymbolID, target: TypeID, bounds: [SymbolID: [TypeID]], span: SourceSpan)] = []
     var reflectedFieldIsLet = false
+    var headerScopes: Set<Int> = []
+    /// The names the earlier alternatives of a `case` have bound.
+    var alternativeNames: Set<String> = []
     var pendingDerives: [(file: FileID, module: ModuleID, ast: SourceFileAST, decl: DeriveDecl)] = []
     var currentReturnType: TypeID
     /// The type the first `return` of a function returning `some P` gave: there is one.

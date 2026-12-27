@@ -208,4 +208,23 @@ struct OwnershipAuditTests {
     func takeThroughView() {
         #expect(accepted("func f(_ m: inout MutSpan[L?]) { m[0] = m[0].take() }"))
     }
+
+    @Test("A block binds a name once", arguments: [
+        "func f() { let a = 1\n var a = 2 }",
+        "func f() { let (a, a) = (1, 2) }",
+        "func f(_ n: Int) { let n = n }",
+        "func f(_ o: Int?) { if let x = o { let x = 1 } }",
+        "func f() { for i in 0..<3 { let i = 1 } }",
+    ])
+    func boundTwice(_ program: String) {
+        #expect(!accepted(program))
+    }
+
+    @Test("An inner block may bind a name again, and `_` binds nothing", arguments: [
+        "func f(_ n: Int, _ c: Bool) { if c { let n = 2 } }",
+        "func f() { let _ = 1\n let _ = 2 }",
+    ])
+    func hidden(_ program: String) {
+        #expect(accepted(program))
+    }
 }

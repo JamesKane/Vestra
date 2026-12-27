@@ -102,6 +102,9 @@ extension TypeChecker {
         case .ident(let name) where inCasePattern:
             bindCaseReference(name, patID, type: type, at: node.span)
         case .ident(let name), .letBinding(let name):
+            if !alternativeNames.contains(name) || (inCasePattern && boundByPattern[name] != nil) {
+                requireUnbound(name, at: node.span)
+            }
             boundByPattern[name] = type
             var mutable = isMutable
             if case .letBinding = node.kind, inInoutPattern { mutable = false }
@@ -306,7 +309,9 @@ extension TypeChecker {
                 diagnostics.error(.typeMismatch, "the alternatives of a `case` bind the same names at the same types", at: currentAST.arena[pattern].span)
             }
             first = first ?? boundByPattern
+            alternativeNames = Set(boundByPattern.keys)
         }
+        alternativeNames = []
     }
 
     private func bindCaseReference(_ name: String, _ patID: PatternID, type: TypeID, at span: SourceSpan) {

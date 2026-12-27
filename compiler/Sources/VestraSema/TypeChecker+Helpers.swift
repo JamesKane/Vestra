@@ -251,7 +251,23 @@ extension TypeChecker {
         scopes.append([:])
     }
 
+    /// The innermost scope holds what the next block's header binds, or its
+    /// parameters: they belong to that block (§4.3).
+    func joinNextBlock() {
+        headerScopes.insert(scopes.count - 1)
+    }
+
+    /// §4.3: a block binds a name once.
+    func requireUnbound(_ name: String, at span: SourceSpan) {
+        let top = scopes.count - 1
+        guard name != "_", top >= 0 else { return }
+        if scopes[top][name] != nil || (headerScopes.contains(top - 1) && scopes[top - 1][name] != nil) {
+            diagnostics.error(.duplicateMember, "`\(name)` is already bound in this block (§4.3)", at: span)
+        }
+    }
+
     func popScope() {
+        headerScopes.remove(scopes.count - 1)
         _ = scopes.popLast()
     }
 

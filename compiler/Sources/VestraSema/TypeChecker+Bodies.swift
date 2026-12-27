@@ -526,6 +526,7 @@ extension TypeChecker {
             if p.mode == .inout { readDynBindings.remove(p.name) }
             localFunctions[p.name] = .parameter(symID, i)
         }
+        joinNextBlock()
         asmHere = []
         let savedUsed = usedCapabilities
         defer { usedCapabilities = savedUsed }
@@ -1000,6 +1001,7 @@ extension TypeChecker {
             }
             bindPattern(pat, type: elemTy, isMutable: false)
             inInoutPattern = savedInout
+            joinNextBlock()
             _ = checkBlock(body, expected: types.unitType)
             _ = loopStack.popLast()
             popScope()
@@ -1020,6 +1022,7 @@ extension TypeChecker {
                 checkOpens(pat, sTy, at: currentAST.arena[scrut].span)
                 bindConditionPattern(pat, type: unwrapped, scrutinee: scrut)
             }
+            joinNextBlock()
             _ = checkBlock(body, expected: types.unitType)
             _ = loopStack.popLast()
             popScope()
@@ -1043,6 +1046,7 @@ extension TypeChecker {
         case .declare(let isMutable, let name, let typeExpr):
             let declared = resolveType(typeExpr)
             declaredTypes[currentFile, default: [:]][stmtID] = declared
+            requireUnbound(name, at: node.span)
             bindLocal(name, type: declared, isMutable: isMutable)
             lateNames.append((scopes.count - 1, name))
             return types.unitType

@@ -222,6 +222,7 @@ extension TypeChecker {
                 checkOpens(pat, sTy, at: currentAST.arena[scrut].span)
                 bindConditionPattern(pat, type: unwrapped, scrutinee: scrut)
             }
+            joinNextBlock()
             let thenTy = checkBlock(thenBlock, expected: expected)
             popScope()
             if let eb = elseBranch {
@@ -262,6 +263,7 @@ extension TypeChecker {
                     checkAssignable(from: gTy, to: types.boolType, at: currentAST.arena[g].span)
                 }
                 let armTy: TypeID
+                joinNextBlock()
                 switch arm.body {
                 case .stmt(let s): armTy = checkStmt(s, expectedExprType: resultTy)
                 case .block(let b): armTy = checkBlock(b, expected: resultTy)
@@ -382,6 +384,7 @@ extension TypeChecker {
                 if !hasExpectedSignature && !(head.map { i < $0.paramTypes.count && $0.paramTypes[i] != nil } ?? false) {
                     diagnostics.error(.typeMismatch, "nothing gives the type of `\(pName)`: write it (§7.4)", at: node.span)
                 }
+                requireUnbound(pName, at: node.span)
                 bindLocal(pName, type: pTy, isMutable: mode == .inout, isOwned: mode == .sink)
                 if mode == .inout { readDynBindings.remove(pName) }
                 paramFnTypes.append(FnParamType(mode: mode, type: pTy))
@@ -448,6 +451,7 @@ extension TypeChecker {
             isReturnOpen = expectedRet == nil
             returnedType = nil
             currentReturnType = expectedRet ?? types.errorType
+            joinNextBlock()
             var bodyTy = checkBlock(body, expected: expectedRet)
             let bodyEnd = body.statements.last.map { currentAST.arena[$0].span } ?? body.span
             if let ret = expectedRet {
@@ -1028,6 +1032,7 @@ extension TypeChecker {
             {
                 shownInErrorSet.append(caught)
             }
+            joinNextBlock()
             let catchTy = checkBlock(clause.body, expected: target)
             shownInErrorSet.removeSubrange(shown...)
             if let target, catchTy != types.neverType && target != types.unitType {
