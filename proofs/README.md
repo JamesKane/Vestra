@@ -12,6 +12,7 @@ python3 compare_joined.py 30000
 python3 compare_joined.py --moves 20000
 python3 compare_closures.py 20000
 python3 compare_errors.py 15000
+python3 compare_arrays.py 15000
 ```
 
 ## Step 1, straight-line code: proved
@@ -268,7 +269,30 @@ The conditions at the call are what the proof uses. We broke each of the five in
 accepted and got stuck: the older rules refused the bad ones already. So they may be stricter than needed. The
 condition inside the function, that what one parameter's slots hold is not stored behind another (H8), is needed.
 
+## Step 11, arrays with constant and run-time indices: proved
+
+`Vestra/Arrays.lean`. `[n]T` is written out as a struct of its first element and the rest, so an element at a constant
+index is a place like any other. `a[i]` is a choice between the elements: the statement runs at one of them, and is checked as an `if`
+with a branch for each. `Joined.sound` then holds of arrays together with all of steps 2 to 10. It needed one new statement, `forget`,
+which does nothing when it runs and gives up what is known to be `nil`. Without it `a[i] = nil` would pass where every element
+is known to be `nil`, which is harmless, but not what §5.7 says.
+
+Proved of the rules themselves:
+
+- `elem_apart`: elements at different constants do not overlap, nor does anything in them (§5.3 rule 4).
+- `oneOf_each`: a statement at a run-time index is accepted only if it is at each element, and what is known after it allows for each.
+
+An index is chosen anew at each use, and one that is out of range is not modelled. Not here: spans of more than one element,
+`split`, `chunks`, and loops over an array.
+
 ## Do these prove the rules we test?
+
+`compare_arrays.py` compares the statement at which each checker first refuses a program. The two work out a run-time index
+differently: `core.py` by which paths overlap, Lean by a branch for each element. On 15,000 programs, 10,127 of them refused
+and 2,342 accepted with a run-time index, there was no difference, and none that was accepted got stuck, each run eight times. With a rule broken on purpose,
+1,000 programs show 89 differences (no `forget`), 9 (the last element is left out) and 37 (in `core.py`, `a[i]` overlaps only itself). An
+earlier run differed on 5 in 10,000: a variable that was moved out is assigned again on one way through an `if` only, which Lean wants dropped by
+hand (step 5). Such programs are no longer generated. All arrays are in `main`; none is passed to a function.
 
 `compare_joined.py --moves` lets functions rearrange, and sets `core.py` to the full rule of SPEC.md. Lean is stricter,
 so the two do not agree everywhere, and what counts is the other direction. On 20,000

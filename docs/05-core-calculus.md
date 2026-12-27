@@ -523,7 +523,7 @@ can hold a view. Neither was a hole. The example of H1 in §4 assumed the first 
 
 ## 18. Arrays
 
-Added on 2026-12-26, to `core.py` only. An array has three elements. An index is a constant or known only when the program runs. New are
+Added on 2026-12-26 to `core.py`; Lean has the indices alone ([proofs/README.md](../proofs/README.md), step 11). An array has three elements. An index is a constant or known only when the program runs. New are
 array literals, `span()` and `mutSpan()`, `split`, `chunks` and `next`, `for x in a`, `for inout x in a` and `for x in sink a`. At run
 time a span views a range of cells, and an index picked by chance stands for `a[i]`.
 

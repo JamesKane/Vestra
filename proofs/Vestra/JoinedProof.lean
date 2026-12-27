@@ -1321,6 +1321,9 @@ theorem adds_check {P : Prog} {ns q} : ∀ {c L}, check P ns c q = some L → Ad
   induction q with
   | skip => intro c L h; simp only [check, Option.some.injEq] at h; subst h; exact adds_one .refl
   | panic => intro c L h j d hd; simp only [check, Option.some.injEq] at h; subst h; simp [At'] at hd
+  | forget y p =>
+    intro c L h; simp only [check, Option.some.injEq] at h; subst h
+    exact adds_one fun z hz => .inl (by simpa [forgetNils] using hz)
   | exit k =>
     intro c L h j d hd
     simp only [check, Option.some.injEq] at h; subst h
@@ -1772,12 +1775,27 @@ theorem typed_call {F : Fn} {d σ G0 c1 es n G1 s1} (E : Entered d σ G0 c1 es n
     | none => rw [h] at hk; simp at hk
     | some q => rw [h] at hk; simp at hk; rw [hg]; simp only; rw [← hk]; exact R.ty
 
+theorem forgetNils_le {c : Env} (y : Nat) (p : Path) : ∀ z, LeO (c (1, z)) (forgetNils c (1, y) p (1, z)) := by
+  intro z
+  unfold forgetNils
+  cases c (1, z) with
+  | none => trivial
+  | some e =>
+    simp only [Option.map_some]
+    split
+    · exact ⟨rfl, fun n hn => (List.mem_filter.1 hn).1, id, fun _ => id⟩
+    · exact .refl _
+
 theorem exec_ok {P : Prog} {cf : Callee} (A : Agree P) (H : CallOk P cf) {ns n q} : ∀ {c G s L}, (∀ y ∈ sets q, y ∈ ns) → Within ns c →
     Inv G s → Sim d σ G0 (fun _ => True) s.next c G → check P ns c q = some L →
     Safe (Posts d σ G0 s.next L) (exec cf n d s q) := by
   induction q with
   | skip => intro c G s c' _ _ I S h; simp only [check, Option.some.injEq] at h; subst h; exact ⟨c, rfl, G, I, S, Nat.le_refl _⟩
   | panic => intro c G s c' _ _ I S h; trivial
+  | forget y p =>
+    intro c G s c' _ _ I S h
+    simp only [check, Option.some.injEq] at h; subst h
+    exact ⟨_, rfl, G, I, S.forget (forgetNils_le y p), Nat.le_refl _⟩
   | exit k =>
     intro c G s c' _ _ I S h
     simp only [check, Option.some.injEq] at h; subst h

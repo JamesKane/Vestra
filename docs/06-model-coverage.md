@@ -152,7 +152,7 @@ Neither can form a view into the payload of an optional, so §5.6's rule on that
 | 1, 2. Many `read` or one `inout` | yes | yes | `access` spoils what conflicts; use of a spoiled view is refused. No liveness is computed |
 | 3. Through a `read` path a `MutSpan` only reads | yes | yes | `type_at`, `Ty.at_` |
 | 4. Fields are independent, judged by path | yes | yes | Lean has pairs of pairs |
-| 4. Array elements, constant and dynamic indices | yes | – | |
+| 4. Array elements, constant and dynamic indices | yes | yes | In Lean `a[i]` is checked as each element in turn |
 | 4. `@repr(union)` | – | – | |
 | 5. `split` | yes | – | M15 |
 | 5. `chunks` | yes | – | M15 |
@@ -289,7 +289,7 @@ Neither can form a view into the payload of an optional, so §5.6's rule on that
 | Known `nil`: on every path | yes | yes | |
 | Known `nil`: goes along with a move | yes | yes | M14 |
 | Known `nil`: when it ends | yes | yes | Aliases need no rule since H1 was closed |
-| Known `nil`: array elements | yes | – | |
+| Known `nil`: array elements | yes | yes | |
 | Known `nil`: behind a `MutSpan` | yes | yes | M11. Other indexes: `core.py` only |
 | Known `nil`: in a closure | stricter | stricter | M3 |
 
@@ -321,6 +321,7 @@ Neither can form a view into the payload of an optional, so §5.6's rule on that
 1. **The corrections of M1, M8, M9, M11 and M13 to M17**, in §5.3, §5.4, §5.7, §7.4 and §7.5. Nobody but their author has read the new wording.
 2. **What "stuck" means.** The theorem is only as good as the machine. `Vestra/Stores.lean` (`touch`, `walk`, `step`) and
    `Run` in `core.py` say which programs go wrong.
-3. **Arrays.** Every real buffer is one. `core.py` has them (docs/05 §18), and Lean does not.
+3. **Arrays.** Every real buffer is one. `core.py` has them (docs/05 §18). Lean has constant and run-time indices, but no spans of several
+   elements, `split`, `chunks` or loops over an array.
 4. **Raw code.** Lean has one raw statement and `core.py` a few built-ins. What §12.1 asks of authors is tested nowhere.
 5. **The "follows" rows**, where a missing rule is easiest to overlook.
