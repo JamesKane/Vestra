@@ -1,0 +1,12 @@
+// A64: call a foreign function through a pointer that does not say so
+module probe.driver
+
+@extern("C") func getpid() -> Int32
+
+func ask(_ f: @extern("C") fn() -> Int32) -> Int32 { f() }
+
+public func caseBody() {
+    let f: @extern("C") fn() using Extern -> Int32 = getpid // @ok
+    let f: @extern("C") fn() -> Int32 = getpid // @bad
+    let id = ask(f) // @bad
+}

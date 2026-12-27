@@ -1,0 +1,14 @@
+// A67: conform with another argument label
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+protocol Sink { inout func write(_ x: Int, at slot: Int) }
+
+struct Table { var last: Int }
+
+extension Table: Sink {
+    inout func write(_ x: Int, at slot: Int) { self.last = x } // @ok
+    inout func write(_ x: Int, to slot: Int) { self.last = x } // @bad
+}
+
+public func caseBody() {}

@@ -1,0 +1,8 @@
+// A65: an integer literal that its float type cannot hold
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+public func caseBody() {
+    let x: Float32 = 16777216 // @ok
+    let x: Float32 = 16777217 // @bad
+}

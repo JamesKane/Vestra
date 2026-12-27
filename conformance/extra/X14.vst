@@ -1,0 +1,27 @@
+// X14: small rules of the grammar and of literals
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+@when(cfg.pointerBits == 64)
+comptime { assert(Type.of(UInt64).size == 8) }
+
+func same[T: Eq](_ a: T, _ b: T) -> Bool { a == b }
+
+func sign(_ x: Float64) -> Int {
+    match x {
+        case -1.0: -1
+        case 1.0: 1
+        default: 0
+    }
+}
+
+public func caseBody() {
+    let quote = b'"'
+    let quotes = b"'"
+    let wide = 1.5 * 2 + 1
+    let small: UInt8 = 7
+    let equal = same(7, small)
+    let bits = UInt64(0x3f80_0000)
+        as [4]UInt16
+    let s = sign(wide)
+}

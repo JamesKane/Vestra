@@ -1,0 +1,23 @@
+// X16: a `deinit` that changes its fields
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+struct Log {
+    var count: Int
+
+    inout func add() { self.count += 1 }
+}
+
+unique struct Handle {
+    private var log: Log
+    private var open: Bool
+
+    deinit {
+        if self.open { self.log.add() }
+        self.open = false
+    }
+}
+
+public func caseBody() {
+    let h = Handle(log: Log(count: 0), open: true)
+}
