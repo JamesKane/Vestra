@@ -1486,9 +1486,10 @@ public final class ComptimeEvaluator {
             }
             if mName == "option", let a0 = args.first, case .string(let key) = try evalExpr(a0.expr, frame: frame, expectedType: program.types.strConstType) {
                 if let val = program.build.packages[frame.fileID].map({ $0.options[key] }) ?? cfgOptions[key] {
-                    return .optional(innerType: program.types.strConstType, value: Box(.string(val)))
+                    return .string(val)
                 }
-                return .optional(innerType: program.types.strConstType, value: nil)
+                throw EvalSignal.fail(
+                    tag: .comptimeAssert, message: "`cfg.option(\"\(key)\")` has no value: give it one with `--option`", span: span)
             }
         }
 

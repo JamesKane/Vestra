@@ -34,7 +34,6 @@ extension TypeChecker {
     private func sameConfiguration(_ field: ExprID, _ other: ExprID) -> Bool? {
         if let (member, key) = cfgCall(field), member == "option" {
             switch currentAST.arena[other].kind {
-            case .nilLiteral: return build.option(key, in: currentFile) == nil
             case .stringLiteral(let raw): return build.option(key, in: currentFile) == unquoted(raw)
             default: return nil
             }

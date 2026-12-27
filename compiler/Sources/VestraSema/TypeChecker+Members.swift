@@ -170,7 +170,7 @@ extension TypeChecker {
                 case "has":
                     return types.function(params: [FnParamType(mode: .read, type: types.strConstType)], returnType: types.boolType)
                 case "option":
-                    return types.function(params: [FnParamType(mode: .read, type: types.strConstType)], returnType: types.optional(types.strConstType))
+                    return types.function(params: [FnParamType(mode: .read, type: types.strConstType)], returnType: types.strConstType)
                 default: break
                 }
             }

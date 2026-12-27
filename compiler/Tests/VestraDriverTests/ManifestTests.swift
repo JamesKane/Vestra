@@ -51,6 +51,11 @@ struct ManifestTests {
 
     @Test func theManifestIsChecked() throws {
         #expect(try check(package("", manifest: manifest + "\nextra = 1")) == 1)
+        #expect(try check(package("", manifest: manifest.replacingOccurrences(of: "[\"trace\"]", with: "[\"trace\", \"trace\"]"))) == 1)
+        let option = manifest + "\n[[option]]\nname = \"size\"\nvalues = [\"small\", \"big\"]"
+        #expect(try check(package("func f() -> Bool { cfg.option(\"size\") == \"big\" }", manifest: option)) == 0)
+        #expect(try check(package("func f() -> Bool { cfg.option(\"size\") == \"huge\" }", manifest: option)) == 1)
+        #expect(try check(package("func f() -> Bool { cfg.option(\"size\") == nil }", manifest: option)) == 1)
         #expect(try check(package("", manifest: manifest.replacingOccurrences(of: "\"app\" = [\"src/main.vst\"]", with: ""))) == 1)
         let image = manifest + "\n[[image]]\nname = \"app\"\nkind = \"program\"\nmain = \"app.run\"\npanic = \"abort\""
         #expect(try check(package("public func run() {}", manifest: image)) == 0)

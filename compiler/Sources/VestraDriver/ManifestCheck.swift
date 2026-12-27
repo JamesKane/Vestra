@@ -130,6 +130,33 @@ struct ManifestCheck {
                         }
                     }
                 }
+                // A comparison with a value the option does not have (§13.2).
+                func optionValues(_ expr: ExprID) -> (name: String, values: [String])? {
+                    guard case .call(let callee, let args) = ast.arena[expr].kind, args.count == 1,
+                          case .member(let base, "option") = ast.arena[callee].kind, case .ident("cfg") = ast.arena[base].kind,
+                          case .stringLiteral(let raw) = ast.arena[args[0].expr].kind else { return nil }
+                    return package.declaredOptions.first { $0.name == String(raw.dropFirst().dropLast()) }
+                }
+                func checkValue(_ raw: String, of option: (name: String, values: [String]), at span: SourceSpan) {
+                    let value = String(raw.dropFirst().dropLast())
+                    if !option.values.contains(value) {
+                        diagnostics.error(.typeMismatch, "option `\(option.name)` has no value `\(value)` (§13.2)", at: span)
+                    }
+                }
+                if case .binary(let op, let lhs, let rhs) = node.kind, op == .eq || op == .neq {
+                    for (side, other) in [(lhs, rhs), (rhs, lhs)] {
+                        if let option = optionValues(side), case .stringLiteral(let raw) = ast.arena[other].kind {
+                            checkValue(raw, of: option, at: ast.arena[other].span)
+                        }
+                    }
+                }
+                if case .match(_, let scrutinee, let arms) = node.kind, let option = optionValues(scrutinee) {
+                    for pattern in arms.flatMap(\.patterns) {
+                        if case .stringLiteral(let raw) = ast.arena[pattern].kind {
+                            checkValue(raw, of: option, at: ast.arena[pattern].span)
+                        }
+                    }
+                }
                 guard case .call(let callee, let args) = node.kind, args.count == 1,
                       case .member(let base, let member) = ast.arena[callee].kind, case .ident("cfg") = ast.arena[base].kind,
                       case .stringLiteral(let raw) = ast.arena[args[0].expr].kind else { continue }

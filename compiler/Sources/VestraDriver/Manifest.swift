@@ -83,6 +83,16 @@ private struct ManifestReader {
         return items.compactMap { string($0, "each of \(what)") }
     }
 
+    /// A list that names each thing once.
+    func distinct(_ value: TOMLValue?, _ what: String) -> [String] {
+        var seen: Set<String> = []
+        return strings(value, what).filter { entry in
+            if seen.insert(entry).inserted { return true }
+            error("`\(entry)` is repeated in \(what)", value!.offset)
+            return false
+        }
+    }
+
     func table(_ value: TOMLValue?, _ what: String) -> TOMLTable? {
         guard let value else { return nil }
         if case .table(let t) = value.kind { return t }
@@ -145,15 +155,15 @@ private struct ManifestReader {
         checkKeys(info, ["name", "targets", "features", "forbid", "comptime-steps"], in: "[package]")
         if name.wholeMatch(of: #/[A-Za-z_][A-Za-z0-9_]*/#) == nil { error("a package's name is one identifier", info["name"]!.offset) }
         var package = Package(config: PackageConfig(name: name, root: directory), span: span(info["name"]!.offset))
-        package.targets = strings(info["targets"], "`targets`")
-        package.config.declaredFeatures = strings(info["features"], "`features`")
+        package.targets = distinct(info["targets"], "`targets`")
+        package.config.declaredFeatures = distinct(info["features"], "`features`")
         package.config.forbid = strings(info["forbid"], "`forbid`")
         package.config.comptimeSteps = positive(info["comptime-steps"], "`comptime-steps`")
 
         for (option, offset) in tables(top["option"], "option") {
             checkKeys(option, ["name", "values"], in: "[[option]]")
             guard let optionName = string(option["name"], "`name`") else { error("an option has a `name`", offset); continue }
-            let values = strings(option["values"], "`values`")
+            let values = distinct(option["values"], "`values`")
             if values.isEmpty { error("an option has `values`", offset); continue }
             if package.config.declaredOptions.contains(where: { $0.name == optionName }) { error("option `\(optionName)` is declared twice", offset) }
             package.config.declaredOptions.append((optionName, values))
@@ -259,6 +269,9 @@ private struct ManifestReader {
             } else if path.hasSuffix(".vst") {
                 files.append(path)
             }
+        }
+        for path in listed.sorted() where nested.contains(where: { path.hasPrefix($0) }) {
+            diagnostics.error(.closedModule, "`\(path)` belongs to the package nested there, and is not listed here (§13.2)", at: at)
         }
         for path in files.sorted() where !listed.contains(path) && !nested.contains(where: { path.hasPrefix($0) }) {
             diagnostics.error(.closedModule, "`\(path)` is below the package's root and no module lists it (§13.2)", at: at)
