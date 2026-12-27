@@ -204,7 +204,7 @@ struct LoanAnalysis {
         let root = fn.locals[p.root.rawValue]
         var bound: Set<Held> = []
         // What is reached through a `Span` is copied out of its view, not borrowed from the `Span`.
-        if p.projections.isEmpty || !isSpan(root.type) {
+        if !reachesThroughSpan(p) {
             bound.insert(Held(source: .place(p), access: mode))
         }
         if root.isNonescaping || p.projections.contains(.deref) || isInoutPattern(p.root) {
@@ -215,6 +215,19 @@ struct LoanAnalysis {
             bound.formUnion(state.locals[p.root]?.bound ?? [])
         }
         return bound
+    }
+
+    /// Whether the first view on the way to `p` is a `Span`, which is copied and
+    /// not borrowed (§5.4).
+    private func reachesThroughSpan(_ p: Place) -> Bool {
+        var prefix = Place(root: p.root)
+        for projection in p.projections {
+            let type = typeOfPlace(prefix)
+            if isSpan(type) { return true }
+            if isMutSpan(type) { return false }
+            prefix = prefix.appending(projection)
+        }
+        return false
     }
 
     private mutating func store(_ dest: Place, _ value: LocalID?, at span: SourceSpan) {

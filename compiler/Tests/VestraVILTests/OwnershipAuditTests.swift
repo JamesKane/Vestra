@@ -182,4 +182,20 @@ struct OwnershipAuditTests {
         #expect(!accepted(zero + "derive(Zero) for B\nstruct B { let x: Bool }"))
         #expect(!accepted("derive(Zero) for B\nstruct B { let x: Bool }\n" + zero))
     }
+
+    @Test("`copy` works on a view struct with nothing move-only in it")
+    func copyViewStruct() {
+        #expect(accepted("nonescaping struct C { var r: Span[Int]; var n: Int }\nfunc f() { var x = 1\n let a = C(r: Span.of(x), n: 2)\n let b = copy a }"))
+        #expect(!accepted("unique struct U { let n: Int }\nstruct C { let u: U }\nfunc f() { let a = C(u: U(n: 1))\n let b = copy a }"))
+    }
+
+    @Test("A view reached through a `Span` field is not tied to the struct")
+    func throughSpanField() {
+        #expect(accepted("nonescaping struct C { var r: Span[Int] }\nfunc f() -> Int { var x = 1\n var h = C(r: Span.of(x))\n let v = Span.of(h.r[0])\n var y = 2\n h.r = Span.of(y)\n v[0] }"))
+    }
+
+    @Test("A field is assigned while another has been moved out")
+    func assignBesideMoved() {
+        #expect(accepted("nonescaping struct X { var r: Span[Int]; var m: MutSpan[Int] }\nfunc take(_ m: sink MutSpan[Int]) {}\nfunc f() { var a = 1\n var b = 2\n var c = 3\n var x = X(r: Span.of(a), m: MutSpan.of(&b))\n take(x.m)\n x.r = Span.of(c) }"))
+    }
 }

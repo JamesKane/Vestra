@@ -947,10 +947,12 @@ private final class FnLowerCtx {
                 recordOuterCaptureAccess(localID: place.root, mode: .inoutMut, isMoved: false, span: node.span)
                 let isThroughView = rootInfo.isWritableView || rootInfo.isNonescaping
                 defer { emit(.loanStore(dest: place, value: rhsVal.loanFrom.first, span: node.span)) }
-                if isThroughView && !place.projections.isEmpty {
+                // A field of an ordinary struct is assigned by itself, whatever else
+                // of the struct has been moved out (§5.7).
+                if isThroughView && !place.projections.isEmpty, let view = viewReached(targetExpr) {
                     // Writing through a MutSpan element (`dst[0] = v`) reads/borrows `dst` inout without overwriting `dst` itself.
                     let b = freshBorrow()
-                    emit(.beginBorrow(b, Place(root: place.root), mode: .inoutMut, span: node.span))
+                    emit(.beginBorrow(b, view, mode: .inoutMut, span: node.span))
                     emit(.endBorrow(b, span: node.span))
                 }
                 emit(.assignPlace(place, value: rhsVal.operand, isNilAssign: rhsVal.isNilLiteral, span: node.span))
@@ -1641,6 +1643,21 @@ private final class FnLowerCtx {
         default:
             return nil
         }
+    }
+
+    /// The view an assignment to `target` writes through, the one nearest the root.
+    private func viewReached(_ target: ExprID) -> Place? {
+        let base: ExprID
+        switch ast.arena[target].kind {
+        case .member(let inner, _), .bracketApply(let inner, _): base = inner
+        default: return nil
+        }
+        if let nearer = viewReached(base) { return nearer }
+        if case .nominal(let sym, _) = builder.program.types[exprType(base)],
+           sym == builder.program.symbols.mutSpanSym || sym == builder.program.symbols.spanSym {
+            return tryBuildPlace(base)
+        }
+        return nil
     }
 
     private func reflectedPlace(_ base: ExprID, _ args: [BracketArg]) -> Place? {

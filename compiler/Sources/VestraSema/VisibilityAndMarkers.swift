@@ -583,10 +583,26 @@ public struct SemaRules {
 
     public func isCopyable(_ typeID: TypeID, visited: Set<TypeID> = []) -> Bool {
         if isTrivial(typeID, visited: visited) || someStates(typeID, [symbols.copyableProtoSym]) { return true }
+        if visited.contains(typeID) { return true }
+        // Otherwise a value is copied by `copy` unless it, or a part, is move-only (§5.2).
+        let next = visited.union([typeID])
+        func parts() -> Bool { directHeldTypes(of: typeID).allSatisfy { isCopyable($0, visited: next) } }
         switch types[typeID] {
+        case .optional, .tuple, .array: return parts()
         case .primitive(.str): return true
         case .nominal(let sym, _):
-            return sym == symbols.spanSym
+            if sym == symbols.spanSym { return true }
+            if sym == symbols.mutSpanSym || sym == symbols.mutChunksSym || sym == symbols.rawCellSym || sym == symbols.atomicSym {
+                return false
+            }
+            switch symbols[sym] {
+            case .struct(let s):
+                return !s.hasDeinit && !s.modifiers.contains { $0 == .unique || $0 == .linear || $0 == .capability } && parts()
+            case .enum(let e):
+                return !e.hasDeinit && !e.modifiers.contains { $0 == .unique || $0 == .linear } && parts()
+            default:
+                return false
+            }
         case .function(let traits, _, _, _, _, _, _, _):
             // A `@shareable` value changes nothing, so two of it do no harm (§7.4).
             return traits.contains(.shareable)
