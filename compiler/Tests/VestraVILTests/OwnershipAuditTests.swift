@@ -268,4 +268,15 @@ struct OwnershipAuditTests {
     func sameValue(_ program: String) {
         #expect(!accepted(program.replacingOccurrences(of: ": () case", with: ": ()\n case").replacingOccurrences(of: ": () default", with: ": ()\n default")))
     }
+
+    @Test("Known `nil` goes with a value into and out of aggregates", arguments: [
+        "struct S { var a: L? }\nstruct O { var s: S }\nfunc f() { var o = O(s: S(a: nil)) }",
+        "struct S { var a: L? }\nfunc f() { var t: [2]S = [S(a: nil), S(a: nil)] }",
+        "struct S { var a: L? }\nfunc f() { var t = (S(a: nil), 2) }",
+        "struct S { var a: L? }\nfunc f() { let t = S(a: nil)\n let S(a: q) = t }",
+        "linear struct T { var a: L?; var n: Int }\nfunc f() { let t = T(a: nil, n: 1)\n let T(a: a, n: _) = t }",
+    ])
+    func knownNilParts(_ program: String) {
+        #expect(accepted(program))
+    }
 }

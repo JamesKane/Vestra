@@ -403,7 +403,8 @@ public final class VILVerifier {
                                 at: span
                             )
                         }
-                    } else if !program.rules.conforms(pType, to: program.symbols.discardableProtoSym, typeParamBounds: fn.typeParamBounds) {
+                    } else if !program.rules.conforms(pType, to: program.symbols.discardableProtoSym, typeParamBounds: fn.typeParamBounds)
+                        && !isEmptied(p, type: pType, state: state, fn: fn) {
                         diagnostics.error(
                             .linearNotConsumed,
                             "cannot assign over live `linear` place `\(formatPlace(p, in: fn))` (§5.5)",
@@ -494,6 +495,7 @@ public final class VILVerifier {
             }
             if let dest {
                 state.setInitialized(Place(root: dest))
+                state.carryNil(from: .place(p), to: Place(root: dest))
             }
 
         case .destructure(let p, let span):
@@ -525,6 +527,9 @@ public final class VILVerifier {
             if let dest {
                 state.setInitialized(Place(root: dest))
             }
+
+        case .carryKnownNil(let value, let p, _):
+            state.carryNil(from: value, to: p)
 
         case .assumeKnownNil(let p, _):
             state.setKnownNil(p)
@@ -638,15 +643,6 @@ public final class VILVerifier {
                         if initSt == .initialized && isEmptied(place, type: info.type, state: st, fn: fn) {
                             continue
                         }
-                        // Fixed array of Optional[Linear] where every element is known nil is consumed!
-                        if case .array(let elem, let count) = program.types[info.type],
-                           case .optional = program.types[elem],
-                           let n = count.asInt
-                        {
-                            let allNil = (0..<n).allSatisfy { st.nilMap[Place(root: lid, projections: [.constIndex($0)])] == .knownNil }
-                            if allNil { continue }
-                        }
-
                         reportedLocals.insert(lid)
                         diagnostics.error(
                             .linearNotConsumed,
@@ -663,25 +659,28 @@ public final class VILVerifier {
         }
     }
 
-    /// §5.5: a struct or tuple that is linear only through what it holds is consumed
-    /// once every linear part has been moved out of it.
+    /// §5.5: a struct, tuple or array that is linear only through what it holds is
+    /// consumed once every linear part has been moved out of it, or holds nothing.
     private func isEmptied(_ place: Place, type: TypeID, state: DataflowState, fn: VILFunction) -> Bool {
-        let parts: [(String, Int, TypeID)]
+        let parts: [(PlaceProjection, TypeID)]
         switch program.types[type] {
         case .nominal(let sym, let args):
             // A built-in such as `RawCell` holds what no field of it names.
             guard sym != program.symbols.rawCellSym,
                   case .struct(let s) = program.symbols[sym], !s.modifiers.contains(.linear), !s.hasDeinit else { return false }
             let subst = program.rules.buildSubstitution(params: s.genericParams, args: args)
-            parts = s.fields.enumerated().map { ($1.name, $0, program.rules.substitute($1.type, with: subst)) }
+            parts = s.fields.enumerated().map { (.field(name: $1.name, index: $0), program.rules.substitute($1.type, with: subst)) }
         case .tuple(let elements):
-            parts = elements.enumerated().map { ("\($0)", $0, $1) }
+            parts = elements.enumerated().map { (.field(name: "\($0)", index: $0), $1) }
+        case .array(let element, let count):
+            guard let n = count.asInt, n <= 4096 else { return false }
+            parts = (0..<Int(n)).map { (.constIndex($0), element) }
         default:
             return false
         }
-        return parts.allSatisfy { name, index, partType in
+        return parts.allSatisfy { projection, partType in
             if program.rules.conforms(partType, to: program.symbols.discardableProtoSym, typeParamBounds: fn.typeParamBounds) { return true }
-            let part = place.appending(.field(name: name, index: index))
+            let part = place.appending(projection)
             if case .moved = state.initState(of: part) { return true }
             if case .optional = program.types[partType], state.nilMap[part] == .knownNil { return true }
             return isEmptied(part, type: partType, state: state, fn: fn)

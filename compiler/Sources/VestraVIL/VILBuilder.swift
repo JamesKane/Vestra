@@ -382,6 +382,8 @@ public final class VILBuilder {
 // MARK: - Per-Function Lowering Context
 
 private struct LoweredValue {
+    /// Where a part taken out by a pattern came from, for what is known of it (§5.7).
+    var nilFrom: Place? = nil
     let operand: VILOperand
     let type: TypeID
     let localID: LocalID?
@@ -1473,6 +1475,14 @@ private final class FnLowerCtx {
             let tmp = makeTemp(type: ty, span: node.span)
             build(tmp, from: values, span: node.span)
             emit(.initPlace(Place(root: tmp), value: .unit, isNilInit: false, span: node.span))
+            for (index, value) in values.enumerated() {
+                let element = Place(root: tmp).appending(.field(name: "\(index)", index: index))
+                if value.isNilLiteral {
+                    emit(.assumeKnownNil(element, span: node.span))
+                } else {
+                    emit(.carryKnownNil(from: value.operand, to: element, span: node.span))
+                }
+            }
             return LoweredValue(operand: .local(tmp), type: ty, localID: tmp)
 
         case .arrayLiteral(let elems):
@@ -1489,6 +1499,9 @@ private final class FnLowerCtx {
             let tmp = makeTemp(type: ty, span: node.span)
             for (idx, isNil) in elemIsNil.enumerated() {
                 emit(.arrayInitElement(Place(root: tmp, projections: [.constIndex(idx)]), isNil: isNil, span: node.span))
+            }
+            for (idx, value) in values.enumerated() where !value.isNilLiteral {
+                emit(.carryKnownNil(from: value.operand, to: Place(root: tmp, projections: [.constIndex(idx)]), span: node.span))
             }
             derive(tmp, from: values, span: node.span)
             return LoweredValue(operand: .local(tmp), type: ty, localID: tmp)
@@ -1949,9 +1962,14 @@ private final class FnLowerCtx {
             build(tmp, from: values, span: span)
             emit(.initPlace(Place(root: tmp), value: .unit, isNilInit: false, span: span))
             // A field given `nil` is known to hold nothing (§5.7).
-            for (arg, value) in zip(args, values) where value.isNilLiteral {
+            for (arg, value) in zip(args, values) {
                 if let label = arg.label {
-                    emit(.assumeKnownNil(Place(root: tmp).appending(.field(name: label, index: fieldIndex(of: label, on: resultType))), span: span))
+                    let field = Place(root: tmp).appending(.field(name: label, index: fieldIndex(of: label, on: resultType)))
+                    if value.isNilLiteral {
+                        emit(.assumeKnownNil(field, span: span))
+                    } else {
+                        emit(.carryKnownNil(from: value.operand, to: field, span: span))
+                    }
                 }
             }
             return LoweredValue(operand: .local(tmp), type: resultType, localID: tmp)
@@ -2611,6 +2629,15 @@ private final class FnLowerCtx {
         return false
     }
 
+    private func partSource(of value: LoweredValue) -> Place? {
+        if let source = value.nilFrom { return source }
+        switch value.operand {
+        case .place(let place): return place
+        case .local(let local): return Place(root: local)
+        default: return nil
+        }
+    }
+
     private func bindPattern(
         _ patID: PatternID,
         value: LoweredValue,
@@ -2658,6 +2685,9 @@ private final class FnLowerCtx {
             let kind: LocalKind = isBorrowed ? .borrowedPattern(source: borrowSource) : .local
             let lid = declareLocal(name: name, type: value.type, isMutable: isMutable, kind: kind, span: pat.span)
             emit(.initPlace(Place(root: lid), value: value.operand, isNilInit: value.isNilLiteral, span: pat.span))
+            if let source = value.nilFrom {
+                emit(.carryKnownNil(from: .place(source), to: Place(root: lid), span: pat.span))
+            }
             // Propagate element-level known-nil from array literals!
             if let srcLid = value.localID, case .array(_, let count) = builder.program.types[value.type], let n = count.asInt {
                 for idx in 0..<n {
@@ -2681,11 +2711,12 @@ private final class FnLowerCtx {
             if case .tuple(let ts) = builder.program.types[value.type] { elemTypes = ts } else { elemTypes = [] }
             for (i, sub) in subPats.enumerated() {
                 let eTy = i < elemTypes.count ? elemTypes[i] : builder.program.types.errorType
-                let subVal = LoweredValue(
+                var subVal = LoweredValue(
                     operand: .constant("tuple.\(i)"),
                     type: eTy,
                     carried: value.loanFrom
                 )
+                subVal.nilFrom = partSource(of: value)?.appending(.field(name: "\(i)", index: i))
                 bindPattern(sub, value: subVal, isMutable: isMutable, isBorrowed: isBorrowed, borrowSource: borrowSource, span: pat.span, holder: holder, isInout: isInout)
             }
 
@@ -2704,7 +2735,10 @@ private final class FnLowerCtx {
             }
             for fp in fieldPats {
                 let fTy = structFields.first(where: { $0.name == fp.name }).map { builder.program.rules.substitute($0.type, with: subst) } ?? builder.program.types.errorType
-                let subVal = LoweredValue(operand: .constant("field.\(fp.name)"), type: fTy, carried: value.loanFrom)
+                var subVal = LoweredValue(operand: .constant("field.\(fp.name)"), type: fTy, carried: value.loanFrom)
+                if let index = structFields.firstIndex(where: { $0.name == fp.name }) {
+                    subVal.nilFrom = partSource(of: value)?.appending(.field(name: fp.name, index: index))
+                }
                 bindPattern(fp.pattern, value: subVal, isMutable: isMutable, isBorrowed: isBorrowed, borrowSource: borrowSource, span: fp.span, holder: holder, isInout: isInout)
             }
 

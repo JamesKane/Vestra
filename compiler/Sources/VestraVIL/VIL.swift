@@ -257,6 +257,8 @@ public enum VILInstruction: Sendable {
     case optPut(Place, value: VILOperand, span: SourceSpan)
     case optReplace(Place, value: VILOperand, dest: LocalID?, span: SourceSpan)
     case assumeKnownNil(Place, span: SourceSpan)
+    /// What is known of a value's parts goes with it into an aggregate (§5.7).
+    case carryKnownNil(from: VILOperand, to: Place, span: SourceSpan)
     case clearKnownNil(Place, span: SourceSpan)
 
     // Borrows & views
@@ -473,6 +475,7 @@ public enum VILPrinter {
         case .optTake(let p, let d, _): return "opt_take \(p)\(d.map { " -> \($0)" } ?? "")"
         case .optPut(let p, let v, _): return "opt_put \(p), \(v)"
         case .optReplace(let p, let v, let d, _): return "opt_replace \(p), \(v)\(d.map { " -> \($0)" } ?? "")"
+        case .carryKnownNil(let value, let place, _): return "carry_known_nil \(value) -> \(place)"
         case .assumeKnownNil(let p, _): return "assume_nil \(p)"
         case .clearKnownNil(let p, _): return "clear_nil \(p)"
         case .beginBorrow(let b, let p, let m, _): return "begin_borrow \(b) \(m.rawValue) \(p)"
