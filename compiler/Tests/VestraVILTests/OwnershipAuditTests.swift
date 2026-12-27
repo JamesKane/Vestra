@@ -198,4 +198,14 @@ struct OwnershipAuditTests {
     func assignBesideMoved() {
         #expect(accepted("nonescaping struct X { var r: Span[Int]; var m: MutSpan[Int] }\nfunc take(_ m: sink MutSpan[Int]) {}\nfunc f() { var a = 1\n var b = 2\n var c = 3\n var x = X(r: Span.of(a), m: MutSpan.of(&b))\n take(x.m)\n x.r = Span.of(c) }"))
     }
+
+    @Test("A branch that returns gives the other no expected type")
+    func neverBranch() {
+        #expect(accepted("func m() -> Bool { true }\nfunc f() {\n if m() { return } else {\n  if m() { } else { _ = 1 }\n }\n let v = 1\n _ = v\n}"))
+    }
+
+    @Test("`m[0] = m[0].take()` through a MutSpan is allowed")
+    func takeThroughView() {
+        #expect(accepted("func f(_ m: inout MutSpan[L?]) { m[0] = m[0].take() }"))
+    }
 }

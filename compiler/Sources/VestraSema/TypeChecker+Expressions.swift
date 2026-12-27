@@ -896,7 +896,8 @@ extension TypeChecker {
     }
 
     private func nonLiteral(_ ty: TypeID) -> TypeID? {
-        ty == types.intLiteralType || ty == types.floatLiteralType ? nil : ty
+        // A branch that does not complete says nothing about the other's type.
+        ty == types.intLiteralType || ty == types.floatLiteralType || ty == types.neverType ? nil : ty
     }
 
     /// The value and error of a `Result`.

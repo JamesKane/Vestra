@@ -951,9 +951,9 @@ private final class FnLowerCtx {
                 // of the struct has been moved out (§5.7).
                 if isThroughView && !place.projections.isEmpty, let view = viewReached(targetExpr) {
                     // Writing through a MutSpan element (`dst[0] = v`) reads/borrows `dst` inout without overwriting `dst` itself.
-                    let b = freshBorrow()
-                    emit(.beginBorrow(b, view, mode: .inoutMut, span: node.span))
-                    emit(.endBorrow(b, span: node.span))
+                    // The view is only read here, so what is known `nil` through it stands;
+                    // the store is the write.
+                    emit(.readPlace(view, span: node.span))
                 }
                 emit(.assignPlace(place, value: rhsVal.operand, isNilAssign: rhsVal.isNilLiteral, span: node.span))
             }
