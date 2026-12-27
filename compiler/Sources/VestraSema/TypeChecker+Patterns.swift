@@ -419,7 +419,8 @@ extension TypeChecker {
         if case .optional = types[type] { isOptional = true }
         switch currentAST.arena[patID].kind {
         case .ident(let name) where caseReferences[currentFile]?.contains(patID) == true:
-            return constructor(name, [])
+            if let found = cases, found.contains(where: { $0.name == name }) { return constructor(name, []) }
+            return constantShape(name, constructor) ?? unlike
         case .wildcard:
             return .any
         case .ident, .letBinding:
@@ -457,14 +458,69 @@ extension TypeChecker {
             for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] where digits.hasPrefix(prefix) {
                 value = UInt64(digits.dropFirst(2), radix: radix)
             }
-            return value.map { .literal("\(isNegative && $0 != 0 ? "-" : "")\($0)") } ?? unlike
+            // A value too large to work out here still matches its own spelling.
+            return value.map { .literal("\(isNegative && $0 != 0 ? "-" : "")\($0)") }
+                ?? .literal("\(isNegative ? "-" : "")\(digits.lowercased())")
         case .floatLiteral(let text):
-            return Double(text.filter { $0 != "_" }).map { .literal("f\($0)") } ?? unlike
-        case .stringLiteral(let text), .byteCharLiteral(let text):
-            return .literal(text)
+            // `0.0` and `-0.0` compare equal.
+            return Double(text.filter { $0 != "_" }).map { .literal("f\($0 == 0 ? 0 : $0)") } ?? unlike
+        case .stringLiteral(let text):
+            return .literal("s\(literalBytes(text))")
+        case .byteCharLiteral(let text):
+            let bytes = literalBytes(text)
+            return bytes.count == 1 ? .literal("\(bytes[0])") : unlike
         default:
             return unlike
         }
+    }
+
+    /// A constant covers its value, however that is written elsewhere.
+    private func constantShape(
+        _ name: String, _ constructor: (String, [PatternID]) -> PatternShape
+    ) -> PatternShape? {
+        guard let sym = symbols[currentModule].members[name], case .const(let c) = symbols[sym] else { return nil }
+        switch c.value {
+        case .int(let value): return .literal("\(value)")
+        case .uint(let value): return .literal("\(value)")
+        case .bool(let value): return constructor(value ? "true" : "false", [])
+        default: return .literal("c\(sym.rawValue)")
+        }
+    }
+
+    /// The bytes a string or byte literal stands for.
+    private func literalBytes(_ raw: String) -> [UInt8] {
+        var text = Array(raw.utf8)
+        if text.first == UInt8(ascii: "b") { text.removeFirst() }
+        if text.count >= 2 { text = Array(text.dropFirst().dropLast()) }
+        var out: [UInt8] = [], i = 0
+        while i < text.count {
+            guard text[i] == UInt8(ascii: "\\"), i + 1 < text.count else {
+                out.append(text[i])
+                i += 1
+                continue
+            }
+            let code = text[i + 1]
+            i += 2
+            switch code {
+            case UInt8(ascii: "n"): out.append(10)
+            case UInt8(ascii: "r"): out.append(13)
+            case UInt8(ascii: "t"): out.append(9)
+            case UInt8(ascii: "0"): out.append(0)
+            case UInt8(ascii: "x") where i + 1 < text.count:
+                out.append(UInt8(String(decoding: text[i..<i + 2], as: UTF8.self), radix: 16) ?? 0)
+                i += 2
+            case UInt8(ascii: "u"):
+                let start = i + 1
+                while i < text.count && text[i] != UInt8(ascii: "}") { i += 1 }
+                if start <= i, let value = UInt32(String(decoding: text[start..<i], as: UTF8.self), radix: 16),
+                   let scalar = Unicode.Scalar(value) {
+                    out += Array(String(Character(scalar)).utf8)
+                }
+                i += 1
+            default: out.append(code)
+            }
+        }
+        return out
     }
 
     /// An arm that the unguarded arms before it cover can never be taken (§6.2).

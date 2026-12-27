@@ -259,4 +259,13 @@ struct OwnershipAuditTests {
     func constructorInference(_ program: String) {
         #expect(accepted(program))
     }
+
+    @Test("Arms are compared by value, however written", arguments: [
+        "func f(_ s: StrConst) { match s { case \"A\": () case \"\\x41\": () default: () } }",
+        "const one: Int = 1\nfunc f(_ n: Int) { match n {\n case one: ()\n case 1: ()\n default: () } }",
+        "func f(_ n: UInt8) { match n {\n case b'A': ()\n case 65: ()\n default: () } }",
+    ])
+    func sameValue(_ program: String) {
+        #expect(!accepted(program.replacingOccurrences(of: ": () case", with: ": ()\n case").replacingOccurrences(of: ": () default", with: ": ()\n default")))
+    }
 }
