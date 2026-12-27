@@ -205,7 +205,11 @@ extension TypeChecker {
             return resultTy ?? types.unitType
 
         case .statement(let stmt):
-            unimplemented("`with` or `asm` used as a value", at: node.span)
+            // A `with` block has the value of its body.
+            if case .with = currentAST.arena[stmt].kind {
+                return checkStmt(stmt, expectedExprType: expected)
+            }
+            unimplemented("`asm` used as a value", at: node.span)
             _ = checkStmt(stmt, expectedExprType: nil)
             return types.errorType
 

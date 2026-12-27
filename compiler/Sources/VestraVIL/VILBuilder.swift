@@ -784,12 +784,12 @@ private final class FnLowerCtx {
             }
             let savedWith = activeWithDepth
             activeWithDepth = scopeDepth + 1
-            _ = lowerBlock(body, expectedResult: false)
+            let value = lowerBlock(body, expectedResult: wantResult)
             activeWithDepth = savedWith
             for b in borrows.reversed() {
                 emit(.endBorrow(b, span: node.span))
             }
-            return nil
+            return wantResult ? value : nil
 
         case .asm:
             return nil
@@ -909,9 +909,9 @@ private final class FnLowerCtx {
         case .unitLiteral:
             return LoweredValue(operand: .unit, type: ty)
 
-        case .statement:
-            // Rejected by the type checker as unimplemented; never lowered.
-            return LoweredValue(operand: .unit, type: ty)
+        case .statement(let stmt):
+            // `asm` as a value is rejected by the type checker.
+            return lowerStmt(stmt, wantResult: true) ?? LoweredValue(operand: .unit, type: ty)
 
         case .nilLiteral:
             // §5.4: `nil` has an empty view bound (static/empty, may go anywhere — X5).

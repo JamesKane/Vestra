@@ -850,3 +850,11 @@ struct Guard { var n: Int
     let (_, bad, badSm) = checkSources(files: [("m.vst", prelude + "func f() { var n = 0\n many({ n = 1 }) }")])
     #expect(bad.renderAll(using: badSm).contains("cannot mutate"))
 }
+
+@Test func aWithBlockHasTheValueOfItsBody() {
+    let prelude = "module m\nfunc id(_ n: Int) -> Int { n }\nfunc f() -> Int {\n// Safety: no memory is touched.\n"
+    let (_, diags, sm) = checkSources(files: [("m.vst", prelude + "let n = with RawMemory { id(1) }\n n }")])
+    #expect(!diags.hasErrors, "\(diags.renderAll(using: sm))")
+    let (_, bad, _) = checkSources(files: [("m.vst", prelude + "let n: Bool = with RawMemory { id(1) }\n 1 }")])
+    #expect(bad.hasErrors)
+}
