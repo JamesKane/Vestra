@@ -346,4 +346,11 @@ struct OwnershipAuditTests {
         #expect(accepted(base + "extension[X: Eq] B[X]: P[X] { func get() -> Int { 1 } }"))
         #expect(accepted("protocol Q[X] {}\nstruct W[T, S: Q[T]] {}"))
     }
+
+    @Test("No part of a value that was moved away can be assigned")
+    func assignAfterMove() {
+        #expect(!accepted("func f() { var v = L(id: 1)\n eat(v)\n v.id = 1 }"))
+        #expect(!accepted("unique struct N { var a: Int }\nfunc take(_ n: sink N) {}\nfunc f() { var v = N(a: 1)\n take(v)\n v.a = 1 }"))
+        #expect(accepted("func f() { var v = L(id: 1)\n eat(v)\n v = L(id: 2)\n v.id = 3\n eat(v) }"))
+    }
 }

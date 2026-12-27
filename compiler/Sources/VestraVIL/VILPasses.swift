@@ -407,7 +407,16 @@ public final class VILVerifier {
             if emitDiagnostics {
                 let info = fn.locals[p.root.rawValue]
                 let rootState = state.initState(of: Place(root: p.root))
-                if !p.projections.isEmpty && (rootState == .uninit || rootState == .maybeInit) {
+                // A part of a value that was moved away whole is nowhere to write to.
+                var gone = false
+                var prefix = p.parent
+                while let q = prefix {
+                    if case .moved = state.initState(of: q) { gone = true }
+                    prefix = q.parent
+                }
+                if gone {
+                    diagnostics.error(.useAfterMove, "`\(formatPlace(p, in: fn))` is part of a value that was moved: give it a whole value first (§5.7)", at: span)
+                } else if !p.projections.isEmpty && (rootState == .uninit || rootState == .maybeInit) {
                     diagnostics.error(.useBeforeInit, "`\(info.name)` has no value yet: give it one whole before its parts (§5.7)", at: span)
                 } else if case .local = info.kind, !info.isMutable, p.projections.isEmpty, rootState != .uninit {
                     diagnostics.error(.typeMismatch, "`let` `\(info.name)` is assigned more than once (§5.7)", at: span)
