@@ -13,6 +13,7 @@ This directory contains the architecture, high-level component design, and imple
 | [05-core-calculus.md](05-core-calculus.md) | A small tested model of the view, exclusivity and linearity rules (SPEC §5.3-§5.5) and `nonescaping` closures (§7.4): four holes in the former §5.3 rule 6 and the simpler rule that replaced it, and three gaps in the closure rules. Most of it is proved in Lean (a callee that rearranges the views behind its parameter only in part), in [proofs/](../proofs/README.md). |
 | [06-model-coverage.md](06-model-coverage.md) | For reviewers: each rule of SPEC §5.3-§5.5, §5.7 and `nonescaping` closures (§7.4), whether `core.py` and the Lean checker have it, and where they differ from the text. |
 | [07-dynamic-linking.md](07-dynamic-linking.md) | A design draft for dynamic libraries (SPEC §16): C and Vestra interfaces, loading, hot reload, and the four decisions made on 2026-12-27. |
+| [08-package-manifest.md](08-package-manifest.md) | A design draft for the package manifest `Vestra.toml` (SPEC §13), with examples and the four decisions made on 2026-12-27. |
 
 ## Reference Specifications
 
