@@ -114,7 +114,7 @@ extension TypeChecker {
             // §12.3: the address of a function is a function pointer; a handler's
             // cannot be called.
             if f.attributes.contains(where: { $0.name == "interrupt" }) { return handlerPointerType }
-            if !f.genericParams.isEmpty || f.ownerType != nil {
+            if !f.genericParams.isEmpty || (f.ownerType != nil && !f.isStatic) {
                 unimplemented("`addr` of a generic function or a method", at: span)
                 return types.errorType
             }

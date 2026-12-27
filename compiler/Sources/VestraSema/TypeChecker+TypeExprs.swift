@@ -262,12 +262,20 @@ extension TypeChecker {
         guard let attribute = attrs.first(where: { $0.name == "stack" }) else { return nil }
         if let argument = attribute.args.first, argument.label == "max",
            case .intLiteral(let text) = currentAST.arena[argument.expr].kind,
-           let bytes = UInt64(text.replacingOccurrences(of: "_", with: ""))
+           let bytes = integerValue(text)
         {
             return bytes
         }
-        unimplemented("a stack budget that is not written as `max:` and a decimal number", at: attribute.span)
+        diagnostics.error(.typeMismatch, "a stack budget is written `max:` and a number of bytes (§12.7)", at: attribute.span)
         return nil
+    }
+
+    private func integerValue(_ literal: String) -> UInt64? {
+        let digits = literal.replacingOccurrences(of: "_", with: "")
+        for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] where digits.hasPrefix(prefix) {
+            return UInt64(digits.dropFirst(2), radix: radix)
+        }
+        return UInt64(digits)
     }
 
     /// The type written in `throws(...)`: `nil` for none (or `Never`), and an error

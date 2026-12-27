@@ -1382,7 +1382,7 @@ extension TypeChecker {
             currentFile = file.fileID
             var seen = handledDisjoint
             for attribute in file.allAttributes where attribute.name == "disjoint" && seen.insert(attribute.span).inserted {
-                unimplemented("`@disjoint` here", at: attribute.span)
+                diagnostics.error(.typeMismatch, "`@disjoint` marks only a function or a requirement (§5.4)", at: attribute.span)
             }
         }
     }
@@ -1605,7 +1605,7 @@ extension TypeChecker {
             currentFile = file.fileID
             var seen = handledWithout
             for attribute in file.allAttributes where attribute.name == "without" && seen.insert(attribute.span).inserted {
-                unimplemented("`@without` here", at: attribute.span)
+                diagnostics.error(.typeMismatch, "`@without` marks only a function, a requirement, a `deinit` or a function type (§8.5)", at: attribute.span)
             }
         }
     }

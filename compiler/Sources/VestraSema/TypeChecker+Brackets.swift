@@ -138,7 +138,7 @@ extension TypeChecker {
         case .assocBinding(_, let tyExpr):
             return resolveType(tyExpr)
         case .row, .errorSet, .assocRow, .assocSet:
-            unimplemented("a row or error-set argument", at: arg.span)
+            diagnostics.error(.typeMismatch, "a capability row or an error set is not a type", at: arg.span)
             return types.errorType
         }
     }
@@ -168,7 +168,7 @@ extension TypeChecker {
         case .errorSet(let members):
             return .errors(resolveErrorMembers(members))
         case .assocRow, .assocSet:
-            unimplemented("an associated row or set", at: arg.span)
+            diagnostics.error(.typeMismatch, "an associated row or set is pinned only in a type, on `dyn P` or a protocol bound (§7.3)", at: arg.span)
             return .type(types.errorType)
         case .arg(let callArg):
             if let cv = evalConstExpr(callArg.expr) {
