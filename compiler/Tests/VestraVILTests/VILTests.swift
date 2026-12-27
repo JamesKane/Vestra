@@ -502,4 +502,16 @@ struct VILTests {
             #expect(checkVIL(head + bad).2.hasErrors, "\(bad)")
         }
     }
+
+    @Test func aViewDoesNotLeaveWhatItViews() {
+        let head = """
+        module m
+        nonescaping struct V { var a: Int }
+        func use_(_ v: V) {}
+
+        """
+        #expect(checkVIL(head + "func g() { var v = V(a: 0)\n if true { v = V(a: 1) }\n use_(v) }").2.hasErrors)
+        #expect(checkVIL(head + "func h(_ x: inout Int) -> nonescaping () -> Unit { { x = 1 } }").2.hasErrors)
+        #expect(!checkVIL(head + "func g() { let v = V(a: 0)\n use_(v) }").2.hasErrors)
+    }
 }

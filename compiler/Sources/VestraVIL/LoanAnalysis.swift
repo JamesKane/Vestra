@@ -346,7 +346,7 @@ struct LoanAnalysis {
         guard let type, !program.rules.isEscapable(type), case .local(let result) = value else { return }
         // A result that is already spoiled outlived what it views, unless it is a raw
         // mint leaving its discharge block, which takes the signature's bound.
-        if let spoil = state.locals[result]?.spoiled, isRawMint(spoil.place.root), allowedReturn.allowUnattached {
+        if let spoil = state.locals[result]?.spoiled, isRawMint(spoil.place.root) || isUnattached(spoil.place.root), allowedReturn.allowUnattached {
             state.locals[result]?.spoiled = nil
         }
         use(result, at: span, escaping: true)
@@ -402,11 +402,6 @@ struct LoanAnalysis {
         switch fn.locals[id.rawValue].kind {
         case .param(mode: .read), .param(mode: .inout), .closureCapture: return
         default: break
-        }
-        // A view built from nothing is stopped only where it would leave the function.
-        if isUnattached(id) {
-            state.locals[id] = nil
-            return
         }
         let dying = Place(root: id)
         let cause: Spoil.Cause = fn.locals[id.rawValue].name.hasPrefix("$frame") ? .frameGone : .gone

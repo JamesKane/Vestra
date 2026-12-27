@@ -205,8 +205,9 @@ public final class VILBuilder {
         }
 
         if let body = fn.body {
-            let result = ctx.lowerBlock(body, expectedResult: fSym.returnType != program.types.unitType, resultIsDynBorrow: ctx.isDynBoundType(fSym.returnType))
+            var result = ctx.lowerBlock(body, expectedResult: fSym.returnType != program.types.unitType, resultIsDynBorrow: ctx.isDynBoundType(fSym.returnType))
             if !ctx.currentBlockTerminated {
+                result = result.map { ctx.materialize($0, span: body.span) }
                 ctx.emitAllScopeExits(downTo: 0, span: body.span)
                 ctx.terminate(.returnValue(result?.operand, span: body.span))
             }
@@ -251,7 +252,7 @@ public final class VILBuilder {
         switch program.types[ty] {
         case .error, .intLiteral, .floatLiteral, .metatype, .module:
             return true
-        case .primitive(.str):
+        case .primitive(.str), .dynBound:
             return true
         case .nominal(let sym, _) where sym == program.symbols.spanSym:
             return true
@@ -367,6 +368,16 @@ private final class FnLowerCtx {
     var pendingLinear = 0
 
     /// Notes a value moved toward a call or aggregate still being built.
+    /// A result that is not a local yet, a closure say, gets one that holds what
+    /// it views, so that leaving can be judged.
+    func materialize(_ value: LoweredValue, span: SourceSpan) -> LoweredValue {
+        if case .local = value.operand { return value }
+        guard builder.isNonescapingType(value.type, typeParamBounds: typeParamBounds) else { return value }
+        let temp = makeTemp(type: value.type, span: span)
+        derive(temp, from: [value], span: span)
+        return LoweredValue(operand: .local(temp), type: value.type, localID: temp)
+    }
+
     func hold(_ value: LoweredValue) {
         if builder.isLinearType(value.type, typeParamBounds: typeParamBounds) { pendingLinear += 1 }
     }
@@ -801,7 +812,8 @@ private final class FnLowerCtx {
                 _ = loop
             }
             let retDyn = isDynBoundType(fn.returnType)
-            let val = exprID.map { lowerExpr($0, mode: retDyn ? .read : .sink) }
+            var val = exprID.map { lowerExpr($0, mode: retDyn ? .read : .sink) }
+            val = val.map { materialize($0, span: node.span) }
             rejectStranding("return", keeping: 0, at: node.span)
             emitAllScopeExits(downTo: 0, span: node.span)
             terminate(.returnValue(val?.operand, span: node.span))
@@ -1172,6 +1184,10 @@ private final class FnLowerCtx {
         case .arrayRepeat(let valExpr, let countExpr):
             let v = lowerExpr(valExpr, mode: .read)
             _ = lowerExpr(countExpr, mode: .read)
+            if case .ident = ast.arena[valExpr].kind, v.place != nil,
+               !builder.isImplicitlyCopyable(exprType(valExpr)) {
+                builder.diagnostics.error(.typeMismatch, "a repeat literal takes an implicitly copyable value or a `const` (§11)", at: ast.arena[valExpr].span)
+            }
             let tmp = makeTemp(type: ty, span: node.span)
             derive(tmp, from: [v], span: node.span)
             return LoweredValue(operand: .local(tmp), type: ty, localID: tmp, isNilLiteral: v.isNilLiteral)
