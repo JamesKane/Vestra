@@ -299,7 +299,7 @@ extension TypeChecker {
     /// the evaluator, and one about an unfixed parameter is not shown to hold.
     func conformancePredicateHolds(_ predicate: ExprID, in file: FileID, values: [SymbolID: ConstArgValue]) -> Bool {
         guard let ast = allASTs[file] else { return true }
-        if values.values.contains(where: { if case .param = $0 { return true } else { return false } }) { return false }
+        if values.values.contains(where: \.isSymbolic) { return false }
         switch foldPredicate(predicate, in: file, ast: ast, values: values) {
         case .bool(let holds): return holds
         default:
@@ -334,11 +334,11 @@ extension TypeChecker {
             guard case .constant = param.kind else { continue }
             // An argument that is itself a parameter is checked where it is fixed.
             guard case .const(let value) = subst[param.symbol] else { return }
-            if case .param = value { return }
+            if value.isSymbolic { return }
         }
         for (symbol, argument) in subst {
             guard case .const(let value) = argument else { continue }
-            if case .param = value { return }
+            if value.isSymbolic { return }
             values[symbol] = value
         }
         let savedFile = currentFile, savedAST = currentAST, savedScope = genericScope, savedValues = constBindings

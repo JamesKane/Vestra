@@ -436,13 +436,19 @@ extension TypeChecker {
             guard let element = evalConstExpr(value), let n = evalConstExpr(count)?.asInt, n >= 0, n <= 1 << 16 else { return nil }
             return .list(Array(repeating: element, count: n))
         case .unary(.negate, let inner):
-            if case .int(let v) = evalConstExpr(inner) {
+            let operand = evalConstExpr(inner)
+            if case .int(let v) = operand {
                 return .int(-v)
             }
+            if let operand, operand.isSymbolic { return .op("neg", [operand]) }
             return nil
         case .binary(let op, let lhs, let rhs):
             let lv = evalConstExpr(lhs)
             let rv = evalConstExpr(rhs)
+            if let lv, let rv, lv.isSymbolic || rv.isSymbolic {
+                let arithmetic: [BinaryOp] = [.add, .sub, .mul, .div, .rem, .wrapAdd, .wrapSub, .wrapMul, .shl, .shr, .bitAnd, .bitOr, .bitXor]
+                return arithmetic.contains(op) ? .op(op.rawValue, [lv, rv]) : nil
+            }
             if case .bool(let l) = lv, case .bool(let r) = rv {
                 if op == .logicalAnd { return .bool(l && r) }
                 if op == .logicalOr { return .bool(l || r) }

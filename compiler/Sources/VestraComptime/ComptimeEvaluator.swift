@@ -433,7 +433,13 @@ public final class ComptimeEvaluator {
         // The bound stops a type that holds ever larger instantiations of itself.
         guard depth < 32, !checkedTypes.contains(type) else { return }
         switch program.types[type] {
-        case .array(let element, _): checkType(element, at: span, depth: depth + 1)
+        case .array(let element, let count):
+            // A length worked out from `const` parameters is known only here.
+            if count == .unevaluated("overflow") || (count.asInt ?? 0) < 0,
+               !diagnostics.diagnostics.contains(where: { $0.primarySpan == span }) {
+                diagnostics.error(.typeMismatch, "an array length here is negative or does not fit (§11)", at: span)
+            }
+            checkType(element, at: span, depth: depth + 1)
         case .optional(let inner): checkType(inner, at: span, depth: depth + 1)
         case .tuple(let elements): for element in elements { checkType(element, at: span, depth: depth + 1) }
         case .nominal(let symbol, let args):
@@ -2147,7 +2153,7 @@ public final class ComptimeEvaluator {
             var element = program.types.intType
             if case .array(let held, _) = program.types[expectedType] { element = held }
             return .array(elementType: element, elements: values.map { constArgToValue($0, expectedType: element) })
-        case .param, .unevaluated:
+        case .param, .op, .unevaluated:
             return .unit
         }
     }
@@ -2291,7 +2297,7 @@ public final class ComptimeEvaluator {
             case .bool(let b): return "\(b)"
             case .param(let s): return program.symbols.name(of: s)
             case .unevaluated(let s): return s
-            case .list: return c.description
+            case .list, .op: return c.description
             }
         }
     }

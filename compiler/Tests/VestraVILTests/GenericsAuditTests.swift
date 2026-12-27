@@ -121,4 +121,22 @@ struct GenericsAuditTests {
             """
         #expect(diagnose(program).count == 1)
     }
+
+    @Test("Arithmetic over const parameters is worked out per instantiation (§7.2)", arguments: [
+        "func f[const N: Int]() where N > 0 {}\nfunc g[const M: Int]() where M > 4 { f[M - 4]() }\nfunc h() { g[8]() }",
+        "func f[const N: Int]() -> [N * 2]UInt8 { [0; N * 2] }\nfunc h() { let a: [8]UInt8 = f[4](); _ = a }",
+    ])
+    func constArithmetic(_ program: String) {
+        #expect(diagnose(program) == [])
+    }
+
+    @Test("Arithmetic over const parameters that fails", arguments: [
+        "func f[const N: Int]() where N > 0 {}\nfunc g[const M: Int]() { f[M - 4]() }\nfunc h() { g[2]() }",
+        "func f[const N: Int]() { comptime { assert(N > 3, \"small\") } }\nfunc g[const M: Int]() { f[M + 1]() }\nfunc h() { g[1]() }",
+        "func f[const N: Int]() -> [N * 2]UInt8 { [0; N * 2] }\nfunc h() { let a: [7]UInt8 = f[4](); _ = a }",
+        "func k[const N: Int]() { let x: [N - 4]UInt8 = [0; N - 4]; _ = x }\nfunc h() { k[2]() }",
+    ])
+    func constArithmeticFails(_ program: String) {
+        #expect(diagnose(program).count == 1)
+    }
 }

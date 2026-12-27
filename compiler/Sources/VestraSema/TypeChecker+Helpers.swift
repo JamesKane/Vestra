@@ -595,8 +595,7 @@ extension TypeChecker {
             return args.contains { arg in
                 switch arg {
                 case .type(let t): return typeContainsAnySymbol(t, in: set)
-                case .const(.param(let s)): return set.contains(s)
-                case .const: return false
+                case .const(let c): return c.mentions(set)
                 case .row(let r): return r.contains { typeContainsAnySymbol($0.cap, in: set) }
                 case .errors(let es): return es.contains { typeContainsAnySymbol($0, in: set) }
                 case .pin(_, .type(let t)): return typeContainsAnySymbol(t, in: set)
@@ -606,7 +605,7 @@ extension TypeChecker {
                 }
             }
         case .array(let e, let c):
-            if case .param(let s) = c, set.contains(s) { return true }
+            if c.mentions(set) { return true }
             return typeContainsAnySymbol(e, in: set)
         case .optional(let i): return typeContainsAnySymbol(i, in: set)
         case .tuple(let es): return es.contains { typeContainsAnySymbol($0, in: set) }

@@ -184,10 +184,7 @@ public struct SemaRules {
                 switch arg {
                 case .type(let t): return .type(substitute(t, with: subst))
                 case .const(let c):
-                    if case .param(let pSym) = c, case .const(let rep) = subst[pSym] {
-                        return .const(rep)
-                    }
-                    return .const(c)
+                    return .const(c.substituting(subst))
                 case .row(let r): return .row(substituteRow(r, with: subst))
                 case .errors(let es): return .errors(types.errorMembers(types.errorSet(es.map { substitute($0, with: subst) })))
                 case .pin(let n, let value):
@@ -201,13 +198,7 @@ public struct SemaRules {
             }
             return types.intern(.nominal(sym, newArgs))
         case .array(let elem, let count):
-            let newCount: ConstArgValue
-            if case .param(let pSym) = count, case .const(let rep) = subst[pSym] {
-                newCount = rep
-            } else {
-                newCount = count
-            }
-            return types.array(element: substitute(elem, with: subst), count: newCount)
+            return types.array(element: substitute(elem, with: subst), count: count.substituting(subst))
         case .optional(let inner):
             return types.optional(substitute(inner, with: subst))
         case .tuple(let elems):
@@ -1129,7 +1120,7 @@ public struct SemaRules {
     public func isFixed(_ argument: TypeArg) -> Bool {
         switch argument {
         case .type(let t): return !mentionsTypeParamOrBrand(t)
-        case .const(let c): if case .param = c { return false }; return true
+        case .const(let c): return !c.isSymbolic
         case .row(let r): return !r.contains { mentionsTypeParamOrBrand($0.cap) }
         case .errors(let es): return !es.contains { mentionsTypeParamOrBrand($0) }
         case .pin(_, let value): return isFixed(value)
@@ -1141,7 +1132,7 @@ public struct SemaRules {
         switch argument {
         case .type(let t): return .type(substitute(t, with: subst))
         case .const(let c):
-            if case .param(let p) = c, case .const(let value) = subst[p] { return .const(value) }
+            if c.isSymbolic { return .const(c.substituting(subst)) }
             return argument
         case .row(let r): return .row(substituteRow(r, with: subst))
         case .errors(let es): return .errors(types.errorMembers(types.errorSet(es.map { substitute($0, with: subst) })))
@@ -1157,7 +1148,7 @@ public struct SemaRules {
             return args.contains { arg in
                 switch arg {
                 case .type(let t): return mentionsTypeParamOrBrand(t)
-                case .const(.param): return true
+                case .const(let c): return c.isSymbolic
                 case .const: return false
                 case .row(let r): return r.contains { mentionsTypeParamOrBrand($0.cap) }
                 case .errors(let es): return es.contains { mentionsTypeParamOrBrand($0) }
@@ -1165,7 +1156,7 @@ public struct SemaRules {
                 }
             }
         case .array(let elem, let count):
-            if case .param = count { return true }
+            if count.isSymbolic { return true }
             return mentionsTypeParamOrBrand(elem)
         case .optional(let inner):
             return mentionsTypeParamOrBrand(inner)

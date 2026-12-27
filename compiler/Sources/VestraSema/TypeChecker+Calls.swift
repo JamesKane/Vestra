@@ -619,7 +619,7 @@ extension TypeChecker {
             case .type(let t):
                 if typeContainsAnyUnresolvedParam(t) { return false }
             case .const(let c):
-                if case .param = c { return false }
+                if c.isSymbolic { return false }
             case .row(let r):
                 if r.contains(where: { typeContainsAnyUnresolvedParam($0.cap) }) { return false }
             case .errors(let es):
@@ -638,7 +638,7 @@ extension TypeChecker {
         case .nominal(_, let args):
             return !isConcreteTypeArgs(args)
         case .array(let elem, let count):
-            if case .param = count { return true }
+            if count.isSymbolic { return true }
             return typeContainsAnyUnresolvedParam(elem)
         case .optional(let inner):
             return typeContainsAnyUnresolvedParam(inner)
