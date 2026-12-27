@@ -1,0 +1,11 @@
+// A96: bind the name of a parameter again in the body
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+func grow(_ n: Int) -> Int {
+    let more = n + 1 // @ok
+    let n = n + 1 // @bad
+    n
+}
+
+public func caseBody() {}
