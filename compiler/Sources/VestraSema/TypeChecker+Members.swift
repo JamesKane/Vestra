@@ -374,13 +374,21 @@ extension TypeChecker {
                 let protoSelf = nominalSelfType(symID: protoSym, genericParams: proto.genericParams)
                 // Substitute protocol's Self with the concrete receiver type (e.g. `S` in `S.Item`).
                 let rawFnTy = funcType(of: f, subst: [:])
-                return replaceProtocolSelf(rawFnTy, protoSelf: protoSelf, with: selfType)
+                // The bound says what the protocol's own parameters are.
+                return rules.substitute(replaceProtocolSelf(rawFnTy, protoSelf: protoSelf, with: selfType), with: arguments(proto, b))
             }
-            if let superTy = lookupProtocolMethod(in: proto.superProtocols, selfType: selfType, name: name, exprID: exprID, at: span) {
+            let supers = proto.superProtocols.map { rules.substitute($0, with: arguments(proto, b)) }
+            if let superTy = lookupProtocolMethod(in: supers, selfType: selfType, name: name, exprID: exprID, at: span) {
                 return superTy
             }
         }
         return nil
+    }
+
+    private func arguments(_ proto: ProtocolSymbol, _ bound: TypeID) -> [SymbolID: TypeArg] {
+        guard case .nominal(_, let args) = types[bound] else { return [:] }
+        let positional = args.filter { if case .pin = $0 { return false }; return true }
+        return rules.buildSubstitution(params: proto.genericParams, args: positional)
     }
 
     func replaceProtocolSelf(row: [CapEntry], protoSelf: TypeID, with replacement: TypeID) -> [CapEntry] {

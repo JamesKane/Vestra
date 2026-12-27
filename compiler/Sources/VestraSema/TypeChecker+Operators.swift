@@ -149,6 +149,7 @@ extension TypeChecker {
             return bounds.allSatisfy { b in
                 if case .nominal(let pSym, _) = types[b] {
                     return rules.conforms(src, to: pSym, typeParamBounds: typeParamBounds)
+                        && rules.matchesProtocolArguments(src, b, typeParamBounds: typeParamBounds)
                 }
                 return false
             }
@@ -162,6 +163,7 @@ extension TypeChecker {
                 if case .function = types[b] { return isAssignable(from: src, to: b) }
                 if case .nominal(let pSym, _) = types[b] {
                     return rules.conforms(src, to: pSym, typeParamBounds: typeParamBounds)
+                        && rules.matchesProtocolArguments(src, b, typeParamBounds: typeParamBounds)
                 }
                 return false
             }

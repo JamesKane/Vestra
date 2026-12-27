@@ -293,6 +293,53 @@ public struct SemaRules {
         return members.map { substitute($0, with: subst) }
     }
 
+    /// The arguments `protoSym` is given by a bound on it or on a refinement.
+    private func protocolArguments(of protoSym: SymbolID, within bound: TypeID, visited: Set<SymbolID> = []) -> [TypeArg]? {
+        guard case .nominal(let sym, let args) = types[bound], case .protocol(let p) = symbols[sym] else { return nil }
+        let positional = args.filter { if case .pin = $0 { return false }; return true }
+        if sym == protoSym { return positional }
+        if visited.contains(sym) { return nil }
+        let subst = buildSubstitution(params: p.genericParams, args: positional)
+        for sup in p.superProtocols {
+            if let found = protocolArguments(of: protoSym, within: substitute(sup, with: subst), visited: visited.union([sym])) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    /// Whether `typeID` conforms to the protocol of `bound` at the arguments it
+    /// writes. A type conforms to a protocol once, whatever the arguments (§7.3).
+    public func matchesProtocolArguments(_ typeID: TypeID, _ bound: TypeID, typeParamBounds: [SymbolID: [TypeID]] = [:]) -> Bool {
+        guard case .nominal(let protoSym, let args) = types[bound] else { return true }
+        let wanted = args.filter { if case .pin = $0 { return false }; return true }
+        if wanted.isEmpty || typeID == types.errorType { return true }
+        let have: [TypeArg]?
+        switch types[typeID] {
+        case .typeParam(let sym):
+            have = (typeParamBounds[sym] ?? []).lazy.compactMap { self.protocolArguments(of: protoSym, within: $0) }.first
+        case .someBound(let bounds), .dynBound(let bounds):
+            have = bounds.lazy.compactMap { self.protocolArguments(of: protoSym, within: $0) }.first
+        case .nominal(let sym, let targs):
+            have = conformanceArguments(.nominal(sym), protoSym, targs)
+        case .primitive(let p):
+            have = conformanceArguments(.primitive(p), protoSym, [])
+        default:
+            have = nil
+        }
+        return have.map { $0 == wanted } ?? true
+    }
+
+    private func conformanceArguments(_ target: ConformanceTarget, _ protoSym: SymbolID, _ targs: [TypeArg]) -> [TypeArg]? {
+        for (key, info) in symbols.conformances where key.target == target && protocolInherits(key.protocolSym, from: protoSym) {
+            guard case .protocol = symbols[key.protocolSym] else { continue }
+            let written = types.intern(.nominal(key.protocolSym, info.protocolArgs))
+            let subst = buildSubstitution(params: info.genericParams, args: targs)
+            if let found = protocolArguments(of: protoSym, within: substitute(written, with: subst)) { return found }
+        }
+        return nil
+    }
+
     public func conforms(
         _ typeID: TypeID,
         to protoSym: SymbolID,

@@ -315,6 +315,13 @@ extension TypeChecker {
         guard let body = fn.body, case .func(let fSym) = symbols[symID] else { return }
         let savedBounds = typeParamBounds
         defer { typeParamBounds = savedBounds }
+        for param in fSym.genericParams {
+            switch param.kind {
+            case .type(let bounds), .capabilityRow(let bounds), .errorSet(let bounds):
+                if !bounds.isEmpty { typeParamBounds[param.symbol] = bounds }
+            case .constant: break
+            }
+        }
         for (param, bounds) in fSym.extensionBounds { typeParamBounds[param, default: []] += bounds }
         let savedProjections = rules.projectionBounds, savedPins = rules.projectionPins
         defer { rules.projectionBounds = savedProjections; rules.projectionPins = savedPins }

@@ -119,6 +119,8 @@ public struct ConformanceInfo: Sendable {
     public var genericParams: [GenericParamInfo] = []
     public var rowBindings: [String: [CapEntry]] = [:]
     public var setBindings: [String: [TypeID]] = [:]
+    /// The arguments of a protocol that takes type parameters (§7.2).
+    public var protocolArgs: [TypeArg] = []
 }
 
 public struct StructSymbol: Sendable {

@@ -41,4 +41,42 @@ struct GenericsAuditTests {
     func undetermined(_ program: String) {
         #expect(diagnose(program).count == 1)
     }
+
+    @Test("A conformance written later is seen (§13)", arguments: [
+        "protocol B {}\nprotocol P: B {}\nstruct S {}\nextension S: P {}\nextension S: B {}",
+        "protocol Q {}\nprotocol P { type E: Q }\nstruct S {}\nstruct U {}\nextension S: P { type E = U }\nextension U: Q {}",
+        "protocol Q {}\nprotocol P { type E: Q }\nstruct B[T] { let v: T }\nstruct S {}\nextension S: P { type E = B[Int] }\nextension[T] B[T]: Q {}",
+        "protocol Q {}\nstruct W[T: Q] { let v: T }\nstruct H { let w: W[S] }\nstruct S {}\nextension S: Q {}",
+        "struct A { let x: Int }\nderive(Eq) for H\nstruct H { let a: A }\nderive(Eq) for A",
+    ])
+    func conformanceOrder(_ program: String) {
+        #expect(diagnose(program) == [])
+    }
+
+    @Test("A super-protocol conformance is still required", arguments: [
+        "protocol B {}\nprotocol P: B {}\nprotocol R: B {}\nstruct S {}\nextension S: P {}\nextension S: R {}",
+    ])
+    func superProtocol(_ program: String) {
+        #expect(diagnose(program).count == 2)
+    }
+
+    @Test("A protocol with type parameters is conformed to (§7.2)", arguments: [
+        "protocol Store[T] { func get(_ i: Int) -> T }\nstruct A { let x: Int }\nextension A: Store[Int] { func get(_ i: Int) -> Int { self.x } }\nfunc f[S: Store[Int]](_ s: S) -> Int { s.get(0) }\nfunc g() { _ = f(A(x: 1)) }",
+        "protocol Store[T] { func put(_ x: T) }\nstruct A[T] { let x: T }\nextension[T] A[T]: Store[T] { func put(_ x: T) {} }\nfunc f[S: Store[Int]](_ s: S) { s.put(1) }\nfunc g() { f(A(x: 1)) }",
+        "protocol P { func g[T](_ x: T) }\nstruct S {}\nextension S: P { func g[T](_ x: T) {} }",
+        "protocol P { func g[U: Eq](_ x: U) -> Bool }\nstruct S {}\nextension S: P { func g[V: Eq](_ x: V) -> Bool { x == x } }",
+    ])
+    func genericProtocol(_ program: String) {
+        #expect(diagnose(program) == [])
+    }
+
+    @Test("A conformance fits its requirement (§7.3)", arguments: [
+        "protocol Store[T] { func get() -> T }\nstruct A {}\nextension A: Store[Int] { func get() -> Int { 1 } }\nfunc f[S: Store[Bool]](_ s: S) {}\nfunc g() { f(A()) }",
+        "struct B[T] { let v: T }\nprotocol P { func g() }\nextension[T] B[T]: P { func g() where T: Eq {} }",
+        "protocol P { func g[T](_ x: T) }\nstruct S {}\nextension S: P { func g[T: Eq](_ x: T) {} }",
+        "protocol P { func g[T](_ x: T) }\nstruct S {}\nextension S: P { func g(_ x: Int) {} }",
+    ])
+    func unfit(_ program: String) {
+        #expect(diagnose(program).count == 1)
+    }
 }

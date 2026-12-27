@@ -500,6 +500,10 @@ extension TypeChecker {
     }
 
     func verifyGenericBounds(params: [GenericParamInfo], subst: [SymbolID: TypeArg], at span: SourceSpan) {
+        // A type written among the declarations may name a conformance not yet read.
+        if isResolvingDeclarations {
+            return afterDeclarations { [unowned self] in verifyGenericBounds(params: params, subst: subst, at: span) }
+        }
         for p in params {
             if case .type(let argument) = subst[p.symbol] { typeArgumentUses.append((p.symbol, argument, span)) }
             if case .const(.list(let positions)) = subst[p.symbol] {
@@ -536,7 +540,15 @@ extension TypeChecker {
                 }
                 if case .nominal(let protoSym, _) = types[b] {
                     checkPins(of: argTy, against: b, at: span)
-                    if !rules.conforms(argTy, to: protoSym, typeParamBounds: typeParamBounds) {
+                    let wanted = rules.substitute(b, with: subst)
+                    if rules.conforms(argTy, to: protoSym, typeParamBounds: typeParamBounds),
+                       !rules.matchesProtocolArguments(argTy, wanted, typeParamBounds: typeParamBounds) {
+                        diagnostics.error(
+                            .typeMismatch,
+                            "type `\(types.format(argTy, symbols: symbols))` does not conform to `\(types.format(wanted, symbols: symbols))`",
+                            at: span
+                        )
+                    } else if !rules.conforms(argTy, to: protoSym, typeParamBounds: typeParamBounds) {
                         diagnostics.error(
                             .typeMismatch,
                             "type `\(types.format(argTy, symbols: symbols))` does not conform to protocol `\(symbols.name(of: protoSym))`",

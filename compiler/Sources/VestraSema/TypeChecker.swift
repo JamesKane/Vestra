@@ -211,6 +211,10 @@ public final class TypeChecker {
     var pendingGenericFunc: [ExprID: (SymbolID, [TypeArg])] = [:]
     /// The generic type whose arguments a callee leaves to be inferred, by callee.
     var pendingOwner: [ExprID: SymbolID] = [:]
+    /// What asks whether a type conforms waits until every conformance has been
+    /// read, so that the order declarations are written in does not matter (§13).
+    var deferredChecks: [() -> Void] = []
+    var isResolvingDeclarations = false
     var calleeFuncSymbol: [ExprID: SymbolID] = [:]
 
     public init(diagnostics: DiagnosticEngine, target: TargetConfig = .macOSArm64) {
@@ -285,10 +289,17 @@ public final class TypeChecker {
             resolveImports(for: ast)
         }
         // Pass 2b: Resolve consts, nominal fields/cases, function signatures, and extensions.
+        isResolvingDeclarations = true
         for ast in allFiles {
             resolveDeclarations(in: ast)
         }
         breakProtocolCycles()
+        isResolvingDeclarations = false
+        while !deferredChecks.isEmpty {
+            let checks = deferredChecks
+            deferredChecks = []
+            for check in checks { check() }
+        }
         for ast in allFiles {
             checkDeclarationRules(in: ast)
         }

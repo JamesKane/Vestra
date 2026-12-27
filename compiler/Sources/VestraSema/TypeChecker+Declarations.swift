@@ -247,6 +247,33 @@ extension TypeChecker {
         moduleForbids[currentModule, default: []].formUnion(forbidden)
     }
 
+    /// Runs `check` now, or once the declarations have all been resolved, with
+    /// the scope it was asked in.
+    func afterDeclarations(_ check: @escaping () -> Void) {
+        guard isResolvingDeclarations else { return check() }
+        let file = currentFile, module = currentModule, ast = currentAST, selfType = currentSelfType
+        let scope = genericScope, bounds = typeParamBounds
+        let projections = rules.projectionBounds, pins = rules.projectionPins
+        deferredChecks.append { [unowned self] in
+            let outer = (currentFile, currentModule, currentAST, currentSelfType, genericScope)
+            defer { (currentFile, currentModule, currentAST, currentSelfType, genericScope) = outer }
+            currentFile = file
+            currentModule = module
+            currentAST = ast
+            currentSelfType = selfType
+            genericScope = scope
+            let savedBounds = typeParamBounds
+            let savedProjections = rules.projectionBounds, savedPins = rules.projectionPins
+            typeParamBounds.merge(bounds) { _, new in new }
+            rules.projectionBounds.merge(projections) { _, new in new }
+            rules.projectionPins.merge(pins) { _, new in new }
+            check()
+            typeParamBounds = savedBounds
+            rules.projectionBounds = savedProjections
+            rules.projectionPins = savedPins
+        }
+    }
+
     func resolveDeclarations(in ast: SourceFileAST) {
         currentFile = ast.fileID
         currentModule = fileModules[ast.fileID]!
@@ -960,21 +987,6 @@ extension TypeChecker {
                     ))
                 }
 
-                // Check super-protocol conformances BEFORE registering this conformance
-                // (otherwise `hasExplicitConformance` would see this sub-protocol and think the super-protocol is already satisfied).
-                if !proto.isBuiltin {
-                    for supTy in proto.superProtocols {
-                        if case .nominal(let supSym, _) = types[supTy],
-                           !rules.conforms(targetTy, to: supSym, typeParamBounds: typeParamBounds) {
-                            diagnostics.error(
-                                .typeMismatch,
-                                "conformance of `\(types.format(targetTy, symbols: symbols))` to `\(proto.name)` also requires conformance to super-protocol `\(symbols.name(of: supSym))`",
-                                at: ext.span
-                            )
-                        }
-                    }
-                }
-
                 let key = ConformanceKey(target: target, protocolSym: protoSym)
                 var targetParams: [GenericParamInfo] = []
                 if let ownerSym {
@@ -994,7 +1006,8 @@ extension TypeChecker {
                     needs: needs,
                     genericParams: targetParams,
                     rowBindings: rowBindings,
-                    setBindings: setBindings
+                    setBindings: setBindings,
+                    protocolArgs: { if case .nominal(_, let args) = types[confTy] { return args } else { return [] } }()
                 )
                 if !symbols.registerConformance(key: key, info: info) {
                     diagnostics.error(
@@ -1004,14 +1017,19 @@ extension TypeChecker {
                     )
                 }
 
-                // Verify required associated types, assoc-type bounds, and method signatures (§7.3).
-                if !proto.isBuiltin {
-                    for (reqAssoc, reqBounds) in proto.assocTypes {
-                        guard let boundTy = assocBindings[reqAssoc] else {
+                // What follows asks about other conformances, which may be written later.
+                let conformanceSpan = ext.span, rows = rowBindings, sets = setBindings, bindings = assocBindings
+                let methods = extMethods, given = constraints
+                let written: [TypeArg] = { if case .nominal(_, let args) = types[confTy] { return args } else { return [] } }()
+                afterDeclarations { [unowned self] in
+                    guard case .protocol(let proto) = symbols[protoSym], !proto.isBuiltin else { return }
+                    checkSuperConformances(of: proto, targetTy, at: conformanceSpan)
+                                    for (reqAssoc, reqBounds) in proto.assocTypes {
+                        guard let boundTy = bindings[reqAssoc] else {
                             diagnostics.error(
                                 .typeMismatch,
                                 "conformance of `\(types.format(targetTy, symbols: symbols))` to `\(proto.name)` is missing associated type `\(reqAssoc)`",
-                                at: ext.span
+                                at: conformanceSpan
                             )
                             continue
                         }
@@ -1021,17 +1039,17 @@ extension TypeChecker {
                                 diagnostics.error(
                                     .typeMismatch,
                                     "associated type `\(reqAssoc)` = `\(types.format(boundTy, symbols: symbols))` does not conform to `\(symbols.name(of: bProtoSym))`",
-                                    at: ext.span
+                                    at: conformanceSpan
                                 )
                             }
                         }
                     }
-                    checkAssocBindings(of: proto, rows: rowBindings, sets: setBindings, at: ext.span)
-                    checkProtocolRequirements(of: proto, target: targetTy, bindings: assocBindings, at: ext.span)
+                    checkAssocBindings(of: proto, rows: rows, sets: sets, at: conformanceSpan)
+                    checkProtocolRequirements(of: proto, target: targetTy, bindings: bindings, at: conformanceSpan)
                     let protoSelf = nominalSelfType(symID: protoSym, genericParams: proto.genericParams)
                     for (reqMethod, reqSymID) in proto.methods {
                         let implSymID: SymbolID?
-                        if let m = extMethods[reqMethod] {
+                        if let m = methods[reqMethod] {
                             implSymID = m
                         } else if let targetSym = ownerSym {
                             switch symbols[targetSym] {
@@ -1050,7 +1068,7 @@ extension TypeChecker {
                             diagnostics.error(
                                 .typeMismatch,
                                 "conformance of `\(types.format(targetTy, symbols: symbols))` to `\(proto.name)` is missing required method `\(reqMethod)`",
-                                at: ext.span
+                                at: conformanceSpan
                             )
                             continue
                         }
@@ -1060,6 +1078,9 @@ extension TypeChecker {
                             protoSelf: protoSelf,
                             targetTy: targetTy,
                             protoName: proto.name,
+                            implID: implID,
+                            protoArgs: rules.buildSubstitution(params: proto.genericParams, args: written),
+                            extension: given,
                             at: implFn.span
                         )
                     }
@@ -1069,6 +1090,29 @@ extension TypeChecker {
 
         currentSelfType = savedSelf
         genericScope = savedGen
+    }
+
+    /// A conformance to `proto` also needs one to each protocol it refines.
+    private func checkSuperConformances(of proto: ProtocolSymbol, _ targetTy: TypeID, at span: SourceSpan) {
+        for supTy in proto.superProtocols {
+            guard case .nominal(let supSym, _) = types[supTy] else { continue }
+            var holds = rules.conforms(targetTy, to: supSym, typeParamBounds: typeParamBounds)
+            // For a type that is conformed by hand, a conformance to another
+            // refinement of the protocol is not one to it.
+            let markers = [symbols.primitiveProtoSym, symbols.trivialProtoSym, symbols.copyableProtoSym,
+                           symbols.discardableProtoSym, symbols.escapableProtoSym, symbols.sendableProtoSym,
+                           symbols.shareableProtoSym]
+            if !markers.contains(supSym), case .nominal(let sym, _) = types[targetTy] {
+                holds = holds && symbols.conformances[ConformanceKey(target: .nominal(sym), protocolSym: supSym)] != nil
+            }
+            if !holds {
+                diagnostics.error(
+                    .typeMismatch,
+                    "conformance of `\(types.format(targetTy, symbols: symbols))` to `\(proto.name)` also requires conformance to super-protocol `\(symbols.name(of: supSym))`",
+                    at: span
+                )
+            }
+        }
     }
 
     func resolveDeriveDecl(_ d: DeriveDecl) {
@@ -1203,11 +1247,11 @@ extension TypeChecker {
             // §10: Every field and payload type must conform to P for standard derivable protocols
             // (and user protocols without reflective defaults). For user protocols with reflective
             // defaults, field requirements are checked when expanding the reflective default on T.
-            var allFieldsConform = true
-            if proto.reflectiveDefaults.isEmpty {
-                for f in fieldTypes {
+            let fields = fieldTypes
+            afterDeclarations { [unowned self] in
+                guard case .protocol(let proto) = symbols[protoSym], proto.reflectiveDefaults.isEmpty else { return }
+                for f in fields {
                     if !rules.conforms(f.type, to: protoSym, typeParamBounds: typeParamBounds) {
-                        allFieldsConform = false
                         diagnostics.error(
                             .typeMismatch,
                             "cannot `derive(\(proto.name))` for `\(types.format(targetTy, symbols: symbols))`: field `\(f.name)` of type `\(types.format(f.type, symbols: symbols))` does not conform to `\(proto.name)`",
@@ -1217,7 +1261,7 @@ extension TypeChecker {
                 }
             }
 
-            if allFieldsConform {
+            do {
                 let key = ConformanceKey(target: .nominal(targetSym), protocolSym: protoSym)
                 let info = ConformanceInfo(
                     declFileID: currentFile,
@@ -1226,7 +1270,8 @@ extension TypeChecker {
                     assocBindings: [:],
                     methods: [:],
                     span: d.span,
-                    needs: needs
+                    needs: needs,
+                    protocolArgs: { if case .nominal(_, let args) = types[protoTy] { return args } else { return [] } }()
                 )
                 if !symbols.registerConformance(key: key, info: info) {
                     diagnostics.error(
@@ -1299,8 +1344,24 @@ extension TypeChecker {
         protoSelf: TypeID,
         targetTy: TypeID,
         protoName: String,
+        implID: SymbolID,
+        protoArgs: [SymbolID: TypeArg],
+        extension given: EnclosingConstraints,
         at span: SourceSpan
     ) {
+        // The requirement's own parameters stand for the method's (§7.3).
+        var renamed = protoArgs
+        if reqFn.genericParams.count != implFn.genericParams.count {
+            diagnostics.error(.typeMismatch, "`\(implFn.name)` has \(implFn.genericParams.count) generic parameter(s), but protocol `\(protoName)` requires \(reqFn.genericParams.count)", at: span)
+            return
+        }
+        for (rp, ip) in zip(reqFn.genericParams, implFn.genericParams) {
+            renamed[rp.symbol] = parameterArgument(ip)
+        }
+        func required(_ type: TypeID) -> TypeID {
+            rules.substitute(replaceProtocolSelf(type, protoSelf: protoSelf, with: targetTy), with: renamed)
+        }
+        checkAsksNoMore(reqFn: reqFn, implFn: implFn, implID: implID, renamed: renamed, extension: given, required: required, protoName: protoName)
         if reqFn.isStatic != implFn.isStatic {
             diagnostics.error(.typeMismatch, "method `\(implFn.name)` static modifier does not match protocol `\(protoName)`", at: span)
         }
@@ -1315,7 +1376,7 @@ extension TypeChecker {
             if rp.label != ip.label {
                 diagnostics.error(.typeMismatch, "`\(implFn.name)` writes the label `\(ip.label ?? "_")` where its requirement in `\(protoName)` writes `\(rp.label ?? "_")` (§7.3)", at: span)
             }
-            let expectedParamTy = replaceProtocolSelf(rp.type, protoSelf: protoSelf, with: targetTy)
+            let expectedParamTy = required(rp.type)
             if rp.mode != ip.mode || !isAssignable(from: expectedParamTy, to: ip.type) || !isAssignable(from: ip.type, to: expectedParamTy) {
                 diagnostics.error(
                     .typeMismatch,
@@ -1324,7 +1385,7 @@ extension TypeChecker {
                 )
             }
         }
-        let expectedRet = replaceProtocolSelf(reqFn.returnType, protoSelf: protoSelf, with: targetTy)
+        let expectedRet = required(reqFn.returnType)
         if !isAssignable(from: implFn.returnType, to: expectedRet) {
             diagnostics.error(
                 .typeMismatch,
@@ -1332,10 +1393,10 @@ extension TypeChecker {
                 at: span
             )
         }
-        let required = replaceProtocolSelf(row: reqFn.capabilities, protoSelf: protoSelf, with: targetTy)
+        let requiredRow = rules.substituteRow(replaceProtocolSelf(row: reqFn.capabilities, protoSelf: protoSelf, with: targetTy), with: renamed)
         for entry in implFn.capabilities {
             if case .typeParam = types[entry.cap] { continue }
-            if !required.contains(where: { $0.cap == entry.cap && ($0.isInout || !entry.isInout) }) {
+            if !requiredRow.contains(where: { $0.cap == entry.cap && ($0.isInout || !entry.isInout) }) {
                 diagnostics.error(.rowBound, "`\(implFn.name)` requires `\(entry.isInout ? "inout " : "")\(types.format(entry.cap, symbols: symbols))`, which its requirement in `\(protoName)` does not (§7.3)", at: implFn.span)
             }
         }
@@ -1355,8 +1416,76 @@ extension TypeChecker {
         if reqFn.attributes.contains(where: { $0.name == "disjoint" }) && !implFn.attributes.contains(where: { $0.name == "disjoint" }) {
             diagnostics.error(.needsDisjoint, "`\(implFn.name)` must be `@disjoint`, as its requirement is", at: implFn.span)
         }
-        if reqFn.throwsType.map({ replaceProtocolSelf($0, protoSelf: protoSelf, with: targetTy) }) != implFn.throwsType {
+        if reqFn.throwsType.map(required) != implFn.throwsType {
             diagnostics.error(.typeMismatch, "`throws` clause of `\(implFn.name)` does not match protocol `\(protoName)`", at: span)
+        }
+    }
+
+    /// A conforming method may be called wherever its requirement may, so it asks
+    /// nothing of an argument that neither the requirement nor the conformance does.
+    private func checkAsksNoMore(
+        reqFn: FuncSymbol, implFn: FuncSymbol, implID: SymbolID, renamed: [SymbolID: TypeArg],
+        extension given: EnclosingConstraints, required: (TypeID) -> TypeID, protoName: String
+    ) {
+        func asksMore(_ what: String) {
+            diagnostics.error(.typeMismatch, "`\(implFn.name)` asks \(what), which its requirement in `\(protoName)` does not (§7.3)", at: implFn.span)
+        }
+        func bounds(_ kind: GenericParamInfo.Kind) -> [TypeID] {
+            switch kind {
+            case .type(let bs), .capabilityRow(let bs), .errorSet(let bs): return bs
+            case .constant: return []
+            }
+        }
+        for (rp, ip) in zip(reqFn.genericParams, implFn.genericParams) {
+            switch (rp.kind, ip.kind) {
+            case (.type, .type), (.capabilityRow, .capabilityRow), (.errorSet, .errorSet): break
+            case (.constant(let a), .constant(let b)) where a == b: break
+            default:
+                diagnostics.error(.typeMismatch, "`\(ip.name)` of `\(implFn.name)` is not the kind of parameter `\(protoName)` requires", at: implFn.span)
+                continue
+            }
+            let asked = bounds(rp.kind).map(required)
+            for bound in bounds(ip.kind) {
+                let met = asked.contains { had in
+                    if had == bound { return true }
+                    guard case .nominal(let wanted, let args) = types[bound], args.isEmpty,
+                          case .nominal(let have, _) = types[had] else { return false }
+                    return rules.protocolInherits(have, from: wanted)
+                }
+                if !met { asksMore("`\(ip.name)` to be `\(types.format(bound, symbols: symbols))`") }
+            }
+        }
+        var declared: [GenericParamInfo] = []
+        if let owner = implFn.ownerType {
+            switch symbols[owner] {
+            case .struct(let s): declared = s.genericParams
+            case .enum(let e): declared = e.genericParams
+            default: break
+            }
+        }
+        for (param, wanted) in implFn.extensionBounds {
+            let type = types.intern(.typeParam(param))
+            // What the conformance itself asks, and what the type declares.
+            var allowed = given.bounds[param] ?? []
+            for case let info in declared where info.symbol == param {
+                if case .type(let own) = info.kind { allowed += own }
+            }
+            for bound in wanted {
+                guard case .nominal(let proto, _) = types[bound],
+                      !rules.conforms(type, to: proto, typeParamBounds: [param: allowed]) else { continue }
+                asksMore("`\(symbols.name(of: param))` to be `\(symbols.name(of: proto))`")
+            }
+        }
+        var printer = ASTPrinter(ast: allASTs[implFn.declFileID]!)
+        let asked = reqFn.wherePredicates.map { id -> String in
+            var other = ASTPrinter(ast: allASTs[reqFn.declFileID]!)
+            return other.formatExpr(id)
+        }
+        for predicate in implFn.wherePredicates where !given.predicates.contains(predicate) {
+            if !asked.contains(printer.formatExpr(predicate)) { asksMore("a `where` predicate") }
+        }
+        if (methodConstraints[implID]?.count ?? 0) > given.requirements.count {
+            asksMore("a `where` constraint")
         }
     }
 

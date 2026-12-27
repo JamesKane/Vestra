@@ -293,7 +293,7 @@ public struct ASTPrinter {
 
     // MARK: - Expressions
 
-    private func formatExpr(_ id: ExprID) -> String {
+    public func formatExpr(_ id: ExprID) -> String {
         switch ast.arena[id].kind {
         case .intLiteral(let v): return v
         case .floatLiteral(let v): return v
