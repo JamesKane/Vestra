@@ -644,8 +644,13 @@ public final class VILVerifier {
         }
 
         // Default signature rule (§5.4)
+        let bounds = fn.typeParamBounds
+        let holdsFunction = ([fn.returnType] + (fn.throwsType.map { [$0] } ?? [])).contains {
+            program.rules.mayHoldFunctionValue($0, typeParamBounds: bounds)
+        }
         for local in fn.locals {
             guard case .param(let mode) = local.kind else { continue }
+            if !holdsFunction && program.rules.isFunctionValue(local.type, typeParamBounds: bounds) { continue }
             switch mode {
             case .read:
                 let exempt = isDeclaredTypeExempt(local.type)

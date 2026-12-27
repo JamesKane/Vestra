@@ -25,6 +25,27 @@ struct VILTests {
         return (fns, typed, diags)
     }
 
+    @Test("A function value bounds a result only if the result could hold it")
+    func functionValueAsASource() {
+        func program(_ extra: String) -> String {
+            """
+            module fv
+            func find(_ xs: Span[Int], _ wanted: nonescaping (Int) -> Bool) -> Span[Int] { xs }
+            func use() {
+                var xs: [3]Int = [1, 2, 3]
+                let least = 1
+                let hit = find(xs.span(), { x => x > least })
+                \(extra)
+                let first = hit[0]
+            }
+            """
+        }
+        let (_, _, fine) = checkVIL(program(""))
+        #expect(!fine.hasErrors, "\(fine.diagnostics.map(\.message))")
+        let (_, _, bad) = checkVIL(program("xs[0] = 5"))
+        #expect(bad.hasErrors)
+    }
+
     @Test("@nopanic covers destructors, @bits stores and borrows of packed fields")
     func noPanicDestructionAndPackedFields() {
         let prelude = """

@@ -1491,14 +1491,34 @@ private final class FnLowerCtx {
         var paramModes: [ParamMode] = []
         var paramNames: [String] = []
         var declaredParamTypes: [TypeID] = []
+        // The signature as declared says what a function value may be a source of (§5.4).
+        var signatureBounds = typeParamBounds
+        var declaredResults: [TypeID] = []
         if let f = fSym {
+            var generics = f.genericParams
+            if let owner = f.ownerType {
+                switch builder.program.symbols[owner] {
+                case .struct(let s): generics += s.genericParams
+                case .enum(let e): generics += e.genericParams
+                default: break
+                }
+            }
+            for param in generics {
+                if case .type(let written) = param.kind { signatureBounds[param.symbol] = written }
+            }
+            declaredResults = [f.returnType] + (f.throwsType.map { [$0] } ?? [])
             paramModes = f.params.map(\.mode)
             paramNames = f.params.map(\.name)
             declaredParamTypes = f.params.map(\.type)
-        } else if case .function(_, _, _, _, let fnParams, _, _, _) = builder.program.types[calleeTy] {
+        } else if case .function(_, _, _, _, let fnParams, _, let thrown, let result) = builder.program.types[calleeTy] {
+            declaredResults = [result] + (thrown.map { [$0] } ?? [])
             paramModes = fnParams.map(\.mode)
             paramNames = fnParams.enumerated().map { "arg\($0.offset)" }
             declaredParamTypes = fnParams.map(\.type)
+        }
+
+        let holdsFunction = declaredResults.isEmpty || declaredResults.contains {
+            builder.program.rules.mayHoldFunctionValue($0, typeParamBounds: signatureBounds)
         }
 
         // Evaluate arguments left-to-right (§5.6), emitting borrows as each arg is evaluated!
@@ -1529,7 +1549,9 @@ private final class FnLowerCtx {
             }
 
             callArgs.append(VILCallArg(mode: pMode, operand: av.operand, borrowID: bid, span: arg.span))
-            loanArgs.append(loanArgument(av, mode: pMode, declaredType: declTy, contribution: contribution(of: pName), span: arg.span))
+            let forgotten = bounded.isEmpty && !holdsFunction
+                && builder.program.rules.isFunctionValue(declTy, typeParamBounds: signatureBounds)
+            loanArgs.append(loanArgument(av, mode: pMode, declaredType: declTy, contribution: forgotten ? .none : contribution(of: pName), span: arg.span))
 
         }
 

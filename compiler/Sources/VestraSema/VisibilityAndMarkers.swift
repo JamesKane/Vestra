@@ -448,6 +448,45 @@ public struct SemaRules {
         }
     }
 
+    /// Whether an argument declared with this type is a function value.
+    public func isFunctionValue(_ type: TypeID, typeParamBounds: [SymbolID: [TypeID]]) -> Bool {
+        let bounds: [TypeID]
+        switch types[type] {
+        case .function, .closure: return true
+        case .optional(let inner): return isFunctionValue(inner, typeParamBounds: typeParamBounds)
+        case .someBound(let written): bounds = written
+        case .typeParam(let param): bounds = typeParamBounds[param] ?? []
+        default: return false
+        }
+        return bounds.contains { if case .function = types[$0] { return true }; return false }
+    }
+
+    /// §5.4: a function value is a source of a result only if the result could hold
+    /// it, or a view of something `nonescaping`.
+    public func mayHoldFunctionValue(
+        _ type: TypeID, typeParamBounds: [SymbolID: [TypeID]], visited: Set<TypeID> = []
+    ) -> Bool {
+        if visited.contains(type) { return false }
+        func holds(_ part: TypeID) -> Bool {
+            mayHoldFunctionValue(part, typeParamBounds: typeParamBounds, visited: visited.union([type]))
+        }
+        switch types[type] {
+        case .function, .closure:
+            return true
+        case .typeParam(let param):
+            // An abstract type may, unless known `Escapable`.
+            return isFunctionValue(type, typeParamBounds: typeParamBounds)
+                || !(typeParamBounds[param] ?? []).contains { boundImpliesMarker($0, marker: symbols.escapableProtoSym) }
+        case .assocType, .someBound, .dynBound:
+            return isFunctionValue(type, typeParamBounds: typeParamBounds) || !isEscapable(type)
+        case .nominal(let sym, let args) where sym == symbols.spanSym || sym == symbols.mutSpanSym:
+            guard case .type(let element) = args.first else { return false }
+            return !isEscapable(element) || holds(element)
+        default:
+            return directHeldTypes(of: type).contains { holds($0) }
+        }
+    }
+
     public func isEscapable(_ typeID: TypeID, visited: Set<TypeID> = []) -> Bool {
         if visited.contains(typeID) { return true }
         var nextVisited = visited
