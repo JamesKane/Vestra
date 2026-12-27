@@ -311,4 +311,11 @@ struct OwnershipAuditTests {
         #expect(!accepted(base + "extension Z: W { func go() using Suspend -> Int { each({ big() }) } }"))
         #expect(accepted(base + "extension Z: W { func go() using Suspend -> Int { each({ tick() }) } }"))
     }
+
+    @Test("`Self` in a protocol default is not discardable unless the protocol says so")
+    func sinkSelfDefault() {
+        #expect(!accepted("protocol W { comptime sink func close() { } }"))
+        #expect(accepted("protocol W: Discardable { comptime sink func close() { } }"))
+        #expect(accepted("protocol W { comptime func look() { } }"))
+    }
 }

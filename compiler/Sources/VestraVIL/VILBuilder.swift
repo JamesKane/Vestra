@@ -297,7 +297,20 @@ public final class VILBuilder {
 
     public func isLinearType(_ ty: TypeID, typeParamBounds: [SymbolID: [TypeID]]) -> Bool {
         if ty == program.types.errorType { return false }
+        // `Self` in a protocol's default has only what the protocol states (§5.5).
+        if case .nominal(let sym, _) = program.types[ty], case .protocol = program.symbols[sym] {
+            return !refines(sym, program.symbols.discardableProtoSym)
+        }
         return !program.rules.conforms(ty, to: program.symbols.discardableProtoSym, typeParamBounds: typeParamBounds)
+    }
+
+    private func refines(_ protocolSym: SymbolID, _ wanted: SymbolID, _ seen: Set<SymbolID> = []) -> Bool {
+        if protocolSym == wanted { return true }
+        guard !seen.contains(protocolSym), case .protocol(let proto) = program.symbols[protocolSym] else { return false }
+        return proto.superProtocols.contains {
+            guard case .nominal(let above, _) = program.types[$0] else { return false }
+            return refines(above, wanted, seen.union([protocolSym]))
+        }
     }
 
     public func isNonescapingType(_ ty: TypeID, typeParamBounds: [SymbolID: [TypeID]]) -> Bool {
