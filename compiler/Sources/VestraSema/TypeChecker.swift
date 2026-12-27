@@ -411,6 +411,7 @@ public final class TypeChecker {
         checkElementArguments()
         checkPackedFields()
         checkWrittenBounds()
+        checkInstantiationLimits()
 
         var program = TypedProgram(
             target: target,

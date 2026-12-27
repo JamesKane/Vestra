@@ -459,4 +459,12 @@ struct OwnershipAuditTests {
         #expect(!accepted("protocol Named { func id() -> Int }\nstruct Held { let v: some Named }"))
         #expect(!accepted("protocol Named { func id() -> Int }\nenum Held { case one(some Named) }"))
     }
+
+    @Test("Instantiation without end is refused (§7.2)")
+    func endlessInstantiation() {
+        let base = "struct Box[T] { let v: T }\n"
+        #expect(accepted(base + "func grow[T](_ n: Int) { if n > 0 { grow[T](n - 1) } }\nfunc f() { grow[Int](3) }"))
+        #expect(!accepted(base + "func grow[T](_ n: Int) { if n > 0 { grow[Box[T]](n - 1) } }\nfunc f() { grow[Int](3) }"))
+        #expect(!accepted("func grow[const N: Int](_ n: Int) { if n > 0 { grow[N + 1](n - 1) } }\nfunc f() { grow[1](3) }"))
+    }
 }

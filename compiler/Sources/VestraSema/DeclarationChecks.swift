@@ -461,3 +461,73 @@ extension TypeChecker {
         }
     }
 }
+
+extension TypeChecker {
+    /// §7.2: in a chain of instantiations, each needed by the body of the one
+    /// before, a generic function occurs with at most 64 lists of arguments, and
+    /// no type is nested more than 64 deep.
+    func checkInstantiationLimits() {
+        var functions: [(span: SourceSpan, symbol: SymbolID)] = []
+        for (index, symbol) in symbols.symbols.enumerated() {
+            if case .func(let f) = symbol { functions.append((f.span, SymbolID(UInt32(index)))) }
+        }
+        func contains(_ outer: SourceSpan, _ inner: SourceSpan) -> Bool {
+            outer.fileID == inner.fileID && outer.start <= inner.start && inner.end <= outer.end
+        }
+        // What a `comptime` branch leaves out is not needed, and is not followed.
+        var comptime: [SourceSpan] = []
+        for ast in allASTs.values {
+            for expr in ast.arena.exprs {
+                switch expr.kind {
+                case .comptimeExpr, .comptimeBlock: comptime.append(expr.span)
+                default: break
+                }
+            }
+        }
+        var calls: [SymbolID: [GenericCall]] = [:]
+        for call in genericCalls where !comptime.contains(where: { contains($0, call.span) }) {
+            let owner = functions.filter { contains($0.span, call.span) }.min { $0.span.end - $0.span.start < $1.span.end - $1.span.start }
+            if let owner { calls[owner.symbol, default: []].append(call) }
+        }
+
+        struct Instance: Hashable { let function: SymbolID; let arguments: [SymbolID: TypeArg] }
+        var done: Set<Instance> = []
+        var chain: [SymbolID: Set<[SymbolID: TypeArg]>] = [:]
+        var failed = false
+        func follow(_ instance: Instance) {
+            guard !failed, done.count < 5000, done.insert(instance).inserted else { return }
+            for call in calls[instance.function] ?? [] where !failed {
+                let arguments = call.arguments.mapValues { rules.substitute(argument: $0, with: instance.arguments) }
+                let tooDeep = arguments.values.contains { if case .type(let t) = $0 { return depth(of: t) > 64 } else { return false } }
+                let seen = chain[call.callee]?.contains(arguments) ?? false
+                if tooDeep || (!seen && (chain[call.callee]?.count ?? 0) >= 64) {
+                    failed = true
+                    currentFile = call.span.fileID
+                    diagnostics.error(.typeMismatch, "this needs `\(symbols.name(of: call.callee))` at larger and larger arguments, without end (§7.2)", at: call.span)
+                    return
+                }
+                if !seen { chain[call.callee, default: []].insert(arguments) }
+                follow(Instance(function: call.callee, arguments: instance.arguments.merging(arguments) { _, new in new }))
+                if !seen { chain[call.callee]?.remove(arguments) }
+            }
+        }
+        for function in calls.keys.sorted(by: { $0.rawValue < $1.rawValue }) {
+            follow(Instance(function: function, arguments: [:]))
+        }
+    }
+
+    private func depth(of type: TypeID, _ level: Int = 1) -> Int {
+        if level > 64 { return level }
+        let parts: [TypeID]
+        switch types[type] {
+        case .optional(let inner): parts = [inner]
+        case .array(let element, _): parts = [element]
+        case .tuple(let elements): parts = elements
+        case .nominal(_, let args):
+            parts = args.compactMap { if case .type(let t) = $0 { return t } else { return nil } }
+        case .function(_, _, _, _, let params, _, _, let result): parts = params.map(\.type) + [result]
+        default: parts = []
+        }
+        return parts.map { depth(of: $0, level + 1) }.max() ?? level
+    }
+}
