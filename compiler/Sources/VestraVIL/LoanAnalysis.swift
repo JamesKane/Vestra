@@ -209,7 +209,8 @@ struct LoanAnalysis {
             bound.formUnion(state.locals[p.root]?.bound ?? [])
         }
         if fn.capabilityHolders.contains(p.root) {
-            for held in state.locals[p.root]?.bound ?? [] { bound.insert(Held(source: held.source, access: mode)) }
+            // The view holds the place as the capability did (§8.2).
+            bound.formUnion(state.locals[p.root]?.bound ?? [])
         }
         return bound
     }

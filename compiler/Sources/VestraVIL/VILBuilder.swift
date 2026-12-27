@@ -976,11 +976,18 @@ private final class FnLowerCtx {
                         if let named { emit(.initPlace(Place(root: named), value: .constant("with"), isNilInit: false, span: wb.span)) }
                         let holder = named ?? anchor("$cap", depth: scopeDepth, span: wb.span)
                         emit(.loanBorrow(dest: holder, place: p, mode: mode, span: wb.span))
-                        fn.capabilityHolders.insert(holder)
+                        // Over a temporary it is good for the block alone (§8.2).
+                        if fn.locals[p.root.rawValue].kind != .temp || fn.capabilityHolders.contains(p.root)
+                            || p.projections.contains(.deref) {
+                            fn.capabilityHolders.insert(holder)
+                        }
                     } else if builder.isLinearType(val.type, typeParamBounds: typeParamBounds) {
                         builder.diagnostics.error(.linearNotConsumed, "`with` binding cannot own a `linear` temporary (§8.2)", at: wb.span)
                     } else if let holder = bindCapability(wb, depth: scopeDepth) {
                         emit(.initPlace(Place(root: holder), value: .constant("with"), isNilInit: false, span: wb.span))
+                        // The capability views a temporary that ends with the block.
+                        let owner = anchor("$owned", depth: scopeDepth, span: wb.span)
+                        emit(.loanBorrow(dest: holder, place: Place(root: owner), mode: .read, span: wb.span))
                     }
                 }
             }
