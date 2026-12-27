@@ -766,3 +766,20 @@ extension VILTests {
         #expect(checkVIL(prelude + "func f(_ h: @sendable nonescaping () -> Unit) { take(h) }").2.hasErrors)
     }
 }
+
+extension VILTests {
+    @Test func withoutIsPartOfAFunctionType() {
+        let prelude = """
+        module m
+        capability struct Al {}
+        @without(Al) func take(_ g: @without(Al) nonescaping () -> Unit) { g() }
+        @without(Al) func kept() {}
+        func plain() {}
+
+        """
+        #expect(!checkVIL(prelude + "func f() { take(kept); take({ kept() }) }").2.hasErrors)
+        #expect(checkVIL(prelude + "func f() { take(plain) }").2.hasErrors)
+        #expect(checkVIL(prelude + "func f() { take({ plain() }) }").2.hasErrors)
+        #expect(checkVIL(prelude + "func f(_ g: nonescaping () -> Unit) { take(g) }").2.hasErrors)
+    }
+}

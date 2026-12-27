@@ -1996,7 +1996,8 @@ private final class FnLowerCtx {
             throwsType: throwsTy,
             span: span
         )
-        closureFn.without = fn.without
+        closureFn.without = fn.without + builder.program.types.without(ofType: info?.signature ?? closureType)
+            .filter { !fn.without.contains($0) }.sorted()
         closureFn.isNoFloat = fn.isNoFloat
 
         // Snapshot current lexical scopes for capture resolution

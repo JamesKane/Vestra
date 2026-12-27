@@ -312,6 +312,10 @@ extension TypeChecker {
             }
             // The row is that of the type the closure is checked against, never that of
             // the place it is written (§7.4). A body row is not inferred yet.
+            // Checked against a `@without` type, the body keeps that promise too (§8.5).
+            let savedWithout = currentWithout
+            defer { currentWithout = savedWithout }
+            for cap in types.without(of: expectedTraits) where !currentWithout.contains(cap) { currentWithout.append(cap) }
             let savedCaps = activeCapabilities
             let savedOuter = outerCapabilities
             outerCapabilities = savedCaps

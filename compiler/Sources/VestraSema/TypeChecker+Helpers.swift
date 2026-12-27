@@ -182,8 +182,10 @@ extension TypeChecker {
         if f.isForeign, let externSym = symbols.builtinCapabilities["Extern"] {
             row.append(CapEntry(cap: types.intern(.nominal(externSym, [])), isInout: false))
         }
+        var traits: FnTraits = f.isBuiltin || f.attributes.contains { $0.name == "nofp" } ? [.named, .nofp] : .named
+        if !f.without.isEmpty { traits.formUnion(types.withoutTraits(f.without)) }
         return types.function(
-            traits: f.isBuiltin || f.attributes.contains { $0.name == "nofp" } ? [.named, .nofp] : .named,
+            traits: traits,
             isNoPanic: f.isBuiltin || f.attributes.contains { $0.name == "nopanic" },
             params: f.params.map { FnParamType(mode: $0.mode, type: rules.substitute($0.type, with: subst)) },
             capabilities: row,

@@ -151,8 +151,11 @@ public struct FnTraits: OptionSet, Hashable, Sendable {
     public let rawValue: UInt64
     public init(rawValue: UInt64) { self.rawValue = rawValue }
     /// An `@stack(max:)` budget (§12.7), kept above the flags, as one more than it is.
-    public var budget: UInt64? { rawValue >> 8 == 0 ? nil : (rawValue >> 8) - 1 }
-    public static func budgeted(_ bytes: UInt64) -> FnTraits { FnTraits(rawValue: (min(bytes, 1 << 48) + 1) << 8) }
+    public var budget: UInt64? { rawValue >> 24 == 0 ? nil : (rawValue >> 24) - 1 }
+    public static func budgeted(_ bytes: UInt64) -> FnTraits { FnTraits(rawValue: (min(bytes, 1 << 39) + 1) << 24) }
+    /// Which of the table's `@without` lists is part of the type (§8.5); 0 is none.
+    public var withoutIndex: Int { Int(rawValue >> 8 & 0xffff) }
+    public static func without(index: Int) -> FnTraits { FnTraits(rawValue: UInt64(index) << 8) }
     public static let sendable = FnTraits(rawValue: 1)
     public static let linear = FnTraits(rawValue: 2)
     /// `fn(...)`: a code address with no captures.
@@ -302,6 +305,23 @@ public final class TypeTable {
         return members.first
     }
 
+    private var withoutSets: [Set<TypeID>] = [[]]
+
+    /// The traits that carry `@without` of these capabilities.
+    public func withoutTraits(_ capabilities: [TypeID]) -> FnTraits {
+        let set = Set(capabilities)
+        if let index = withoutSets.firstIndex(of: set) { return .without(index: index) }
+        withoutSets.append(set)
+        return .without(index: withoutSets.count - 1)
+    }
+
+    public func without(of traits: FnTraits) -> Set<TypeID> { withoutSets[traits.withoutIndex] }
+
+    public func without(ofType type: TypeID) -> Set<TypeID> {
+        if case .function(let traits, _, _, _, _, _, _, _) = self[type] { return without(of: traits) }
+        return []
+    }
+
     public private(set) var closures: [ClosureInfo] = []
 
     public func closure(_ info: ClosureInfo) -> TypeID {
@@ -406,6 +426,7 @@ public final class TypeTable {
             if traits.contains(.sendable) { prefix += "@sendable " }
             if traits.contains(.shareable) { prefix += "@shareable " }
             if traits.contains(.nofp) { prefix += "@nofp " }
+            for capability in without(of: traits).sorted() { prefix += "@without(\(format(capability, symbols: symbols))) " }
             if nopanic { prefix += "@nopanic " }
             if nonesc { prefix += "nonescaping " }
             if traits.contains(.linear) { prefix += "linear " }

@@ -224,6 +224,7 @@ extension TypeChecker {
                     isFnPointer ? .pointer : [],
                     attrs.contains { $0.name == "nofp" } ? .nofp : [],
                     attrs.contains { $0.name == "shareable" } ? .shareable : [],
+                    attrs.contains { $0.name == "without" } ? types.withoutTraits(resolveWithout(attrs)) : [],
                 ] as FnTraits).union(stackBudget(attrs, isFnPointer: isFnPointer)),
                 isNoPanic: attrs.contains { $0.name == "nopanic" },
                 isNonescaping: isNonEsc,

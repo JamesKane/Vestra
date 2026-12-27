@@ -243,6 +243,8 @@ extension TypeChecker {
            p1.count == p2.count {
             if t1.contains(.linear) && !t2.contains(.linear) { return false }
             if t2.contains(.nofp) && !t1.contains(.nofp) { return false }
+            // A marked function fits where an unmarked one is expected, never the reverse (§8.5).
+            if !types.without(of: t2).isSubset(of: types.without(of: t1)) { return false }
             // A named function and an `fn` pointer capture nothing.
             if t1.isDisjoint(with: [.named, .pointer]) {
                 if t2.contains(.sendable) && !t1.contains(.sendable) { return false }

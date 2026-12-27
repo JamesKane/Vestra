@@ -791,7 +791,7 @@ extension TypeChecker {
                 } else if !f.without.contains(cap) {
                     diagnostics.error(.forbiddenCapability, "a `@without(\(name))` function cannot call `\(f.name)`, which is not", at: span)
                 }
-            } else if isIndirectCallee(callee, type: type) {
+            } else if isIndirectCallee(callee, type: type) && !types.without(ofType: type).contains(cap) {
                 diagnostics.error(.forbiddenCapability, "a `@without(\(name))` function cannot make this indirect call", at: span)
             }
         }
