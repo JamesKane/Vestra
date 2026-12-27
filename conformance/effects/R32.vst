@@ -1,0 +1,20 @@
+// R32: suspend inside a `with` that binds a thread-bound capability
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+import probe.fx
+
+func tick() using Suspend throws(fx.Cancelled) { try fx.checkpoint() }
+
+@threadbound capability struct OnWorker {
+    private let seal: UInt8
+}
+
+func note() using OnWorker {}
+
+func work() using Suspend throws(fx.Cancelled) {
+    with OnWorker = OnWorker(seal: 0) {
+        note()
+        try tick() // @bad
+    }
+    try tick()
+}

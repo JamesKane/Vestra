@@ -11,6 +11,7 @@ func spin() {
 
 func wait() using Suspend throws(fx.Cancelled) {
     spin() // @ok
+    // Safety: a hint with no other effect. // @bad
     with Asm { asm(options: [nomem]) { "yield" } } // @bad
     try tick()
 }

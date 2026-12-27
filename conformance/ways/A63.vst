@@ -1,0 +1,16 @@
+// A63: change what a search found, which a predicate had nothing to do with
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+func find(_ xs: Span[Int], _ wanted: nonescaping (Int) -> Bool) -> Span[Int] {
+    if wanted(xs[0]) { xs } else { xs }
+}
+
+public func caseBody() {
+    var xs: [3]Int = [1, 2, 3]
+    let least = 1
+    let hit = find(xs.span(), { x => x > least })
+    let first = hit[0] // @ok
+    xs[0] = 5 // @bad
+    let again = hit[0]
+}

@@ -1,7 +1,8 @@
-"""python3 run.py cases | fuzz [programs] | closures [programs] | errors [programs] | temps [programs] | arrays [programs] | long [programs] | mutants [programs]"""
+"""python3 run.py cases | fuzz [programs] | closures [programs] | errors [programs] | temps [programs] | arrays [programs] | sources [programs] | long [programs] | mutants [programs]"""
 import multiprocessing
 import os
 import random
+import signal
 import sys
 from cases import *
 from core import *
@@ -442,6 +443,35 @@ def temps_program(self):
     return self.prog + [m] if m else None
 Gen.temps_program = temps_program
 
+def sources_program(self):
+    """Functions that take a closure and return a view, or a holder of the closure: which of them does the result live with? (M20)"""
+    r = self.rng; V = r.choice([R, R, W]); ret = r.choice([V, V, V, St("K"), St("K"), View("r", W)]); m = r.choice(["sink", "read"])
+    self.types = [V, V, F0, INT] + ([ret] if ret != V else []) + ([Fun([("read", V), ("sink", F0)], V)] if r.random() < .3 else []); self.calls = r.choice([.5, .7]); self.closures = True
+    f = self.function("find", [("s", r.choice(["read", "sink"]), V if ret != View("r", W) else W), ("f", m, F0)], ret, r.choice([0, 1, 2]), None, False)
+    if not f: return None
+    self.prog.append(f)
+    for i in range(r.choice([0, 1, 1])):
+        g = self.function(f"g{i}", [(f"a{i}", "read", V), (f"b{i}", r.choice(["read", "sink"]), r.choice([F0] + [t for t in self.types if t[0] == "fun"]))], r.choice([V, V, INT]), r.choice([1, 2, 4]), None, False)
+        if g: self.prog.append(g)
+    k = self.function("main", [], INT, r.choice([8, 12, 16]))
+    return self.prog + [k] if k else None
+Gen.sources_program = sources_program
+
+class TooSlow(Exception): pass
+def source_job(job):
+    """One program of `sources_program`, unless it takes more than 8 seconds: is it accepted, did the former rule refuse it, what went wrong?"""
+    seed, rules = job
+    def late(*_): raise TooSlow()
+    signal.signal(signal.SIGALRM, late); signal.alarm(8)
+    try:
+        g = Gen(random.Random(seed), rules, False, False); g.temps = g.arrays = False; g.closures = True; prog = g.sources_program()
+        if not prog: return None
+        try: check_program(prog, Rules(closure_source=True, off=rules.off)); new = False
+        except Reject: new = True
+        return new, seed, execute(prog, rules, range(4), True) and show(prog)
+    except TooSlow: return "late"
+    finally: signal.alarm(0)
+
 def slots_program(self, deep=False):
     """An array of slots that view different variables, a call, and then a change: H8 for arrays."""
     r = self.rng; WR = View("w", R); t = r.choice([Arr(WR), Arr(WR), Slice("w", WR), Slice("w", R)]); self.types = [t, R, WR, INT]; self.calls = .4
@@ -591,6 +621,36 @@ ARRAY_MUTANTS = {"a dynamic index is taken for another element (rule 4)": "index
 CLOSURE_MUTANTS = {"using a function value is only a read": "exclusive", "a view may be stored in a capture": "capture",
                    "a closure may return a view of a capture": "returned"}
 
+def source_shapes():
+    """Every short program of one form: a call that is given a view and a closure, a step that may disturb what they came from, and a use of the result."""
+    H = View("r", F0); K = St("K")
+    bodies = {"the view": (R, [("return", cp("s"))]), "a holder": (K, [("return", ("make", "K", [mv("f")]))]), "a view of the closure": (H, [("return", br("r", "f"))])}
+    add = lambda x: ("assign", v(x), ("int",)); look = lambda x: ("eval", call("touch", rd(x)))
+    for kind, (ret, body) in bodies.items():
+        for mode in ("read", "sink"):
+            for by in (None, [("by", "s")], [("by", "f")], [("by", "s"), ("by", "f")]):
+                find = Fn("find", [("s", "read", R), ("f", mode, F0)], ret, body, by)
+                for inside in ([add("m")], [look("m")], [look("t")], []):
+                    for clash in ([], [add("m")], [look("m")], [add("x")], [look("x")], [add("y")]):
+                        for block in (False, True):
+                            uses = {"the view": [look("r")], "a holder": [do_(("callv", v("r.f"), []))], "a view of the closure": [look("r")]}[kind]
+                            made = call("find", rd("s"), ("fn", F0, [], inside)); start = [let("x", I), let("y", I), let("m", I), let("s", br("r", "x")), let("t", br("r", "y"))]
+                            rest = [let("r", made)] + clash + uses
+                            if block: rest = [let("r", call("find", rd("s"), ("fn", F0, [], []))), ("if", None, [("assign", v("r"), made)] + clash, [])] + uses
+                            yield [find, main(*start, *rest)]
+
+def shapes(rules):
+    """How many of them are accepted, how many of those the former rule refuses, and those that go wrong."""
+    ok = new = 0; bad = []; total = 0
+    for prog in source_shapes():
+        total += 1
+        try: check_program(prog, rules)
+        except Reject: continue
+        ok += 1; new += verdict(prog, Rules(closure_source=True, off=rules.off)) is not None
+        why = execute(prog, rules, range(4), True)
+        if why: bad.append((prog, why))
+    return total, ok, new, bad
+
 if __name__ == "__main__":
     what = sys.argv[1] if len(sys.argv) > 1 else "cases"
     count = int(sys.argv[2]) if len(sys.argv) > 2 else 3000
@@ -623,6 +683,17 @@ if __name__ == "__main__":
         print(f"== temporaries: {n} accepted programs, {m} statements, {len(found)} went wrong")
         for seed, prog, why in found: print(f"-- seed {seed}: {why[0]}\n{show(prog)}")
         sys.exit(bool(found))
+    if what == "sources":                                               # M20: every short program of one form, with rules broken too; then random ones
+        fail = 0
+        for name, rules in (("repaired", REPAIRED), ("a caller forgets a closure that the result may hold", Rules(off={"forgets"})), ("a closure may outlive the block that wrote it (M18)", Rules(off={"frame"})),
+                            ("a lent closure literal is not a source (M10)", Rules(closure_temp=False)), ("a kept closure does not hold its captures (M9)", Rules(off={"captures"}))):
+            n, ok, new, bad = shapes(rules); fail |= bool(bad) == (rules is REPAIRED)
+            print(f"== {name}: {ok} of {n} accepted, {new} of them refused by the former rule, {len(bad)} went wrong")
+        with multiprocessing.Pool(int(os.environ.get("JOBS", 0)) or None) as pool: got = pool.map(source_job, ((s, REPAIRED) for s in range(start, start + count)), 10)
+        some = [x for x in got if x and x != "late"]; bad = [x for x in some if x[2]]
+        print(f"== random: {count} tried, {got.count('late')} too slow, {len(some)} accepted, {sum(x[0] for x in some)} of them refused by the former rule, {len(bad)} went wrong")
+        for x in bad: print(x[1], x[2])
+        sys.exit(fail or bool(bad))
     if what == "arrays":
         found, n, m = fuzz(REPAIRED, count, True, start, 3, "arrays")
         print(f"== arrays: {n} accepted programs, {m} statements, {len(found)} went wrong")

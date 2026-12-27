@@ -22,7 +22,7 @@ How to read it:
 | – | not there |
 
 "Lean" is the joined checker (`Stores.lean`, `Joined.lean`). Names such as A26, C8 and X5 are programs in
-[cases.py](../experiments/calculus/cases.py). M1 to M19 are the mismatches in §1.
+[cases.py](../experiments/calculus/cases.py). M1 to M20 are the mismatches in §1.
 
 ## 1. Mismatches
 
@@ -165,6 +165,11 @@ now also names thrown errors, and abstract types not known to be `Escapable`.
 after the locals declared below it are destroyed. A block written at the exit can use a view of such a local. The one that runs later would use it after it is gone. **The text contradicts
 itself.** Found on 2026-12-27 by the same review, by reading. *Corrected in SPEC.md*: the block is taken to stand after those locals are destroyed. No further rule is needed: written out like that in Lean (step 12), the bad program
 is refused by the rules that were there, and gets stuck. `core.py` has no `defer`.
+
+**M20. A result that had nothing to do with a closure was bounded by it.** §5.4 made every argument a source of a `nonescaping` result. With M10 and M18 a function such as
+`find(s, { ... }) -> Span[Int]` then gave a view that died with the closure, at the end of the statement. `@bounded(by: s)` helped, but not for a call through a function type. Found on 2026-12-27 by a review (Fable).
+*Corrected in both* (A63): a function value is a source by default only if the result may hold one, or a view of something `nonescaping`. In Lean every function and function type lists its sources, and
+`sound` holds for any list, so this is only another default. `run.py sources` tries all 1,152 short programs of one form: 228 are accepted, 64 of which the former rule refuses, and none goes wrong. With each of four rules broken, among them a caller that forgets a closure which the result does hold, 52 to 76 go wrong. Of 2,000 random programs 1,181 were accepted, 244 of them new, and none went wrong.
 
 **What the machines do not notice.** An error that `try?` drops is not checked for a linear value by `core.py`'s interpreter, so no
 search tests that line of the checker. In Lean, a `main` that returns a linear value is accepted and does not get stuck.
@@ -361,7 +366,7 @@ These are arguments, and nobody has proved them. `deinit` is the one that could 
 
 ## 8. What to check first
 
-1. **The corrections of M1, M3, M7 to M9, M11 and M13 to M19**, in §5.3, §5.4, §5.5, §5.7, §7.4 and §7.5. A second AI model (Fable) read them on 2026-12-27, and several were changed after that. No person has read them.
+1. **The corrections of M1, M3, M7 to M9, M11 and M13 to M20**, in §5.3, §5.4, §5.5, §5.7, §7.4 and §7.5. A second AI model (Fable) read them on 2026-12-27, and several were changed after that. No person has read them.
 2. **What "stuck" means.** The theorem is only as good as the machine. `Vestra/Stores.lean` (`touch`, `walk`, `step`) and
    `Run` in `core.py` say which programs go wrong.
 3. **Arrays.** Every real buffer is one. `core.py` has them (docs/05 §18). Lean has arrays, spans, `split` and `next`, for each length

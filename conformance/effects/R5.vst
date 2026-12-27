@@ -5,6 +5,11 @@ import probe.fx
 
 func tick() using Suspend throws(fx.Cancelled) { try fx.checkpoint() }
 
+func fill(_ to: inout [4096]UInt8) using Suspend throws(fx.Cancelled) {
+    try tick()
+    to[9] = 1
+}
+
 protocol Store { @stack(max: 256) func save() using Suspend throws(fx.Cancelled) -> UInt8 }
 struct Disk {}
 
@@ -12,8 +17,7 @@ extension Disk: Store {
     func save() using Suspend throws(fx.Cancelled) -> UInt8 {
         try tick() // @ok
         var buffer: [4096]UInt8 = [0; 4096] // @bad
-        try tick() // @bad
-        buffer[0] = 1 // @bad
+        try fill(&buffer) // @bad
         buffer[9] // @bad
         1 // @ok
     }

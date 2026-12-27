@@ -94,11 +94,14 @@ CONFORMANCE = [
 ]
 
 # Closures, §7.4
+find = Fn("find", [("s", "read", R), ("f", "read", F0)], R, [run("f"), ("return", cp("s"))])
 CLOSURES = [
     ("A59 bad: a kept closure changes what is viewed", False, [wrap, main(let("n", I), let("k", call("wrap", fn(F0, "", add("n")))), let("r", br("r", "n")), do_(("callv", v("k.f"), [])), use(rd("r")))]),
     ("A59 ok", True, [wrap, main(let("n", I), let("k", call("wrap", fn(F0, "", add("n")))), do_(("callv", v("k.f"), [])), add("n"))]),
     ("A60 bad: return a closure that was written here", False, [wrap, hold, main(let("x", I), let("w", br("w", "x")), let("k", call("hold", rd("w"))), do_(("callv", v("k.f"), [])))]),
     ("A61 bad: keep one past the block that wrote it", False, [wrap, main(let("n", I), let("k", call("wrap", fn(F0, "", add("n")))), ("if", None, [("assign", v("k"), call("wrap", fn(F0, "", add("n"))))], []), do_(("callv", v("k.f"), [])))]),
+    ("A63 ok: a result that cannot hold the closure", True, [find, main(let("n", I), let("m", I), let("r", call("find", tmp(br("r", "n")), fn(F0, "", add("m")))), add("m"), use(rd("r")))]),
+    ("A63 bad: what it does view is changed", False, [find, main(let("n", I), let("m", I), let("r", call("find", tmp(br("r", "n")), fn(F0, "", add("m")))), add("n"), use(rd("r")))]),
     ("A61 ok: used within the block", True, [wrap, main(let("n", I), let("k", call("wrap", fn(F0, "", add("n")))), ("if", None, [("assign", v("k"), call("wrap", fn(F0, "", add("n")))), do_(("callv", v("k.f"), []))], []), add("n"))]),
     ("C1 ok: change a captured local, called twice", True, [twice, main(let("n", I), do("twice", fn(F0, "", add("n"))), add("n"))]),
     ("C2 bad: the captured place is also an argument", False, [func("apply", [("x", "inout", INT), ("f", "read", F0)], run("f"), add("x")), main(let("n", I), do("apply", io("n"), fn(F0, "", add("n"))))]),

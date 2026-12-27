@@ -144,6 +144,7 @@ class Rules:
         self.own_stores = True          # False: nothing with a source is stored where the caller sees it, as in proofs/
         self.disjoint_as_held = True    # H9: a @disjoint result holds its sources as the arguments did, not all `read`
         self.temp_view = True           # M8 of docs/06: a temporary MutSpan is a source if the result may view it
+        self.closure_source = False     # True: a function value is a source by default even if the result cannot hold it
         self.closure_temp = True        # M10: so is a closure literal that is lent
         self.anchors = False            # a @disjoint body returns only what another @disjoint call gave
         self.off = frozenset()          # mutations: rules deliberately broken, to test the search
@@ -225,7 +226,7 @@ class Checker:
 
     def check_signature(self, fn):
         if not (self.rules.writable_needs_right and can_write(fn.out)) or fn.disjoint: return
-        for x, mode, t, by in contributions(fn):
+        for x, mode, t, by in contributions(fn, self.rules):
             if by and mode == "inout" or nonescaping(t) and can_write(t) and mode != "read": return
         raise Reject("needs-disjoint", fn.name)
 
@@ -574,7 +575,7 @@ class Checker:
         self.together(temps)
         bound = set()
         if nonescaping(f.out):
-            for x, mode, t, by in contributions(f):
+            for x, mode, t, by in contributions(f, self.rules, True):
                 own, place = given[x]
                 bound |= own
                 if by and mode != "sink" and not (mode == "read" and t[:2] == ("view", "r")) and f.name not in PIECES: bound |= place
@@ -800,7 +801,7 @@ class Checker:
         if ret is None: return
         self.used(ret)
         ok, some = set(), False
-        for x, mode, t, by in contributions(self.fn):
+        for x, mode, t, by in contributions(self.fn, self.rules):
             some = True
             ok.add(("own", x))
             if by and mode != "sink" and not (mode == "read" and t[:2] == ("view", "r")): ok.add(("place", x))
@@ -837,11 +838,16 @@ def moves(x):
     if x and x[0] == "callv": return moves(x[2]) | {("called", x[1][0])}      # a move if it is linear
     return set().union(*(moves(y) for y in x)) if x else set()
 
-def contributions(f):
+def may_hold_function(t):
+    """A value of this type may hold a function value, or a view of a place that holds one."""
+    return holds(t, lambda u: u[0] == "fun") or views_a_view(t)
+
+def contributions(f, rules=REPAIRED, caller=False):
     """The parameters that give a result its sources: (name, mode, type, whether its place counts)."""
     for x, mode, t in f.params:
         entry = None if f.bounded is None else next((b for b, y in f.bounded if y == x), "no")
         if entry == "no" or mode == "read" and t == INT or mode == "sink" and not nonescaping(t): continue
+        if entry is None and t is not None and t[0] == "fun" and ("forgets" in rules.off and caller or not rules.closure_source and not may_hold_function(f.out)): continue
         yield x, mode, t, entry != "through"
 
 def bad_attribute(f):

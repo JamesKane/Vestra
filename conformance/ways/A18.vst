@@ -13,7 +13,7 @@ func inPlace(_ k: model.Lease[4]) {
     s[0] = 1
 }
 
-func dangle(_ k: model.Lease[4]) -> MutSpan[UInt8] { // @bad
+func dangle(_ k: model.Lease[4], _ b: inout [16]UInt8) -> MutSpan[UInt8] { // @bad
     var a: [16]UInt8 = [0; 16] // @bad
     view(k, &a) // @bad
 } // @bad
