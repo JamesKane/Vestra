@@ -161,4 +161,30 @@ struct GenericsAuditTests {
     func opaqueLegal(_ program: String) {
         #expect(diagnose(Self.opaque + program) == [])
     }
+
+    @Test("Declarations the specification rejects, each reported once", arguments: [
+        "struct B[T] { let v: T }\nfunc f(_ b: B) {}",
+        "struct B[T] { let v: T }\nextension B { func g() {} }",
+        "protocol P {}\nstruct S {}\n// Safety: x\n@asserted extension S: P {}",
+        "struct Q { let a: Int }\nderive(Trivial) for Q",
+        "struct Q { let a: Int }\nderive(Sendable) for Q",
+        "func f() { let t = Type.of(Int); _ = t }",
+        "func g() -> Bool { true }\n@when(g())\nfunc f() {}",
+    ])
+    func rejected(_ program: String) {
+        #expect(diagnose(program).count == 1)
+    }
+
+    @Test("A mode that differs from the requirement's is named")
+    func modeMismatch() {
+        let found = diagnose("protocol P { func f(_ x: sink Int) }\nstruct S {}\nextension S: P { func f(_ x: Int) {} }")
+        #expect(found == ["parameter `x` of `f` is `read`, but protocol `P` requires `sink` (§7.3)"])
+    }
+
+    @Test("A closure that may not cross threads is reported where it is written")
+    func threadClosure() {
+        let found = diagnose("func par(_ f: nonescaping @sendable () -> Unit) { f() }\nfunc g() { var n = 0\n par({ n += 1 })\n _ = n }")
+        #expect(!found.contains { $0.contains("cannot assign") })
+        #expect(!found.isEmpty)
+    }
 }

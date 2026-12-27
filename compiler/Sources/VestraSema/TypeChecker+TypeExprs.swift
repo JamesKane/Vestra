@@ -110,7 +110,7 @@ extension TypeChecker {
                     return .errors(resolveErrorMembers(members))
                 }
             }
-            if !resolvedArgs.isEmpty {
+            do {
                 let expectedParams: [GenericParamInfo]
                 switch symbols[symID] {
                 case .struct(let s): expectedParams = s.genericParams

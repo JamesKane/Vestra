@@ -475,6 +475,19 @@ extension TypeChecker {
         }
     }
 
+    /// `Type`, `Field` and `Case` values exist only at compile time (§10).
+    func holdsReflection(_ type: TypeID) -> Bool {
+        switch types[type] {
+        case .metatype: return true
+        case .nominal(let sym, let args):
+            if sym == symbols.typeSym || sym == symbols.fieldSym || sym == symbols.caseSym { return true }
+            return args.contains { if case .type(let t) = $0 { return holdsReflection(t) }; return false }
+        case .optional(let inner), .array(let inner, _): return holdsReflection(inner)
+        case .tuple(let elements): return elements.contains { holdsReflection($0) }
+        default: return false
+        }
+    }
+
     /// §7.3: `some P` is one concrete type, the same at every `return`.
     private func checkOpaqueReturn(_ type: TypeID, at span: SourceSpan) {
         guard case .someBound = types[currentReturnType], type != types.errorType, type != types.neverType else { return }
@@ -640,7 +653,7 @@ extension TypeChecker {
             if annotated == nil && rawValTy == types.intLiteralType, case .intLiteral(let raw) = currentAST.arena[valExpr].kind {
                 checkLiteralRange(raw, negated: false, types.intType, at: currentAST.arena[valExpr].span)
             }
-            if case .metatype = types[finalTy], !isInComptimeContext {
+            if !isInComptimeContext && holdsReflection(finalTy) {
                 diagnostics.error(.typeMismatch, "a type is a value only at compile time (§10)", at: currentAST.arena[valExpr].span)
             }
             if let annotated = bound ?? annotated {

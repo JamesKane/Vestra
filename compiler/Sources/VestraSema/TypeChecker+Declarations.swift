@@ -901,6 +901,13 @@ extension TypeChecker {
             diagnostics.error(.forbiddenCapability, "an `@asserted` conformance requires a `// Safety:` comment (§7.3)", at: ext.span)
         }
         // Only `Sendable` and `Shareable` are written, and only as assertions (§7.3).
+        if isAsserted {
+            for confExpr in ext.conformances {
+                if case .named(let path, _) = currentAST.arena[confExpr].kind,
+                   ["Sendable", "Shareable", "Copyable", "Trivial", "Primitive", "Discardable", "Escapable"].contains(path.joined) { continue }
+                diagnostics.error(.typeMismatch, "only `Sendable` and `Shareable` are `@asserted` (§7.3)", at: currentAST.arena[confExpr].span)
+            }
+        }
         for confExpr in ext.conformances {
             guard case .named(let path, _) = currentAST.arena[confExpr].kind, path.parts.count == 1 else { continue }
             let at = currentAST.arena[confExpr].span
@@ -1152,6 +1159,11 @@ extension TypeChecker {
         genericScope = savedGen
     }
 
+    var markerProtocols: [SymbolID] {
+        [symbols.primitiveProtoSym, symbols.trivialProtoSym, symbols.copyableProtoSym, symbols.discardableProtoSym,
+         symbols.escapableProtoSym, symbols.sendableProtoSym, symbols.shareableProtoSym]
+    }
+
     /// A conformance to `proto` also needs one to each protocol it refines.
     private func checkSuperConformances(of proto: ProtocolSymbol, _ targetTy: TypeID, at span: SourceSpan) {
         for supTy in proto.superProtocols {
@@ -1159,10 +1171,7 @@ extension TypeChecker {
             var holds = rules.conforms(targetTy, to: supSym, typeParamBounds: typeParamBounds)
             // For a type that is conformed by hand, a conformance to another
             // refinement of the protocol is not one to it.
-            let markers = [symbols.primitiveProtoSym, symbols.trivialProtoSym, symbols.copyableProtoSym,
-                           symbols.discardableProtoSym, symbols.escapableProtoSym, symbols.sendableProtoSym,
-                           symbols.shareableProtoSym]
-            if !markers.contains(supSym), case .nominal(let sym, _) = types[targetTy] {
+            if !markerProtocols.contains(supSym), case .nominal(let sym, _) = types[targetTy] {
                 holds = holds && symbols.conformances[ConformanceKey(target: .nominal(sym), protocolSym: supSym)] != nil
             }
             if !holds {
@@ -1281,6 +1290,10 @@ extension TypeChecker {
                     "`derive` argument must be a protocol, found `\(types.format(protoTy, symbols: symbols))`",
                     at: currentAST.arena[protoExpr].span
                 )
+                continue
+            }
+            if markerProtocols.contains(protoSym) {
+                diagnostics.error(.typeMismatch, "`\(proto.name)` follows from a type's structure and is not declared (§7.3)", at: currentAST.arena[protoExpr].span)
                 continue
             }
 
@@ -1437,7 +1450,9 @@ extension TypeChecker {
                 diagnostics.error(.typeMismatch, "`\(implFn.name)` writes the label `\(ip.label ?? "_")` where its requirement in `\(protoName)` writes `\(rp.label ?? "_")` (§7.3)", at: span)
             }
             let expectedParamTy = required(rp.type)
-            if rp.mode != ip.mode || !isAssignable(from: expectedParamTy, to: ip.type) || !isAssignable(from: ip.type, to: expectedParamTy) {
+            if rp.mode != ip.mode {
+                diagnostics.error(.typeMismatch, "parameter `\(ip.name)` of `\(implFn.name)` is `\(ip.mode.rawValue)`, but protocol `\(protoName)` requires `\(rp.mode.rawValue)` (§7.3)", at: span)
+            } else if !isAssignable(from: expectedParamTy, to: ip.type) || !isAssignable(from: ip.type, to: expectedParamTy) {
                 diagnostics.error(
                     .typeMismatch,
                     "parameter `\(ip.name)` of `\(implFn.name)` has type `\(types.format(ip.type, symbols: symbols))`, expected `\(types.format(expectedParamTy, symbols: symbols))` from protocol `\(protoName)`",

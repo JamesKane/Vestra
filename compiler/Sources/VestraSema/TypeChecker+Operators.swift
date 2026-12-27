@@ -333,6 +333,15 @@ extension TypeChecker {
         return functionBound(of: type) ?? type
     }
 
+    private func refusedOnlyForThreads(_ src: TypeID, _ dst: TypeID) -> Bool {
+        guard types.closureInfo(src) != nil,
+              case .function(var traits, let np, let ne, let br, let ps, let row, let th, let r) = types[dst],
+              !traits.isDisjoint(with: [.sendable, .shareable]) else { return false }
+        traits.subtract([.sendable, .shareable])
+        return isAssignable(from: src, to: types.function(
+            traits: traits, isNoPanic: np, isNonescaping: ne, brands: br, params: ps, capabilities: row, throwsType: th, returnType: r))
+    }
+
     func checkAssignable(from src: TypeID, to dst: TypeID, at span: SourceSpan) {
         switch types[dst] {
         case .someBound(let bounds, _), .dynBound(let bounds):
@@ -341,6 +350,11 @@ extension TypeChecker {
             break
         }
         if !isAssignable(from: src, to: dst) {
+            // A closure that may not cross threads has been told why where it is written.
+            if refusedOnlyForThreads(src, dst), diagnostics.diagnostics.contains(where: {
+                guard let at = $0.primarySpan, $0.severity == .error else { return false }
+                return at.fileID == span.fileID && at.start >= span.start && at.end <= span.end
+            }) { return }
             let unmarked = resultParts(src).map { $0.value == dst } ?? false
             var hint = unmarked ? "; a call that can throw must be marked with `try`, `try?`, or `try!`" : ""
             if case .someBound(_, let have?) = types[src], case .someBound(_, let wanted?) = types[dst], have != wanted {

@@ -110,6 +110,8 @@ public final class DiagnosticEngine {
     }
 
     public func emit(_ diagnostic: Diagnostic) {
+        // What is looked at twice is reported once.
+        if diagnostics.contains(diagnostic) { return }
         diagnostics.append(diagnostic)
     }
 
