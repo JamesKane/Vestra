@@ -8,12 +8,12 @@ public enum Attributes {
     static let checked: Set<String> = [
         "asserted", "bits", "bounded", "discardable", "disjoint", "extern", "inline", "interrupt", "naked",
         "noinit", "nopanic", "panic_handler", "repr", "retroactive", "sealed", "section",
-        "sendable", "symbol", "thread_local", "visibility", "weak", "when", "without",
+        "sendable", "stack", "symbol", "thread_local", "visibility", "weak", "when", "without",
     ]
 
     /// Each carries a rule that is not enforced yet, so a program that uses one is rejected.
     static let unchecked: Set<String> = [
-        "cpu", "kernel_init", "no_auto_barrier", "nofp", "shareable", "stack",
+        "cpu", "kernel_init", "no_auto_barrier", "nofp", "shareable",
         "threadbound",
     ]
 

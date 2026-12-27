@@ -55,6 +55,7 @@ public final class TypeChecker {
     /// The `@without` promises of the body being checked.
     var currentWithout: [TypeID] = []
     var handledWithout: Set<SourceSpan> = []
+    var handledStack: Set<SourceSpan> = []
     var handledDisjoint: Set<SourceSpan> = []
     /// Signatures to hold to the rule for results that can write, once types are known.
     var pendingWritableResults: [(SymbolID, FuncDecl, FileID)] = []
@@ -154,6 +155,7 @@ public final class TypeChecker {
         }
 
         checkUnhandledWithout(libFiles + sourceFiles)
+        checkStackPlacement(libFiles + sourceFiles)
         checkWritableResults(libFiles + sourceFiles)
 
         return TypedProgram(

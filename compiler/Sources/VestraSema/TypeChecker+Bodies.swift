@@ -498,8 +498,16 @@ extension TypeChecker {
                     dischargesUnsafeMarker = true
                 }
                 if let val = b.value {
-                    let vTy = checkExpr(val, expected: capTy)
-                    checkAssignable(from: vTy, to: capTy, at: currentAST.arena[val].span)
+                    // A protocol capability takes any value of a conforming type (§8.3).
+                    if case .nominal(let proto, _) = types[capTy], case .protocol = symbols[proto] {
+                        let vTy = types.defaultLiteralType(checkExpr(val, expected: nil))
+                        if vTy != types.errorType && !rules.conforms(vTy, to: proto, typeParamBounds: typeParamBounds) {
+                            diagnostics.error(.typeMismatch, "`\(types.format(vTy, symbols: symbols))` does not conform to `\(symbols.name(of: proto))`", at: currentAST.arena[val].span)
+                        }
+                    } else {
+                        let vTy = checkExpr(val, expected: capTy)
+                        checkAssignable(from: vTy, to: capTy, at: currentAST.arena[val].span)
+                    }
                 }
                 // `&place` and a temporary bind `inout`; a place binds `read` (§8.2).
                 var isInout = true

@@ -583,10 +583,19 @@ extension TypeChecker {
         return types.errorType
     }
 
+    /// In a closure whose row is being inferred, naming a capability puts it in
+    /// that row (§8.2); the call the closure is passed to must then have it.
+    func useWhileInferring(_ capability: TypeID) {
+        guard inferredRow != nil, activeCapabilities[capability] == nil else { return }
+        inferredRow?.append(CapEntry(cap: capability, isInout: false))
+        activeCapabilities[capability] = false
+    }
+
     func valueTypeOfSymbol(_ sym: SymbolID, exprID: ExprID) -> TypeID {
         switch symbols[sym] {
         case .protocol:
             let protoTy = types.intern(.nominal(sym, []))
+            useWhileInferring(protoTy)
             if activeCapabilities[protoTy] != nil {
                 return types.intern(.dynBound([protoTy]))
             }

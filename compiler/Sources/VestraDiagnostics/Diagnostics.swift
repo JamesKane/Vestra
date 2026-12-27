@@ -34,6 +34,7 @@ public enum DiagnosticTag: String, Sendable, CaseIterable {
     case unreachable = "unreachable"
     case needsDisjoint = "needs-disjoint"
     case unusedResult = "unused-result"
+    case deferredToCodegen = "deferred"
     case rowCapture = "row-capture"
     case notShareable = "not-shareable"
     case nonExhaustive = "non-exhaustive"

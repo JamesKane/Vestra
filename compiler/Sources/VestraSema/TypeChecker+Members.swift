@@ -378,6 +378,7 @@ extension TypeChecker {
                     return c.type
                 }
                 // Struct capability-as-value inside `using Cap` bodies (§8.1)
+                if s.modifiers.contains(.capability) { useWhileInferring(inner) }
                 if activeCapabilities[inner] != nil {
                     if let mSym = s.methods[name], case .func(let f) = symbols[mSym] {
                         checkVisibility(of: mSym, name: name, at: span)

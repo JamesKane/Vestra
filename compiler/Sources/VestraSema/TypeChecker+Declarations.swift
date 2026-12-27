@@ -497,6 +497,9 @@ extension TypeChecker {
                     let mSymID = createAndResolveMethod(fn, ownerType: symID)
                     declSymbols[currentFile]?[mDeclID] = mSymID
                     sym.methods[fn.name] = mSymID
+                    for attribute in fn.attributes where attribute.name == "stack" {
+                        handledStack.insert(attribute.span)
+                    }
                     if fn.isComptime && fn.body != nil {
                         sym.reflectiveDefaults[fn.name] = (currentFile, mDeclID, mSymID)
                     }
@@ -1225,6 +1228,21 @@ extension TypeChecker {
         attributes.filter { $0.name == "without" }.flatMap { attribute -> [TypeID] in
             handledWithout.insert(attribute.span)
             return attribute.args.map { resolveExprAsType($0.expr) }
+        }
+    }
+
+    /// `@stack(max:)` states a budget where the body is unknown (§12.7). Budgets are
+    /// compared with frame sizes, which only code generation knows.
+    func checkStackPlacement(_ files: [SourceFileAST]) {
+        var seen: Set<SourceSpan> = []
+        for file in files {
+            for attribute in file.allAttributes where attribute.name == "stack" && seen.insert(attribute.span).inserted {
+                if handledStack.contains(attribute.span) {
+                    diagnostics.warning(.deferredToCodegen, "this stack budget is not checked: this compiler generates no code yet", at: attribute.span)
+                } else {
+                    diagnostics.error(.typeMismatch, "`@stack` is written only on a protocol requirement or before an `fn` type (§12.7)", at: attribute.span)
+                }
+            }
         }
     }
 

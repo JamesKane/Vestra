@@ -143,6 +143,14 @@ extension TypeChecker {
             return types.errorType
 
         case .function(let attrs, let isNonEsc, let isLinear, let isFnPointer, let brands, let params, let effects, let ret):
+            // §12.7: an `fn` that can suspend states a budget.
+            let suspends = effects.capabilities.contains { isSuspend(resolveType($0)) }
+            for attribute in attrs where attribute.name == "stack" && isFnPointer {
+                handledStack.insert(attribute.span)
+            }
+            if isFnPointer && suspends && !attrs.contains(where: { $0.name == "stack" }) {
+                diagnostics.error(.typeMismatch, "an `fn` type whose row has `Suspend` states a budget, `@stack(max: N)` (§12.7)", at: node.span)
+            }
             if !isNonEsc && !isFnPointer && !allowsFunctionBound {
                 diagnostics.deferError(
                     .typeMismatch,
@@ -154,6 +162,15 @@ extension TypeChecker {
             let savedAllows = allowsFunctionBound
             allowsFunctionBound = false
             defer { allowsFunctionBound = savedAllows }
+            if suspends {
+                for p in params {
+                    if case .function(_, true, _, _, _, _, let inner, _) = currentAST.arena[p.type].kind,
+                       inner.capabilities.contains(where: { isSuspend(resolveType($0)) })
+                    {
+                        diagnostics.error(.typeMismatch, "a suspending function type may not take a suspending `nonescaping` function (§12.7)", at: currentAST.arena[p.type].span)
+                    }
+                }
+            }
             let savedGen = genericScope
             for b in brands {
                 let bSym = symbols.addSymbol(.genericTypeParam(name: b, isBrand: true))

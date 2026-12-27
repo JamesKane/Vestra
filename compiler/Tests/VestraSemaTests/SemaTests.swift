@@ -904,3 +904,21 @@ struct Guard { var n: Int
         #expect(errors.hasErrors, "\(body)")
     }
 }
+
+@Test func aProtocolCapabilityCanBeBoundAndInferred() {
+    let prelude = """
+    module m
+    protocol Db: Shareable { func user(_ id: Int) -> Int }
+    struct Fake { let base: Int }
+    extension Fake: Db { func user(_ id: Int) -> Int { self.base + id } }
+    func run[using C](_ body: nonescaping () using C -> Int) using C -> Int { body() }
+    func load() using Db -> Int { run({ Db.user(1) }) }
+
+    """
+    let (_, diags, sm) = checkSources(files: [("m.vst", prelude + "func demo() -> Int { with Db = Fake(base: 1) { load() } }")])
+    #expect(!diags.hasErrors, "\(diags.renderAll(using: sm))")
+    for body in ["func demo() -> Int { load() }", "func demo() -> Int { run({ Db.user(1) }) }"] {
+        let (_, errors, _) = checkSources(files: [("m.vst", prelude + body)])
+        #expect(errors.hasErrors, "\(body)")
+    }
+}
