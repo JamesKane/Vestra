@@ -91,17 +91,11 @@ extension TypeChecker {
         }
 
         // Enforce required capabilities in caller's active capability row (§8.1)
-        for reqCap in fnCaps {
-            if case .typeParam(let sym) = types[reqCap], case .capabilityRowParam = symbols[sym] {
-                continue
-            }
-            if !hasActiveCapability(reqCap) {
-                diagnostics.error(
-                    .forbiddenCapability,
-                    "call requires capability `\(types.format(reqCap, symbols: symbols))` which is not in scope",
-                    at: span
-                )
-            }
+        requireRow(fnCaps, at: span)
+
+        // An `inout` method writes through its receiver.
+        if let sym = calleeFuncSymbol[calleeExpr], case .func(let f) = symbols[sym], f.receiverMode == .inout {
+            checkInoutReceiver(of: calleeExpr, method: f.name)
         }
 
         // Enforce `try` / `try?` / `try!` on throwing calls (§9)
@@ -492,6 +486,36 @@ extension TypeChecker {
             return false
         default:
             return false
+        }
+    }
+
+    private func checkInoutReceiver(of calleeExpr: ExprID, method: String) {
+        var callee = calleeExpr
+        if case .bracketApply(let inner, _) = currentAST.arena[callee].kind { callee = inner }
+        guard case .member(let recv, _) = currentAST.arena[callee].kind, isPlaceExpr(recv) else { return }
+        // A capability used as a value is written in the mode of the row (§8.1).
+        if let recvTy = exprTypes[currentFile]?[recv], case .ident(let name) = currentAST.arena[recv].kind,
+           lookupLocal(name) == nil {
+            let cap: TypeID?
+            switch types[recvTy] {
+            case .metatype(let inner): cap = inner
+            case .dynBound(let bounds): cap = bounds.first
+            default: cap = nil
+            }
+            if let cap, let isInout = activeCapabilities[cap] {
+                if !isInout {
+                    diagnostics.error(.typeMismatch, "`\(method)` is `inout`, but `\(name)` is bound `read`", at: currentAST.arena[recv].span)
+                }
+                return
+            }
+        }
+        checkMutableLValue(recv, at: currentAST.arena[recv].span)
+    }
+
+    func isPlaceExpr(_ expr: ExprID) -> Bool {
+        switch currentAST.arena[expr].kind {
+        case .ident, .selfLower, .member, .bracketApply: return true
+        default: return false
         }
     }
 }

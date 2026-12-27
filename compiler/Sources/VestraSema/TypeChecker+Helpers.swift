@@ -142,8 +142,9 @@ extension TypeChecker {
 
     func funcType(of f: FuncSymbol, subst: [SymbolID: TypeArg]) -> TypeID {
         types.function(
+            isNoPanic: f.isBuiltin || f.attributes.contains { $0.name == "nopanic" },
             params: f.params.map { FnParamType(mode: $0.mode, type: rules.substitute($0.type, with: subst)) },
-            capabilities: f.capabilities.map { rules.substitute($0, with: subst) },
+            capabilities: f.capabilities.map { CapEntry(cap: rules.substitute($0.cap, with: subst), isInout: $0.isInout) },
             throwsType: f.throwsType.map { rules.substitute($0, with: subst) },
             returnType: rules.substitute(f.returnType, with: subst)
         )
@@ -278,7 +279,7 @@ extension TypeChecker {
             case .tuple(let es): es.forEach(walk)
             case .function(_, _, _, _, let ps, let cs, let th, let r):
                 ps.forEach { walk($0.type) }
-                cs.forEach(walk)
+                cs.map(\.cap).forEach(walk)
                 if let th { walk(th) }
                 walk(r)
             default: break
@@ -307,7 +308,7 @@ extension TypeChecker {
         case .tuple(let es): return es.contains { typeContainsAnySymbol($0, in: set) }
         case .function(_, _, _, _, let ps, let cs, let th, let r):
             return ps.contains { typeContainsAnySymbol($0.type, in: set) }
-                || cs.contains { typeContainsAnySymbol($0, in: set) }
+                || cs.contains { typeContainsAnySymbol($0.cap, in: set) }
                 || (th.map { typeContainsAnySymbol($0, in: set) } ?? false)
                 || typeContainsAnySymbol(r, in: set)
         default: return false

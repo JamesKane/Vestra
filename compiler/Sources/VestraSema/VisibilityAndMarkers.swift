@@ -152,7 +152,7 @@ public struct SemaRules {
                 isNonescaping: ne,
                 brands: br,
                 params: ps.map { FnParamType(mode: $0.mode, type: substitute($0.type, with: subst)) },
-                capabilities: caps.map { substitute($0, with: subst) },
+                capabilities: caps.map { CapEntry(cap: substitute($0.cap, with: subst), isInout: $0.isInout) },
                 throwsType: th.map { substitute($0, with: subst) },
                 returnType: substitute(ret, with: subst)
             )
@@ -787,7 +787,7 @@ public struct SemaRules {
         case .function(_, _, _, let brands, let params, let caps, let th, let ret):
             if !brands.isEmpty { return true }
             return params.contains { mentionsTypeParamOrBrand($0.type) }
-                || caps.contains { mentionsTypeParamOrBrand($0) }
+                || caps.contains { mentionsTypeParamOrBrand($0.cap) }
                 || (th.map { mentionsTypeParamOrBrand($0) } ?? false)
                 || mentionsTypeParamOrBrand(ret)
         default:

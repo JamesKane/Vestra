@@ -164,11 +164,17 @@ extension TypeChecker {
         if case .tuple(let e1) = types[src], case .tuple(let e2) = types[dst], e1.count == e2.count {
             return zip(e1, e2).allSatisfy { isAssignable(from: $0, to: $1) }
         }
-        // Function compatibility (allow non-sendable closure literal in Phase 2; full Sendable capture check in Phase 3)
-        if case .function(_, _, _, _, let p1, _, _, let r1) = types[src],
-           case .function(_, _, _, _, let p2, _, _, let r2) = types[dst],
+        // Function compatibility: a smaller row or error set fits a larger one, and
+        // `@nopanic` may only be dropped (§8.2, §9).
+        if case .function(_, let np1, _, _, let p1, let row1, let th1, let r1) = types[src],
+           case .function(_, let np2, _, _, let p2, let row2, let th2, let r2) = types[dst],
            p1.count == p2.count {
-            return zip(p1, p2).allSatisfy { isAssignable(from: $0.type, to: $1.type) }
+            let rowFits = row1.allSatisfy { need in
+                row2.contains { $0.cap == need.cap && ($0.isInout || !need.isInout) }
+            }
+            let throwsFits = th1 == nil || th1 == th2
+            return rowFits && throwsFits && (np1 || !np2)
+                && zip(p1, p2).allSatisfy { $0.mode == $1.mode && isAssignable(from: $0.type, to: $1.type) }
                 && isAssignable(from: r1, to: r2)
         }
         return false

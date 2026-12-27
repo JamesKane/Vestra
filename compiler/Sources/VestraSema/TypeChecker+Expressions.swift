@@ -197,10 +197,12 @@ extension TypeChecker {
             var expectedRet: TypeID? = nil
             var isExpectedSendable = false
             var isExpectedNonescaping = false
+            var expectedRow: [CapEntry] = []
             var freshSkolems: [SymbolID] = []
 
             if let exp = expected,
-               case .function(let expSendable, _, let expNonescaping, let expBrands, let fnParams, _, _, let ret) = types[exp] {
+               case .function(let expSendable, _, let expNonescaping, let expBrands, let fnParams, let expRow, _, let ret) = types[exp] {
+                expectedRow = expRow
                 isExpectedSendable = expSendable
                 isExpectedNonescaping = expNonescaping
                 let brandNames = !closureBrands.isEmpty ? closureBrands : expBrands
@@ -236,7 +238,12 @@ extension TypeChecker {
                 bindLocal(pName, type: pTy, isMutable: false)
                 paramFnTypes.append(FnParamType(mode: .read, type: pTy))
             }
+            // The row is that of the type the closure is checked against, never that of
+            // the place it is written (§7.4). A body row is not inferred yet.
+            let savedCaps = activeCapabilities
+            activeCapabilities = Dictionary(expectedRow.map { ($0.cap, $0.isInout) }, uniquingKeysWith: { $0 || $1 })
             let bodyTy = checkBlock(body, expected: expectedRet)
+            activeCapabilities = savedCaps
             popScope()
             _ = scopeDepthAtClosure.popLast()
             let captures = captureStack.popLast() ?? [:]
@@ -471,7 +478,7 @@ extension TypeChecker {
         switch symbols[sym] {
         case .protocol:
             let protoTy = types.intern(.nominal(sym, []))
-            if activeCapabilities.contains(protoTy) {
+            if activeCapabilities[protoTy] != nil {
                 return types.intern(.dynBound([protoTy]))
             }
             return types.metatype(protoTy)

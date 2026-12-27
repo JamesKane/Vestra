@@ -273,11 +273,14 @@ public struct Block: Equatable, Sendable {
 public struct WithBinding: Equatable, Sendable {
     public let capability: TypeExprID
     public let value: ExprID?
+    /// Written `with Cap = &place`.
+    public let isInout: Bool
     public let span: SourceSpan
 
-    public init(capability: TypeExprID, value: ExprID?, span: SourceSpan) {
+    public init(capability: TypeExprID, value: ExprID?, isInout: Bool = false, span: SourceSpan) {
         self.capability = capability
         self.value = value
+        self.isInout = isInout
         self.span = span
     }
 }

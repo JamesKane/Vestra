@@ -206,7 +206,7 @@ extension TypeChecker {
         isInComptimeContext = fn.isComptime || savedComptime
         currentReceiverMode = fn.receiverMode
         loopStack = []
-        activeCapabilities = Set(fSym.capabilities)
+        activeCapabilities = Dictionary(fSym.capabilities.map { ($0.cap, $0.isInout) }, uniquingKeysWith: { $0 || $1 })
 
         pushScope()
         for p in fSym.params {
@@ -412,7 +412,16 @@ extension TypeChecker {
                     let vTy = checkExpr(val, expected: capTy)
                     checkAssignable(from: vTy, to: capTy, at: currentAST.arena[val].span)
                 }
-                activeCapabilities.insert(capTy)
+                // `&place` and a temporary bind `inout`; a place binds `read` (§8.2).
+                var isInout = true
+                if let val = b.value {
+                    if b.isInout {
+                        checkMutableLValue(val, at: currentAST.arena[val].span)
+                    } else {
+                        isInout = !isPlaceExpr(val)
+                    }
+                }
+                activeCapabilities[capTy] = isInout
             }
             if dischargesUnsafeMarker && safetyComment == nil {
                 diagnostics.error(

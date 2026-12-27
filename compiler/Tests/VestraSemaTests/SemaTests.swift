@@ -529,3 +529,53 @@ private func checkSources(libs: [(String, String)] = [], files: [(String, String
     """)])
     #expect(diag.diagnostics.contains { $0.tag == .unimplemented && $0.message.contains("@disjoint") })
 }
+
+@Test func capabilityStructsAndRowModes() {
+    let (_, ok, okSm) = checkSources(files: [("ok.vst", """
+    module ok
+    capability struct Clock { var ticks: Int
+        inout func tick() { self.ticks += 1 }
+    }
+    func advance() using inout Clock { Clock.tick() }
+    func run(_ start: sink Clock) {
+        var c = start
+        with Clock = &c { advance() }
+    }
+    """)])
+    #expect(!ok.hasErrors, "\(ok.renderAll(using: okSm))")
+
+    let (_, bad, _) = checkSources(files: [("bad.vst", """
+    module bad
+    capability struct Clock { var ticks: Int
+        inout func tick() { self.ticks += 1 }
+    }
+    func advance() using inout Clock { }
+    func readOnly() using Clock {
+        advance()
+        Clock.tick()
+    }
+    struct Counter { var n: Int
+        inout func bump() { self.n += 1 }
+    }
+    func f(_ c: Counter) { c.bump() }
+    func twice(_ c: sink Clock) { let a = copy c }
+    """)])
+    #expect(bad.diagnostics.contains { $0.message.contains("inout Clock") })
+    #expect(bad.diagnostics.contains { $0.message.contains("bound `read`") })
+    #expect(bad.diagnostics.contains { $0.message.contains("cannot mutate") })
+}
+
+@Test func functionValuesKeepTheirRow() {
+    let (_, bad, _) = checkSources(files: [("bad.vst", """
+    module bad
+    func needs() using RawMemory {}
+    func run(_ f: nonescaping () -> Unit) { f() }
+    func a() { run(needs) }
+    func b() {
+        // Safety: test
+        with RawMemory { run({ needs() }) }
+    }
+    """)])
+    #expect(bad.diagnostics.contains { $0.tag == .typeMismatch })
+    #expect(bad.diagnostics.contains { $0.tag == .forbiddenCapability })
+}

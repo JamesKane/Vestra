@@ -71,13 +71,11 @@ extension TypeChecker {
             unimplemented("module-level `asm`", at: node.span)
 
         case .struct(let s):
-            if s.modifiers.contains(.capability) {
-                unimplemented("`capability struct`", at: s.span)
-            }
             var sym = StructSymbol(
                 name: s.name,
                 visibility: s.visibility,
-                modifiers: s.modifiers,
+                // A capability struct is implicitly `unique` (§5.2).
+                modifiers: s.modifiers.contains(.capability) && !s.modifiers.contains(.unique) ? s.modifiers + [.unique] : s.modifiers,
                 attributes: s.attributes,
                 declFileID: ast.fileID,
                 declModuleID: moduleID,
@@ -85,6 +83,7 @@ extension TypeChecker {
             )
             sym.genericParams = collectGenericParamSymbols(s.generics)
             let id = symbols.addSymbol(.struct(sym))
+            if s.modifiers.contains(.capability) { symbols.markStructCapability(id) }
             registerTopLevel(id, named: s.name, in: moduleID, attrs: s.attributes, at: s.span)
             declSymbols[ast.fileID]?[declID] = id
 
@@ -1018,15 +1017,12 @@ extension TypeChecker {
                 hasDefault: p.defaultValue != nil
             )
         }
-        if fn.effects.inoutCapabilities.contains(true) {
-            unimplemented("an `inout` capability", at: fn.span)
-        }
-        sym.capabilities = fn.effects.capabilities.map { resolveType($0) }
+        sym.capabilities = resolveRow(fn.effects)
         sym.throwsType = fn.effects.throwsType.map { resolveType($0) }
         sym.returnType = fn.returnType.map { resolveType($0) } ?? types.unitType
 
         // Record any struct capabilities named in `using` rows (§8.3) and check `forbid` (§8.4).
-        for (capExpr, capTy) in zip(fn.effects.capabilities, sym.capabilities) {
+        for (capExpr, capTy) in zip(fn.effects.capabilities, fn.effects.capabilities.map { resolveType($0) }) {
             if case .nominal(let capSym, _) = types[capTy], case .struct = symbols[capSym] {
                 symbols.markStructCapability(capSym)
             }
@@ -1043,7 +1039,7 @@ extension TypeChecker {
         // Check `@interrupt` capability row restrictions (§8.2, §12.3):
         // empty `using` row, `Unit` return type, and no `throws(...)`.
         if fn.attributes.contains(where: { $0.name == "interrupt" }) {
-            for (capExpr, capTy) in zip(fn.effects.capabilities, sym.capabilities) {
+            for (capExpr, capTy) in zip(fn.effects.capabilities, fn.effects.capabilities.map { resolveType($0) }) {
                 diagnostics.error(
                     .interruptRow,
                     "`@interrupt` handler `\(fn.name)` must have an empty `using` row (found `\(types.format(capTy, symbols: symbols))`); discharge RawMemory/Mmio/Asm with `with` inside the body",
@@ -1092,7 +1088,31 @@ extension TypeChecker {
     }
 
     func hasActiveCapability(_ reqCap: TypeID) -> Bool {
-        activeCapabilities.contains(reqCap)
+        activeCapabilities[reqCap] != nil
+    }
+
+    func resolveRow(_ effects: EffectClause) -> [CapEntry] {
+        CapEntry.row(zip(effects.capabilities, effects.inoutCapabilities).map {
+            CapEntry(cap: resolveType($0), isInout: $1)
+        })
+    }
+
+    /// Every capability in a callee's row is in scope with at least the required mode (§8.2).
+    func requireRow(_ row: [CapEntry], at span: SourceSpan) {
+        for entry in row {
+            // Row parameters are not inferred yet.
+            if case .typeParam(let sym) = types[entry.cap], case .capabilityRowParam = symbols[sym] {
+                continue
+            }
+            let name = types.format(entry.cap, symbols: symbols)
+            guard let isInout = activeCapabilities[entry.cap] else {
+                diagnostics.error(.forbiddenCapability, "call requires capability `\(name)` which is not in scope", at: span)
+                continue
+            }
+            if entry.isInout && !isInout {
+                diagnostics.error(.forbiddenCapability, "call requires `inout \(name)`, but it is bound `read`", at: span)
+            }
+        }
     }
 
     func requireBuiltinCapability(_ names: [String], operation: String, at span: SourceSpan) {

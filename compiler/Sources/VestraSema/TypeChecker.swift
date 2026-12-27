@@ -35,7 +35,8 @@ public final class TypeChecker {
     var isInReflectiveDefault: Bool = false
     var currentReturnType: TypeID
     var currentThrowsType: TypeID? = nil
-    var activeCapabilities: Set<TypeID> = []
+    /// The capabilities in scope, each with whether it is bound `inout`.
+    var activeCapabilities: [TypeID: Bool] = [:]
     var typeParamBounds: [SymbolID: [TypeID]] = [:]
     var activeSkolems: Set<SymbolID> = []
     var protocolAssocScope: [String: (protocolSym: SymbolID, selfType: TypeID)] = [:]

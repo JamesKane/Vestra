@@ -114,9 +114,6 @@ extension TypeChecker {
         case .function(let attrs, let isNonEsc, let isLinear, let isFnPointer, let brands, let params, let effects, let ret):
             if isLinear { unimplemented("a `linear` function type", at: node.span) }
             if isFnPointer { unimplemented("an `fn` pointer type", at: node.span) }
-            if effects.inoutCapabilities.contains(true) {
-                unimplemented("an `inout` capability", at: node.span)
-            }
             let savedGen = genericScope
             for b in brands {
                 let bSym = symbols.addSymbol(.genericTypeParam(name: b, isBrand: true))
@@ -145,7 +142,7 @@ extension TypeChecker {
                 isNonescaping: isNonEsc,
                 brands: brands,
                 params: fnParams,
-                capabilities: caps,
+                capabilities: zip(caps, effects.inoutCapabilities).map { CapEntry(cap: $0, isInout: $1) },
                 throwsType: th,
                 returnType: retTy
             )

@@ -166,7 +166,7 @@ public struct FuncSymbol: Sendable {
     public let span: SourceSpan
     public var genericParams: [GenericParamInfo] = []
     public var params: [FuncParamInfo] = []
-    public var capabilities: [TypeID] = []
+    public var capabilities: [CapEntry] = []
     public var throwsType: TypeID? = nil
     public var returnType: TypeID
     public var isBuiltin: Bool = false

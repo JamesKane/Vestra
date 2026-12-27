@@ -1345,14 +1345,15 @@ public struct Parser {
             let bStart = current.span
             let cap = parseType()
             var val: ExprID? = nil
+            var isInout = false
             if match(.eq) {
-                _ = match(.amp)
+                isInout = match(.amp)
                 let saved = allowClosureLiteral
                 allowClosureLiteral = false
                 val = parseExpr()
                 allowClosureLiteral = saved
             }
-            bindings.append(WithBinding(capability: cap, value: val, span: bStart.merged(with: previous.span)))
+            bindings.append(WithBinding(capability: cap, value: val, isInout: isInout, span: bStart.merged(with: previous.span)))
         } while match(.comma)
         let body = parseBlock()
         return arena.addStmt(StmtNode(

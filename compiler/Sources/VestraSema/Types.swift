@@ -121,6 +121,25 @@ public struct FnParamType: Hashable, Sendable {
     }
 }
 
+/// One entry of a `using` row (SPEC §8.2). A row parameter is an entry whose
+/// capability is its type parameter.
+public struct CapEntry: Hashable, Sendable {
+    public let cap: TypeID
+    public let isInout: Bool
+
+    public init(cap: TypeID, isInout: Bool) {
+        self.cap = cap
+        self.isInout = isInout
+    }
+
+    /// Rows are sets: order and repetition do not matter, and `inout` wins.
+    public static func row(_ entries: [CapEntry]) -> [CapEntry] {
+        var modes: [TypeID: Bool] = [:]
+        for e in entries { modes[e.cap] = (modes[e.cap] ?? false) || e.isInout }
+        return modes.keys.sorted().map { CapEntry(cap: $0, isInout: modes[$0]!) }
+    }
+}
+
 public enum TypeKind: Hashable, Sendable {
     case error
     case primitive(PrimitiveKind)
@@ -134,7 +153,7 @@ public enum TypeKind: Hashable, Sendable {
         isNonescaping: Bool,
         brands: [String],
         params: [FnParamType],
-        capabilities: [TypeID],
+        capabilities: [CapEntry],
         throwsType: TypeID?,
         returnType: TypeID
     )
@@ -216,7 +235,7 @@ public final class TypeTable {
         isNonescaping: Bool = false,
         brands: [String] = [],
         params: [FnParamType] = [],
-        capabilities: [TypeID] = [],
+        capabilities: [CapEntry] = [],
         throwsType: TypeID? = nil,
         returnType: TypeID
     ) -> TypeID {
@@ -226,7 +245,7 @@ public final class TypeTable {
             isNonescaping: isNonescaping,
             brands: brands,
             params: params,
-            capabilities: capabilities,
+            capabilities: CapEntry.row(capabilities),
             throwsType: throwsType,
             returnType: returnType
         ))
@@ -311,7 +330,7 @@ public final class TypeTable {
             return "\(format(inner, symbols: symbols))?"
         case .tuple(let elems):
             return "(\(elems.map { format($0, symbols: symbols) }.joined(separator: ", ")))"
-        case .function(let sendable, let nopanic, let nonesc, let brands, let params, _, let throwsTy, let ret):
+        case .function(let sendable, let nopanic, let nonesc, let brands, let params, let row, let throwsTy, let ret):
             var prefix = ""
             if sendable { prefix += "@sendable " }
             if nopanic { prefix += "@nopanic " }
@@ -322,7 +341,8 @@ public final class TypeTable {
                 return "\(m)\(format(p.type, symbols: symbols))"
             }.joined(separator: ", ")
             let th = throwsTy.map { " throws(\(format($0, symbols: symbols)))" } ?? ""
-            return "\(prefix)(\(ps))\(th) -> \(format(ret, symbols: symbols))"
+            let using = row.isEmpty ? "" : " using " + row.map { "\($0.isInout ? "inout " : "")\(format($0.cap, symbols: symbols))" }.joined(separator: ", ")
+            return "\(prefix)(\(ps))\(using)\(th) -> \(format(ret, symbols: symbols))"
         case .typeParam(let sym):
             return symbols.name(of: sym)
         case .assocType(let base, _, let name):
