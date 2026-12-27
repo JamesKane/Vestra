@@ -141,6 +141,21 @@ rounds. `core.py` holds it until the loop ends. *Corrected in SPEC.md*, which no
 **M17. What a closure captures of `a[i]`.** §7.4 speaks of the captured place. If `i` is worked out in the body, no element is known outside.
 `core.py` captures the whole array. *Corrected in SPEC.md*, which now says so. M15 to M17 were found on 2026-12-26, while arrays were added.
 
+**M18. A closure that outlives the block that wrote it.** §7.4 says that the captures of a `nonescaping` closure "stay in the frame that wrote the
+closure". That frame was no source of the function value, only the captured places were, so this was accepted:
+
+```vestra
+func reader(_ w: read MutSpan[UInt8]) -> Job { wrap({ let seen = w[0] }) }
+
+var job = reader(w)               // by the letter bounded by `w`, which lives on
+job.run()                         // reads its captures in the frame of `reader`, which is gone
+```
+
+**The text was too loose**, and `core.py` with it. No search could notice, as closures owned their captures in its interpreter. Lean has them in the frame, and refused it. Found on
+2026-12-27 by a review (Fable) of a first correction, which had only closed the case of a temporary `w` and gave the program above as a good one. *Corrected in both*
+(A60, A61): the block that wrote a closure is a source of it. With that rule off, `core.py` accepts both bad programs, and both get stuck. The sentence that M8 corrected
+now also names thrown errors, and abstract types not known to be `Escapable`.
+
 **What the machines do not notice.** An error that `try?` drops is not checked for a linear value by `core.py`'s interpreter, so no
 search tests that line of the checker. In Lean, a `main` that returns a linear value is accepted and does not get stuck.
 Neither can form a view into the payload of an optional, so §5.6's rule on that is untested.
@@ -154,14 +169,14 @@ Neither can form a view into the payload of an optional, so §5.6's rule on that
 | 4. Fields are independent, judged by path | yes | yes | Lean has pairs of pairs |
 | 4. Array elements, constant and dynamic indices | yes | yes | In Lean `a[i]` is checked as each element in turn |
 | 4. `@repr(union)` | – | – | |
-| 5. `split` | yes | – | M15 |
-| 5. `chunks` | yes | – | M15 |
+| 5. `split` | yes | yes | M15. In Lean once for each length |
+| 5. `chunks` | yes | yes | M15. The same; not in a loop |
 | 6. A writable view holds its source exclusively | yes | yes | |
 | 6. A view made from a `MutSpan` holds it in turn | yes | yes | |
 | 6. The same, from a `Span` | yes | yes | M1, A57 |
 | 6. Pieces of one value are independent and keep its whole bound | yes | yes | A27 |
 | 7. Contents of `RawCell` and `Atomic` | part | – | `RawCell` only, through three built-ins |
-| Views of arrays (`span()`, `mutSpan()`) | yes | – | |
+| Views of arrays (`span()`, `mutSpan()`) | yes | yes | |
 | `Span.of`, `MutSpan.of` | yes | yes | |
 | The place may not be a temporary | follows | follows | Only a place can be written there |
 
@@ -174,7 +189,7 @@ Neither can form a view into the payload of an optional, so §5.6's rule on that
 | Borrow of a place | yes | yes | M1 |
 | Reading a `MutSpan` as a `Span` | yes | yes | Written as `Span.of(w[0])` |
 | Static data: empty | – | – | |
-| A closure: its captures | yes | yes | M9, A59 |
+| A closure: its captures, and the block that wrote it | yes | yes | M9, M18, A59 to A61 |
 | Copy, move, field, pattern | yes | yes | One bound for a whole variable |
 | `nil`: empty | yes | yes | |
 | Built from parts: all their sources | yes | yes | |
@@ -321,7 +336,7 @@ Neither can form a view into the payload of an optional, so §5.6's rule on that
 1. **The corrections of M1, M8, M9, M11 and M13 to M17**, in §5.3, §5.4, §5.7, §7.4 and §7.5. Nobody but their author has read the new wording.
 2. **What "stuck" means.** The theorem is only as good as the machine. `Vestra/Stores.lean` (`touch`, `walk`, `step`) and
    `Run` in `core.py` say which programs go wrong.
-3. **Arrays.** Every real buffer is one. `core.py` has them (docs/05 §18). Lean has constant and run-time indices, but no spans of several
-   elements, `split`, `chunks` or loops over an array.
+3. **Arrays.** Every real buffer is one. `core.py` has them (docs/05 §18). Lean has arrays, spans, `split` and `next`, for each length
+   by itself, but no span whose length changes in a loop.
 4. **Raw code.** Lean has one raw statement and `core.py` a few built-ins. What §12.1 asks of authors is tested nowhere.
 5. **The "follows" rows**, where a missing rule is easiest to overlook.

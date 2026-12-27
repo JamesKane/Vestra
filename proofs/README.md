@@ -269,7 +269,7 @@ The conditions at the call are what the proof uses. We broke each of the five in
 accepted and got stuck: the older rules refused the bad ones already. So they may be stricter than needed. The
 condition inside the function, that what one parameter's slots hold is not stored behind another (H8), is needed.
 
-## Step 11, arrays with constant and run-time indices: proved
+## Step 11, arrays and spans of them: proved
 
 `Vestra/Arrays.lean`. `[n]T` is written out as a struct of its first element and the rest, so an element at a constant
 index is a place like any other. `a[i]` is a choice between the elements: the statement runs at one of them, and is checked as an `if`
@@ -282,17 +282,28 @@ Proved of the rules themselves:
 - `elem_apart`: elements at different constants do not overlap, nor does anything in them (§5.3 rule 4).
 - `oneOf_each`: a statement at a run-time index is accepted only if it is at each element, and what is known after it allows for each.
 
-An index is chosen anew at each use, and one that is out of range is not modelled. Not here: spans of more than one element,
-`split`, `chunks`, and loops over an array.
+- `split_apart`: no element of one piece of a span overlaps one of the other (§5.3 rule 5).
+
+**A span** of `n` elements is a struct of `n` views, one of each, so the machine is unchanged. `split` borrows each of them again and makes
+two structs of them. Of a temporary span it moves them out, and so the pieces hold the array alone; `next` moves them out of the sequence. The text
+takes all elements reached through a span to overlap, where Lean would let `&s[0]` and `&s[1]` live side by side. A second
+statement, `claim`, is checked as an access and does nothing when it runs, so that one element is taken for all (`claim_spoils`).
+
+The price is that a program is written out once for each length that its spans may have, and a function that takes a span once for each
+length of it. That this writing out is right is tested, not proved. An index is chosen anew at each use. Not here: a span that has another
+length in each round of a loop, which SPEC.md allows only for `chunks`.
 
 ## Do these prove the rules we test?
 
-`compare_arrays.py` compares the statement at which each checker first refuses a program. The two work out a run-time index
-differently: `core.py` by which paths overlap, Lean by a branch for each element. On 15,000 programs, 10,127 of them refused
-and 2,342 accepted with a run-time index, there was no difference, and none that was accepted got stuck, each run eight times. With a rule broken on purpose,
-1,000 programs show 89 differences (no `forget`), 9 (the last element is left out) and 37 (in `core.py`, `a[i]` overlaps only itself). An
-earlier run differed on 5 in 10,000: a variable that was moved out is assigned again on one way through an `if` only, which Lean wants dropped by
-hand (step 5). Such programs are no longer generated. All arrays are in `main`; none is passed to a function.
+`compare_arrays.py` compares the statement at which each checker first refuses a program with arrays, spans, `split`, `chunks` and `next`. The
+two work differently: `core.py` by which paths overlap, Lean by a branch for each element and a version for each length. On 20,000 programs,
+6,685 accepted (2,110 with a run-time index, 2,921 with spans, 773 that part them) and 13,238 refused, of which 9,887 get stuck, there was no difference, and no accepted program got
+stuck. The other 77 are set aside by a rule in the script (`outside`): `core.py` refuses a statement where, for every length, Lean's version of the program has stopped, has an
+index that is out of range in it, or uses a span of no elements there. The last is a real difference. A span of no elements is a struct of no views in Lean, so it cannot have ended, while `core.py` and SPEC.md refuse it.
+With a rule broken on purpose, 1,500 programs show 67 differences (no `claim`), 21 (in `core.py`, pieces do not hold the span), 1 (a chunk
+does not hold what its sequence does) and 34 (`a[i]` overlaps only itself). Without `forget` they show none; that it is needed is shown only by an example in `Vestra/Arrays.lean`. An earlier run differed on 5 in 10,000: a variable that was moved out is assigned again on
+one way through an `if` only, which Lean wants dropped by hand (step 5). Such programs are no longer generated. All arrays are in `main`; that a span is given to a function is in
+the examples only.
 
 `compare_joined.py --moves` lets functions rearrange, and sets `core.py` to the full rule of SPEC.md. Lean is stricter,
 so the two do not agree everywhere, and what counts is the other direction. On 20,000

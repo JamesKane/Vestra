@@ -39,6 +39,7 @@ inductive Stmt
   | exit (k : Nat)                                    -- leave the k-th scope around it, from 0
   | panic                                             -- stop the program
   | forget (y : Nat) (p : Path)                       -- nothing, but what is known to be nil at y.p no longer is
+  | claim (k : Mode) (y : Nat) (p : Path)             -- nothing, but it is checked as an access to y.p
   | hide (k x y : Nat)                                -- var x = y, as a closure of signature k
   | callv (once : Bool) (k x y : Nat) (ys : List Nat) -- var x = y(ys...), a closure of signature k
   deriving Repr
@@ -156,7 +157,7 @@ def sets : Stmt → List Nat
   | .base (.store x ..) | .base (.put x ..) => [x]
   | .base _ => []
   | .raw x _ | .call x .. | .hide _ x _ | .callv _ _ x .. => [x]
-  | .skip | .exit _ | .panic | .forget .. => []
+  | .skip | .exit _ | .panic | .forget .. | .claim .. => []
   | .seq a b | .ite a b | .ifNil _ _ a b => sets a ++ sets b
   | .loop a | .scope a => sets a
 
@@ -294,6 +295,7 @@ def check (P : Prog) (ns : List Nat) : Env → Stmt → Option Outs
   | c, .exit k => some (List.replicate (k + 1) none ++ [some c])
   | _, .panic => some []
   | c, .forget y p => some [some (forgetNils c (1, y) p)]
+  | c, .claim k y p => some [some (access c (1, y) p k)]
   | c, .scope a => do
     match ← check P ns c a with
     | d :: e :: r => return (← join? ns d e) :: r
@@ -427,7 +429,7 @@ def exec (callee : Callee) (n d : Nat) : St → Stmt → Res (Nat × St)
   | s, .skip => .ok (0, s)
   | s, .exit k => .ok (k + 1, s)
   | _, .panic => .trap
-  | s, .forget .. => .ok (0, s)
+  | s, .forget .. | s, .claim .. => .ok (0, s)
   | s, .scope a => (exec callee n d s a).bind fun r => .ok (r.1 - 1, r.2)
   | s, .seq a b => (exec callee n d s a).bind fun r => if r.1 = 0 then exec callee n d r.2 b else .ok r
   | s, .ite a b => if (pick s).1 then exec callee n d (pick s).2 a else exec callee n d (pick s).2 b

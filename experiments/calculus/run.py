@@ -575,7 +575,8 @@ ERROR_MUTANTS = {"a linear value in an unfinished expression is lost at a `try`"
                  "a `catch` knows only what the last `try` did": "catch", "linear values may be dropped": "linear"}
 
 TEMP_MUTANTS = {"a temporary `MutSpan` is never a source (M8)": Rules(temp_view=False), "a lent closure literal is not a source (M10)": Rules(closure_temp=False),
-                "a kept closure does not hold its captures (M9)": Rules(off={"captures"})}
+                "a kept closure does not hold its captures (M9)": Rules(off={"captures"}),
+                "a closure may outlive the block that wrote it (M18)": Rules(off={"frame"})}
 
 ARRAY_MUTANTS = {"a dynamic index is taken for another element (rule 4)": "index", "a dynamic index may be known nil": "nil_index", "an array of slots counts as one": "several",
                  "pieces do not hold the span they are of (rule 5)": "pieces", "a chunk does not hold what the sequence does": "next", "a loop does not hold its array": "loop", "a loop that consumes a linear array may be left": "leave",

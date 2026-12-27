@@ -1,0 +1,24 @@
+// A60: return a closure from the function that wrote it, where its captures are kept
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+nonescaping struct Job {
+    var run: nonescaping () -> Unit
+}
+
+func wrap(_ f: sink nonescaping () -> Unit) -> Job {
+    Job(run: f)
+}
+
+func reader(_ w: read MutSpan[UInt8], _ f: sink nonescaping () -> Unit) -> Job {
+    wrap(f) // @ok
+    wrap({ let seen = w[0] }) // @bad
+}
+
+public func caseBody() {
+    var x: UInt8 = 1
+    var n = 0
+    let w = MutSpan.of(&x)
+    var job = reader(w, { n = 1 })
+    job.run()
+}

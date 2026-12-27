@@ -1324,6 +1324,9 @@ theorem adds_check {P : Prog} {ns q} : ∀ {c L}, check P ns c q = some L → Ad
   | forget y p =>
     intro c L h; simp only [check, Option.some.injEq] at h; subst h
     exact adds_one fun z hz => .inl (by simpa [forgetNils] using hz)
+  | claim k y p =>
+    intro c L h; simp only [check, Option.some.injEq] at h; subst h
+    exact adds_one fun z hz => .inl (by simpa [access] using hz)
   | exit k =>
     intro c L h j d hd
     simp only [check, Option.some.injEq] at h; subst h
@@ -1786,6 +1789,18 @@ theorem forgetNils_le {c : Env} (y : Nat) (p : Path) : ∀ z, LeO (c (1, z)) (fo
     · exact ⟨rfl, fun n hn => (List.mem_filter.1 hn).1, id, fun _ => id⟩
     · exact .refl _
 
+/-- After an access that did not happen, what is known is still true: there is only less of it. -/
+theorem access_le (c : Env) (x : Var) (p : Path) (k : Mode) (z : Var) : LeO (c z) (access c x p k z) := by
+  unfold access
+  cases c z with
+  | none => trivial
+  | some e =>
+    refine ⟨rfl, fun n hn => ?_, fun h => ?_, fun _ h => h⟩
+    · dsimp only at hn; split at hn
+      · exact (List.mem_filter.1 hn).1
+      · exact hn
+    · simp only [Bool.or_eq_false_iff] at h; exact h.1
+
 theorem exec_ok {P : Prog} {cf : Callee} (A : Agree P) (H : CallOk P cf) {ns n q} : ∀ {c G s L}, (∀ y ∈ sets q, y ∈ ns) → Within ns c →
     Inv G s → Sim d σ G0 (fun _ => True) s.next c G → check P ns c q = some L →
     Safe (Posts d σ G0 s.next L) (exec cf n d s q) := by
@@ -1796,6 +1811,10 @@ theorem exec_ok {P : Prog} {cf : Callee} (A : Agree P) (H : CallOk P cf) {ns n q
     intro c G s c' _ _ I S h
     simp only [check, Option.some.injEq] at h; subst h
     exact ⟨_, rfl, G, I, S.forget (forgetNils_le y p), Nat.le_refl _⟩
+  | claim k y p =>
+    intro c G s c' _ _ I S h
+    simp only [check, Option.some.injEq] at h; subst h
+    exact ⟨_, rfl, G, I, S.forget (fun z => access_le c (1, y) p k (1, z)), Nat.le_refl _⟩
   | exit k =>
     intro c G s c' _ _ I S h
     simp only [check, Option.some.injEq] at h; subst h
