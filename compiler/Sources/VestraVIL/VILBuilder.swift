@@ -1415,6 +1415,13 @@ private final class FnLowerCtx {
         case .binary(let op, let lhs, let rhs):
             let left = lowerExpr(lhs, mode: .read)
             rejectUnconsumedTemporary(left, of: lhs, at: ast.arena[lhs].span)
+            // An operand too large to copy is borrowed until the operator is applied (§5.6).
+            var held: LocalID? = nil
+            if let place = left.place, !builder.isImplicitlyCopyable(exprType(lhs), typeParamBounds: typeParamBounds) {
+                let borrow = makeTemp(type: exprType(lhs), span: ast.arena[lhs].span)
+                emit(.loanBorrow(dest: borrow, place: place, mode: .read, span: ast.arena[lhs].span))
+                held = borrow
+            }
             // The right side of `&&` and `||` may not run (§5.6).
             if op == .logicalAnd || op == .logicalOr {
                 let right = fn.addBlock(label: "rhs"), merge = fn.addBlock(label: "rhs.done")
@@ -1427,6 +1434,7 @@ private final class FnLowerCtx {
                 let right = lowerExpr(rhs, mode: .read)
                 rejectUnconsumedTemporary(right, of: rhs, at: ast.arena[rhs].span)
             }
+            if let held { emit(.loanUse(held, span: node.span)) }
             if !cannotTrap(op, by: rhs, of: exprType(lhs)) {
                 emitBinaryArithInst(op: op, type: exprType(lhs), span: node.span)
             }

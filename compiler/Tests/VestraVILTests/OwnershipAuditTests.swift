@@ -467,4 +467,11 @@ struct OwnershipAuditTests {
         #expect(!accepted(base + "func grow[T](_ n: Int) { if n > 0 { grow[Box[T]](n - 1) } }\nfunc f() { grow[Int](3) }"))
         #expect(!accepted("func grow[const N: Int](_ n: Int) { if n > 0 { grow[N + 1](n - 1) } }\nfunc f() { grow[1](3) }"))
     }
+
+    @Test("A large operand is borrowed until the operator is applied (§5.6)")
+    func largeOperand() {
+        let base = "func change(_ b: inout [32]Int) -> [32]Int { b[0] = 2\n copy b }\n"
+        #expect(accepted(base + "func f() { var a = [1; 32]\n let after = change(&a)\n _ = a == after }"))
+        #expect(!accepted(base + "func f() { var a = [1; 32]\n _ = a == change(&a) }"))
+    }
 }
