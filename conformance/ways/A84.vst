@@ -1,0 +1,7 @@
+// A84: get a function from C whose type hides that it is foreign
+module probe.driver
+
+@extern("C") func current() -> @extern("C") fn(Int32) using Extern -> Int32 // @ok
+@extern("C") func current() -> @extern("C") fn(Int32) -> Int32 // @bad
+
+public func caseBody() {}
