@@ -230,7 +230,7 @@ public struct SemaRules {
         if protoSym == symbols.primitiveProtoSym { return isPrimitive(typeID) }
         if protoSym == symbols.trivialProtoSym { return isTrivial(typeID) }
         if protoSym == symbols.copyableProtoSym { return isCopyable(typeID) }
-        if protoSym == symbols.discardableProtoSym { return isDiscardable(typeID) }
+        if protoSym == symbols.discardableProtoSym { return isDiscardable(typeID, typeParamBounds: typeParamBounds) }
         if protoSym == symbols.escapableProtoSym { return isEscapable(typeID) }
         if protoSym == symbols.sendableProtoSym { return isSendable(typeID) }
         if protoSym == symbols.shareableProtoSym { return isShareable(typeID) }
@@ -387,7 +387,9 @@ public struct SemaRules {
         }
     }
 
-    public func isDiscardable(_ typeID: TypeID, visited: Set<TypeID> = []) -> Bool {
+    public func isDiscardable(
+        _ typeID: TypeID, typeParamBounds: [SymbolID: [TypeID]] = [:], visited: Set<TypeID> = []
+    ) -> Bool {
         if visited.contains(typeID) { return true }
         var nextVisited = visited
         nextVisited.insert(typeID)
@@ -396,12 +398,14 @@ public struct SemaRules {
             return !traits.contains(.linear)
         case .closure(let index):
             let info = types.closures[index]
-            return !info.isLinear && info.captures.allSatisfy { isDiscardable($0.type, visited: nextVisited) }
+            return !info.isLinear && info.captures.allSatisfy {
+                isDiscardable($0.type, typeParamBounds: typeParamBounds, visited: nextVisited)
+            }
         case .error, .primitive, .intLiteral, .floatLiteral, .metatype, .module:
             return true
-        case .typeParam:
+        case .typeParam(let parameter):
             // Unconstrained type parameter is treated as linear unless bounded by Discardable (§5.5).
-            return false
+            return (typeParamBounds[parameter] ?? []).contains { boundImpliesMarker($0, marker: symbols.discardableProtoSym) }
         case .assocType(_, let protoSym, let name):
             if case .protocol(let p) = symbols[protoSym], let bounds = p.assocTypes[name] {
                 return bounds.contains { boundImpliesMarker($0, marker: symbols.discardableProtoSym) }
@@ -418,9 +422,9 @@ public struct SemaRules {
             default:
                 break
             }
-            return directHeldTypes(of: typeID).allSatisfy { isDiscardable($0, visited: nextVisited) }
+            return directHeldTypes(of: typeID).allSatisfy { isDiscardable($0, typeParamBounds: typeParamBounds, visited: nextVisited) }
         default:
-            return directHeldTypes(of: typeID).allSatisfy { isDiscardable($0, visited: nextVisited) }
+            return directHeldTypes(of: typeID).allSatisfy { isDiscardable($0, typeParamBounds: typeParamBounds, visited: nextVisited) }
         }
     }
 
@@ -513,7 +517,7 @@ public struct SemaRules {
             return holds(info.captures.map(\.type), key.asShared, &seen)
         case .nominal(let sym, let args):
             let typeArgs: [TypeID] = args.compactMap { if case .type(let t) = $0 { return t } else { return nil } }
-            if sym == symbols.ptrSym || sym == symbols.mutPtrSym { return false }
+            if sym == symbols.ptrSym || sym == symbols.mutPtrSym || sym == symbols.fiberSym { return false }
             if sym == symbols.rawCellSym { return !key.asShared && holds(typeArgs, false, &seen) }
             if sym == symbols.atomicSym { return holds(typeArgs, false, &seen) }
             if sym == symbols.spanSym { return holds(typeArgs, true, &seen) }

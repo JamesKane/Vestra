@@ -246,6 +246,7 @@ public final class SymbolTable {
     public let spanSym: SymbolID
     public let mutSpanSym: SymbolID
     public let rawCellSym: SymbolID
+    public let fiberSym: SymbolID
     public let atomicSym: SymbolID
     public let memoryOrderSym: SymbolID
     public let typeSym: SymbolID
@@ -402,11 +403,57 @@ public final class SymbolTable {
         let ordProtoSym = addBuiltinProto("Ord")
 
         // Built-in capabilities
-        for capName in ["RawMemory", "Mmio", "Asm", "Extern", "Alloc", "Io", "Clock"] {
+        for capName in ["RawMemory", "Mmio", "Asm", "Extern", "Alloc", "Io", "Clock", "Suspend"] {
             let capSym = addSym(.builtinCapability(name: capName))
             caps[capName] = capSym
             mods[0].members[capName] = capSym
         }
+
+        // Fibers (§12.7): a one-word `linear` type and six operations.
+        let fiberSym = addBuiltinStruct("Fiber", modifiers: [.linear])
+        let rawMemory = CapEntry(cap: types.intern(.nominal(caps["RawMemory"]!, [])), isInout: false)
+        let suspend = CapEntry(cap: types.intern(.nominal(caps["Suspend"]!, [])), isInout: false)
+        let fiberTy = types.intern(.nominal(fiberSym, []))
+        let stackTy = types.intern(.nominal(mutPtrSym, [.type(types.uint8Type)]))
+        /// `linear () using Suspend -> Unit`, escaping or not.
+        func body(nonescaping: Bool) -> TypeID {
+            types.function(
+                traits: .linear, isNonescaping: nonescaping, params: [], capabilities: [suspend], returnType: types.unitType)
+        }
+        func operation(
+            _ name: String, receiver: ParamMode? = nil, params: [FuncParamInfo] = [],
+            row: CapEntry? = nil, returns: TypeID, isStatic: Bool, owner: SymbolID?
+        ) -> SymbolID {
+            var f = FuncSymbol(
+                name: name, visibility: .public, attributes: [], isComptime: false, isStatic: isStatic,
+                receiverMode: receiver, declFileID: dummyFile, declModuleID: coreMod, ownerType: owner,
+                span: dummySpan, returnType: returns, isBuiltin: true)
+            f.params = params
+            f.capabilities = row.map { [$0] } ?? []
+            return addSym(.func(f))
+        }
+        func param(_ label: String?, _ name: String, _ mode: ParamMode, _ type: TypeID) -> FuncParamInfo {
+            FuncParamInfo(label: label, name: name, mode: mode, type: type, hasDefault: false)
+        }
+        let stack = param(nil, "stack", .read, stackTy)
+        let start = operation(
+            "start", params: [stack, param(nil, "body", .sink, body(nonescaping: false))],
+            row: rawMemory, returns: fiberTy, isStatic: true, owner: fiberSym)
+        let startBorrowed = operation(
+            "startBorrowed", params: [stack, param(nil, "body", .sink, body(nonescaping: true))],
+            row: rawMemory, returns: fiberTy, isStatic: true, owner: fiberSym)
+        let resume = operation(
+            "resume", receiver: .sink, row: rawMemory, returns: types.optional(fiberTy), isStatic: false, owner: fiberSym)
+        let pause = operation("pause", row: suspend, returns: types.unitType, isStatic: true, owner: fiberSym)
+        let stackAddress = operation("stackAddress", row: suspend, returns: types.uintType, isStatic: true, owner: fiberSym)
+        if case .struct(var s) = syms[Int(fiberSym.rawValue)] {
+            s.methods = ["resume": resume]
+            s.staticMethods = ["start": start, "startBorrowed": startBorrowed, "pause": pause, "stackAddress": stackAddress]
+            syms[Int(fiberSym.rawValue)] = .struct(s)
+        }
+        mods[0].members["stackSize"] = operation(
+            "stackSize", params: [param("of", "body", .read, body(nonescaping: true))],
+            returns: types.intType, isStatic: false, owner: nil)
 
         // Built-in intrinsics
         let tParamLoad = addSym(.genericTypeParam(name: "T", isBrand: false))
@@ -504,6 +551,7 @@ public final class SymbolTable {
         self.spanSym = spanSym
         self.mutSpanSym = mutSpanSym
         self.rawCellSym = rawCellSym
+        self.fiberSym = fiberSym
         self.atomicSym = atomicSym
         self.memoryOrderSym = memoryOrderSym
         self.typeKindSym = typeKindSym

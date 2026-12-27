@@ -151,18 +151,23 @@ public final class VILBuilder {
         )
 
         var typeParamBounds: [SymbolID: [TypeID]] = [:]
+        func bind(_ generics: [GenericParamInfo]) {
+            for gp in generics {
+                // An error-set parameter's bounds hold of whatever it contains.
+                switch gp.kind {
+                case .type(let bs), .errorSet(let bs): typeParamBounds[gp.symbol] = bs
+                case .constant, .capabilityRow: break
+                }
+            }
+        }
         if let owner = fSym.ownerType {
             switch program.symbols[owner] {
-            case .struct(let s):
-                for gp in s.genericParams { if case .type(let bs) = gp.kind { typeParamBounds[gp.symbol] = bs } }
-            case .enum(let e):
-                for gp in e.genericParams { if case .type(let bs) = gp.kind { typeParamBounds[gp.symbol] = bs } }
+            case .struct(let s): bind(s.genericParams)
+            case .enum(let e): bind(e.genericParams)
             default: break
             }
         }
-        for gp in fSym.genericParams {
-            if case .type(let bs) = gp.kind { typeParamBounds[gp.symbol] = bs }
-        }
+        bind(fSym.genericParams)
 
         let ctx = FnLowerCtx(
             builder: self,
@@ -1325,6 +1330,16 @@ private final class FnLowerCtx {
                 return LoweredValue(operand: .local(dst), type: resultType, localID: dst)
             }
 
+            // `RawCell.unwrap()` consumes the cell (§12.4).
+            if mName == "unwrap", args.isEmpty, case .nominal(let cell, _) = builder.program.types[recvTy],
+               cell == builder.program.symbols.rawCellSym
+            {
+                let value = lowerExpr(recvExpr, mode: .sink)
+                let dst = makeTemp(type: resultType, span: span)
+                derive(dst, from: [value], span: span)
+                return LoweredValue(operand: .local(dst), type: resultType, localID: dst)
+            }
+
             // `Optional.take()` / `.put(v)` / `.replace(v)` (§5.5, §5.7)
             if case .optional = builder.program.types[recvTy] {
                 if mName == "take" {
@@ -1830,8 +1845,18 @@ private final class FnLowerCtx {
             }
         }
 
-        // §5.5: only a closure that runs once may capture a linear value.
-        for cap in closureFn.locals where !isOnce {
+        // §5.5: only a closure that runs once may move a linear value in; any other
+        // may still borrow one.
+        var movedByBody: Set<LocalID> = []
+        for block in closureFn.blocks {
+            for inst in block.instructions {
+                switch inst {
+                case .movePlace(let p, _, _), .destructure(let p, _): movedByBody.insert(p.root)
+                default: break
+                }
+            }
+        }
+        for cap in closureFn.locals where !isOnce && (info != nil || movedByBody.contains(cap.id)) {
             if case .closureCapture(let oName, _, let oTy) = cap.kind,
                builder.isLinearType(oTy, typeParamBounds: typeParamBounds)
             {

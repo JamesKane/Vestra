@@ -889,3 +889,18 @@ struct Guard { var n: Int
     let (_, bad, _) = checkSources(files: [("m.vst", prelude + "func f(_ b: Box[Raw]) { need(b) }")])
     #expect(bad.hasErrors)
 }
+
+@Test func onlyAFiberCanSuspend() {
+    let ok = "module m\nfunc f() using Suspend { Fiber.pause() }"
+    let (_, diags, sm) = checkSources(files: [("m.vst", ok)])
+    #expect(!diags.hasErrors, "\(diags.renderAll(using: sm))")
+    let bad = [
+        "func f() { Fiber.pause() }",
+        "func g() using Suspend {}\nfunc f() { with Suspend = 1 { g() } }",
+        "func f() using inout Suspend {}",
+    ]
+    for body in bad {
+        let (_, errors, _) = checkSources(files: [("m.vst", "module m\n" + body)])
+        #expect(errors.hasErrors, "\(body)")
+    }
+}

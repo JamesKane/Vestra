@@ -1239,9 +1239,18 @@ extension TypeChecker {
         }
     }
 
+    func isSuspend(_ cap: TypeID) -> Bool {
+        if case .nominal(let sym, _) = types[cap] { return sym == symbols.builtinCapabilities["Suspend"] }
+        return false
+    }
+
     func resolveRow(_ effects: EffectClause) -> [CapEntry] {
         CapEntry.row(zip(effects.capabilities, effects.inoutCapabilities).map {
-            CapEntry(cap: resolveType($0), isInout: $1)
+            let cap = resolveType($0)
+            if $1 && isSuspend(cap) {
+                diagnostics.error(.typeMismatch, "`Suspend` is always `read` (§12.7)", at: currentAST.arena[$0].span)
+            }
+            return CapEntry(cap: cap, isInout: $1)
         })
     }
 

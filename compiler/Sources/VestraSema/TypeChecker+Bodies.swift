@@ -468,6 +468,9 @@ extension TypeChecker {
             var dischargesUnsafeMarker = false
             for b in bindings {
                 let capTy = resolveType(b.capability)
+                if isSuspend(capTy) {
+                    diagnostics.error(.typeMismatch, "`Suspend` cannot be bound by `with`: only a fiber has it (§12.7)", at: b.span)
+                }
                 if currentWithout.contains(capTy) {
                     diagnostics.error(.forbiddenCapability, "a `@without(\(types.format(capTy, symbols: symbols)))` function cannot bind it", at: b.span)
                 }
