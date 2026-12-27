@@ -299,6 +299,15 @@ extension TypeChecker {
         return nil
     }
 
+    func replaceProtocolSelf(row: [CapEntry], protoSelf: TypeID, with replacement: TypeID) -> [CapEntry] {
+        CapEntry.row(row.flatMap { entry -> [CapEntry] in
+            guard case .assocType(let base, let pSym, let name) = types[entry.cap] else { return [entry] }
+            let newBase = replaceProtocolSelf(base, protoSelf: protoSelf, with: replacement)
+            if let bound = rules.resolveAssocRow(on: newBase, protocolSym: pSym, name: name) { return bound }
+            return [CapEntry(cap: types.intern(.assocType(base: newBase, protocolSym: pSym, name: name)), isInout: entry.isInout)]
+        })
+    }
+
     func replaceProtocolSelf(_ ty: TypeID, protoSelf: TypeID, with replacement: TypeID) -> TypeID {
         if ty == protoSelf { return replacement }
         switch types[ty] {
@@ -307,7 +316,12 @@ extension TypeChecker {
             if let resolved = rules.resolveAssocType(on: newBase, protocolSym: pSym, name: name) {
                 return resolved
             }
+            if let members = rules.resolveAssocSet(on: newBase, protocolSym: pSym, name: name) {
+                return types.errorSet(members) ?? types.neverType
+            }
             return types.intern(.assocType(base: newBase, protocolSym: pSym, name: name))
+        case .errorSet(let members):
+            return types.errorSet(members.map { replaceProtocolSelf($0, protoSelf: protoSelf, with: replacement) }) ?? types.neverType
         case .optional(let inner):
             return types.optional(replaceProtocolSelf(inner, protoSelf: protoSelf, with: replacement))
         case .array(let elem, let count):
@@ -321,7 +335,7 @@ extension TypeChecker {
                 isNonescaping: ne,
                 brands: br,
                 params: ps.map { FnParamType(mode: $0.mode, type: replaceProtocolSelf($0.type, protoSelf: protoSelf, with: replacement)) },
-                capabilities: cs,
+                capabilities: replaceProtocolSelf(row: cs, protoSelf: protoSelf, with: replacement),
                 throwsType: th.map { replaceProtocolSelf($0, protoSelf: protoSelf, with: replacement) },
                 returnType: replaceProtocolSelf(r, protoSelf: protoSelf, with: replacement)
             )

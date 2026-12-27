@@ -83,7 +83,10 @@ extension TypeChecker {
         // Through a generic bound the need is the implementation's, not the budget.
         var isStatic = false
         if case .member(let receiver, _) = currentAST.arena[calleeExpr].kind, let type = exprTypes[currentFile]?[receiver] {
-            if case .typeParam = types[type] { isStatic = true }
+            switch types[type] {
+            case .typeParam, .assocType: isStatic = true
+            default: break
+            }
         }
         if let function, case .func(let f) = symbols[function] {
             if let bytes = f.stackBudget, !isStatic {

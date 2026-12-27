@@ -806,10 +806,15 @@ extension TypeChecker {
     /// A row given for a row parameter: nothing forbidden (§8.4), and within the
     /// parameter's bound (§8.2).
     func checkRowArgument(_ row: [CapEntry], of param: GenericParamInfo, at span: SourceSpan) {
+        guard case .capabilityRow(let bounds) = param.kind else { return checkRow(row, against: [], named: "row parameter `\(param.name)`", at: span) }
+        checkRow(row, against: bounds, named: "row parameter `\(param.name)`", at: span)
+    }
+
+    func checkRow(_ row: [CapEntry], against bounds: [TypeID], named what: String, at span: SourceSpan) {
         for entry in row where isCapabilityForbidden(entry.cap) {
-            diagnostics.error(.forbiddenCapability, "the row of `\(param.name)` contains forbidden capability `\(types.format(entry.cap, symbols: symbols))`", at: span)
+            diagnostics.error(.forbiddenCapability, "the \(what) contains forbidden capability `\(types.format(entry.cap, symbols: symbols))`", at: span)
         }
-        guard case .capabilityRow(let bounds) = param.kind, !bounds.isEmpty else { return }
+        guard !bounds.isEmpty else { return }
         for entry in row {
             var admitted = !entry.isInout
             if case .nominal(let sym, _) = types[entry.cap] {
@@ -817,8 +822,8 @@ extension TypeChecker {
                 case .struct, .protocol: break
                 default: admitted = false
                 }
-            } else if case .typeParam = types[entry.cap] {
-                // The caller's own row parameter.
+            } else if isAbstractMember(entry.cap) {
+                // The caller's own row parameter or associated row.
             } else {
                 admitted = false
             }
@@ -829,7 +834,7 @@ extension TypeChecker {
                 }
             }
             if !admitted {
-                diagnostics.error(.rowBound, "`\(entry.isInout ? "inout " : "")\(types.format(entry.cap, symbols: symbols))` does not meet the bound on row parameter `\(param.name)`", at: span)
+                diagnostics.error(.rowBound, "`\(entry.isInout ? "inout " : "")\(types.format(entry.cap, symbols: symbols))` does not meet the bound on \(what)", at: span)
             }
         }
     }
@@ -875,7 +880,7 @@ extension TypeChecker {
             for capability in activeCapabilities.keys where rules.isThreadbound(capability) {
                 diagnostics.error(.threadboundSuspend, "the `@threadbound` capability `\(types.format(capability, symbols: symbols))` is held across this suspending call (§12.7)", at: span)
             }
-        } else if row.contains(where: { if case .typeParam = types[$0.cap] { return true }; return false }) {
+        } else if row.contains(where: { if isAbstractMember($0.cap) { return true }; return false }) {
             maybeSuspendingCalls.insert(span)
         }
     }

@@ -111,6 +111,7 @@ public final class TypeChecker {
     var errorSetParams: Set<SymbolID> = []
     /// Whether an error-set parameter may be named here.
     var allowsErrorSetParam = false
+    var allowsRowProjection = false
     /// Inside a `defer` block: how many loops enclose it (§5.5).
     var deferLoopBase: Int? = nil
     /// Types an enclosing `catch` arm has shown an error-set parameter to contain (§9).

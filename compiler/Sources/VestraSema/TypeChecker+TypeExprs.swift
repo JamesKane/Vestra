@@ -23,20 +23,14 @@ extension TypeChecker {
                 return types.intern(.typeParam(gpSym))
             }
             if path.parts.count == 1, let (protoSym, protoSelf) = protocolAssocScope[path.parts[0]] {
-                return types.intern(.assocType(base: protoSelf, protocolSym: protoSym, name: path.parts[0]))
+                return projection(of: protoSelf, protocolSym: protoSym, name: path.parts[0], at: node.span)
             }
             // Associated type projection `S.Item` on bounded generic type parameter `S: P` (§7.3)
             if path.parts.count == 2, let gpSym = genericScope[path.parts[0]] {
                 let assocName = path.parts[1]
                 let baseTy = types.intern(.typeParam(gpSym))
-                if let bounds = typeParamBounds[gpSym] {
-                    for b in bounds {
-                        if case .nominal(let protoSym, _) = types[b],
-                           case .protocol(let proto) = symbols[protoSym],
-                           proto.assocTypes[assocName] != nil {
-                            return types.intern(.assocType(base: baseTy, protocolSym: protoSym, name: assocName))
-                        }
-                    }
+                if let bounds = typeParamBounds[gpSym], let protoSym = protocolDeclaring(assocName, in: bounds) {
+                    return projection(of: baseTy, protocolSym: protoSym, name: assocName, at: node.span)
                 }
                 diagnostics.error(.noMember, "type parameter `\(path.parts[0])` has no associated type `\(assocName)`", at: node.span)
                 return types.errorType
@@ -170,7 +164,7 @@ extension TypeChecker {
 
         case .function(let attrs, let isNonEsc, let isLinear, let isFnPointer, let brands, let params, let effects, let ret):
             // §12.7: an `fn` that can suspend states a budget.
-            let suspends = effects.capabilities.contains { isSuspend(resolveType($0)) }
+            let suspends = effects.capabilities.contains { isSuspend(resolveCapability($0)) }
             for attribute in attrs where attribute.name == "stack" && isFnPointer {
                 handledStack.insert(attribute.span)
             }
@@ -191,7 +185,7 @@ extension TypeChecker {
             if suspends {
                 for p in params {
                     if case .function(_, true, _, _, _, _, let inner, _) = currentAST.arena[p.type].kind,
-                       inner.capabilities.contains(where: { isSuspend(resolveType($0)) })
+                       inner.capabilities.contains(where: { isSuspend(resolveCapability($0)) })
                     {
                         diagnostics.error(.typeMismatch, "a suspending function type may not take a suspending `nonescaping` function (§12.7)", at: currentAST.arena[p.type].span)
                     }
@@ -203,7 +197,7 @@ extension TypeChecker {
                 genericScope[b] = bSym
             }
             let fnParams = params.map { FnParamType(mode: $0.mode, type: resolveType($0.type)) }
-            let caps = effects.capabilities.map { resolveType($0) }
+            let caps = effects.capabilities.map { resolveCapability($0) }
             for (capExpr, capTy) in zip(effects.capabilities, caps) {
                 noteDynamicUse(capTy, at: currentAST.arena[capExpr].span)
                 if case .nominal(let capSym, _) = types[capTy], case .struct = symbols[capSym] {
@@ -283,7 +277,7 @@ extension TypeChecker {
         let resolved = members.map { member -> TypeID in
             let ty = resolveType(member)
             switch types[ty] {
-            case .nominal, .primitive, .typeParam, .error:
+            case .nominal, .primitive, .typeParam, .assocType, .error:
                 break
             default:
                 diagnostics.error(.typeMismatch, "a member of an error set is a named type, not `\(types.format(ty, symbols: symbols))` (§9)", at: currentAST.arena[member].span)

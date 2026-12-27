@@ -532,6 +532,27 @@ extension TypeChecker {
 
         // First collect associated type names so protocol method signatures can reference them.
         for member in p.members {
+            switch member {
+            case .assocType(_, _, let span), .assocRow(_, _, let span), .assocSet(_, _, let span):
+                let name: String
+                switch member {
+                case .assocType(let n, _, _), .assocRow(let n, _, _), .assocSet(let n, _, _): name = n
+                default: continue
+                }
+                if sym.assocTypes[name] != nil || sym.assocRows[name] != nil || sym.assocSets[name] != nil {
+                    diagnostics.error(.typeMismatch, "`\(p.name)` already has an associated member `\(name)`", at: span)
+                    continue
+                }
+                if case .assocRow(_, let bound, _) = member {
+                    sym.assocRows[name] = resolveBounds(bound)
+                    protocolAssocScope[name] = (symID, protoSelf)
+                } else if case .assocSet(_, let bound, _) = member {
+                    sym.assocSets[name] = resolveBounds(bound)
+                    protocolAssocScope[name] = (symID, protoSelf)
+                }
+            default:
+                break
+            }
             if case .assocType(let name, let bound, _) = member {
                 let bounds: [TypeID]
                 if let b = bound {
@@ -547,6 +568,7 @@ extension TypeChecker {
                 protocolAssocScope[name] = (symID, protoSelf)
             }
         }
+        symbols.updateSymbol(symID) { $0 = .protocol(sym) }
 
         for member in p.members {
             switch member {
@@ -564,10 +586,8 @@ extension TypeChecker {
                 }
             case .comptimeRequirement(let block, let span):
                 sym.comptimeRequirements.append((currentFile, block, span))
-            case .assocType:
+            case .assocType, .assocRow, .assocSet:
                 break
-            case .assocRow(_, _, let span), .assocSet(_, _, let span):
-                unimplemented("an associated row or error set", at: span)
             }
         }
 
@@ -734,13 +754,26 @@ extension TypeChecker {
         currentSelfType = targetTy
         var assocBindings: [String: TypeID] = [:]
         var extMethods: [String: SymbolID] = [:]
+        var rowBindings: [String: [CapEntry]] = [:]
+        var setBindings: [String: [TypeID]] = [:]
 
         for member in ext.members {
             switch member {
             case .assocTypeBinding(let name, let tyExpr, _):
                 assocBindings[name] = resolveType(tyExpr)
-            case .assocRowBinding(_, _, let span), .assocSetBinding(_, _, let span):
-                unimplemented("an associated row or error set", at: span)
+            case .assocRowBinding(let name, let items, let span):
+                if rowBindings[name] != nil { diagnostics.error(.typeMismatch, "`\(name)` is bound twice", at: span) }
+                let row = resolveRowItems(items)
+                for entry in row {
+                    requireCapability(entry.cap, at: span)
+                    if isCapabilityForbidden(entry.cap) {
+                        diagnostics.error(.forbiddenCapability, "`\(name)` holds forbidden capability `\(types.format(entry.cap, symbols: symbols))`", at: span)
+                    }
+                }
+                rowBindings[name] = row
+            case .assocSetBinding(let name, let members, let span):
+                if setBindings[name] != nil { diagnostics.error(.typeMismatch, "`\(name)` is bound twice", at: span) }
+                setBindings[name] = resolveErrorMembers(members)
             case .decl(let mDeclID):
                 if case .function(let fn) = currentAST.arena[mDeclID].kind {
                     let mSymID = createAndResolveMethod(fn, ownerType: ownerSym ?? symbols.typeSym)
@@ -843,7 +876,9 @@ extension TypeChecker {
                     methods: extMethods,
                     span: ext.span,
                     needs: needs,
-                    genericParams: targetParams
+                    genericParams: targetParams,
+                    rowBindings: rowBindings,
+                    setBindings: setBindings
                 )
                 if !symbols.registerConformance(key: key, info: info) {
                     diagnostics.error(
@@ -875,6 +910,7 @@ extension TypeChecker {
                             }
                         }
                     }
+                    checkAssocBindings(of: proto, rows: rowBindings, sets: setBindings, at: ext.span)
                     let protoSelf = nominalSelfType(symID: protoSym, genericParams: proto.genericParams)
                     for (reqMethod, reqSymID) in proto.methods {
                         let implSymID: SymbolID?
@@ -1180,9 +1216,10 @@ extension TypeChecker {
                 at: span
             )
         }
+        let required = replaceProtocolSelf(row: reqFn.capabilities, protoSelf: protoSelf, with: targetTy)
         for entry in implFn.capabilities {
             if case .typeParam = types[entry.cap] { continue }
-            if !reqFn.capabilities.contains(where: { $0.cap == entry.cap && ($0.isInout || !entry.isInout) }) {
+            if !required.contains(where: { $0.cap == entry.cap && ($0.isInout || !entry.isInout) }) {
                 diagnostics.error(.rowBound, "`\(implFn.name)` requires `\(entry.isInout ? "inout " : "")\(types.format(entry.cap, symbols: symbols))`, which its requirement in `\(protoName)` does not (§7.3)", at: implFn.span)
             }
         }
@@ -1198,7 +1235,7 @@ extension TypeChecker {
         if reqFn.attributes.contains(where: { $0.name == "disjoint" }) && !implFn.attributes.contains(where: { $0.name == "disjoint" }) {
             diagnostics.error(.needsDisjoint, "`\(implFn.name)` must be `@disjoint`, as its requirement is", at: implFn.span)
         }
-        if reqFn.throwsType != implFn.throwsType {
+        if reqFn.throwsType.map({ replaceProtocolSelf($0, protoSelf: protoSelf, with: targetTy) }) != implFn.throwsType {
             diagnostics.error(.typeMismatch, "`throws` clause of `\(implFn.name)` does not match protocol `\(protoName)`", at: span)
         }
     }
@@ -1263,7 +1300,7 @@ extension TypeChecker {
         checkPanicHandler(sym, at: fn.span)
 
         // Record any struct capabilities named in `using` rows (§8.3) and check `forbid` (§8.4).
-        for (capExpr, capTy) in zip(fn.effects.capabilities, fn.effects.capabilities.map { resolveType($0) }) {
+        for (capExpr, capTy) in zip(fn.effects.capabilities, fn.effects.capabilities.map { resolveCapability($0) }) {
             if case .nominal(let capSym, _) = types[capTy], case .struct = symbols[capSym] {
                 symbols.markStructCapability(capSym)
             }
@@ -1280,7 +1317,7 @@ extension TypeChecker {
         // Check `@interrupt` capability row restrictions (§8.2, §12.3):
         // empty `using` row, `Unit` return type, and no `throws(...)`.
         if fn.attributes.contains(where: { $0.name == "interrupt" }) {
-            for (capExpr, capTy) in zip(fn.effects.capabilities, fn.effects.capabilities.map { resolveType($0) }) {
+            for (capExpr, capTy) in zip(fn.effects.capabilities, fn.effects.capabilities.map { resolveCapability($0) }) {
                 diagnostics.error(
                     .interruptRow,
                     "`@interrupt` handler `\(fn.name)` must have an empty `using` row (found `\(types.format(capTy, symbols: symbols))`); discharge RawMemory/Mmio/Asm with `with` inside the body",
@@ -1576,8 +1613,11 @@ extension TypeChecker {
     }
 
     func resolveRow(_ effects: EffectClause) -> [CapEntry] {
-        CapEntry.row(zip(effects.capabilities, effects.inoutCapabilities).map {
-            let cap = resolveType($0)
+        let saved = allowsRowProjection
+        allowsRowProjection = true
+        defer { allowsRowProjection = saved }
+        return CapEntry.row(zip(effects.capabilities, effects.inoutCapabilities).map {
+            let cap = resolveCapability($0)
             noteDynamicUse(cap, at: currentAST.arena[$0].span)
             requireCapability(cap, at: currentAST.arena[$0].span)
             if $1 && isSuspend(cap) {

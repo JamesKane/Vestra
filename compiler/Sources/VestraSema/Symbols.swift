@@ -117,6 +117,8 @@ public struct ConformanceInfo: Sendable {
     public var needs: [AssertedNeed] = []
     /// The target's parameters, which the associated types may mention.
     public var genericParams: [GenericParamInfo] = []
+    public var rowBindings: [String: [CapEntry]] = [:]
+    public var setBindings: [String: [TypeID]] = [:]
 }
 
 public struct StructSymbol: Sendable {
@@ -187,6 +189,9 @@ public struct ProtocolSymbol: Sendable {
     public var genericParams: [GenericParamInfo] = []
     public var superProtocols: [TypeID] = []
     public var assocTypes: [String: [TypeID]] = [:]
+    /// `using Name` and `throws Name` members, with their bounds (§7.3).
+    public var assocRows: [String: [TypeID]] = [:]
+    public var assocSets: [String: [TypeID]] = [:]
     public var methods: [String: SymbolID] = [:]
     public var comptimeRequirements: [(fileID: FileID, block: Block, span: SourceSpan)] = []
     public var reflectiveDefaults: [String: (fileID: FileID, declID: DeclID, symID: SymbolID)] = [:]

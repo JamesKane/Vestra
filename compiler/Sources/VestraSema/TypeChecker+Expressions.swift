@@ -804,6 +804,8 @@ extension TypeChecker {
             if symbols.builtinCapabilities.values.contains(sym) { return }
         case .typeParam, .error:
             return
+        case .assocType(_, let protoSym, let name):
+            if case .protocol(let p) = symbols[protoSym], p.assocRows[name] != nil { return }
         default:
             break
         }
@@ -899,6 +901,9 @@ extension TypeChecker {
 
     private func isErrorSetParam(_ type: TypeID) -> Bool {
         if case .typeParam(let s) = types[type] { return errorSetParams.contains(s) }
+        if case .assocType(_, let protoSym, let name) = types[type], case .protocol(let p) = symbols[protoSym] {
+            return p.assocSets[name] != nil
+        }
         return false
     }
 

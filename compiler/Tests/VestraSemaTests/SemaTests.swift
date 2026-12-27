@@ -1242,3 +1242,46 @@ struct Guard { var n: Int
         #expect(bad.hasErrors, "\(use)")
     }
 }
+
+@Test func associatedRowsAndErrorSets() {
+    let prelude = """
+    module m
+    struct DbError {}
+    struct NetError {}
+    capability struct Db {}
+    capability struct Log {}
+    capability struct Clock {}
+    protocol Effect {
+        using Env
+        throws Failure
+        sink func run() using Env throws(Failure)
+    }
+    struct Load {}
+
+    """
+    let conformance = """
+    extension Load: Effect {
+        using Env = (Db, Log)
+        throws Failure = (DbError)
+        sink func run() using Db, Log throws(DbError) {}
+    }
+    func timed[E: Effect & Discardable](_ e: sink E) using E.Env, Clock throws(E.Failure) { try e.run() }
+
+    """
+    let (_, ok, sm) = checkSources(files: [("ok.vst", prelude + conformance
+        + "func good(_ l: sink Load) using Db, Log, Clock throws(DbError) { try timed(l) }")])
+    #expect(!ok.hasErrors, "\(ok.renderAll(using: sm))")
+    for use in ["func f(_ l: sink Load) using Db, Clock throws(DbError) { try timed(l) }",
+                "func f(_ l: sink Load) using Db, Log, Clock throws(NetError) { try timed(l) }",
+                "func f[E: Effect & Discardable](_ e: sink E) throws(E.Failure) { try e.run() }",
+                "func f[E: Effect](_ e: E.Env) {}"] {
+        let (_, bad, _) = checkSources(files: [("bad.vst", prelude + conformance + use)])
+        #expect(bad.hasErrors, "\(use)")
+    }
+    for extensionText in ["extension Load: Effect { using Env = (Db)\n sink func run() using Db {} }",
+                          "extension Load: Effect { using Env = ()\n throws Failure = ()\n sink func run() using Db {} }",
+                          "extension Load: Effect { using Env = ()\n throws Failure = (DbError)\n sink func run() throws(NetError) {} }"] {
+        let (_, bad, _) = checkSources(files: [("bad.vst", prelude + extensionText)])
+        #expect(bad.hasErrors, "\(extensionText)")
+    }
+}

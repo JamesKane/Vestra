@@ -125,7 +125,10 @@ extension TypeChecker {
     }
 
     func resolveRowItems(_ items: [RowItem]) -> [CapEntry] {
-        CapEntry.row(items.map { CapEntry(cap: resolveType($0.type), isInout: $0.isInout) })
+        let saved = allowsRowProjection
+        allowsRowProjection = true
+        defer { allowsRowProjection = saved }
+        return CapEntry.row(items.map { CapEntry(cap: resolveType($0.type), isInout: $0.isInout) })
     }
 
     func resolveErrorMembers(_ members: [TypeExprID]) -> [TypeID] {

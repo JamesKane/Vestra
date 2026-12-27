@@ -115,6 +115,10 @@ public struct SemaRules {
             if case .typeParam(let sym) = types[entry.cap], case .row(let replacement) = subst[sym] {
                 return replacement
             }
+            if case .assocType(let base, let protoSym, let name) = types[entry.cap],
+               let bound = resolveAssocRow(on: substitute(base, with: subst), protocolSym: protoSym, name: name) {
+                return bound
+            }
             return [CapEntry(cap: substitute(entry.cap, with: subst), isInout: entry.isInout)]
         })
     }
@@ -132,6 +136,9 @@ public struct SemaRules {
             let newBase = substitute(base, with: subst)
             if let resolved = resolveAssocType(on: newBase, protocolSym: protoSym, name: name) {
                 return resolved
+            }
+            if let members = resolveAssocSet(on: newBase, protocolSym: protoSym, name: name) {
+                return types.errorSet(members) ?? types.neverType
             }
             return types.intern(.assocType(base: newBase, protocolSym: protoSym, name: name))
         case .nominal(let sym, let args):
@@ -195,6 +202,30 @@ public struct SemaRules {
             return boundTy
         }
         return nil
+    }
+
+    private func conformanceAndSubstitution(on base: TypeID, protocolSym: SymbolID) -> (ConformanceInfo, [SymbolID: TypeArg])? {
+        let target: ConformanceTarget
+        var args: [TypeArg] = []
+        switch types[base] {
+        case .nominal(let sym, let a): target = .nominal(sym); args = a
+        case .primitive(let p): target = .primitive(p)
+        default: return nil
+        }
+        guard let info = symbols.conformances[ConformanceKey(target: target, protocolSym: protocolSym)] else { return nil }
+        return (info, buildSubstitution(params: info.genericParams, args: args))
+    }
+
+    public func resolveAssocRow(on base: TypeID, protocolSym: SymbolID, name: String) -> [CapEntry]? {
+        guard let (info, subst) = conformanceAndSubstitution(on: base, protocolSym: protocolSym),
+              let row = info.rowBindings[name] else { return nil }
+        return substituteRow(row, with: subst)
+    }
+
+    public func resolveAssocSet(on base: TypeID, protocolSym: SymbolID, name: String) -> [TypeID]? {
+        guard let (info, subst) = conformanceAndSubstitution(on: base, protocolSym: protocolSym),
+              let members = info.setBindings[name] else { return nil }
+        return members.map { substitute($0, with: subst) }
     }
 
     public func conforms(
@@ -440,7 +471,7 @@ public struct SemaRules {
             // Unconstrained type parameter is treated as linear unless bounded by Discardable (§5.5).
             return (typeParamBounds[parameter] ?? []).contains { boundImpliesMarker($0, marker: symbols.discardableProtoSym) }
         case .assocType(_, let protoSym, let name):
-            if case .protocol(let p) = symbols[protoSym], let bounds = p.assocTypes[name] {
+            if case .protocol(let p) = symbols[protoSym], let bounds = p.assocTypes[name] ?? p.assocSets[name] {
                 return bounds.contains { boundImpliesMarker($0, marker: symbols.discardableProtoSym) }
             }
             return false
@@ -518,7 +549,7 @@ public struct SemaRules {
         case .someBound(let bounds):
             return bounds.contains { boundImpliesMarker($0, marker: symbols.escapableProtoSym) }
         case .assocType(_, let protoSym, let name):
-            if case .protocol(let p) = symbols[protoSym], let bounds = p.assocTypes[name] {
+            if case .protocol(let p) = symbols[protoSym], let bounds = p.assocTypes[name] ?? p.assocSets[name] {
                 return bounds.contains { boundImpliesMarker($0, marker: symbols.escapableProtoSym) }
             }
             return false
