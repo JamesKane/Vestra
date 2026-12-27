@@ -485,6 +485,25 @@ private final class FnLowerCtx {
         emit(.loanDerive(dest: dest, from: values.flatMap(\.loanFrom), span: span))
     }
 
+    /// One argument of a call. A `read` or `inout` argument is a borrow of its place,
+    /// or of the temporary that holds it, from here to the call.
+    func loanArgument(
+        _ value: LoweredValue, mode: ParamMode, declaredType: TypeID, contribution: Contribution, span: SourceSpan
+    ) -> LoanArg {
+        var passed = value.loanFrom.first
+        let root = value.place?.root ?? value.localID
+        if mode != .sink, let place = value.place ?? value.localID.map({ Place(root: $0) }) {
+            let borrow = makeTemp(type: value.type, span: span)
+            emit(.loanBorrow(dest: borrow, place: place, mode: mode == .inout ? .inoutMut : .read, span: span))
+            passed = borrow
+        }
+        let exempt = mode == .read && builder.isDeclaredTypeExemptFromViewBound(declaredType)
+        return LoanArg(
+            mode: mode, value: passed, root: root, declaredType: declaredType,
+            isView: builder.isNonescapingType(value.type, typeParamBounds: typeParamBounds),
+            contribution: exempt ? .none : contribution)
+    }
+
     func lookupLocal(_ name: String) -> LocalID? {
         for scope in scopes.reversed() {
             if let id = scope[name] { return id }
@@ -1240,6 +1259,9 @@ private final class FnLowerCtx {
                 localViewSources[dst] = srcs
                 localSplitGroup[dst] = sg
                 emit(.mintView(dest: dst, sources: srcs, isWritable: true, isSplitPiece: true, splitGroupID: sg, span: span))
+                // The pieces view the array, never a temporary span of it.
+                if let p = recvVal.place { emit(.loanBorrow(dest: dst, place: p, mode: .inoutMut, span: span)) }
+                else { derive(dst, from: [recvVal], span: span) }
                 return LoweredValue(operand: .local(dst), type: resultType, localID: dst, viewSources: srcs, isSplitPiece: true, splitGroupID: sg)
             }
 
@@ -1256,6 +1278,7 @@ private final class FnLowerCtx {
                     if builder.isNonescapingType(resultType, typeParamBounds: typeParamBounds) {
                         localViewSources[dst] = srcs
                         emit(.mintView(dest: dst, sources: srcs, isWritable: builder.isWritableViewType(resultType), isSplitPiece: false, splitGroupID: nil, span: span))
+                        if let p = place { emit(.loanDerive(dest: dst, from: [p.root], span: span)) }
                     }
                     return LoweredValue(operand: .local(dst), type: resultType, localID: dst, viewSources: srcs)
                 }
@@ -1264,6 +1287,7 @@ private final class FnLowerCtx {
                     let val = lowerExpr(a0.expr, mode: .sink)
                     if let p = place {
                         emit(.optPut(p, value: val.operand, span: span))
+                        emit(.loanStore(dest: p, value: val.loanFrom.first, span: span))
                     }
                     return LoweredValue(operand: .unit, type: resultType)
                 }
@@ -1273,6 +1297,10 @@ private final class FnLowerCtx {
                     let dst = makeTemp(type: resultType, span: span)
                     if let p = place {
                         emit(.optReplace(p, value: val.operand, dest: dst, span: span))
+                        if builder.isNonescapingType(resultType, typeParamBounds: typeParamBounds) {
+                            emit(.loanDerive(dest: dst, from: [p.root], span: span))
+                        }
+                        emit(.loanStore(dest: p, value: val.loanFrom.first, span: span))
                     }
                     return LoweredValue(operand: .local(dst), type: resultType, localID: dst)
                 }
@@ -1338,6 +1366,21 @@ private final class FnLowerCtx {
         let consumesCallee = fSym == nil && builder.isLinearType(exprType(calleeExpr), typeParamBounds: typeParamBounds)
         if consumesCallee { _ = lowerExpr(calleeExpr, mode: .sink) }
 
+        // What the signature says about where the result's views come from (§5.4).
+        var bounded: [BoundedEntry] = []
+        if fSym != nil, let (declFID, declID) = builder.program.symbolDecls[calleeSym!],
+           let declAST = builder.program.asts[declFID],
+           case .function(let fnDecl) = declAST.arena[declID].kind
+        {
+            bounded = builder.parseBoundedAttributes(fnDecl.attributes, ast: declAST)
+        }
+        func contribution(of name: String) -> Contribution {
+            if bounded.isEmpty { return .by }
+            guard let entry = bounded.first(where: { $0.paramName == name }) else { return .none }
+            return entry.kind == .by ? .by : .through
+        }
+        var loanArgs: [LoanArg] = []
+
         // Evaluate receiver if method call (`obj.method(...)`)
         let rawCallee: ExprID
         if case .bracketApply(let inner, _) = ast.arena[calleeExpr].kind { rawCallee = inner } else { rawCallee = calleeExpr }
@@ -1357,6 +1400,7 @@ private final class FnLowerCtx {
                     bid = b
                 }
                 callArgs.append(VILCallArg(mode: recvMode, operand: rv.operand, borrowID: bid, span: ast.arena[recvExpr].span))
+                loanArgs.append(loanArgument(rv, mode: recvMode, declaredType: recvTy, contribution: contribution(of: "self"), span: ast.arena[recvExpr].span))
 
                 // Collect view sources from receiver (§5.4)
                 let bySrcs = computeCallArgViewSources(argVal: rv, declaredType: recvTy, mode: recvMode, resultMayHoldDyn: resultIsNonescaping)
@@ -1412,6 +1456,7 @@ private final class FnLowerCtx {
             }
 
             callArgs.append(VILCallArg(mode: pMode, operand: av.operand, borrowID: bid, span: arg.span))
+            loanArgs.append(loanArgument(av, mode: pMode, declaredType: declTy, contribution: contribution(of: pName), span: arg.span))
 
             let bySrcs = computeCallArgViewSources(argVal: av, declaredType: declTy, mode: pMode, resultMayHoldDyn: resultIsNonescaping)
             viewSourceByParamName[pName] = bySrcs
@@ -1443,6 +1488,8 @@ private final class FnLowerCtx {
             dest: dst,
             span: span
         ))
+
+        emit(.loanCall(args: loanArgs, dest: dst, resultType: resultType, span: span))
 
         // End all argument borrows after the call returns (§5.6)
         for b in activeBorrows.reversed() {

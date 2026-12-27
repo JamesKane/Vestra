@@ -49,16 +49,21 @@ struct LoanAnalysis {
     let fn: VILFunction
     let program: TypedProgram
     let diagnostics: DiagnosticEngine
+    let allowedReturn: VILVerifier.AllowedReturnSources
     let isUnionPlace: (Place) -> Bool
 
     private var state = LoanState()
     private var reporting = false
     private var reported: Set<LocalID> = []
 
-    init(fn: VILFunction, program: TypedProgram, diagnostics: DiagnosticEngine, isUnionPlace: @escaping (Place) -> Bool) {
+    init(
+        fn: VILFunction, program: TypedProgram, diagnostics: DiagnosticEngine,
+        allowedReturn: VILVerifier.AllowedReturnSources, isUnionPlace: @escaping (Place) -> Bool
+    ) {
         self.fn = fn
         self.program = program
         self.diagnostics = diagnostics
+        self.allowedReturn = allowedReturn
         self.isUnionPlace = isUnionPlace
     }
 
@@ -97,6 +102,11 @@ struct LoanAnalysis {
             guard let start = atEntry[block.id] else { continue }
             state = start
             for inst in block.instructions { transfer(inst) }
+            switch block.terminator {
+            case .returnValue(let value, let span): leave(value, fn.returnType, at: span)
+            case .throwErr(let value, let span): leave(value, fn.throwsType, at: span)
+            default: break
+            }
         }
     }
 
@@ -124,6 +134,8 @@ struct LoanAnalysis {
             state.locals[dest] = LocalLoans(bound: bound)
         case .loanStore(let dest, let value, let span):
             store(dest, value, at: span)
+        case .loanCall(let args, let dest, let resultType, let span):
+            call(args, dest, resultType, at: span)
         case .call(_, _, _, _, let args, _, let span):
             for arg in args {
                 if case .local(let id) = arg.operand { use(id, at: span) }
@@ -181,7 +193,86 @@ struct LoanAnalysis {
         }
     }
 
+    /// The arguments are used together, and the result views what its signature lets it view.
+    private mutating func call(_ args: [LoanArg], _ dest: LocalID?, _ resultType: TypeID, at span: SourceSpan) {
+        for arg in args {
+            if let value = arg.value { use(value, at: span) }
+        }
+        guard let dest else { return }
+        var bound: Set<Held> = []
+        if fn.locals[dest.rawValue].isNonescaping {
+            for arg in args where arg.contribution != .none {
+                guard let value = arg.value else { continue }
+                let given = state.locals[value]?.bound ?? []
+                if arg.mode == .sink {
+                    if arg.isView { bound.formUnion(given) }
+                    continue
+                }
+                let own = arg.isView ? arg.root.flatMap { state.locals[$0]?.bound } ?? [] : []
+                bound.formUnion(own)
+                // A read-only view is passed on as it is. A temporary `MutSpan` counts
+                // only if the result can view the span itself.
+                let readOnly = arg.mode == .read && isReadOnlyView(arg.declaredType)
+                let unnamed = arg.root.map { fn.locals[$0.rawValue].kind == .temp } ?? true
+                let lost = unnamed && isMutSpan(arg.declaredType) && !viewsAView(resultType)
+                if arg.contribution == .by && !readOnly && !lost {
+                    bound.formUnion(given.subtracting(own))
+                }
+            }
+        }
+        state.locals[dest] = LocalLoans(bound: bound)
+    }
+
+    /// At an exit, after the scopes have ended: the result may only view what outlives the call.
+    private mutating func leave(_ value: VILOperand?, _ type: TypeID?, at span: SourceSpan) {
+        for local in fn.locals where local.isNonescaping && local.kind == .param(mode: .inout) {
+            use(local.id, at: span)
+        }
+        guard let type, !program.rules.isEscapable(type), case .local(let result) = value else { return }
+        use(result, at: span)
+        for held in state.locals[result]?.bound ?? [] {
+            let allowed: Bool
+            switch held.source {
+            case .own(let id): allowed = allowedReturn.allowedParamBounds.contains(id)
+            case .place(let p): allowed = allowedReturn.allowedPlaces.contains(p.root)
+            }
+            if !allowed && reporting && !diagnostics.diagnostics.contains(where: { $0.primarySpan == span }) {
+                diagnostics.error(.viewEscapes, "the result views something that `\(fn.name)`'s signature does not let it (§5.4)", at: span)
+            }
+        }
+    }
+
+    private func isReadOnlyView(_ ty: TypeID) -> Bool {
+        switch program.types[ty] {
+        case .primitive(.str), .dynBound: return true
+        default: return isSpan(ty)
+        }
+    }
+
+    private func isMutSpan(_ ty: TypeID) -> Bool {
+        if case .nominal(let sym, _) = program.types[ty] { return sym == program.symbols.mutSpanSym }
+        return false
+    }
+
+    /// Whether a value of this type may view a place that itself holds a view.
+    private func viewsAView(_ ty: TypeID, _ seen: Set<TypeID> = []) -> Bool {
+        if seen.contains(ty) { return false }
+        let next = seen.union([ty])
+        if case .nominal(let sym, let args) = program.types[ty],
+           sym == program.symbols.spanSym || sym == program.symbols.mutSpanSym,
+           case .type(let element) = args.first
+        {
+            return !program.rules.isEscapable(element) || viewsAView(element, next)
+        }
+        return program.rules.directHeldTypes(of: ty).contains { viewsAView($0, next) }
+    }
+
     private mutating func drop(_ id: LocalID, at span: SourceSpan) {
+        // A `read` or `inout` parameter's storage is the caller's, as is a capture's.
+        switch fn.locals[id.rawValue].kind {
+        case .param(mode: .read), .param(mode: .inout), .closureCapture: return
+        default: break
+        }
         let dying = Place(root: id)
         for (other, loans) in state.locals where loans.spoiled == nil && other != id {
             let views = loans.bound.contains { held in

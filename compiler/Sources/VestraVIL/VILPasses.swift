@@ -27,7 +27,10 @@ public final class VILVerifier {
         runPass2Linearity(fn, stateAtInst: pass1)
         runPass3Exclusivity(fn)
         runPass4ViewLifetimes(fn, stateAtInst: pass1)
-        var loans = LoanAnalysis(fn: fn, program: program, diagnostics: diagnostics, isUnionPlace: { self.isUnionPlace($0, in: fn) })
+        var loans = LoanAnalysis(
+            fn: fn, program: program, diagnostics: diagnostics,
+            allowedReturn: computeAllowedReturnViewSources(for: fn),
+            isUnionPlace: { self.isUnionPlace($0, in: fn) })
         loans.run()
         runPass5NoPanicAndDeinit(fn, stateAtInst: pass1)
 
@@ -777,13 +780,13 @@ public final class VILVerifier {
         }
     }
 
-    private struct AllowedReturnSources {
+    struct AllowedReturnSources {
         var allowedPlaces: Set<LocalID> = []
         var allowedParamBounds: Set<LocalID> = []
         var allowUnattached: Bool = false
     }
 
-    private func computeAllowedReturnViewSources(for fn: VILFunction) -> AllowedReturnSources {
+    func computeAllowedReturnViewSources(for fn: VILFunction) -> AllowedReturnSources {
         var allowed = AllowedReturnSources()
 
         if !fn.boundedEntries.isEmpty {

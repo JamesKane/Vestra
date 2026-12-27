@@ -231,6 +231,26 @@ public struct VILCallArg: Equatable, Sendable {
     }
 }
 
+/// Whether a parameter gives a call's result its sources (§5.4).
+public enum Contribution: Equatable, Sendable {
+    case none
+    /// What the argument views, and the place it is in.
+    case by
+    /// Only what the argument views.
+    case through
+}
+
+public struct LoanArg: Equatable, Sendable {
+    public let mode: ParamMode
+    /// The value passed with `sink`, or the borrow made of a `read` or `inout` argument.
+    public let value: LocalID?
+    /// The local the argument is, or is in.
+    public let root: LocalID?
+    public let declaredType: TypeID
+    public let isView: Bool
+    public let contribution: Contribution
+}
+
 /// VIL SSA/place-based instruction inside a `BasicBlock`.
 public enum VILInstruction: Sendable {
     // Storage & initialization
@@ -263,6 +283,8 @@ public enum VILInstruction: Sendable {
     case loanDerive(dest: LocalID, from: [LocalID], span: SourceSpan)
     /// A value is stored at `dest`, which may be reached through a view.
     case loanStore(dest: Place, value: LocalID?, span: SourceSpan)
+    /// The result of a call takes its sources from the arguments.
+    case loanCall(args: [LoanArg], dest: LocalID?, resultType: TypeID, span: SourceSpan)
     /// The temporaries of a statement end.
     case tempEnd([LocalID], span: SourceSpan)
 
@@ -462,6 +484,8 @@ public enum VILPrinter {
         case .loanBorrow(let d, let p, let m, _): return "loan_borrow \(d) = \(m.rawValue) \(p)"
         case .loanDerive(let d, let from, _): return "loan_derive \(d) <- [\(from.map(\.description).joined(separator: ", "))]"
         case .loanStore(let d, let v, _): return "loan_store \(d) <- \(v.map(\.description) ?? "-")"
+        case .loanCall(let args, let d, _, _):
+            return "loan_call \(d.map(\.description) ?? "-") <- [\(args.map { $0.value?.description ?? "-" }.joined(separator: ", "))]"
         case .tempEnd(let ls, _): return "temp_end [\(ls.map(\.description).joined(separator: ", "))]"
         case .call(_, let name, _, _, let args, let d, _):
             let aStr = args.map { "\($0.mode.rawValue) \($0.operand)" }.joined(separator: ", ")
