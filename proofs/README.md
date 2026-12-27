@@ -303,7 +303,7 @@ hold no view of something `nonescaping` (`lapse_ok`; §5.4, M8). An example show
 
 **Raw storage** still never ends in the machine. An allocation is now written out as a pair, a `Span` of its arena and the view, and to use it is to read the
 arena first. A conflicting access to the arena removes the tag of that `Span` (`touch_ends`), and the next use is then stuck. So `sound` covers any program written this way: none that is accepted uses an allocation that is gone.
-That the usual mistakes are refused is shown by examples only: a use after a `reset`, an allocation returned from a function that owns the arena, and one stored where a caller sees it. Nothing forces a program to use the pair, and a bare raw view is still taken to live for ever. That real raw code behaves like the pair is its author's promise.
+That the usual mistakes are refused is shown by examples only: a use after a `reset`, an allocation returned from a function that owns the arena, and one stored where a caller sees it. Reading through a `MutSpan` while such a result lives is accepted here and refused by SPEC.md, which is right to (M21): an example shows what happens if the result lies in the storage under it. Nothing forces a program to use the pair, and a bare raw view is still taken to live for ever. That real raw code behaves like the pair is its author's promise.
 
 **`defer`** is its block, written after the drops of what is declared below it. With that order the older rules refuse a view of a later local that is used in the block (M19), and a returned view
 that the block would disturb. With the block first, the same program would be fine, so SPEC.md has to state the order. These are examples; no program with a `defer` was compared.

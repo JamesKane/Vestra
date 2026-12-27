@@ -90,6 +90,7 @@ A59	ways/A59.vst	reject	added	pass	exclusivity	5.4	Was a hole: M9 of docs/06.
 A60	ways/A60.vst	reject	added	pass	view-escapes	5.4	Was a hole: M18 of docs/06.
 A61	ways/A61.vst	reject	added	pass	exclusivity	5.4	Was a hole: M18 of docs/06.
 A62	ways/A62.vst	reject	added	pass	nopanic	9.1	Added 2026-12-27.
+A63	ways/A63.vst	reject	added	pass	exclusivity	5.4	The control was refused before: M20 of docs/06.
 X1	extra/X1.vst	reject	extra	pass	interrupt-row	8.2	
 X2	extra/X2.vst	reject	extra	pass	use-after-move	7.3	A RawCell[T] is Sendable when T is, so only the second use is an error.
 X3	extra/X3.vst	accept	extra	pass			
@@ -141,3 +142,5 @@ R27	effects/R27.vst	reject	effects	pass	type-mismatch	12.6
 R28	effects/R28.vst	reject	effects	pass	use-after-move	12.6	
 R29	effects/R29.vst	reject	effects	pass	view-escapes	4.3	
 R30	effects/R30.vst	reject	effects	pass	threadbound-suspend	5.8	
+R31	effects/R31.vst	reject	effects	pass	threadbound-suspend	12.7	Checked at each instantiation.
+R32	effects/R32.vst	reject	effects	pass	threadbound-suspend	12.7	

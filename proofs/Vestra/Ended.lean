@@ -117,6 +117,13 @@ def deep : Fn := { far with ret := Alloc, body := block [.raw 1 .w, b (.borrow 2
 def through_ (e : Stmt) : List Fn := [deep, main [b (.int 0), b (.borrow 1 .w 0 []), lend 2 1, .call 3 0 [2], use_ 3, e, use_ 3]]
 example : ok (through_ .skip) := by decide
 example : wrong (through_ (b (.use .w 1 [.star]))) := by decide
+/-- Reading *through* the `MutSpan` while the allocation lives is refused by SPEC.md §5.4, and accepted here. With new storage that is harmless. -/
+example : ok (through_ (b (.use .r 1 [.star]))) := by decide
+/-- But the text also allows a result that lies in the storage under the `MutSpan`. A view made through it stands for one here: with the
+same read in between, its next use gets stuck. So the text needs the rule, and the models do not see why. -/
+def under (e : Stmt) : List Fn := [main [b (.int 0), b (.borrow 1 .w 0 []), b (.borrow 2 .w 1 [.star]), b (.use .w 2 [.star]), e, b (.use .w 2 [.star])]]
+example : ok (under .skip) := by decide
+example : wrong (under (b (.use .r 1 [.star]))) := by decide
 /-- An allocation is not put where the caller sees it. §5.4, "storing a view". -/
 def leak : Fn := {
   params := [⟨.view .w (.opt Alloc), true, false⟩, ⟨.view .r .int, true, false⟩], ret := .int, result := 9,
