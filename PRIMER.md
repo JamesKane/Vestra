@@ -732,7 +732,10 @@ Three rules are worth knowing:
 
 If you are writing your own operating system, a target can name the image that starts programs on it. The compiler then puts a small start function into each program, which checks all libraries before `main` runs.
 
-**Still being designed:** loading a Vestra library while the program runs, hot reload, and replacing a library inside running programs. See [docs/07-dynamic-linking.md](docs/07-dynamic-linking.md).
+### Loading Code While the Program Runs
+
+- **Plug-ins and hot reload:** a program can open a special kind of library (`loadable`) while it runs, look up a function by name, and call it. Such a library keeps no changeable state of its own; the program passes its state in. So an old and a new build can be open side by side. Opening one needs the `Load` permission, which a module can forbid.
+- **Replacing a shared library inside running programs:** an operating system can turn this on for its own libraries. Only the inside of functions may change, not types or signatures. It is off by default, and Vestra's safety guarantees hold only if the author of the change vouches for it.
 
 ---
 
