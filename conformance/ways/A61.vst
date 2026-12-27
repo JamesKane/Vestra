@@ -1,0 +1,22 @@
+// A61: keep a closure past the block that wrote it, where its captures are kept
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+nonescaping struct Job {
+    var run: nonescaping () -> Unit
+}
+
+func wrap(_ f: sink nonescaping () -> Unit) -> Job {
+    Job(run: f)
+}
+
+public func caseBody() {
+    var n = 0
+    var job = wrap({ n = 1 })
+    job.run()
+    if n == 1 {
+        job = wrap({ n = 2 })
+        job.run() // @ok
+    }
+    job.run() // @bad
+}

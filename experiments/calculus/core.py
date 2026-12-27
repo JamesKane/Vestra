@@ -505,6 +505,10 @@ class Checker:
         for x in moved:
             v = self.vars[x]; v.nil = set(); v.maybe.add((x,)); v.moved.add((x,))
         self.types[id(a)] = (caps, [(x, self.vars[x].t) for x in moved])
+        if "frame" not in self.rules.off:                                # M18: what it captured is kept in the block that wrote it
+            x = f"$captures{id(a)}"
+            if x not in self.vars: self.vars[x] = Var(INT, "local", frozenset()); self.scopes[-1].append(x)
+            b.add(("place", (x,), "r", False))
         return self.temp(ft, b)
 
     def need(self, x):
@@ -875,7 +879,7 @@ class Case:
     def thrown(self, far=False): return self.v.thrown(far) if isinstance(self.v, Case) and self.v.tag == "in" else Thrown(self.t, self.v, far)
 
 class Clo:
-    hook = None
+    hook, frame = None, [True]
     """A closure at run time: captured places with their own borrows, and moved-in values."""
     def __init__(self, a, caps, owned): self.ft, self.names, self.body, self.caps, self.owned, self.busy = a[1], a[2], a[3], caps, owned, False
     def writes(self): return any(t.m == "w" for _, _, t in self.caps)
@@ -913,7 +917,7 @@ class Run:
     inside = None                                 # while a callee runs: use everything else it was given
     def __init__(self, prog, seed, strict):
         self.fns, self.rng, self.strict, self.fuel = {f.name: f for f in prog}, random.Random(seed), strict, 4000
-        self.linears, self.temps = 0, []
+        self.linears, self.temps, self.frame = 0, [], [True]
 
     def main(self, f):
         try: self.invoke(f, [])
@@ -1067,9 +1071,11 @@ class Run:
         owned = []
         for x, t in moved:
             n, _ = self.at(env, (x,), "w"); owned.append((x, t, self.read(n))); self.bury(n)
-        return Clo(a, [(p, *self.view(n, tag, k)) for p, n, tag, k in c], owned)
+        f = Clo(a, [(p, *self.view(n, tag, k)) for p, n, tag, k in c], owned)
+        f.frame = self.frame; return f
 
     def run_closure(self, f, args):
+        if not f.frame[0]: raise Stuck("the captures of a closure are gone")
         if f.busy and f.writes(): raise Stuck("a closure was entered again while running")
         busy, f.busy = f.busy, True
         try:
@@ -1213,7 +1219,9 @@ class Run:
         mine = []
         def bind(x, t, v): env[x] = (self.new(t, v), None); mine.append(x)
         if given: bind(*given)
+        around, self.frame = self.frame, [True]
         def close():
+            self.frame[0] = False; self.frame = around
             for x in reversed(mine): self.kill(env, x)
         try:
             for s in body:

@@ -29,6 +29,7 @@ add = lambda p: ("assign", v(p), I)
 once = func("once", [("f", "read", F0)], run("f"))
 twice = func("twice", [("f", "read", F0)], run("f"), run("f"))
 wrap = func("wrap", [("f", "sink", F0)], ("return", make("K", mv("f"))), ret=St("K"))
+hold = func("hold", [("w", "read", W)], ("return", call("wrap", fn(F0, "", use(rd("w"))))), ret=St("K"))
 job = func("job", [("f", "sink", FL)], run("f"))
 arena, cell = let("k", ("new", ARENA)), let("k", ("new", Cell(OL)))
 endcell = [let("rest", call("uncell", sk(mv("k")))), ("if", ("isnil", v("rest")), [], [use(sk(("unwrap", ("take", v("rest")))))])]
@@ -96,6 +97,9 @@ CONFORMANCE = [
 CLOSURES = [
     ("A59 bad: a kept closure changes what is viewed", False, [wrap, main(let("n", I), let("k", call("wrap", fn(F0, "", add("n")))), let("r", br("r", "n")), do_(("callv", v("k.f"), [])), use(rd("r")))]),
     ("A59 ok", True, [wrap, main(let("n", I), let("k", call("wrap", fn(F0, "", add("n")))), do_(("callv", v("k.f"), [])), add("n"))]),
+    ("A60 bad: return a closure that was written here", False, [wrap, hold, main(let("x", I), let("w", br("w", "x")), let("k", call("hold", rd("w"))), do_(("callv", v("k.f"), [])))]),
+    ("A61 bad: keep one past the block that wrote it", False, [wrap, main(let("n", I), let("k", call("wrap", fn(F0, "", add("n")))), ("if", None, [("assign", v("k"), call("wrap", fn(F0, "", add("n"))))], []), do_(("callv", v("k.f"), [])))]),
+    ("A61 ok: used within the block", True, [wrap, main(let("n", I), let("k", call("wrap", fn(F0, "", add("n")))), ("if", None, [("assign", v("k"), call("wrap", fn(F0, "", add("n")))), do_(("callv", v("k.f"), []))], []), add("n"))]),
     ("C1 ok: change a captured local, called twice", True, [twice, main(let("n", I), do("twice", fn(F0, "", add("n"))), add("n"))]),
     ("C2 bad: the captured place is also an argument", False, [func("apply", [("x", "inout", INT), ("f", "read", F0)], run("f"), add("x")), main(let("n", I), do("apply", io("n"), fn(F0, "", add("n"))))]),
     ("C3 bad: f({ f({}) })", False, [func("nest", [("f", "read", FH)], run("f", fn(F0, "", run("f", fn(F0, ""))))), main()]),

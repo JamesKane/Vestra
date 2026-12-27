@@ -72,7 +72,7 @@ while its pieces are live. A34 and A35 now fail at the declaration (`needs-disjo
 and A48-A51 stand for the four holes. A52-A54 stand for the three it found in the
 closure rules. Outside `effects/`, 64 of 91 programs now behave as predicted; the build
 cannot compile the controls of A52-A54, so it says nothing about them. A27 is the new failure: the build still
-refuses to use the two pieces together. A55 and A56 stand for H8 and H9, found later, and A57-A59 for M1, M8 and M9 of `docs/06-model-coverage.md`; the build has not been run on them.
+refuses to use the two pieces together. A55 and A56 stand for H8 and H9, found later, and A57-A61 for M1, M8, M9 and M18 of `docs/06-model-coverage.md`; the build has not been run on them.
 
 This does not show that the rules are enforced. On new programs the compiler had
 not seen, it accepted 23 of 78 mistakes and rejected 4 of 34 legal programs. See
@@ -119,7 +119,7 @@ code), **blocked** (rests on something the spec does not define),
 | A24–A27, X4 | Written for the five decisions below |
 | A28–A32, X5 | Written for the fourth review's findings; closed or legal on the author's reading |
 | A33–A44, X6–X8 | Written for the rules added on 2026-12-23; the author's reading only |
-| A45–A59 | Written for later corrections; the author's reading only. The core calculus models what is behind A48–A59 |
+| A45–A61 | Written for later corrections; the author's reading only. The core calculus models what is behind A48–A61 |
 | X9–X13, A62 | Written for the two exceptions to the feature freeze and the corrections that came from the kernel spikes (SPEC.md §16); the author's reading only. The build has not been run on them |
 | X2 | The control is rejected: a type holding a `RawCell` cannot even be moved to another core. Rust accepts this because moving and sharing are separate properties there |
 
