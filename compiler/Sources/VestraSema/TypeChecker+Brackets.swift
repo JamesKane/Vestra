@@ -243,6 +243,11 @@ extension TypeChecker {
                 return types.intern(.nominal(sym, []))
             }
             return types.errorType
+        case .binary(.bitOr, let lhs, let rhs):
+            // An error set, as in `Result[T, A | B]` written in an expression (§9).
+            let members = [resolveExprAsType(lhs), resolveExprAsType(rhs)]
+            if members.contains(types.errorType) { return types.errorType }
+            return types.errorSet(members) ?? types.errorType
         case .bracketApply(let base, let args):
             // A generic type written with its arguments inside brackets.
             guard case .nominal(let sym, _) = types[resolveExprAsType(base)] else { return types.errorType }

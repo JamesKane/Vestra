@@ -360,4 +360,9 @@ struct OwnershipAuditTests {
         #expect(accepted("func f(_ a: sink [3]Int) { for x in sink a { if x == 1 { return } } }"))
         #expect(!accepted("func f(_ a: sink [3]L) { for x in sink a { eat(x)\n break } }"))
     }
+
+    @Test("An error set written in an expression's brackets is one")
+    func errorSetInExpression() {
+        #expect(accepted("nonescaping struct V { var at: Span[Int] }\nfunc f() { let r: Result[Int, Int | V] = Result[Int, Int | V].ok(1)\n _ = r }"))
+    }
 }
