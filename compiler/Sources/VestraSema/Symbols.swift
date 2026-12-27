@@ -371,6 +371,13 @@ public final class SymbolTable {
 
         let optionalSym = addBuiltinEnum("Optional", cases: ["none", "some"], typeParams: ["T"])
         let resultSym = addBuiltinEnum("Result", cases: ["ok", "err"], typeParams: ["T", "E"])
+        // `ok(T)` and `err(E)` (§9).
+        if case .enum(var result) = syms[Int(resultSym.rawValue)] {
+            result.cases = zip(result.cases, result.genericParams).map { c, param in
+                EnumCaseInfo(name: c.name, payloads: [(nil, types.intern(.typeParam(param.symbol)))], rawValue: nil, span: dummySpan)
+            }
+            syms[Int(resultSym.rawValue)] = .enum(result)
+        }
         let ptrSym = addBuiltinStruct("Ptr", typeParams: ["T"])
         let mutPtrSym = addBuiltinStruct("MutPtr", typeParams: ["T"])
         let spanSym = addBuiltinStruct("Span", modifiers: [.nonescaping], typeParams: ["T"])

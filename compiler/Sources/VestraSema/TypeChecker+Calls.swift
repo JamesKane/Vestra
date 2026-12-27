@@ -6,7 +6,37 @@ import VestraSyntax
 extension TypeChecker {
     // MARK: - Calls
 
+    /// `.name(...)` where an enum is expected builds that case.
+    private func checkImplicitCase(_ calleeExpr: ExprID, _ args: [CallArg], expected: TypeID?, at span: SourceSpan) -> TypeID? {
+        guard case .implicitMember(let name) = currentAST.arena[calleeExpr].kind, let expected else { return nil }
+        let target = unwrapOptionalIfNeeded(expected)
+        guard case .nominal(let sym, let targs) = types[target], case .enum(let e) = symbols[sym],
+              let found = e.cases.first(where: { $0.name == name }), !found.payloads.isEmpty else { return nil }
+        let subst = rules.buildSubstitution(params: e.genericParams, args: targs)
+        exprTypes[currentFile, default: [:]][calleeExpr] = target
+        if args.count != found.payloads.count {
+            diagnostics.error(.typeMismatch, "`.\(name)` takes \(found.payloads.count) value(s), found \(args.count)", at: span)
+        }
+        for (index, arg) in args.enumerated() {
+            guard index < found.payloads.count else { _ = checkExpr(arg.expr, expected: nil); continue }
+            let payload = found.payloads[index]
+            if arg.label != payload.label {
+                diagnostics.error(.typeMismatch, "argument label mismatch in `.\(name)`", at: arg.span)
+            }
+            let type = rules.substitute(payload.type, with: subst)
+            checkAssignable(from: checkExpr(arg.expr, expected: type), to: type, at: arg.span)
+        }
+        return target
+    }
+
     func checkCall(calleeExpr: ExprID, args: [CallArg], expected: TypeID?, at span: SourceSpan) -> TypeID {
+        if let built = checkImplicitCase(calleeExpr, args, expected: expected, at: span) { return built }
+        let result = checkPlainCall(calleeExpr: calleeExpr, args: args, expected: expected, at: span)
+        guard case .optionalMember = currentAST.arena[calleeExpr].kind, result != types.errorType else { return result }
+        return types.optional(result)
+    }
+
+    private func checkPlainCall(calleeExpr: ExprID, args: [CallArg], expected: TypeID?, at span: SourceSpan) -> TypeID {
         let calleeTy = checkExpr(calleeExpr, expected: nil)
         if calleeTy == types.errorType {
             for a in args { _ = checkExpr(a.expr, expected: nil) }
@@ -109,7 +139,12 @@ extension TypeChecker {
         }
 
         // Regular function / method / closure call
-        guard case .function(let calleeTraits, _, _, _, let fnParams, let fnCaps, let fnThrowsTy, let retTy) = types[callableSignature(calleeTy)] else {
+        var signature = calleeTy
+        // `a?.method()` calls the method when there is an `a`.
+        if case .optionalMember = currentAST.arena[calleeExpr].kind, case .optional(let inner) = types[calleeTy] {
+            signature = inner
+        }
+        guard case .function(let calleeTraits, _, _, _, let fnParams, let fnCaps, let fnThrowsTy, let retTy) = types[callableSignature(signature)] else {
             diagnostics.error(.typeMismatch, "cannot call value of type `\(types.format(calleeTy, symbols: symbols))`", at: span)
             return types.errorType
         }

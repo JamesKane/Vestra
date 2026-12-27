@@ -1108,3 +1108,18 @@ struct Guard { var n: Int
         #expect(diag.hasErrors, "\(bad)")
     }
 }
+
+@Test func resultCasesAndOptionalCallsAreUsable() {
+    let (_, ok, sm) = checkSources(files: [("ok.vst", """
+    module ok
+    enum E { case a, b }
+    struct S { var n: Int
+     func get() -> Int { self.n } }
+    func f() throws(E) -> Int { 1 }
+    func h() -> Int { match f() { case .ok(let v): v
+     case .err(_): 0 } }
+    func g() -> Result[Int, E] { .ok(1) }
+    func m(_ o: S?) -> Int? { o?.get() }
+    """)])
+    #expect(!ok.hasErrors, "\(ok.renderAll(using: sm))")
+}
