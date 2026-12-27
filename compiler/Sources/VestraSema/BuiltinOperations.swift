@@ -50,6 +50,22 @@ extension TypeChecker {
         return funcType(of: f, subst: [:])
     }
 
+    /// §12.3: integers of at least 32 bits, `Float64` and pointers.
+    func checkVariadicArgument(_ ty: TypeID, _ arg: CallArg) {
+        if arg.label != nil || arg.isInout {
+            diagnostics.error(.typeMismatch, "a variable argument has no label and no `&`", at: arg.span)
+        }
+        let fits: Bool
+        switch types[ty] {
+        case .primitive(let p): fits = ["Int", "UInt", "Int64", "UInt64", "Int32", "UInt32", "Float64"].contains(p.rawValue)
+        case .nominal(let sym, _): fits = sym == symbols.ptrSym || sym == symbols.mutPtrSym
+        default: fits = ty == types.errorType
+        }
+        if !fits {
+            diagnostics.error(.typeMismatch, "a variable argument is an integer of at least 32 bits, a `Float64` or a pointer, not `\(types.format(ty, symbols: symbols))` (§12.3)", at: arg.span)
+        }
+    }
+
     /// Neither the result, an error, nor a suspension may carry a view of one
     /// thread's instance to another.
     func checkThreadLocalAccess(_ callee: SymbolID, _ inferred: [SymbolID: TypeArg], at span: SourceSpan) {

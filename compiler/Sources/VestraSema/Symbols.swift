@@ -150,6 +150,8 @@ public struct EnumSymbol: Sendable {
     public var assertedSendableNeeds: [AssertedNeed] = []
     public var assertedShareableNeeds: [AssertedNeed] = []
     public var isBuiltin: Bool = false
+    public var hasDeinit: Bool = false
+    public var isDeinitNoPanic: Bool = false
 }
 
 public struct ProtocolSymbol: Sendable {
@@ -189,6 +191,7 @@ public struct FuncSymbol: Sendable {
     public var returnType: TypeID
     /// The `@stack(max:)` of a protocol requirement (§12.7).
     public var stackBudget: UInt64? = nil
+    public var isVariadic: Bool = false
     public var isBuiltin: Bool = false
 }
 

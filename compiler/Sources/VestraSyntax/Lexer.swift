@@ -281,6 +281,9 @@ public struct Lexer {
         if peek() == 0x30 { // '0'
             let next = peek(1)
             if next == 0x78 || next == 0x58 { // 0x
+                if next != 0x78 {
+                    diagnostics.error(.syntax, "a radix prefix is written in lowercase: `0x`", at: span(from: start, to: pos + 2))
+                }
                 pos += 2
                 let hasDigit = Self.isHexDigit(peek())
                 while !isAtEnd && (Self.isHexDigit(peek()) || peek() == 0x5F) { pos += 1 }
@@ -291,6 +294,9 @@ public struct Lexer {
                 return .intLiteral
             }
             if next == 0x6F || next == 0x4F { // 0o
+                if next != 0x6F {
+                    diagnostics.error(.syntax, "a radix prefix is written in lowercase: `0o`", at: span(from: start, to: pos + 2))
+                }
                 pos += 2
                 let hasDigit = Self.isOctDigit(peek())
                 while !isAtEnd && (Self.isOctDigit(peek()) || peek() == 0x5F) { pos += 1 }
@@ -301,6 +307,9 @@ public struct Lexer {
                 return .intLiteral
             }
             if next == 0x62 || next == 0x42 { // 0b
+                if next != 0x62 {
+                    diagnostics.error(.syntax, "a radix prefix is written in lowercase: `0b`", at: span(from: start, to: pos + 2))
+                }
                 pos += 2
                 let hasDigit = Self.isBinDigit(peek())
                 while !isAtEnd && (Self.isBinDigit(peek()) || peek() == 0x5F) { pos += 1 }
@@ -329,7 +338,7 @@ public struct Lexer {
             if peek() == 0x2B || peek() == 0x2D { pos += 1 }
             let expStart = pos
             while !isAtEnd && (Self.isDigit(peek()) || peek() == 0x5F) { pos += 1 }
-            if pos == expStart || !Self.isDigit(bytes[expStart]) {
+            if pos == expStart || bytes[expStart..<pos].contains(0x5F) {
                 diagnostics.error(.syntax, "expected digit in float exponent", at: span(from: start, to: pos))
             }
         }

@@ -752,6 +752,7 @@ public final class VILVerifier {
             return !program.rules.conforms(type, to: program.symbols.trivialProtoSym, typeParamBounds: fn.typeParamBounds)
         case .nominal(let sym, _):
             if case .struct(let s) = program.symbols[sym], s.hasDeinit, !s.isDeinitNoPanic { return true }
+            if case .enum(let e) = program.symbols[sym], e.hasDeinit, !e.isDeinitNoPanic { return true }
         default:
             break
         }

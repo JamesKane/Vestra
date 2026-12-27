@@ -27,6 +27,7 @@ extension TypeChecker {
             return !rules.conforms(type, to: symbols.trivialProtoSym, typeParamBounds: typeParamBounds)
         case .nominal(let sym, _):
             if case .struct(let s) = symbols[sym], s.hasDeinit { return true }
+            if case .enum(let e) = symbols[sym], e.hasDeinit { return true }
         default:
             break
         }

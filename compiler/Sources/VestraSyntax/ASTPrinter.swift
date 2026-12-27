@@ -102,6 +102,12 @@ public struct ASTPrinter {
             indent += 2
             for member in e.members {
                 switch member {
+                case .deinit(let dAttrs, let dVis, let body, _):
+                    line("(deinit \(formatAttrsPrefix(dAttrs))[\(dVis.rawValue)]")
+                    indent += 2
+                    printBlock(body)
+                    indent -= 2
+                    line(")")
                 case .case(let c):
                     let payloadStr: String
                     if !c.payloads.isEmpty {

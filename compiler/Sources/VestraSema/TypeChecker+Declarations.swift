@@ -130,6 +130,7 @@ extension TypeChecker {
                 span: fn.span,
                 returnType: types.unitType
             )
+            sym.isVariadic = fn.isVariadic
             sym.genericParams = collectGenericParamSymbols(fn.generics)
             let id = symbols.addSymbol(.func(sym))
             registerTopLevel(id, named: fn.name, in: moduleID, attrs: fn.attributes, at: fn.span)
@@ -197,6 +198,9 @@ extension TypeChecker {
         currentAST = ast
         var map: [String: ModuleID] = [:]
         for imp in ast.imports {
+            validateWhenAttributes(imp.attributes)
+            // An import gated out by `@when` is not looked for (§10).
+            if imp.attributes.contains(where: { $0.args.count == 1 && evalConstExpr($0.args[0].expr) == .bool(false) }) { continue }
             let full = imp.path.joined
             if let modID = symbols.findModule(fullName: full) {
                 let short = imp.path.parts.last ?? full
@@ -405,6 +409,7 @@ extension TypeChecker {
         sym.staticMethods = staticMethods
         sym.consts = consts
         sym.hasDeinit = hasDeinit
+        checkNoLinearDeinit(sym.modifiers, hasDeinit: hasDeinit, at: s.span)
         sym.isPacked = s.attributes.contains { attribute in
             attribute.name == "repr" && attribute.args.contains {
                 if case .ident("packed") = currentAST.arena[$0.expr].kind { return true }
@@ -412,6 +417,13 @@ extension TypeChecker {
             }
         }
         symbols.updateSymbol(symID) { $0 = .struct(sym) }
+    }
+
+    /// A `linear` type is consumed explicitly and has no `deinit` (§5.5).
+    func checkNoLinearDeinit(_ modifiers: [StructModifier], hasDeinit: Bool, at span: SourceSpan) {
+        if hasDeinit && modifiers.contains(.linear) {
+            diagnostics.error(.typeMismatch, "a `linear` type has no `deinit` (§5.5)", at: span)
+        }
     }
 
     func resolveEnumDecl(_ e: EnumDecl, symID: SymbolID) {
@@ -434,6 +446,10 @@ extension TypeChecker {
                 let payloads = c.payloads.map { ($0.label, resolveType($0.type)) }
                 let rv = c.rawValue.flatMap { evalConstExpr($0) }
                 cases.append(EnumCaseInfo(name: c.name, payloads: payloads, rawValue: rv, span: c.span))
+            case .deinit(let attributes, _, _, _):
+                sym.hasDeinit = true
+                sym.isDeinitNoPanic = attributes.contains { $0.name == "nopanic" }
+                checkNoLinearDeinit(sym.modifiers, hasDeinit: true, at: e.span)
             case .decl(let mDeclID):
                 switch currentAST.arena[mDeclID].kind {
                 case .function(let fn):
@@ -1057,6 +1073,7 @@ extension TypeChecker {
             span: fn.span,
             returnType: types.unitType
         )
+        sym.isVariadic = fn.isVariadic
         sym.genericParams = collectGenericParamSymbols(fn.generics)
         let id = symbols.addSymbol(.func(sym))
         resolveFuncSignature(fn, symID: id, ownerType: ownerType)

@@ -81,8 +81,11 @@ public struct Parser {
         return current
     }
 
-    private mutating func expectIdent(_ message: String = "expected identifier") -> (String, SourceSpan) {
+    private mutating func expectIdent(_ message: String = "expected identifier", allowWildcard: Bool = false) -> (String, SourceSpan) {
         if current.kind == .ident {
+            if !allowWildcard && isContextual("_") {
+                diagnostics.error(.syntax, "a bare `_` is not a name", at: current.span)
+            }
             let tok = advance()
             return (text(of: tok), tok.span)
         }
@@ -111,6 +114,12 @@ public struct Parser {
             saw = true
         }
         return saw
+    }
+
+    private mutating func requireLineEnd() {
+        if !consumeOptionalSemicolons() && !isAtEnd && !current.hasLeadingNewline {
+            diagnostics.error(.syntax, "expected newline or ';'", at: current.span)
+        }
     }
 
     private mutating func checkSeparator(sawSemicolon: Bool, afterFirst: Bool, context: String) {
@@ -148,28 +157,41 @@ public struct Parser {
         var moduleName: DottedName? = nil
         if match(.kwModule) {
             moduleName = parseDottedName()
-            consumeOptionalSemicolons()
+            requireLineEnd()
         } else {
             diagnostics.error(.syntax, "expected `module` declaration at start of file", at: current.span)
         }
 
         var forbids: [ForbidDecl] = []
-        while current.kind == .kwForbid {
-            let start = advance().span
-            var caps: [TypeExprID] = [parseType()]
-            while match(.comma) {
-                caps.append(parseType())
-            }
-            forbids.append(ForbidDecl(capabilities: caps, span: start.merged(with: previous.span)))
-            consumeOptionalSemicolons()
-        }
-
         var imports: [ImportDecl] = []
-        while current.kind == .kwImport {
+        while true {
+            if current.kind == .kwForbid {
+                let start = advance().span
+                var caps: [TypeExprID] = [parseType()]
+                while match(.comma) {
+                    caps.append(parseType())
+                }
+                forbids.append(ForbidDecl(capabilities: caps, span: start.merged(with: previous.span)))
+                requireLineEnd()
+                continue
+            }
+            let savedIndex = index
+            let savedDiagCount = diagnostics.diagnostics.count
+            let savedAttributeCount = allAttributes.count
+            let attrs = parseAttributes()
+            guard current.kind == .kwImport else {
+                index = savedIndex
+                diagnostics.truncate(to: savedDiagCount)
+                allAttributes.removeSubrange(savedAttributeCount...)
+                break
+            }
+            for attribute in attrs where attribute.name != "when" {
+                diagnostics.error(.syntax, "`import` takes only `@when`", at: attribute.span)
+            }
             let start = advance().span
             let path = parseDottedName()
-            imports.append(ImportDecl(path: path, span: start.merged(with: path.span)))
-            consumeOptionalSemicolons()
+            imports.append(ImportDecl(attributes: attrs, path: path, span: start.merged(with: path.span)))
+            requireLineEnd()
         }
 
         var decls: [DeclID] = []
@@ -255,11 +277,15 @@ public struct Parser {
         }
 
         let attrs = parseAttributes()
+        let written = [.kwPrivate, .kwInternal, .kwPackage, .kwPublic].contains(current.kind)
         let vis = parseVisibility()
+        if (written || !attrs.isEmpty) && (current.kind == .kwComptime && peek().kind == .lBrace || current.kind == .ident && isAsmStart) {
+            diagnostics.error(.syntax, "a module-scope `comptime` block or `asm` takes no attribute or visibility", at: startSpan)
+        }
 
         switch current.kind {
         case .kwComptime:
-            if peek().kind == .lBrace && attrs.isEmpty {
+            if peek().kind == .lBrace {
                 advance()
                 let block = parseBlock()
                 return arena.addDecl(DeclNode(kind: .comptimeBlock(block), span: startSpan.merged(with: block.span)))
@@ -324,6 +350,7 @@ public struct Parser {
         let (name, _) = expectIdent("expected function name")
         let generics = current.kind == .lBracket ? parseGenericParams() : []
         let params = parseFuncParams()
+        let isVariadic = variadicParams
         let effects = parseEffectClause()
         var returnType: TypeExprID? = nil
         if match(.arrow) {
@@ -335,6 +362,9 @@ public struct Parser {
             body = parseBlock()
         }
         let endSpan = body?.span ?? previous.span
+        if isVariadic && (!attrs.contains { $0.name == "extern" } || body != nil) {
+            diagnostics.error(.syntax, "only a foreign `@extern` declaration ends in `...` (§12.3)", at: startSpan)
+        }
         let fn = FuncDecl(
             attributes: attrs,
             visibility: vis,
@@ -351,13 +381,16 @@ public struct Parser {
             safetyComment: safetyComment,
             span: startSpan.merged(with: endSpan)
         )
-        return arena.addDecl(DeclNode(kind: .function(fn), span: fn.span))
+        var declared = fn
+        declared.isVariadic = isVariadic
+        return arena.addDecl(DeclNode(kind: .function(declared), span: fn.span))
     }
 
     private mutating func parseGenericParams() -> [GenericParam] {
         expect(.lBracket, "expected `[`")
         insideDelims += 1
         var params: [GenericParam] = []
+        rejectEmptyList(.rBracket, "a generic parameter list")
         while !isAtEnd && current.kind != .rBracket {
             let before = index
             let start = current.span
@@ -382,7 +415,7 @@ public struct Parser {
                 }
                 params.append(GenericParam(kind: .type(name: name, bound: bound), span: start.merged(with: bound != nil ? previous.span : nameSpan)))
             }
-            if !match(.comma) { break }
+            if !matchListComma() { break }
             if index == before { advance() }
         }
         insideDelims -= 1
@@ -390,20 +423,32 @@ public struct Parser {
         return params
     }
 
+    private var variadicParams = false
+
     private mutating func parseFuncParams() -> [FuncParam] {
         expect(.lParen, "expected `(` for parameter list")
         insideDelims += 1
         var params: [FuncParam] = []
+        variadicParams = false
         while !isAtEnd && current.kind != .rParen {
             let before = index
             let start = current.span
-            let (firstText, _) = expectIdent("expected parameter name or `_`")
+            if current.kind == .dotDot && peek().kind == .dot && !params.isEmpty {
+                advance()
+                advance()
+                variadicParams = true
+                break
+            }
+            let (firstText, _) = expectIdent("expected parameter name or `_`", allowWildcard: true)
             let label: String?
             let name: String
             if current.kind == .ident {
                 label = (firstText == "_") ? nil : firstText
                 (name, _) = expectIdent("expected internal parameter name")
             } else {
+                if firstText == "_" {
+                    diagnostics.error(.syntax, "a parameter needs a name after `_`", at: current.span)
+                }
                 label = (firstText == "_") ? nil : firstText
                 name = firstText
             }
@@ -422,7 +467,7 @@ public struct Parser {
                 defaultValue: defVal,
                 span: start.merged(with: previous.span)
             ))
-            if !match(.comma) { break }
+            if !matchListComma() { break }
             if index == before { advance() }
         }
         insideDelims -= 1
@@ -576,6 +621,9 @@ public struct Parser {
             if modifiers.contains(mod) {
                 diagnostics.error(.syntax, "duplicate modifier '\(mod.rawValue)'", at: modSpan)
             } else {
+                if let last = modifiers.last, last == .nonescaping || (mod == .linear && last == .capability) {
+                    diagnostics.error(.syntax, "'\(mod.rawValue)' is written before '\(last.rawValue)'", at: modSpan)
+                }
                 modifiers.append(mod)
             }
         }
@@ -650,8 +698,8 @@ public struct Parser {
         if modifiers.contains(.capability) {
             diagnostics.error(.syntax, "`capability` modifier is not valid on an `enum`", at: startSpan)
         }
-        if modifiers.contains(.unique) {
-            diagnostics.error(.syntax, "`unique` modifier is not valid on an `enum`", at: startSpan)
+        if modifiers.contains(.linear) && modifiers.contains(.unique) {
+            diagnostics.error(.syntax, "`linear` and `unique` cannot both appear on an enum", at: startSpan)
         }
         expect(.kwEnum, "expected `struct` or `enum`")
         let (name, _) = expectIdent("expected enum name")
@@ -682,7 +730,10 @@ public struct Parser {
                 let mSafety = current.leadingSafetyComment
                 let mAttrs = parseAttributes()
                 let mVis = parseVisibility()
-                if current.kind == .kwConst {
+                if match(.kwDeinit) {
+                    let body = parseBlock()
+                    members.append(.deinit(attributes: mAttrs, visibility: mVis, body: body, span: mStart.merged(with: body.span)))
+                } else if current.kind == .kwConst {
                     members.append(.decl(parseConstDecl(attrs: mAttrs, vis: mVis, startSpan: mStart)))
                 } else if current.kind == .kwFunc || current.kind == .kwComptime || current.kind == .kwStatic || current.kind == .kwInout || current.kind == .kwSink {
                     members.append(.decl(parseFuncDecl(attrs: mAttrs, vis: mVis, safetyComment: mSafety, startSpan: mStart)))
@@ -725,7 +776,7 @@ public struct Parser {
                 }
                 let pty = parseType()
                 payloads.append(EnumCasePayload(label: label, type: pty, span: pStart.merged(with: previous.span)))
-                if !match(.comma) { break }
+                if !matchListComma() { break }
                 if index == before { advance() }
             }
             insideDelims -= 1
@@ -782,9 +833,19 @@ public struct Parser {
                 members.append(.comptimeRequirement(block, span: mStart.merged(with: block.span)))
             } else {
                 let mAttrs = parseAttributes()
+                if [.kwPrivate, .kwInternal, .kwPackage, .kwPublic].contains(current.kind) {
+                    diagnostics.error(.syntax, "a protocol member takes no visibility", at: current.span)
+                }
                 let mVis = parseVisibility()
                 if current.kind == .kwFunc || current.kind == .kwComptime || current.kind == .kwStatic || current.kind == .kwInout || current.kind == .kwSink {
                     let fn = parseFuncDecl(attrs: mAttrs, vis: mVis, safetyComment: nil, startSpan: mStart)
+                    if case .function(let f) = arena[fn].kind {
+                        if f.isComptime && f.body == nil {
+                            diagnostics.error(.syntax, "a `comptime` default needs its block", at: f.span)
+                        } else if !f.isComptime && f.body != nil {
+                            diagnostics.error(.syntax, "only a `comptime func` requirement has a body", at: f.span)
+                        }
+                    }
                     members.append(.decl(fn))
                 } else {
                     diagnostics.error(.syntax, "unexpected token '\(text(of: current))' in protocol body", at: current.span)
@@ -889,6 +950,9 @@ public struct Parser {
         if match(.colon) {
             ty = parseType()
         }
+        if current.hasLeadingNewline && previous.kind != .colon {
+            diagnostics.error(.syntax, "a line beginning with `=` does not continue the one before", at: current.span)
+        }
         expect(.eq, "expected `=` in `const` declaration")
         let value = parseExpr()
         let c = ConstDecl(
@@ -967,10 +1031,12 @@ public struct Parser {
         let base = parsePrimaryType()
         var result = base
         // Postfix `?` binds tighter than leading `[N]` because parsePrimaryType for `[N]T` calls parseType() for `T`.
-        while current.kind == .question && !current.hasLeadingNewline {
-            let qSpan = advance().span
-            let fullSpan = arena[result].span.merged(with: qSpan)
-            result = arena.addType(TypeExprNode(kind: .optional(result), span: fullSpan))
+        while (current.kind == .question || current.kind == .questionQuestion) && continuesLine {
+            let token = advance()
+            let fullSpan = arena[result].span.merged(with: token.span)
+            for _ in 0..<(token.kind == .questionQuestion ? 2 : 1) {
+                result = arena.addType(TypeExprNode(kind: .optional(result), span: fullSpan))
+            }
         }
         return result
     }
@@ -989,7 +1055,7 @@ public struct Parser {
         }
 
         // Function type starting with `@attr`, `nonescaping`, or `[Brand](...) -> R`
-        if current.kind == .at || current.kind == .kwNonescaping || current.kind == .kwLinear || current.kind == .kwFn || isBrandFunctionTypeStart() {
+        if current.kind == .at || current.kind == .kwNonescaping || current.kind == .kwLinear || current.kind == .kwFn {
             return parseFunctionType()
         }
 
@@ -1013,14 +1079,18 @@ public struct Parser {
             if current.kind == .rParen {
                 let end = advance().span
                 insideDelims -= 1
+                diagnostics.error(.syntax, "`()` is not a type: write `Unit`", at: start.merged(with: end))
                 return arena.addType(TypeExprNode(kind: .tuple([]), span: start.merged(with: end)))
             }
             let first = parseType()
-            if match(.comma) {
+            if matchListComma() {
                 var elems = [first]
                 while !isAtEnd && current.kind != .rParen {
                     elems.append(parseType())
-                    if !match(.comma) { break }
+                    if !matchListComma() { break }
+                }
+                if elems.count < 2 {
+                    diagnostics.error(.syntax, "a tuple has two or more elements", at: current.span)
                 }
                 insideDelims -= 1
                 let end = expect(.rParen, "expected `)` after tuple type").span
@@ -1040,31 +1110,46 @@ public struct Parser {
             path = parseDottedName()
         }
         var gargs: [GenericArg] = []
-        if current.kind == .lBracket && !current.hasLeadingNewline {
+        if current.kind == .lBracket && continuesLine {
             gargs = parseGenericArgs()
         }
         return arena.addType(TypeExprNode(kind: .named(path: path, genericArgs: gargs), span: start.merged(with: previous.span)))
     }
 
     private mutating func parseBoundList() -> [TypeExprID] {
-        var bounds: [TypeExprID] = [parseType()]
-        while match(.amp) {
-            bounds.append(parseType())
-        }
+        var bounds: [TypeExprID] = []
+        repeat {
+            let grouped = current.kind == .lParen
+            let bound = parseType()
+            if case .optional = arena[bound].kind, !grouped {
+                diagnostics.error(.syntax, "`?` does not apply to a `dyn` or `some` bound: write `(dyn P)?`", at: arena[bound].span)
+            }
+            bounds.append(bound)
+        } while match(.amp)
         return bounds
     }
 
-    private func isBrandFunctionTypeStart() -> Bool {
-        guard current.kind == .lBracket else { return false }
-        var i = 1
-        while true {
-            let tok = peek(i)
-            if tok.kind == .rBracket {
-                return peek(i + 1).kind == .lParen
-            }
-            if tok.kind == .eof { return false }
-            if tok.kind != .ident && tok.kind != .comma { return false }
-            i += 1
+    /// Whether the current token can continue what precedes it (§3 rule 1).
+    private var continuesLine: Bool {
+        !current.hasLeadingNewline || insideDelims > 0
+    }
+
+    private var isTrailingSeparator: Bool {
+        previous.kind == .comma && [.rParen, .rBracket, .fatArrow].contains(current.kind)
+    }
+
+    /// The `,` between two items of a list. Only an array literal may end in one.
+    private mutating func matchListComma() -> Bool {
+        guard match(.comma) else { return false }
+        if isTrailingSeparator {
+            diagnostics.error(.syntax, "a trailing comma is only allowed in an array literal", at: previous.span)
+        }
+        return true
+    }
+
+    private mutating func rejectEmptyList(_ closing: TokenKind, _ what: String) {
+        if current.kind == closing {
+            diagnostics.error(.syntax, "\(what) may not be empty", at: current.span)
         }
     }
 
@@ -1155,6 +1240,7 @@ public struct Parser {
         expect(.lBracket, "expected `[`")
         insideDelims += 1
         var args: [GenericArg] = []
+        rejectEmptyList(.rBracket, "a generic argument list")
         while !isAtEnd && current.kind != .rBracket {
             let before = index
             let start = current.span
@@ -1174,7 +1260,7 @@ public struct Parser {
                 let e = parseExpr()
                 args.append(GenericArg(kind: .expr(e), span: start.merged(with: previous.span)))
             }
-            if !match(.comma) { break }
+            if !matchListComma() { break }
             if index == before { advance() }
         }
         insideDelims -= 1
@@ -1266,7 +1352,8 @@ public struct Parser {
         // `return expr?`
         if match(.kwReturn) {
             var val: ExprID? = nil
-            if !isAtEnd && !current.hasLeadingNewline && current.kind != .rBrace && current.kind != .semicolon {
+            // A line beginning with `.` continues this one (§3 rule 3).
+            if !isAtEnd && (!current.hasLeadingNewline || current.kind == .dot) && current.kind != .rBrace && current.kind != .semicolon {
                 val = parseExpr()
             }
             return arena.addStmt(StmtNode(kind: .return(val), span: start.merged(with: previous.span)))
@@ -1321,8 +1408,12 @@ public struct Parser {
         }
 
         // Expression or assignment `lvalue assign-op expr`
+        let parenthesized = current.kind == .lParen
         let expr = parseExpr()
-        if let assignOp = assignOpFor(current.kind) {
+        if let assignOp = assignOpFor(current.kind), continuesLine {
+            if parenthesized {
+                diagnostics.error(.syntax, "the target of an assignment may not be parenthesized", at: arena[expr].span)
+            }
             advance()
             let rhs = parseExpr()
             return arena.addStmt(StmtNode(
@@ -1503,6 +1594,9 @@ public struct Parser {
         expect(.kwFor, "expected `for`")
         let pat = parseBinder()
         expect(.kwIn, "expected `in` in `for` loop")
+        if case .inoutBinding = arena[pat].kind, current.kind == .kwSink {
+            diagnostics.error(.syntax, "`for inout` cannot take with `sink`", at: current.span)
+        }
         let isSink = match(.kwSink)
         let saved = allowClosureLiteral
         allowClosureLiteral = false
@@ -1848,6 +1942,9 @@ public struct Parser {
         case .lBracket:
             advance()
             insideDelims += 1
+            let headRule = allowClosureLiteral
+            allowClosureLiteral = true
+            defer { allowClosureLiteral = headRule }
             if current.kind == .rBracket {
                 let end = advance().span
                 insideDelims -= 1
@@ -1872,17 +1969,23 @@ public struct Parser {
         case .lParen:
             advance()
             insideDelims += 1
+            let headRule = allowClosureLiteral
+            allowClosureLiteral = true
+            defer { allowClosureLiteral = headRule }
             if current.kind == .rParen {
                 let end = advance().span
                 insideDelims -= 1
                 return arena.addExpr(ExprNode(kind: .unitLiteral, span: start.merged(with: end)))
             }
             let first = parseExpr()
-            if match(.comma) {
+            if matchListComma() {
                 var elems = [first]
                 while !isAtEnd && current.kind != .rParen {
                     elems.append(parseExpr())
-                    if !match(.comma) { break }
+                    if !matchListComma() { break }
+                }
+                if elems.count < 2 {
+                    diagnostics.error(.syntax, "a tuple has two or more elements", at: current.span)
                 }
                 insideDelims -= 1
                 let end = expect(.rParen, "expected `)` after tuple literal").span
@@ -1923,9 +2026,12 @@ public struct Parser {
         allowClosureLiteral = false
         let cond: IfCondition
         if current.kind == .kwLet || current.kind == .kwInout {
-            _ = match(.kwLet)
+            let isInout = !match(.kwLet)
             let pat = parseBinder()
             expect(.eq, "expected `=` in `if let`")
+            if isInout && current.kind == .kwSink {
+                diagnostics.error(.syntax, "an `inout` binding cannot take with `sink`", at: current.span)
+            }
             let isSink = match(.kwSink)
             let scrut = parseExpr()
             cond = .let(pattern: pat, isSink: isSink, scrutinee: scrut)
@@ -1940,6 +2046,9 @@ public struct Parser {
             if current.kind == .lBrace {
                 elseBranch = .block(parseBlock())
             } else {
+                if current.kind != .kwIf {
+                    diagnostics.error(.syntax, "`else` takes a block or another `if`", at: current.span)
+                }
                 elseBranch = .expr(parseExpr())
             }
         }
@@ -1959,6 +2068,7 @@ public struct Parser {
         let scrut = parseExpr()
         allowClosureLiteral = saved
         expect(.lBrace, "expected `{` to open `match` arms")
+        rejectEmptyList(.rBrace, "a `match`")
         var arms: [MatchArm] = []
         var sawSep = true
         while !isAtEnd && current.kind != .rBrace {
@@ -2073,9 +2183,10 @@ public struct Parser {
 
         var brands: [String] = []
         if match(.lBracket) {
+            rejectEmptyList(.rBracket, "a brand list")
             while current.kind == .ident {
                 brands.append(text(of: advance()))
-                if !match(.comma) { break }
+                if !matchListComma() { break }
             }
             if !match(.rBracket) { return restore(&self) }
         }
@@ -2099,7 +2210,7 @@ public struct Parser {
             }
             modes.append(mode)
             types.append(type)
-            if !match(.comma) { break }
+            if !matchListComma() { break }
         }
         if !match(.fatArrow) || diagnostics.diagnostics.count != savedDiagCount { return restore(&self) }
         let written = row != nil || types.contains { $0 != nil }
@@ -2111,7 +2222,7 @@ public struct Parser {
         while !isAtEnd && current.kind != closing {
             let before = index
             args.append(parseSingleCallArg())
-            if !match(.comma) { break }
+            if !matchListComma() { break }
             if index == before { advance() }
         }
         return args
@@ -2135,6 +2246,7 @@ public struct Parser {
     /// Parses `e[bracket-arg, ...]` per SPEC §14 (`bracket-arg ::= arg | type | IDENT '=' type`).
     private mutating func parseBracketArgList() -> [BracketArg] {
         var args: [BracketArg] = []
+        rejectEmptyList(.rBracket, "a bracket-application")
         while !isAtEnd && current.kind != .rBracket {
             let before = index
             let start = current.span
@@ -2169,11 +2281,11 @@ public struct Parser {
                     index = savedIndex
                     insideDelims = savedDelims
                     diagnostics.truncate(to: savedDiagCount)
-                    let ty = parseType()
+                    let ty = parseErrorSetType()
                     args.append(BracketArg(kind: .type(ty), span: start.merged(with: previous.span)))
                 }
             }
-            if !match(.comma) { break }
+            if !matchListComma() { break }
             if index == before { advance() }
         }
         return args
@@ -2228,7 +2340,7 @@ public struct Parser {
                 while !isAtEnd && current.kind != .rParen {
                     let before = index
                     subpats.append(parsePattern(inCase: inCase))
-                    if !match(.comma) { break }
+                    if !matchListComma() { break }
                     if index == before { advance() }
                 }
                 insideDelims -= 1
@@ -2246,12 +2358,12 @@ public struct Parser {
                 return arena.addPattern(PatternNode(kind: .tuple([]), span: start.merged(with: end)))
             }
             let first = parsePattern(inCase: inCase)
-            if match(.comma) {
+            if matchListComma() {
                 var pats = [first]
                 while !isAtEnd && current.kind != .rParen {
                     let before = index
                     pats.append(parsePattern(inCase: inCase))
-                    if !match(.comma) { break }
+                    if !matchListComma() { break }
                     if index == before { advance() }
                 }
                 insideDelims -= 1
@@ -2259,6 +2371,7 @@ public struct Parser {
                 return arena.addPattern(PatternNode(kind: .tuple(pats), span: start.merged(with: end)))
             }
             insideDelims -= 1
+            diagnostics.error(.syntax, "a pattern may not be parenthesized", at: start.merged(with: current.span))
             expect(.rParen, "expected `)` after grouped pattern")
             return first
 
@@ -2288,7 +2401,11 @@ public struct Parser {
                     expect(.colon, "expected `:` after field name in struct pattern")
                     let fpat = parsePattern(inCase: inCase)
                     fields.append(FieldPattern(name: fname, pattern: fpat, span: fStart.merged(with: previous.span)))
-                    if !match(.comma) { break }
+                    if match(.dotDot) {
+                        hasRest = true
+                        break
+                    }
+                    if !matchListComma() { break }
                     if index == before { advance() }
                 }
                 insideDelims -= 1

@@ -163,6 +163,7 @@ struct SuspendCheck {
         if seen.contains(type) { return false }
         if case .nominal(let sym, let args) = program.types[type] {
             if case .struct(let s) = program.symbols[sym], s.hasDeinit { return true }
+            if case .enum(let e) = program.symbols[sym], e.hasDeinit { return true }
             if args.contains(where: { if case .type(let t) = $0 { return runsCode(t, seen.union([type])) }; return false }) {
                 return true
             }

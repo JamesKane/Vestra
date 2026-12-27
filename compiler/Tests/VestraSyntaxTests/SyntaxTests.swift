@@ -212,7 +212,6 @@ private func parseSource(_ src: String) -> (SourceFileAST, DiagnosticEngine, Sou
         "module m\nfunc f() { let a = 1 let b = 2 }\n",
         "module m\nfunc f() { do { let x = 1 } }\n",
         "module m\nlinear unique struct Bad { let x: Int }\n",
-        "module m\nunique enum Bad { case a }\n",
         "module m\nfunc f(_ a: Int, _ b: Int, _ c: Int) -> Bool { a < b < c }\n",
     ]
     for src in badCases {
@@ -302,4 +301,36 @@ private func parseSource(_ src: String) -> (SourceFileAST, DiagnosticEngine, Sou
     func f(addr: UInt) { let a = addr + 1; let b = addr(table[2]); p.addr() }
     """)
     #expect(!diag.hasErrors, "\(diag.renderAll(using: sm))")
+}
+
+@Test func parseFollowsTheGrammarOfSection14() {
+    let good = [
+        "module m\nunique enum E { case a\ndeinit {} }\n",
+        "module m\nfunc f(a: Int??) {}\n",
+        "module m\nconst N: Int = 2\nfunc f(a: [N](Int, Int)) {}\n",
+        "module m\nimport a\nforbid Extern\n@when(true) import b\n",
+        "module m\n@extern(\"C\") func printf(_ f: Ptr[UInt8], ...) -> Int32\n",
+    ]
+    for src in good {
+        let (_, diag, sm) = parseSource(src)
+        #expect(!diag.hasErrors, "\(src)\(diag.renderAll(using: sm))")
+    }
+    let bad = [
+        "module m\nfunc f(a: Int,) {}\n",
+        "module m\nfunc f[]() {}\n",
+        "module m\nfunc f() {} func g() {}\n",
+        "module m\nfunc f() { var x = 1\n x\n = 5 }\n",
+        "module m\npublic comptime { }\n",
+        "module m\nprotocol P { func f() {} }\n",
+        "module m\nnonescaping linear struct S {}\n",
+        "module m\nfunc _() {}\n",
+        "module m\nfunc f() -> () {}\n",
+        "module m\nfunc f(n: Never) { match n {} }\n",
+        "module m\nconst A: Int = 0X1F\n",
+        "module m\nfunc f(x: Int, ...) {}\n",
+    ]
+    for src in bad {
+        let (_, diag, _) = parseSource(src)
+        #expect(diag.hasErrors, "expected syntax error for:\n\(src)")
+    }
 }

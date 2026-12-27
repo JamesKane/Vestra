@@ -396,6 +396,7 @@ public enum StructMember: Equatable, Sendable {
 public enum EnumMember: Equatable, Sendable {
     case `case`(EnumCaseDecl)
     case decl(DeclID)
+    case `deinit`(attributes: [Attribute], visibility: Visibility, body: Block, span: SourceSpan)
 }
 
 public enum ProtocolMember: Equatable, Sendable {
@@ -430,6 +431,8 @@ public struct FuncDecl: Equatable, Sendable {
     public let body: Block?
     public let safetyComment: String?
     public let span: SourceSpan
+    /// Ends in `...`: a foreign C function with variable arguments (§12.3).
+    public var isVariadic = false
 
     public init(
         attributes: [Attribute],
@@ -796,10 +799,12 @@ public struct ForbidDecl: Equatable, Sendable {
 }
 
 public struct ImportDecl: Equatable, Sendable {
+    public let attributes: [Attribute]
     public let path: DottedName
     public let span: SourceSpan
 
-    public init(path: DottedName, span: SourceSpan) {
+    public init(attributes: [Attribute], path: DottedName, span: SourceSpan) {
+        self.attributes = attributes
         self.path = path
         self.span = span
     }

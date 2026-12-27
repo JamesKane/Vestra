@@ -137,11 +137,12 @@ extension TypeChecker {
         checkWithout(callee: calleeExpr, type: calleeTy, function: funcInfo, at: span)
 
         let minArgs = funcInfo?.params.filter { !$0.hasDefault }.count ?? fnParams.count
-        let maxArgs = fnParams.count
+        let isVariadic = funcInfo?.isVariadic == true
+        let maxArgs = isVariadic ? Int.max : fnParams.count
         if args.count < minArgs || args.count > maxArgs {
             diagnostics.error(
                 .typeMismatch,
-                "expected \(minArgs == maxArgs ? "\(maxArgs)" : "\(minArgs)..\(maxArgs)") argument(s), found \(args.count)",
+                "expected \(minArgs == maxArgs ? "\(maxArgs)" : isVariadic ? "at least \(minArgs)" : "\(minArgs)..\(maxArgs)") argument(s), found \(args.count)",
                 at: span
             )
         }
@@ -184,7 +185,8 @@ extension TypeChecker {
                 }
             }
             guard i < fnParams.count else {
-                _ = checkExpr(arg.expr, expected: nil)
+                let extra = checkExpr(arg.expr, expected: nil)
+                if isVariadic { checkVariadicArgument(extra, arg) }
                 continue
             }
             let param = fnParams[i]

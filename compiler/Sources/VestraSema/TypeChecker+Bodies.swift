@@ -60,6 +60,9 @@ extension TypeChecker {
             let savedSelf = currentSelfType
             currentSelfType = nominalSelfType(symID: symID, genericParams: eSym.genericParams)
             for m in e.members {
+                if case .deinit(_, _, let body, _) = m {
+                    checkBlockInFreshScope(body, expected: types.unitType)
+                }
                 if case .decl(let mDeclID) = m,
                    case .function(let fn) = currentAST.arena[mDeclID].kind,
                    let mSymID = declSymbols[currentFile]?[mDeclID] {
