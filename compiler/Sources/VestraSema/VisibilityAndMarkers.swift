@@ -305,6 +305,15 @@ public struct SemaRules {
             return protocolInherits(symbol, from: protoSym)
         }
 
+        // A row parameter crosses threads only if its bound says it may (§8.2).
+        if protoSym == symbols.sendableProtoSym || protoSym == symbols.shareableProtoSym,
+           case .typeParam(let symbol) = types[typeID], case .capabilityRowParam = symbols[symbol] {
+            return (typeParamBounds[symbol] ?? []).contains { bound in
+                if case .nominal(let b, _) = types[bound] { return b == protoSym || protocolInherits(b, from: protoSym) }
+                return false
+            }
+        }
+
         // Check explicit bounds on a generic type parameter FIRST (so `[M: Discardable]` or `[T: Trivial]` works!).
         if case .typeParam(let tpSym) = types[typeID], let bounds = typeParamBounds[tpSym] {
             let isMarker = (protoSym == symbols.discardableProtoSym || protoSym == symbols.escapableProtoSym

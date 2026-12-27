@@ -938,9 +938,10 @@ private final class FnLowerCtx {
                     emit(.discardValue(lid, type: val.type, span: node.span))
                 }
             }
-            if wantResult && resultIsDynBorrow && !isDynBoundType(val.type) {
+            // The value of the block is taken before its locals end.
+            if wantResult && resultIsDynBorrow && (!isDynBoundType(val.type) || val.place != nil) {
                 let tmp = makeTemp(type: fn.returnType, span: node.span)
-                if let p = val.place { emit(.loanBorrow(dest: tmp, place: p, mode: .read, span: node.span)) }
+                if let p = val.place, !isDynBoundType(val.type) { emit(.loanBorrow(dest: tmp, place: p, mode: .read, span: node.span)) }
                 else { derive(tmp, from: [val], span: node.span) }
                 return LoweredValue(operand: .local(tmp), type: fn.returnType, localID: tmp)
             }
