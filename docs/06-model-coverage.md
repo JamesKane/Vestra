@@ -28,7 +28,7 @@ How to read it:
 
 None is a program that the models accept and that goes wrong. M1 to M6 were checked by running them on
 `core.py`, and M1, M2, M5 and the moved-in half of M3 on Lean as well. The rest of what is said of Lean, and M7's loop and stores, is from reading. M8 was from reading alone at first; `core.py` can now express it, and gets stuck with the former rule. M1, M8 and M9 were corrected in SPEC.md the same day, with A57 to A59 in
-`conformance/`; they are described here as they stood. M2, M5 and M10 were corrected in the models. The rest is open.
+`conformance/`; they are described here as they stood. M13 was corrected there too, and M2, M5 and M10 in the models. The rest is open.
 
 **M1. The text does not say what a borrow through a `Span` holds.** §5.4's table gives `Span.of(a)` "the place `a`, and,
 if `a` is `nonescaping`, `a`'s own bound". Take `a` to be `s[0]`:
@@ -122,7 +122,8 @@ that, so the theorem says nothing about that rule, nor about unattached views.
 **M13. Writing through a view held in a `sink` parameter.** For `_ w: sink MutSpan[Int]`, may the function write `w[0] = 1`? §5.3
 rule 3 lists what makes a `MutSpan` read-only: a `read` parameter, a `let`, and so on. It does not name `sink`, and §5.7 speaks only of
 assigning the parameter itself. Both models allow it. A20 moves such a parameter into a `var` before it writes,
-which suggests that it was thought to be read-only. *The text should say which it is.* Found on 2026-12-26, while M2 was corrected.
+which suggests that it was thought to be read-only. Found on 2026-12-26, while M2 was corrected. *Corrected in SPEC.md* the same day: §5.3
+rule 3 now says that it is allowed.
 
 **What the machines do not notice.** An error that `try?` drops is not checked for a linear value by `core.py`'s interpreter, so no
 search tests that line of the checker. In Lean, a `main` that returns a linear value is accepted and does not get stuck.
@@ -300,7 +301,7 @@ Neither can form a view into the payload of an optional, so §5.6's rule on that
 
 ## 7. What to check first
 
-1. **The corrections of M1, M8 and M9**, in §5.4 and §7.4. Nobody but their author has read the new wording.
+1. **The corrections of M1, M8, M9 and M13**, in §5.3, §5.4 and §7.4. Nobody but their author has read the new wording.
 2. **What "stuck" means.** The theorem is only as good as the machine. `Vestra/Stores.lean` (`touch`, `walk`, `step`) and
    `Run` in `core.py` say which programs go wrong.
 3. **Arrays.** Every real buffer is one, and rules 4 and 5 of §5.3 and known `nil` for elements are in neither model.
