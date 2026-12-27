@@ -224,6 +224,23 @@ sources follows from the signature rule. No rule of SPEC.md turned out to be wro
 - Error sets were compared with at most two members. `mapError`, `defer`, error-set parameters and patterns inside
   an error are left out.
 
+## Step 9, rearranging the views behind a view: proved for one function without calls
+
+`Vestra/StoresFine.lean` (theorem `Fine.soundF`). Step 3 takes `let t = copy p[0]` to be made from all that
+`p` holds, and so also from the slot that `p` views. Then `p[0] = t` is refused, as a slot may not hold a view of itself. The
+finer rule (`checkF`) says that `t` holds what the slots are known to hold, of those that `p` may lead to and
+that could hold a value of that type. It is used where the way to the slot is through `MutSpan`s alone. **A
+program that the finer checker accepts never gets stuck.** So two slots behind one `MutSpan` may be swapped, as in a sort,
+and a cursor may be moved on, and afterwards nothing new is known to be in the slots. The machine, the invariant
+and the proofs of steps 3 to 8 are unchanged.
+
+- It is about straight-line code. `Vestra/Joined.lean` still uses the rule of step 3, so a function that is given
+  `p` as a parameter is not covered (`keeps`, step 4).
+- `take` has the rule of step 3. A finer one like that for `copy` is tested, weakly, and not proved: what is taken
+  may be able to write, and the invariant does not say that two variables cannot each be made from the other.
+- On 20,000 random programs of this shape the finer rule accepts 1,778 that the rule of step 3 refuses, and refuses
+  2,630 that run without getting stuck. On those and 20,000 general ones it refuses none that the rule of step 3 accepts.
+
 ## Do these prove the rules we test?
 
 `compare_errors.py` compares written-out errors with `core.py`, which has `Result`, `try`, `throw`, `do`/`catch` and
@@ -278,7 +295,7 @@ checkers are compared, not the two machines.
 ## What it does not show
 
 - Escaping closures, and that a compiler finds the captures of a closure correctly.
-- Stores of views through a parameter, which §5.4 allows in part (see step 4).
+- Stores of views through a parameter, which §5.4 allows in part (see steps 4 and 9).
 - That the model says what SPEC.md says. A person has to judge that.
 - That real `RawMemory` code keeps its promises. Step 2 says what two kinds of it owe
   (`Fn.core`), and that this is enough.

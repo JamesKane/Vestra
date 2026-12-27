@@ -11,6 +11,7 @@ import Vestra.StoresBorrow
 import Vestra.StoresPut
 import Vestra.StoresSound
 import Vestra.StoresExamples
+import Vestra.StoresFine
 import Vestra.Joined
 import Vestra.JoinedSim
 import Vestra.JoinedLeave
