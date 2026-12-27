@@ -504,10 +504,13 @@ private final class FnLowerCtx {
     }
 
     /// What a closure's body does to the places it captured, one access for each.
-    private func captureLog(_ body: VILFunction) -> [(name: String, projections: [PlaceProjection], mode: BorrowMode)] {
+    private func captureLog(
+        _ body: VILFunction, skipping: Set<String> = []
+    ) -> [(name: String, projections: [PlaceProjection], mode: BorrowMode)] {
         var log: [(name: String, projections: [PlaceProjection], mode: BorrowMode)] = []
         func note(_ place: Place, _ mode: BorrowMode) {
-            guard case .closureCapture(let name, _, _) = body.locals[place.root.rawValue].kind else { return }
+            guard case .closureCapture(let name, _, _) = body.locals[place.root.rawValue].kind,
+                  !skipping.contains(name) else { return }
             // An index that is worked out in the body is not known outside it.
             let path = Array(place.projections.prefix { $0 != .dynIndex })
             if let i = log.firstIndex(where: { $0.name == name && path.starts(with: $0.projections) }) {
@@ -533,6 +536,32 @@ private final class FnLowerCtx {
             }
         }
         return log
+    }
+
+    /// The places a once-run closure moves out of. Their captures become locals the
+    /// body owns, initialized on entry and, if `linear`, consumed on every path.
+    private func ownMovedCaptures(_ body: VILFunction) -> [(name: String, projections: [PlaceProjection])] {
+        var moved: [(name: String, projections: [PlaceProjection])] = []
+        var owned: Set<LocalID> = []
+        for block in body.blocks {
+            for inst in block.instructions {
+                let place: Place
+                switch inst {
+                case .movePlace(let p, _, _), .destructure(let p, _): place = p
+                default: continue
+                }
+                guard case .closureCapture(let name, _, _) = body.locals[place.root.rawValue].kind else { continue }
+                owned.insert(place.root)
+                let path = Array(place.projections.prefix { $0 != .dynIndex })
+                if moved.contains(where: { $0.name == name && path.starts(with: $0.projections) }) { continue }
+                moved.removeAll { $0.name == name && $0.projections.starts(with: path) }
+                moved.append((name, path))
+            }
+        }
+        for local in owned {
+            body.locals[local.rawValue].kind = .local
+        }
+        return moved
     }
 
     /// A hidden local that stands for a scope, for views that must not outlive it.
@@ -572,7 +601,13 @@ private final class FnLowerCtx {
                         span: fn.span
                     )
                     captureLocals[name] = capID
-                    emit(.initPlace(Place(root: capID), value: .constant("capture"), isNilInit: false, span: fn.span))
+                    // Held from entry to the end of the closure, wherever it is first named.
+                    if let i = scopeLocals.indices.last, i > 0 {
+                        scopeLocals[i].removeAll { $0 == capID }
+                        scopeLocals[0].append(capID)
+                    }
+                    fn.blocks[0].instructions.insert(
+                        .initPlace(Place(root: capID), value: .constant("capture"), isNilInit: false, span: fn.span), at: 0)
                     return capID
                 }
             }
@@ -1644,7 +1679,9 @@ private final class FnLowerCtx {
         // A closure with a type of its own escapes: it takes its captures by value.
         let info = builder.program.types.closureInfo(closureType)
         var paramModes: [ParamMode] = []
-        if case .function(_, let np, _, _, let ps, _, let th, let r) = builder.program.types[info?.signature ?? closureType] {
+        var isOnce = false
+        if case .function(let traits, let np, _, _, let ps, _, let th, let r) = builder.program.types[info?.signature ?? closureType] {
+            isOnce = info == nil && traits.contains(.linear)
             isNoPanic = np
             paramTypes = ps.map(\.type)
             paramModes = ps.map(\.mode)
@@ -1721,12 +1758,22 @@ private final class FnLowerCtx {
         closureFn.computePredecessors()
         fn.nestedClosures.append(closureFn)
 
+        // A `nonescaping linear` closure runs once: what its body moves out of is
+        // moved into it, and the rest it borrows (§7.4).
+        let moved = isOnce ? ownMovedCaptures(closureFn) : []
+
+        closureFn.capturedOuterAccesses.removeAll { access in moved.contains { $0.name == access.outerName } }
+
         var closureLocal: LocalID? = nil
         if info == nil {
             var captures: [LoanCapture] = []
-            for access in captureLog(closureFn) {
+            for access in captureLog(closureFn, skipping: Set(moved.map(\.name))) {
                 guard let outer = lookupLocal(access.name) else { continue }
                 captures.append(LoanCapture(place: Place(root: outer, projections: access.projections), mode: access.mode))
+            }
+            for place in moved {
+                guard let outer = lookupLocal(place.name) else { continue }
+                emit(.movePlace(Place(root: outer, projections: place.projections), dest: nil, span: span))
             }
             // What it captured is kept in the block that wrote it.
             let frame = anchor("$frame", depth: scopeDepth, span: span)
@@ -1746,8 +1793,8 @@ private final class FnLowerCtx {
             }
         }
 
-        // §5.5: A closure may not capture a linear value.
-        for cap in closureFn.locals {
+        // §5.5: only a closure that runs once may capture a linear value.
+        for cap in closureFn.locals where !isOnce {
             if case .closureCapture(let oName, _, let oTy) = cap.kind,
                builder.isLinearType(oTy, typeParamBounds: typeParamBounds)
             {

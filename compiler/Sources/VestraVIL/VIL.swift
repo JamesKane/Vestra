@@ -134,7 +134,7 @@ public struct LocalInfo: Sendable {
     public let name: String
     public let type: TypeID
     public let isMutable: Bool
-    public let kind: LocalKind
+    public var kind: LocalKind
     public let scopeDepth: Int
     public let declSpan: SourceSpan
     public let isLinear: Bool

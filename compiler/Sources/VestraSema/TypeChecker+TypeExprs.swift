@@ -143,7 +143,6 @@ extension TypeChecker {
             return types.errorType
 
         case .function(let attrs, let isNonEsc, let isLinear, let isFnPointer, let brands, let params, let effects, let ret):
-            if isLinear && isNonEsc { unimplemented("a `nonescaping linear` function type", at: node.span) }
             if !isNonEsc && !isFnPointer && !allowsFunctionBound {
                 diagnostics.deferError(
                     .typeMismatch,

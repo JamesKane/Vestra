@@ -25,6 +25,34 @@ struct VILTests {
         return (fns, typed, diags)
     }
 
+    @Test("A nonescaping linear closure owns what it moves out of")
+    func onceClosureMoves() {
+        let prelude = """
+        module once
+        linear struct Token { let n: Int }
+        func spend(_ t: sink Token) { let Token(n: _) = t }
+        func once(_ body: sink nonescaping linear () -> Unit) { body() }
+
+        """
+        let good = [
+            "func f() { let t = Token(n: 1)\n once({ spend(t) }) }",
+            "func f() { let t = Token(n: 1)\n once({ let k = t.n\n _ = k })\n spend(t) }",
+        ]
+        let bad = [
+            "func f() { let t = Token(n: 1)\n once({ spend(t) })\n spend(t) }",
+            "func f(c: Bool) { let t = Token(n: 1)\n once({ if c { spend(t) } }) }",
+            "func g(_ body: sink nonescaping linear () -> Unit) { body()\n body() }",
+        ]
+        for body in good {
+            let (_, _, diags) = checkVIL(prelude + body)
+            #expect(!diags.hasErrors, "\(body)")
+        }
+        for body in bad {
+            let (_, _, diags) = checkVIL(prelude + body)
+            #expect(diags.hasErrors, "\(body)")
+        }
+    }
+
     @Test("Pass 1: Partial move, var re-initialization, and use-after-move")
     func partialMoveAndReinit() {
         let okSrc = """
