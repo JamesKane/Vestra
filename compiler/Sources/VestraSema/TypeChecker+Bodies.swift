@@ -252,6 +252,7 @@ extension TypeChecker {
     }
 
     func checkFuncBody(_ fn: FuncDecl, symID: SymbolID, ownerType: SymbolID?) {
+        if case .func(let fSym) = symbols[symID], fSym.declModuleID != symbols.coreModuleID { checkDeclaredShape(fn, fSym) }
         if case .func(let fSym) = symbols[symID] {
             let savedGen = pushGenericScope(fSym.genericParams)
             checkDefaults(fn, fSym)

@@ -13,6 +13,10 @@ extension TypeChecker {
         // 1. Built-in `.to[T]()` / `.toWrapping[T]()`
         if case .numericConvert = pendingBuiltinCalls[baseExpr] {
             let targetTy = args.first.map { resolveBracketArgAsType($0) } ?? types.errorType
+            if case .member(let receiver, "toWrapping") = currentAST.arena[baseExpr].kind,
+               let source = exprTypes[currentFile]?[receiver], types.isFloat(source) || types.isFloat(targetTy) {
+                diagnostics.error(.typeMismatch, "`toWrapping` converts between integer types only (§4.2)", at: span)
+            }
             pendingBuiltinCalls[exprID] = .numericConvert(targetType: targetTy)
             return types.function(returnType: targetTy)
         }

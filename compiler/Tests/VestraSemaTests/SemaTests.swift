@@ -307,7 +307,8 @@ private func checkSources(libs: [(String, String)] = [], files: [(String, String
         with CanSleep = s {}
     }
     """)])
-    #expect(irqDiag.diagnostics.filter { $0.tag == .interruptRow }.count == 2)
+    // The row, the `with`, and the parameter that is not a frame.
+    #expect(irqDiag.diagnostics.filter { $0.tag == .interruptRow }.count == 3)
 }
 
 @Test func rank2BrandSkolemizationRejectsCrossBrandUse() {
@@ -1356,4 +1357,13 @@ struct Guard { var n: Int
     #expect(!ok.hasErrors)
     let (_, bad, _) = checkSources(files: [("bad.vst", prelude + "extension S: P { func get(_ other: Str) -> Str { other } }")])
     #expect(bad.hasErrors)
+}
+
+@Test func declaredShapeOfFunctions() {
+    for use in ["@extern(\"fortran\") func f()", "func f()", "struct X {}\n@without(X) func f() {}",
+                "@bounded() func f(_ s: Str) -> Str { s }", "func f(_ x: Float64) -> Int { x.toWrapping[Int]() }",
+                "@naked func f(_ x: Int) -> Int { x }", "@interrupt func f(_ x: Int) {}"] {
+        let (_, bad, _) = checkSources(files: [("bad.vst", "module bad\n" + use)])
+        #expect(bad.hasErrors, "\(use)")
+    }
 }

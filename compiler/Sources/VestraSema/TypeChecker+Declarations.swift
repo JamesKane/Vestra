@@ -1555,7 +1555,11 @@ extension TypeChecker {
     func resolveWithout(_ attributes: [Attribute]) -> [TypeID] {
         attributes.filter { $0.name == "without" }.flatMap { attribute -> [TypeID] in
             handledWithout.insert(attribute.span)
-            return attribute.args.map { resolveExprAsType($0.expr) }
+            return attribute.args.map { argument in
+                let capability = resolveExprAsType(argument.expr)
+                requireCapability(capability, at: attribute.span)
+                return capability
+            }
         }
     }
 
