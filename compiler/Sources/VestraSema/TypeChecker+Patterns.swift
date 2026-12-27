@@ -12,8 +12,14 @@ extension TypeChecker {
         case .path(let path):
             bindPathPattern(path, type: type, at: node.span)
         case .inoutBinding(let inner):
-            unimplemented("an `inout` binding", at: node.span)
+            if !inInoutPattern {
+                diagnostics.error(.typeMismatch, "an `inout` binding belongs to `match inout`, `if inout`, `while inout` or `for inout` (§5.6)", at: node.span)
+            }
+            // `inout x` binds, also in a `case`, where a bare name does not.
+            let savedCase = inCasePattern
+            if case .ident = currentAST.arena[inner].kind { inCasePattern = false }
             bindPattern(inner, type: type, isMutable: true)
+            inCasePattern = savedCase
         case .typedMember(_, _, let sub):
             unimplemented("an error-set member pattern", at: node.span)
             bindPattern(sub, type: types.errorType, isMutable: isMutable)
@@ -41,7 +47,9 @@ extension TypeChecker {
             bindCaseReference(name, patID, type: type, at: node.span)
         case .ident(let name), .letBinding(let name):
             boundByPattern[name] = type
-            bindLocal(name, type: type, isMutable: isMutable)
+            var mutable = isMutable
+            if case .letBinding = node.kind, inInoutPattern { mutable = false }
+            bindLocal(name, type: type, isMutable: mutable)
             localFunctions[name] = nil
         case .tuple(let subpats):
             if case .tuple(let elemTys) = types[type] {
@@ -104,6 +112,11 @@ extension TypeChecker {
                             at: fp.span
                         )
                     }
+                    if inInoutPattern && (isMutable || isInoutPattern(fp.pattern)) && (!fInfo.isMutable || s.isUnion) {
+                        diagnostics.error(.typeMismatch, s.isUnion
+                            ? "a field of a union cannot be bound `inout`: the fields overlap"
+                            : "`\(fInfo.name)` is a `let` field and cannot be bound `inout` (§6.1)", at: fp.span)
+                    }
                     bindPattern(fp.pattern, type: rules.substitute(fInfo.type, with: subst), isMutable: isMutable)
                 } else {
                     diagnostics.error(.noMember, "struct `\(s.name)` has no field `\(fp.name)`", at: fp.span)
@@ -155,8 +168,34 @@ extension TypeChecker {
         checkAssignable(from: c.type, to: type, at: span)
     }
 
+    func isInoutPattern(_ patID: PatternID) -> Bool {
+        if case .inoutBinding = currentAST.arena[patID].kind { return true }
+        return false
+    }
+
+    /// The pattern of `if let` and `while let`, or of their `inout` forms.
+    func bindConditionPattern(_ pattern: PatternID, type: TypeID, scrutinee: ExprID) {
+        let saved = inInoutPattern
+        inInoutPattern = isInoutPattern(pattern)
+        if inInoutPattern { checkInoutScrutinee(scrutinee) }
+        bindPattern(pattern, type: type, isMutable: false)
+        inInoutPattern = saved
+    }
+
+    /// §5.6: what `inout` bindings view is a mutable place.
+    func checkInoutScrutinee(_ expr: ExprID) {
+        let span = currentAST.arena[expr].span
+        if isPlaceExpr(expr) {
+            checkMutableLValue(expr, at: span)
+        } else {
+            diagnostics.error(.typeMismatch, "`inout` bindings need a mutable place, not a temporary value (§5.6)", at: span)
+        }
+    }
+
     func isIrrefutablePattern(_ patID: PatternID) -> Bool {
         switch currentAST.arena[patID].kind {
+        case .inoutBinding(let inner):
+            return isIrrefutablePattern(inner)
         case .wildcard, .ident, .letBinding:
             return true
         case .tuple(let subpats):
@@ -290,6 +329,7 @@ extension TypeChecker {
             // Over an Optional a name binds what is there, and `nil` is a case of its own.
             return isOptional ? .constructor("some", [.any]) : .any
         case .inoutBinding(let inner):
+            if case .ident = currentAST.arena[inner].kind { return .any }
             return shape(of: inner, type: type)
         case .boolLiteral(let value):
             return constructor(value ? "true" : "false", [])

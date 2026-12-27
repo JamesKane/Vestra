@@ -172,7 +172,7 @@ extension TypeChecker {
             case .let(let pat, _, let scrut):
                 let sTy = checkExpr(scrut, expected: nil)
                 let unwrapped = unwrapOptionalOrKeep(sTy)
-                bindPattern(pat, type: unwrapped, isMutable: false)
+                bindConditionPattern(pat, type: unwrapped, scrutinee: scrut)
             }
             let thenTy = checkBlock(thenBlock, expected: expected)
             popScope()
@@ -201,9 +201,14 @@ extension TypeChecker {
         case .match(_, let scrut, let arms):
             let scrutTy = types.defaultLiteralType(checkExpr(scrut, expected: nil))
             var resultTy = expected
+            let isInout = currentAST.arena.inoutMatches.contains(exprID)
+            if isInout { checkInoutScrutinee(scrut) }
             for arm in arms {
                 pushScope()
+                let savedInout = inInoutPattern
+                inInoutPattern = isInout
                 bindCasePatterns(arm, type: scrutTy)
+                inInoutPattern = savedInout
                 if let g = arm.guardExpr {
                     let gTy = checkExpr(g, expected: types.boolType)
                     checkAssignable(from: gTy, to: types.boolType, at: currentAST.arena[g].span)

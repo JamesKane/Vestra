@@ -125,6 +125,8 @@ public enum LocalKind: Equatable, Sendable {
     case local
     case temp
     case borrowedPattern(source: Place?)
+    /// An `inout` binding of a pattern: the storage is the scrutinee's (§5.6).
+    case inoutPattern(source: Place)
     case closureCapture(outerName: String, isMutable: Bool, outerType: TypeID)
     case dropFlag
 }

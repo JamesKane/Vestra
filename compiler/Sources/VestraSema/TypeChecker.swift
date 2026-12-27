@@ -53,6 +53,9 @@ public final class TypeChecker {
     /// Set while the patterns of a `match` arm are bound: there a bare identifier
     /// names a constant or a payload-free case (§6.2), and these are those.
     var inCasePattern = false
+    /// Set while the patterns of `match inout`, `if inout`, `while inout` or
+    /// `for inout` are bound, where `inout x` may be written (§5.6).
+    var inInoutPattern = false
     var caseReferences: [FileID: Set<PatternID>] = [:]
     var boundByPattern: [String: TypeID] = [:]
     /// Inside a closure whose result is still to be inferred: whether it is, and what

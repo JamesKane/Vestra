@@ -126,7 +126,8 @@ struct LoanAnalysis {
         case .destructure(let p, let span), .optTake(let p, _, let span):
             access(p, .inoutMut, at: span)
         case .assignPlace(let p, _, _, let span), .optPut(let p, _, let span), .optReplace(let p, _, _, let span):
-            access(p, .inoutMut, overwrite: p.projections.isEmpty, at: span)
+            // Writing an `inout` binding uses it: its storage is borrowed.
+            access(p, .inoutMut, overwrite: p.projections.isEmpty && !isInoutPattern(p.root), at: span)
         case .loanBorrow(let dest, let place, let mode, let span):
             access(place, mode, at: span)
             state.locals[dest] = LocalLoans(bound: held(place, mode))
@@ -204,7 +205,7 @@ struct LoanAnalysis {
         if p.projections.isEmpty || !isSpan(root.type) {
             bound.insert(Held(source: .place(p), access: mode))
         }
-        if root.isNonescaping || p.projections.contains(.deref) {
+        if root.isNonescaping || p.projections.contains(.deref) || isInoutPattern(p.root) {
             bound.formUnion(state.locals[p.root]?.bound ?? [])
         }
         return bound
@@ -264,6 +265,11 @@ struct LoanAnalysis {
     private func refuse(_ bound: Set<Held>, at span: SourceSpan) {
         guard !bound.isEmpty, reporting, !diagnostics.diagnostics.contains(where: { $0.primarySpan == span }) else { return }
         diagnostics.error(.viewEscapes, "this view cannot be stored here: it may not live as long as where it would be put (§5.4)", at: span)
+    }
+
+    private func isInoutPattern(_ id: LocalID) -> Bool {
+        if case .inoutPattern = fn.locals[id.rawValue].kind { return true }
+        return false
     }
 
     private func goesThroughView(_ place: Place) -> Bool {

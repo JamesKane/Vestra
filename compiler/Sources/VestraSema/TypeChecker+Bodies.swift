@@ -525,7 +525,23 @@ extension TypeChecker {
             }
             pushScope()
             loopStack.append(label)
+            let savedInout = inInoutPattern
+            inInoutPattern = isInoutPattern(pat)
+            if inInoutPattern {
+                let span = currentAST.arena[iterExpr].span
+                switch types[iterTy] {
+                case .array:
+                    checkInoutScrutinee(iterExpr)
+                case .nominal(let sym, _) where sym == symbols.mutSpanSym:
+                    if isPlaceExpr(iterExpr) { checkMutableLValue(iterExpr, at: span, throughView: true) }
+                case .error:
+                    break
+                default:
+                    diagnostics.error(.typeMismatch, "`for inout` goes over a mutable array or `MutSpan` (§7.5)", at: span)
+                }
+            }
             bindPattern(pat, type: elemTy, isMutable: false)
+            inInoutPattern = savedInout
             _ = checkBlock(body, expected: types.unitType)
             _ = loopStack.popLast()
             popScope()
@@ -543,7 +559,7 @@ extension TypeChecker {
             case .let(let pat, _, let scrut):
                 let sTy = checkExpr(scrut, expected: nil)
                 let unwrapped = unwrapOptionalOrKeep(sTy)
-                bindPattern(pat, type: unwrapped, isMutable: false)
+                bindConditionPattern(pat, type: unwrapped, scrutinee: scrut)
             }
             _ = checkBlock(body, expected: types.unitType)
             _ = loopStack.popLast()

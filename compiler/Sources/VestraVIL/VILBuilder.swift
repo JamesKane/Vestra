@@ -992,7 +992,11 @@ private final class FnLowerCtx {
             pushScope()
             let innerTy = unwrapOptionalType(scrutVal.type)
             let innerVal = LoweredValue(operand: .constant("unwrapped"), type: innerTy, carried: scrutVal.loanFrom)
-            bindPattern(patID, value: innerVal, isMutable: false, isBorrowed: !isSink && scrutVal.place != nil, borrowSource: scrutVal.place, span: span)
+            var holder: LocalID? = nil
+            if isInoutBinding(patID), let place = scrutVal.place {
+                holder = holdScrutinee(place, type: scrutVal.type, span: span)
+            }
+            bindPattern(patID, value: innerVal, isMutable: false, isBorrowed: !isSink && scrutVal.place != nil, borrowSource: scrutVal.place, span: span, holder: holder)
             loopStack.append(LoopTargets(label: label, headerBlock: headerBB, exitBlock: exitBB, scopeDepth: scopeDepth, isConsuming: false))
             _ = lowerBlock(body, expectedResult: false)
             loopStack.removeLast()
@@ -1018,7 +1022,7 @@ private final class FnLowerCtx {
         var sequence: LocalID? = nil
         if !isSink, let p = iterVal.place {
             let held = makeTemp(type: iterVal.type, span: span)
-            emit(.loanBorrow(dest: held, place: p, mode: .read, span: ast.arena[iterExpr].span))
+            emit(.loanBorrow(dest: held, place: p, mode: isInoutBinding(patID) ? .inoutMut : .read, span: ast.arena[iterExpr].span))
             sequence = held
         }
 
@@ -1038,7 +1042,8 @@ private final class FnLowerCtx {
         let elemLocal = makeTemp(type: elemTy, span: span)
         let elemVal = LoweredValue(operand: .local(elemLocal), type: elemTy, localID: elemLocal)
         derive(elemLocal, from: [iterVal], span: span)
-        bindPattern(patID, value: elemVal, isMutable: false, isBorrowed: !isSink, borrowSource: iterVal.place, span: span)
+        bindPattern(patID, value: elemVal, isMutable: false, isBorrowed: !isSink, borrowSource: iterVal.place, span: span,
+                    holder: isInoutBinding(patID) ? sequence : nil)
         loopStack.append(LoopTargets(label: label, headerBlock: headerBB, exitBlock: exitBB, scopeDepth: scopeDepth, isConsuming: isSink))
         _ = lowerBlock(body, expectedResult: false)
         loopStack.removeLast()
@@ -1266,7 +1271,7 @@ private final class FnLowerCtx {
             return lowerIf(condition: cond, thenBlock: thenBlock, elseBranch: elseBranch, resultType: ty, span: node.span)
 
         case .match(let isSink, let scrutExpr, let arms):
-            return lowerMatch(isSink: isSink, scrutinee: scrutExpr, arms: arms, resultType: ty, span: node.span)
+            return lowerMatch(isSink: isSink, isInout: ast.arena.inoutMatches.contains(exprID), scrutinee: scrutExpr, arms: arms, resultType: ty, span: node.span)
 
         case .do(let body, let catches):
             return lowerDo(body: body, catches: catches, resultType: ty, span: node.span)
@@ -1791,7 +1796,11 @@ private final class FnLowerCtx {
             pushScope()
             let innerTy = unwrapOptionalType(scrutVal.type)
             let innerVal = LoweredValue(operand: .constant("unwrapped"), type: innerTy, carried: scrutVal.loanFrom)
-            bindPattern(patID, value: innerVal, isMutable: false, isBorrowed: !isSink && scrutVal.place != nil, borrowSource: scrutVal.place, span: span)
+            var holder: LocalID? = nil
+            if isInoutBinding(patID), let place = scrutVal.place {
+                holder = holdScrutinee(place, type: scrutVal.type, span: span)
+            }
+            bindPattern(patID, value: innerVal, isMutable: false, isBorrowed: !isSink && scrutVal.place != nil, borrowSource: scrutVal.place, span: span, holder: holder)
             if let tv = lowerBlock(thenBlock, expectedResult: wantRes) { derive(dst, from: [tv], span: span) }
             if !currentBlockTerminated { popScope(span: span); terminate(.br(mergeBB)) }
             else { scopes.removeLast(); scopeLocals.removeLast() }
@@ -1852,6 +1861,7 @@ private final class FnLowerCtx {
 
     private func lowerMatch(
         isSink: Bool,
+        isInout: Bool,
         scrutinee: ExprID,
         arms: [MatchArm],
         resultType: TypeID,
@@ -1883,7 +1893,9 @@ private final class FnLowerCtx {
 
             pushScope()
             if let pat = arm.patterns.first {
-                bindPattern(pat, value: scrutVal, isMutable: false, isBorrowed: !isSink && scrutVal.place != nil, borrowSource: scrutVal.place, span: arm.span)
+                var holder: LocalID? = nil
+                if isInout, let place = scrutVal.place { holder = holdScrutinee(place, type: scrutVal.type, span: arm.span) }
+                bindPattern(pat, value: scrutVal, isMutable: false, isBorrowed: !isSink && scrutVal.place != nil, borrowSource: scrutVal.place, span: arm.span, holder: holder)
             } else if arm.isDefault && isSink && builder.isLinearType(scrutVal.type, typeParamBounds: typeParamBounds) {
                 builder.diagnostics.error(.linearNotConsumed, "`default` cannot discard a `linear` scrutinee (§5.5)", at: arm.span)
             }
@@ -2056,18 +2068,35 @@ private final class FnLowerCtx {
 
     // MARK: - Pattern Binding
 
+    /// The exclusive borrow of the scrutinee that `inout` bindings are taken from.
+    private func holdScrutinee(_ place: Place, type: TypeID, span: SourceSpan) -> LocalID {
+        let holder = makeTemp(type: type, span: span)
+        emit(.loanBorrow(dest: holder, place: place, mode: .inoutMut, span: span))
+        return holder
+    }
+
+    private func isInoutBinding(_ pattern: PatternID) -> Bool {
+        if case .inoutBinding = ast.arena[pattern].kind { return true }
+        return false
+    }
+
     private func bindPattern(
         _ patID: PatternID,
         value: LoweredValue,
         isMutable: Bool,
         isBorrowed: Bool,
         borrowSource: Place?,
-        span: SourceSpan
+        span: SourceSpan,
+        holder: LocalID? = nil,
+        isInout: Bool = false
     ) {
         let pat = ast.arena[patID]
         switch pat.kind {
+        case .inoutBinding(let inner):
+            bindPattern(inner, value: value, isMutable: isMutable, isBorrowed: isBorrowed, borrowSource: borrowSource, span: span, holder: holder, isInout: holder != nil)
+
         case .typedMember(_, _, let sub):
-            bindPattern(sub, value: value, isMutable: isMutable, isBorrowed: isBorrowed, borrowSource: borrowSource, span: span)
+            bindPattern(sub, value: value, isMutable: isMutable, isBorrowed: isBorrowed, borrowSource: borrowSource, span: span, holder: holder, isInout: isInout)
 
         case .wildcard:
             if !isBorrowed && builder.isLinearType(value.type, typeParamBounds: typeParamBounds) {
@@ -2075,6 +2104,16 @@ private final class FnLowerCtx {
             }
 
         case .ident(let name), .letBinding(let name):
+            if let holder, let source = borrowSource {
+                // Among `inout` bindings, `let x` only reads.
+                var writes = isInout
+                if case .letBinding = pat.kind { writes = false }
+                let lid = declareLocal(name: name, type: value.type, isMutable: writes,
+                                       kind: writes ? .inoutPattern(source: source) : .borrowedPattern(source: source), span: pat.span)
+                emit(.initPlace(Place(root: lid), value: value.operand, isNilInit: false, span: pat.span))
+                emit(.loanDerive(dest: lid, from: [holder], span: pat.span))
+                return
+            }
             let kind: LocalKind = isBorrowed ? .borrowedPattern(source: borrowSource) : .local
             let lid = declareLocal(name: name, type: value.type, isMutable: isMutable, kind: kind, span: pat.span)
             emit(.initPlace(Place(root: lid), value: value.operand, isNilInit: value.isNilLiteral, span: pat.span))
@@ -2107,7 +2146,7 @@ private final class FnLowerCtx {
                     type: eTy,
                     carried: value.loanFrom
                 )
-                bindPattern(sub, value: subVal, isMutable: isMutable, isBorrowed: isBorrowed, borrowSource: borrowSource, span: pat.span)
+                bindPattern(sub, value: subVal, isMutable: isMutable, isBorrowed: isBorrowed, borrowSource: borrowSource, span: pat.span, holder: holder, isInout: isInout)
             }
 
         case .structPattern(_, let fieldPats, let hasRest):
@@ -2126,7 +2165,7 @@ private final class FnLowerCtx {
             for fp in fieldPats {
                 let fTy = structFields.first(where: { $0.name == fp.name }).map { builder.program.rules.substitute($0.type, with: subst) } ?? builder.program.types.errorType
                 let subVal = LoweredValue(operand: .constant("field.\(fp.name)"), type: fTy, carried: value.loanFrom)
-                bindPattern(fp.pattern, value: subVal, isMutable: isMutable, isBorrowed: isBorrowed, borrowSource: borrowSource, span: fp.span)
+                bindPattern(fp.pattern, value: subVal, isMutable: isMutable, isBorrowed: isBorrowed, borrowSource: borrowSource, span: fp.span, holder: holder, isInout: isInout)
             }
 
         case .enumCase(let caseName, let subPats):
@@ -2146,7 +2185,7 @@ private final class FnLowerCtx {
             for (i, sub) in subPats.enumerated() {
                 let pTy = i < payloadTypes.count ? payloadTypes[i] : builder.program.types.errorType
                 let subVal = LoweredValue(operand: .constant("payload.\(i)"), type: pTy, carried: value.loanFrom)
-                bindPattern(sub, value: subVal, isMutable: isMutable, isBorrowed: isBorrowed, borrowSource: borrowSource, span: pat.span)
+                bindPattern(sub, value: subVal, isMutable: isMutable, isBorrowed: isBorrowed, borrowSource: borrowSource, span: pat.span, holder: holder, isInout: isInout)
             }
 
         default:

@@ -581,3 +581,31 @@ extension VILTests {
         }
     }
 }
+
+extension VILTests {
+    @Test("inout pattern bindings borrow their place exclusively")
+    func inoutPatternBindings() {
+        let prelude = """
+        module m
+        enum E { case a(Int), b }
+        unique struct U { let n: Int }
+        enum W { case w(U), z }
+        func t(_ u: sink U) {}
+
+        """
+        for body in ["var s = E.a(1)\n match inout s { case .a(inout n): n += 1\n case .b: () }",
+                     "var o: Int? = 1\n if inout x = o { x += 1 }",
+                     "var a: [3]Int = [1, 2, 3]\n for inout x in a { x += 1 }"] {
+            let diags = checkVIL(prelude + "func f() { \(body) }").2
+            #expect(!diags.hasErrors, "\(body): \(diags.diagnostics.map(\.message))")
+        }
+        for body in ["var s = E.a(1)\n match inout s { case .a(inout n): { s = .b\n n = 1 }\n case .b: () }",
+                     "let s = E.a(1)\n match inout s { case .a(inout n): n = 1\n case .b: () }",
+                     "var s = E.a(1)\n match s { case .a(inout n): n = 1\n case .b: () }",
+                     "var a: [3]Int = [1, 2, 3]\n for inout x in a { a[0] = 1 }",
+                     "var o: Int? = 1\n if inout x = o { o = nil\n x += 1 }",
+                     "var s = W.w(U(n: 1))\n match inout s { case .w(inout u): t(u)\n case .z: () }"] {
+            #expect(checkVIL(prelude + "func f() { \(body) }").2.hasErrors, "\(body)")
+        }
+    }
+}

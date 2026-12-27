@@ -331,6 +331,18 @@ public final class VILVerifier {
                 state.clearNilOverlapping(p)
             }
 
+        case .scopeExit(let locals, let span):
+            // §5.7: an `inout` binding is whole when its arm or body is left.
+            if emitDiagnostics {
+                for id in locals {
+                    guard case .inoutPattern = fn.locals[id.rawValue].kind else { continue }
+                    let p = Place(root: id), st = state.initState(of: p)
+                    if st != .initialized || state.movedChild(of: p) != nil {
+                        diagnostics.error(.useAfterMove, "`inout` binding `\(fn.locals[id.rawValue].name)` must be re-initialized before it is left (§5.7)", at: span)
+                    }
+                }
+            }
+
         case .declarePlace(let local, _):
             let root = Place(root: local)
             for k in Array(state.initMap.keys) where root.isPrefix(of: k) { state.initMap[k] = nil }
@@ -584,7 +596,7 @@ public final class VILVerifier {
                         let info = fn.locals[lid.rawValue]
                         guard info.isLinear else { continue }
                         switch info.kind {
-                        case .borrowedPattern, .closureCapture, .dropFlag:
+                        case .borrowedPattern, .inoutPattern, .closureCapture, .dropFlag:
                             continue
                         case .param(mode: .read), .param(mode: .inout):
                             continue
@@ -757,7 +769,7 @@ public final class VILVerifier {
                 case .scopeExit(let locals, let span), .tempEnd(let locals, let span):
                     for id in locals where !handedOn.contains(id) {
                         switch fn.locals[id.rawValue].kind {
-                        case .borrowedPattern, .closureCapture, .dropFlag, .param(mode: .read), .param(mode: .inout): continue
+                        case .borrowedPattern, .inoutPattern, .closureCapture, .dropFlag, .param(mode: .read), .param(mode: .inout): continue
                         default: break
                         }
                         if isLive(Place(root: id)) { check(fn.locals[id.rawValue].type, at: span) }
@@ -842,7 +854,7 @@ public final class VILVerifier {
                         let info = fn.locals[lid.rawValue]
                         guard info.hasDeinit else { continue }
                         switch info.kind {
-                        case .borrowedPattern, .closureCapture, .dropFlag, .param(mode: .read), .param(mode: .inout):
+                        case .borrowedPattern, .inoutPattern, .closureCapture, .dropFlag, .param(mode: .read), .param(mode: .inout):
                             continue
                         default:
                             break
