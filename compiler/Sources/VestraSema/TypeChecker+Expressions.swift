@@ -263,6 +263,7 @@ extension TypeChecker {
             activeSkolems.formUnion(freshSkolems)
             captureStack.append([:])
             mutatedCaptureStack.append([:])
+            movedCaptureStack.append([])
             scopeDepthAtClosure.append(scopes.count)
             pushScope()
             var paramFnTypes: [FnParamType] = []
@@ -338,6 +339,7 @@ extension TypeChecker {
             _ = scopeDepthAtClosure.popLast()
             let captures = captureStack.popLast() ?? [:]
             let mutatedCaptures = mutatedCaptureStack.popLast() ?? [:]
+            let movedCaptures = movedCaptureStack.popLast() ?? []
             activeSkolems = savedSkolems
 
             // Check brand escape: closure result type cannot mention its own skolem brands (§7.4).
@@ -354,17 +356,20 @@ extension TypeChecker {
 
             // Check `@sendable` closure captures (§7.3, §7.4).
             if isExpectedSendable {
-                // A `nonescaping` closure captures by borrow, so another thread reaches
-                // the value where it is: it must be `Shareable`. Otherwise the value
-                // moves into the closure and must be `Sendable` (§7.3).
+                // What the closure borrows `read`, another thread reaches where it is: it
+                // must be `Shareable`. What it moves in, or borrows `inout`, must be
+                // `Sendable`. Only a `linear` closure may change a capture (§7.3).
+                let isOnce = expectedTraits.contains(.linear)
                 for (capName, capInfo) in captures {
-                    if isExpectedNonescaping && !rules.isShareable(capInfo.type) {
+                    let isBorrowedRead = isExpectedNonescaping
+                        && !(isOnce && (mutatedCaptures[capName] != nil || movedCaptures.contains(capName)))
+                    if isBorrowedRead && !rules.isShareable(capInfo.type) {
                         diagnostics.error(
                             .notShareable,
                             "`@sendable` closure borrows `\(capName)`, whose type `\(types.format(capInfo.type, symbols: symbols))` is not `Shareable`",
                             at: capInfo.span
                         )
-                    } else if !isExpectedNonescaping && !rules.isSendable(capInfo.type) {
+                    } else if !isBorrowedRead && !rules.isSendable(capInfo.type) {
                         diagnostics.error(
                             .typeMismatch,
                             "`@sendable` closure cannot capture non-`Sendable` value `\(capName)` of type `\(types.format(capInfo.type, symbols: symbols))`",
@@ -372,12 +377,14 @@ extension TypeChecker {
                         )
                     }
                 }
-                for (capName, mutSpan) in mutatedCaptures {
-                    diagnostics.error(
-                        .typeMismatch,
-                        "`@sendable` closure cannot mutate captured variable `\(capName)` (§7.3)",
-                        at: mutSpan
-                    )
+                if !isOnce {
+                    for (capName, mutSpan) in mutatedCaptures {
+                        diagnostics.error(
+                            .typeMismatch,
+                            "`@sendable` closure cannot mutate captured variable `\(capName)` (§7.3)",
+                            at: mutSpan
+                        )
+                    }
                 }
             }
 

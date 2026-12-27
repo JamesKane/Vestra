@@ -190,6 +190,15 @@ extension TypeChecker {
         }
     }
 
+    /// Note that `expr`, if it names a captured place, is moved out of.
+    func noteMoved(_ expr: ExprID) {
+        guard !movedCaptureStack.isEmpty, case .ident(let name) = currentAST.arena[expr].kind,
+              let idx = scopes.lastIndex(where: { $0[name] != nil }) else { return }
+        for cIdx in movedCaptureStack.indices where idx < scopeDepthAtClosure[cIdx] {
+            movedCaptureStack[cIdx].insert(name)
+        }
+    }
+
     func lookupLocal(_ name: String, at span: SourceSpan? = nil) -> (type: TypeID, isMutable: Bool)? {
         for idx in stride(from: scopes.count - 1, through: 0, by: -1) {
             if let entry = scopes[idx][name] {

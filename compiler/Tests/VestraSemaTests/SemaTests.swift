@@ -836,3 +836,17 @@ struct Guard { var n: Int
     let (_, diags, _) = checkSources(files: [("m.vst", prelude + "func f() -> Bool { let n = twice({ 7 })\n n }")])
     #expect(diags.hasErrors)
 }
+
+@Test func aSendableLinearClosureMayChangeWhatItBorrows() {
+    let prelude = """
+    module m
+    func once(_ body: sink @sendable nonescaping linear () -> Unit) { body() }
+    func many(_ body: @sendable nonescaping () -> Unit) { body() }
+
+    """
+    let (_, diags, sm) = checkSources(files: [("m.vst", prelude + "func f() { var n = 0\n once({ n = 1 }) }")])
+    // `nonescaping linear` is itself still reported as unimplemented.
+    #expect(!diags.renderAll(using: sm).contains("cannot mutate"))
+    let (_, bad, badSm) = checkSources(files: [("m.vst", prelude + "func f() { var n = 0\n many({ n = 1 }) }")])
+    #expect(bad.renderAll(using: badSm).contains("cannot mutate"))
+}

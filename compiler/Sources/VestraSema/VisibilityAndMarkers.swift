@@ -493,7 +493,8 @@ public struct SemaRules {
 
     private func isThreadSafe(_ key: ThreadSafetyKey, seen: inout Set<ThreadSafetyKey>) -> Bool {
         let typeID = key.type
-        if !isEscapable(typeID) && !isBuiltinView(typeID) { return false }
+        // A function type says which markers it has, escaping or not (§7.3).
+        if case .function = types[typeID] {} else if !isEscapable(typeID) && !isBuiltinView(typeID) { return false }
         // A type that refers back to itself is judged by its other parts.
         if !seen.insert(key).inserted { return true }
         func holds(_ parts: [TypeID], _ asShared: Bool, _ seen: inout Set<ThreadSafetyKey>) -> Bool {

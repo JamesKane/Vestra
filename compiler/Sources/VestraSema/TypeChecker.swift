@@ -65,6 +65,8 @@ public final class TypeChecker {
     var allowsErrorSetParam = false
     /// Type parameters of a call that its closure arguments may still determine.
     var openResultParams: Set<SymbolID> = []
+    /// Captures each enclosing closure moves out of: it calls them, or passes them as `sink`.
+    var movedCaptureStack: [Set<String>] = []
     var catchTypes: [FileID: [PatternID: TypeID]] = [:]
     var loopStack: [String?] = []
     /// Positions in `loopStack` that a `break` has left.

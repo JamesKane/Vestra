@@ -109,10 +109,11 @@ extension TypeChecker {
         }
 
         // Regular function / method / closure call
-        guard case .function(_, _, _, _, let fnParams, let fnCaps, let fnThrowsTy, let retTy) = types[callableSignature(calleeTy)] else {
+        guard case .function(let calleeTraits, _, _, _, let fnParams, let fnCaps, let fnThrowsTy, let retTy) = types[callableSignature(calleeTy)] else {
             diagnostics.error(.typeMismatch, "cannot call value of type `\(types.format(calleeTy, symbols: symbols))`", at: span)
             return types.errorType
         }
+        if calleeTraits.contains(.linear) { noteMoved(calleeExpr) }
 
         // Enforce required capabilities in caller's active capability row (§8.1)
         // An `inout` method writes through its receiver.
@@ -267,6 +268,7 @@ extension TypeChecker {
             if param.mode == .inout {
                 checkMutableLValue(arg.expr, at: arg.span)
             }
+            if param.mode == .sink { noteMoved(arg.expr) }
             if isUninstantiatedGeneric {
                 unifyGeneric(
                     pattern: paramTy,
