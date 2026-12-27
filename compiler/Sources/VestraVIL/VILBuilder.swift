@@ -1586,10 +1586,12 @@ private final class FnLowerCtx {
         terminate(.condBr(thenBlock: contBB, elseBlock: errBB))
 
         switchToBlock(errBB)
+        // An error that can hold no view views nothing, whatever the call was lent (§5.4).
+        let views = thrown.map { builder.isNonescapingType($0, typeParamBounds: typeParamBounds) } ?? true
         if let handler = handlerStack.last {
             if let thrown {
                 errorTypes[handler.error] = thrown
-                emit(.loanDerive(dest: handler.error, from: source.loanFrom, span: span))
+                if views { emit(.loanDerive(dest: handler.error, from: source.loanFrom, span: span)) }
             }
             emitAllScopeExits(downTo: handler.depth, span: span)
             terminate(.br(handler.dispatch))
@@ -1598,7 +1600,7 @@ private final class FnLowerCtx {
             var error: VILOperand? = nil
             if let type = fn.throwsType, builder.isNonescapingType(type, typeParamBounds: typeParamBounds) {
                 let carried = makeTemp(type: type, span: span)
-                emit(.loanDerive(dest: carried, from: source.loanFrom, span: span))
+                if views { emit(.loanDerive(dest: carried, from: source.loanFrom, span: span)) }
                 error = .local(carried)
             }
             terminate(.throwErr(error, span: span))

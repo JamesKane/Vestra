@@ -408,4 +408,10 @@ struct OwnershipAuditTests {
         #expect(accepted(base + "func f() { take(.err(A()))\n let r: Result[Int, A | B] = .err(B())\n take(r) }"))
         #expect(!accepted(base + "func f() { take(.err(1)) }"))
     }
+
+    @Test("An error that holds no view carries no loan out through `try`")
+    func escapableErrorCarriesNothing() {
+        let base = "nonescaping struct V { var at: Span[Int] }\nfunc f(_ m: sink MutSpan[Int]) throws(Int) -> Int { 1 }\n"
+        #expect(accepted(base + "func g() throws(Int | V) { var y: [2]Int = [1, 2]\n let z = try f(y.mutSpan())\n _ = z }"))
+    }
 }
