@@ -475,3 +475,42 @@ step 8). The two agree on 45,060 functions in 15,000 random programs.
 ```sh
 JOBS=8 python3 run.py errors 15000
 ```
+
+## 16. Temporaries
+
+Added on 2026-12-26, after the comparison with the text ([06-model-coverage.md](06-model-coverage.md), M8 and M10). An
+argument may now be a temporary, lent `read` or `inout`, as in `f(MutSpan.of(&x))`. It ends with its statement, in the
+checker and in the interpreter; one made for a `match` lasts as long as the `match`. A closure written in a call and lent is
+such a temporary too. Until then the interpreter never ended one, so no search could find a view of it.
+
+With the former rules the interpreter gets stuck on both M8 and M10. `run.py temps` aims at functions that hand back a view of
+what they were lent.
+
+| Run | Result |
+|---|---|
+| Aimed at temporaries | 0 went wrong among 77,926 accepted (1.6 million statements) |
+| General | 0 among 55,792 |
+| Closures | 0 among 18,914 |
+| Errors | 0 among 8,962 |
+| Broken: a temporary `MutSpan` is never a source (M8) | found after 192 programs |
+| Broken: a lent closure is not a source (M10) | after 22 |
+| Broken: a kept closure does not hold its captures (M9) | after 342 |
+
+One older broken rule, "any view may be stored where the caller sees it", is found late: after 8,424 and 12,186 programs from two
+starting points. The generator before this change took 10,812, and missed it in 37,522. The search is weak there;
+`planted.py` aims at a part of it.
+
+**What the rule costs.** A closure written in the call is a source of a returned view, by the default rule of §5.4. So this is refused:
+
+```vestra
+func pick(_ xs: Span[Int], _ f: nonescaping () -> Unit) -> Span[Int] { f(); return xs }
+
+let t = pick(s, { n += 1 })
+use(t)                            // the closure is gone, and `t` might have come from it
+```
+
+With `@bounded(by: xs)` it is accepted, and so is using the result within the statement.
+
+```sh
+JOBS=8 python3 run.py temps 100000
+```

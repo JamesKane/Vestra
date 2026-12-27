@@ -27,7 +27,7 @@ How to read it:
 ## 1. Mismatches
 
 None is a program that the models accept and that goes wrong. M1 to M6 were checked by running them on
-`core.py`, and M1, M2, M5 and the moved-in half of M3 on Lean as well. The rest of what is said of Lean, and M7's loop and stores, is from reading. M8 is from reading alone, as neither model can express it. M1, M8 and M9 were corrected in SPEC.md the same day, with A57 to A59 in
+`core.py`, and M1, M2, M5 and the moved-in half of M3 on Lean as well. The rest of what is said of Lean, and M7's loop and stores, is from reading. M8 was from reading alone at first; `core.py` can now express it, and gets stuck with the former rule. M1, M8 and M9 were corrected in SPEC.md the same day, with A57 to A59 in
 `conformance/`; they are described here as they stood. The rest is open.
 
 **M1. The text does not say what a borrow through a `Span` holds.** §5.4's table gives `Span.of(a)` "the place `a`, and,
@@ -85,7 +85,8 @@ let v = p[0][0]                   // the temporary that `p` views is gone
 
 **The text is too loose.** *Corrected:* its place counts also where the result may hold a view of a
 `nonescaping` value, as it already did for `dyn P`. Then `first(a.mutSpan())` stays as it is. The place always counting would be simpler and
-refuse more. In neither model is a temporary ever an argument by borrow.
+refuse more. At the time neither model could lend a temporary. `core.py` now can (docs/05 §16); Lean
+still cannot.
 
 **M9. What a function value is bounded by.** §5.4's table has no row for a closure. §7.4 says that its borrows last "exactly as
 long as the call", and that the callee "cannot store or return" it, but no rule forbids that:
@@ -105,8 +106,8 @@ contradicts itself.** *Corrected:* the table has a row for a closure, each place
 bound of what it captures; and the borrows last as long as the function value does.
 
 **M10. A view of a temporary closure.** `func keep(_ g: @shareable nonescaping () -> Unit) -> Span[...] { Span.of(g) }`, then `r = keep({ ... })` and
-`r[0]()` in a later statement. §5.4 ends the temporary with its statement. `core.py` accepts it: **looser**. Its interpreter never ends the
-temporary, so the search cannot show it. In Lean closures are named, and it cannot be written.
+`r[0]()` in a later statement. §5.4 ends the temporary with its statement. `core.py` accepted it, and its interpreter never ended the
+temporary, so no search could show it. *Corrected in `core.py`* the same day (docs/05 §16): it now gets stuck with the former rule, and is refused. In Lean closures are named, and it cannot be written.
 
 **M11. Known `nil` behind a view.** §5.7 tracks "a local, a parameter, or a field path of one". Both models also track `m[0]` for an
 `inout MutSpan[Loan?]`, so `if m[0] == nil { m[0] = nil }` is accepted. **Looser** than the text, and proved safe.
@@ -168,9 +169,9 @@ Neither can form a view into the payload of an optional, so §5.6's rule on that
 | Declared type, for type parameters | – | – | No generics |
 | `Span` argument: its own bound | yes | yes | |
 | The same passed `inout`: its place as well | yes | yes | |
-| `MutSpan` argument: its bound, and its place if named | part | part | Always a named place: M8 |
+| `MutSpan` argument: its bound, and its place if named or viewed | yes | part | M8, A58. In Lean always a named place |
 | `sink`: own bound if `nonescaping`, else nothing | yes | yes | |
-| A temporary lives to the end of the statement | **looser** | – | M10 |
+| A temporary lives to the end of the statement | yes | – | M10 |
 | An `inout` place is held exclusively; own sources as before | yes | yes | |
 | `by:` | yes | yes | Lean always has a list |
 | `through:`, and its conditions | yes | – | A25. Without `dyn`, `@threadbound` and generics |
@@ -229,7 +230,7 @@ Neither can form a view into the payload of an optional, so §5.6's rule on that
 | 2. Only where every field is visible | – | – | |
 | 3. Known `nil` | yes | yes | |
 | No implicit drop, `sink` parameters included | yes | yes | |
-| A temporary is not passed `read` or `inout` | follows | follows | |
+| A temporary is not passed `read` or `inout` | yes | follows | A linear one; others may be lent |
 | No assignment over a live one | yes | yes | A16 |
 | `_`, `default`, `..`, patterns without a payload | – | – | |
 | `if let` and `while let` | – | – | |

@@ -58,6 +58,9 @@ def outer_views(t):
 def plants(t):
     """Something that holds a view can be stored through it."""
     return any(u[0] == "view" and (u[1] == "w" and nonescaping(u[2]) or plants(u[2])) for u in outer_views(t))
+def views_a_view(t):
+    """A value of this type may hold a view of a place that holds a view."""
+    return any(u[0] == "view" and (nonescaping(u[2]) or views_a_view(u[2])) for u in outer_views(t))
 def one_route(t):
     """All that can be stored through it is one place, so a view found in there may go back in there."""
     return len(outer_views(t)) == 1 and not any(u[0] == "view" and plants(u[2]) for u in outer_views(t))
@@ -75,6 +78,7 @@ def copyable(t, funs=False):
 #        ("try",expr) ("try?",expr) ("try!",expr)                   of a Result
 #        ("okay",T,expr) ("fail",T,expr)                            a Result of type T
 # arg:   ("read",p) ("inout",p) ("sink",expr) ("fn",type,[x],body)    a closure literal
+#        ("rtemp",expr) ("itemp",expr)                a temporary, borrowed `read` or `inout`; it ends with the statement
 # stmt:  ("let",x,expr) ("assign",p,expr) ("put",p,expr) ("eval",expr)
 #        ("destructure",[x],p) ("if",cond,A,B) ("while",A) ("return",expr) ("break",) ("continue",)
 #        ("throw",expr) ("do",A,[(T,x,B)]) ("match",expr,x,A,y,B)
@@ -118,16 +122,20 @@ class Rules:
         self.one_route = True           # H8: no part of an argument is stored behind another part
         self.own_stores = True          # False: nothing with a source is stored where the caller sees it, as in proofs/
         self.disjoint_as_held = True    # H9: a @disjoint result holds its sources as the arguments did, not all `read`
+        self.temp_view = True           # M8 of docs/06: a temporary MutSpan is a source if the result may view it
+        self.closure_temp = True        # M10: so is a closure literal that is lent
         self.anchors = False            # a @disjoint body returns only what another @disjoint call gave
         self.off = frozenset()          # mutations: rules deliberately broken, to test the search
         self.__dict__.update(kw)
 
 AS_WRITTEN = Rules(turns=True, any_access_is_use=False, merge_check=False, nil_by_alias=False, args_take_turns=False,
-                   writable_needs_right=False, one_route=False, disjoint_as_held=False, anchors=True)
+                   writable_needs_right=False, one_route=False, disjoint_as_held=False, anchors=True, temp_view=False, closure_temp=False)
 PATCHED = Rules(turns=True, writable_needs_right=False, args_take_turns=False, one_route=False,
-                disjoint_as_held=False, anchors=True)    # rule 6 kept, its wording tightened
-CLOSURES_AS_WRITTEN = Rules(fun_copy=True, fun_through_read=True, nil_in_capture=True, one_route=False, disjoint_as_held=False)
+                disjoint_as_held=False, anchors=True, temp_view=False, closure_temp=False)    # rule 6 kept, its wording tightened
+CLOSURES_AS_WRITTEN = Rules(fun_copy=True, fun_through_read=True, nil_in_capture=True, one_route=False, disjoint_as_held=False,
+                            temp_view=False, closure_temp=False)
 REPAIRED = Rules()
+BEFORE_M8, BEFORE_M10 = Rules(temp_view=False), Rules(closure_temp=False)
 BEFORE_H8, BEFORE_H9 = Rules(one_route=False), Rules(disjoint_as_held=False)
 
 class Reject(Exception):
@@ -366,7 +374,7 @@ class Checker:
         """The error path of a `try`: the innermost `do`, or the function, gets the error. Then the other path."""
         here = self.save()
         self.open(y, e)
-        for x in [x for x in self.vars if x[0] == "%" and x != y]:         # an unfinished expression is given up
+        for x in [x for x in self.unfinished() if x != y]:         # an unfinished expression is given up
             if "unfinished" in self.rules.off: self.vars[x].t = INT
             self.drop(x)
         if self.handlers:
@@ -459,8 +467,8 @@ class Checker:
         if name == "touch":                                   # any callee at all, §5 of the document
             params = []
             for i, a in enumerate(args):
-                t = None if a[0] == "sink" else a[1] if a[0] == "fn" else type_at(self.need(a[1][0]).t, a[1][1:])[0]
-                params.append((f"p{i}", "sink" if a[0] == "fn" else a[0], t))
+                t = None if a[0] in ("sink", "rtemp", "itemp") else a[1] if a[0] == "fn" else type_at(self.need(a[1][0]).t, a[1][1:])[0]
+                params.append((f"p{i}", {"fn": "sink", "rtemp": "read", "itemp": "inout"}.get(a[0], a[0]), t))
             f = Fn("touch", params, INT)
         else: f = name if isinstance(name, Fn) else self.fns[name]
         if name in ("whole", "mint") and self.rules.writable_needs_right: raise Reject("needs-disjoint", name)
@@ -470,6 +478,19 @@ class Checker:
             if a[0] == "fn":
                 if t[0] != "fun" or mode == "inout" or t[3] == "linear" and mode != "sink": raise Reject("type", "closure")
                 y = self.closure(a, t); own = self.vars[y].bound; place = set()
+                if "captures" in self.rules.off: own = frozenset()
+                if mode == "read" and self.rules.closure_temp:           # lent: the value itself is a temporary
+                    k = "r" if t[3] == "shareable" else "w"
+                    place = {("place", (y,), k, False)}; y = self.temp(View(k, t), own | place)
+            elif a[0] in ("rtemp", "itemp"):
+                if mode != ("read" if a[0] == "rtemp" else "inout"): raise Reject("type", "mode")
+                z = self.expr(a[1]); zt = self.types[id(a)] = self.vars[z].t; m = "w" if mode == "inout" else "r"
+                if t is not None and zt != t or zt[0] in ("fun", "res"): raise Reject("type", "arg")
+                if linear(zt): raise Reject("linear-not-consumed", "a temporary is only borrowed")
+                b = self.held((z,), m, zt); self.access((z,), m)
+                y = self.temp(View(m, zt), b); self.born(y)
+                own = self.vars[z].bound if nonescaping(zt) else frozenset(); place = b - own
+                if zt[:2] == ("view", "w") and not (self.rules.temp_view and views_a_view(f.out)): place = set()
             elif a[0] != mode: raise Reject("type", "mode")
             elif mode == "read" and type_at(self.need(a[1][0]).t, a[1][1:])[0][0] == "fun":
                 ft = type_at(self.vars[a[1][0]].t, a[1][1:])[0]
@@ -511,8 +532,13 @@ class Checker:
         for s in body:
             if self.dead: raise Reject("unreachable")
             self.stmt(s)
-            for x in [x for x in self.vars if x[0] == "%"]: self.drop(x)
+            for x in self.unfinished(): self.drop(x)
             self.older = {(a, b) for a, b in self.older if a in self.vars and b in self.vars}     # or a loop never settles
+
+    def unfinished(self):
+        """The temporaries of this statement, and not those of a `match` around it."""
+        around = {x for sc in self.scopes for x in sc}
+        return [x for x in self.vars if x[0] == "%" and x not in around]
 
     def bind(self, x, t):
         """Give the temporary `t` a name."""
@@ -577,10 +603,11 @@ class Checker:
         elif k == "match":                              # `match sink`, of a Result
             t = self.expr(s[1]); r = self.vars[t].t
             if r[0] != "res": raise Reject("type", "match")
-            self.used(t); self.types[id(s)] = r; start = self.save()
+            self.used(t); self.types[id(s)] = r
+            self.scopes.append([x for x in self.unfinished() if x != t]); start = self.save()      # they last as long as the `match`
             self.block(s[3], (s[2], self.open(t, r[1]))); a = self.save()
             self.load(start); self.block(s[5], (s[4], self.open(t, r[2])))
-            self.join(a)
+            self.join(a); self.scopes.pop()
         elif k == "do":
             h = {"depth": len(self.scopes), "state": None, "members": set()}
             self.handlers.append(h); self.block(s[1]); self.handlers.pop()
@@ -800,7 +827,7 @@ class Run:
     inside = None                                 # while a callee runs: use everything else it was given
     def __init__(self, prog, seed, strict):
         self.fns, self.rng, self.strict, self.fuel = {f.name: f for f in prog}, random.Random(seed), strict, 4000
-        self.linears = 0
+        self.linears, self.temps = 0, []
 
     def main(self, f):
         try: self.invoke(f, [])
@@ -951,7 +978,10 @@ class Run:
             if a[0] == "fn":
                 f = self.closure(env, a)
                 if params is None or params[i][1] == "sink": args.append(("sink", f))
-                else: n = self.new(a[1], f); args.append(("read",) + self.view(n, None, "r"))
+                else: n = self.new(a[1], f); self.temps.append(n); args.append(("read",) + self.view(n, None, "r"))
+            elif a[0] in ("rtemp", "itemp"):
+                n = self.new(self.types[id(a)], self.expr(env, a[1])); self.temps.append(n)
+                args.append(("read",) + self.view(n, None, "r") if a[0] == "rtemp" else ("inout",) + self.view(n, None, "w"))
             elif a[0] == "sink":
                 try: args.append(("sink", self.expr(env, a[1])))
                 except Thrown: self.given_up([(self.types[id(b)] if b[0] == "sink" else b[1], c[1]) for b, c in zip(given, args) if c[0] == "sink"]); raise
@@ -1064,7 +1094,14 @@ class Run:
         def close():
             for x in reversed(mine): self.kill(env, x)
         try:
-            for s in body: self.stmt(env, s, bind)
+            for s in body:
+                keep, self.temps = self.temps, []
+                try: self.stmt(env, s, bind)
+                finally:
+                    mine_, self.temps = self.temps, keep
+                    for n in reversed(mine_):                       # a temporary ends with its statement
+                        if self.leaks(n): raise Stuck("linear value lost in a temporary")
+                        self.touch(n, None, "w"); self.bury(n); n.alive = False
         except (Ret, Break, Continue, Thrown): close(); raise
         close()
 
@@ -1171,7 +1208,7 @@ def show_e(e):
     if k == "unwrap": return show_e(e[1]) + "!"
     if k in ("okay", "fail"): return f"{show_t(e[1])}.{'ok' if k == 'okay' else 'err'}({show_e(e[2])})"
     if k in ("try", "try?", "try!"): return f"({k} {show_e(e[1])})"
-    a = ["{ " + (", ".join(x[2]) + " => " if x[2] else "") + "; ".join(show_s(s, 0).strip() for s in x[3]) + " }" if x[0] == "fn" else "&" + show_p(x[1]) if x[0] == "inout" else show_e(x[1]) if x[0] == "sink" else show_p(x[1]) for x in e[2]]
+    a = ["{ " + (", ".join(x[2]) + " => " if x[2] else "") + "; ".join(show_s(s, 0).strip() for s in x[3]) + " }" if x[0] == "fn" else "&" + show_p(x[1]) if x[0] == "inout" else "&" * (x[0] == "itemp") + show_e(x[1]) if x[0] in ("sink", "rtemp", "itemp") else show_p(x[1]) for x in e[2]]
     return f"{show_p(e[1]) if k == 'callv' else e[1]}({', '.join(a)})"
 def show_s(s, d=1):
     i, k = "    " * d, s[0]

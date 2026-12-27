@@ -1,4 +1,4 @@
-"""python3 run.py cases | fuzz [programs] | closures [programs] | errors [programs] | long [programs] | mutants [programs]"""
+"""python3 run.py cases | fuzz [programs] | closures [programs] | errors [programs] | temps [programs] | long [programs] | mutants [programs]"""
 import multiprocessing
 import os
 import random
@@ -49,7 +49,11 @@ ERRORS_OF = [[INT], [L], [V], [M], [INT, L], [V, L], [V, INT], [M, INT]]
 ERROR_WORLDS = [[INT, L], [L, Opt(L), View("w", Opt(L))], [R, V, INT], [W, M, INT], [ARENA, W, M], [V, R, View("w", R)], [W, L, Opt(L)], [St("C"), V, R], [St("P"), W, M], [St("X"), R, V]]
 FALLIBLE = [Fun([], Res(INT, INT)), Fun([], Res(INT, L)), Fun([], Res(INT, L), "linear"), Fun([("read", R)], Res(INT, V)), Fun([("inout", INT)], Res(INT, M))]
 
+TEMP_WORLDS = [[W, View("r", W)], [W, View("r", W), View("w", W), Opt(W)], [FS, View("r", FS)], [F0, St("K")], [F0, View("r", F0), St("K")], [St("S"), R, W],
+               [St("P"), View("r", St("P")), W], [R, View("w", R), View("r", R)], [St("C"), R], [St("X"), R], [ARENA, W, View("r", W)]]
+
 class Gen:
+    temps = False
     def __init__(self, rng, rules, closures=False, errors=False): self.errors, self.throws = errors, (); self.rng, self.rules, self.n, self.prog, self.nest, self.closures, self.loops, self.ret, self.exits = rng, rules, 0, [], 0, closures, 0, INT, True
     def name(self): self.n += 1; return f"v{self.n}"
 
@@ -104,6 +108,8 @@ class Gen:
         for x, m, t in params:
             if t[0] == "fun" and self.rng.random() < .65: a = self.closure(t)
             elif m == "sink": a = self.expr(t, d); a = a and ("sink", a)
+            elif t[0] not in ("fun", "res") and d < 3 and self.rng.random() < (.5 if self.temps else .12):      # a temporary, lent
+                a = self.expr(t, d + 1); a = a and ("rtemp" if m == "read" else "itemp", a)
             else: ps = self.paths(t); a = ps and (m, self.rng.choice(ps))
             if m == "read" and out and self.closures and self.rng.random() < .4:      # the same place twice
                 same = [b for (_, n, u), b in zip(params, out) if n == m and u == t and b[0] == "read"]
@@ -347,6 +353,7 @@ class Gen:
         """Each program draws on a few types only, so that its parts have something to do with each other."""
         r = self.rng
         if self.errors: return self.errors_program()
+        if self.temps: return self.temps_program()
         self.types = r.choice(CLOSURE_WORLDS) + [INT] if self.closures else r.choice([r.sample(TYPES, r.choice([1, 2, 3, 6])) + [INT, W], [ARENA, W], [R, W, INT], [St("C"), INT, R], [St("G"), ARENA, W], [View("w", St("S")), St("S"), St("P"), St("P")], [Opt(St("L")), View("w", Opt(St("L"))), St("L"), W], [Opt(W), View("w", Opt(W)), W, INT], [R, View("w", R), INT], [St("X"), R, View("w", R), INT], [St("X"), St("X"), R, INT],
                                [W, St("P"), INT], [Cell(Opt(St("L"))), View("w", Opt(St("L"))), St("L")]])
         self.calls = r.choice([.3, .5, .7] if self.closures else [.1, .3, .5])
@@ -384,6 +391,20 @@ class Gen:
             if f: self.prog.append(f)
         m = self.function("main", [], INT, r.choice([3, 6, 10]))
         return self.prog + [m] if m and any(f.throws for f in self.prog) else None
+
+def temps_program(self):
+    """Functions that hand back a view of what they were lent, and temporaries lent to them."""
+    r = self.rng; self.types = r.choice(TEMP_WORLDS) + [INT]; self.calls = .3
+    rets = [t for t in self.types if nonescaping(t) and t[0] != "fun"]
+    for i in range(r.choice([1, 2, 2, 3])):
+        ps = [(f"{'abc'[j]}{i}", r.choice(["read", "read", "inout", "sink"]), r.choice(self.types)) for j in range(r.choice([1, 1, 2]))]
+        ps = [(x, r.choice(["read", "sink"]) if t[0] == "fun" else m, t) for x, m, t in ps]; ret = r.choice(rets + [INT])
+        b = [("by", r.choice(ps)[0])] if nonescaping(ret) and r.random() < .3 else None
+        f = self.function(f"f{i}", ps, ret, r.choice([0, 1, 2]), b, nonescaping(ret) and r.random() < .15)
+        if f: self.prog.append(f)
+    m = self.function("main", [], INT, r.choice([4, 7, 10])) if self.prog else None
+    return self.prog + [m] if m else None
+Gen.temps_program = temps_program
 
 def leaves(b): return bool(b) and b[-1][0] in ("return", "break", "continue", "throw")
 def bodies(s):
@@ -427,7 +448,8 @@ def shrink(prog, rules, strict):
 
 def one(job):
     seed, rules, strict, closures, errors = job
-    prog = Gen(random.Random(seed), rules, closures, errors).program()
+    g = Gen(random.Random(seed), rules, closures == True, errors); g.temps = closures == "temps"; g.closures = bool(closures)
+    prog = g.program()
     if not prog: return seed, 0, None
     return seed, sum(size(f.body) for f in prog), execute(prog, rules, range(4), strict) and prog
 
@@ -449,6 +471,9 @@ MUTANTS = {"use of a disturbed view is allowed": "poison", "any view may be stor
 
 ERROR_MUTANTS = {"a linear value in an unfinished expression is lost at a `try`": "unfinished", "a thrown view may come from anywhere": "thrown",
                  "a `catch` knows only what the last `try` did": "catch", "linear values may be dropped": "linear"}
+
+TEMP_MUTANTS = {"a temporary `MutSpan` is never a source (M8)": Rules(temp_view=False), "a lent closure literal is not a source (M10)": Rules(closure_temp=False),
+                "a kept closure does not hold its captures (M9)": Rules(off={"captures"})}
 
 CLOSURE_MUTANTS = {"using a function value is only a read": "exclusive", "a view may be stored in a capture": "capture",
                    "a closure may return a view of a capture": "returned"}
@@ -480,12 +505,21 @@ if __name__ == "__main__":
         print(f"== errors: {n} accepted programs, {m} statements, {len(found)} went wrong")
         for seed, prog, why in found: print(f"-- seed {seed}: {why[0]}\n{show(prog)}")
         sys.exit(bool(found))
+    if what == "temps":
+        found, n, m = fuzz(REPAIRED, count, True, start, 3, "temps")
+        print(f"== temporaries: {n} accepted programs, {m} statements, {len(found)} went wrong")
+        for seed, prog, why in found: print(f"-- seed {seed}: {why[0]}\n{show(prog)}")
+        sys.exit(bool(found))
     if what == "long":                                        # the repaired rules, many programs
         found, n, m = fuzz(REPAIRED, count, True, start, 3)
         print(f"repaired: {n} accepted programs, {m} statements, {len(found)} went wrong")
         for seed, prog, why in found: print(f"-- seed {seed}: {why[0]}\n{show(prog)}")
         sys.exit(bool(found))
     if what == "mutants":
+        for name, rules in TEMP_MUTANTS.items():
+            found, n, m = fuzz(rules, count, True, start, 1, "temps")
+            print(f"{'found' if found else 'MISSED'} after {n:5} programs: {name}")
+            if "-v" in sys.argv and found: print(found[0][2], show(found[0][1]))
         for name, off in ERROR_MUTANTS.items():
             found, n, m = fuzz(Rules(off={off}), count, True, start, 1, errors=True)
             print(f"{'found' if found else 'MISSED'} after {n:5} programs: {name}")

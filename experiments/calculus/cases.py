@@ -33,6 +33,12 @@ job = func("job", [("f", "sink", FL)], run("f"))
 arena, cell = let("k", ("new", ARENA)), let("k", ("new", Cell(OL)))
 endcell = [let("rest", call("uncell", sk(mv("k")))), ("if", ("isnil", v("rest")), [], [use(sk(("unwrap", ("take", v("rest")))))])]
 
+def tmp(e): return ("rtemp", e)
+peek = Fn("peek", [("w", "read", W)], View("r", W), [("return", br("r", "w"))])
+first = Fn("first", [("w", "read", W)], R, [("return", br("r", "w.*"))])
+first2 = Fn("first2", [("w", "read", View("r", W))], INT, [use(rd("w"))])
+part = Fn("part", [("s", "read", St("S"))], R, [("return", br("r", "s.a"))])
+keep = Fn("keep", [("g", "read", FS)], View("r", FS), [("return", br("r", "g"))])
 view_ = Fn("view", [("k", "read", St("S")), ("a", "inout", INT)], W, [("return", br("w", "a"))])
 halves = Fn("halves", [("s", "inout", View("w", St("S")))], St("P"), [("return", call("split", io("s")))])
 nxt = Fn("next", [("self", "inout", St("C"))], R, [let("h", cp("self.rest")), ("assign", v("self.rest"), cp("h")), ("return", mv("h"))], [("through", "self")])
@@ -73,6 +79,11 @@ CONFORMANCE = [
     ("A55 ok: a part of an argument takes what is behind another", True, [func("f", [("p", "inout", St("X"))], let("t", cp("p.m.*")), ("assign", v("p.r"), mv("t"))), main()]),
     ("A57 bad: change what a Span views, under a view made through it", False, [main(let("x", I), let("s", br("r", "x")), let("t", br("r", "s.*")), add("x"), use(rd("t")))]),
     ("A57 ok: the Span itself is replaced", True, [main(let("x", I), let("y", I), let("s", br("r", "x")), let("t", br("r", "s.*")), ("assign", v("s"), br("r", "y")), use(rd("t")))]),
+    ("A58 ok: a named MutSpan", True, [peek, main(let("x", I), let("w", br("w", "x")), let("p", call("peek", rd("w"))), use(rd("p")))]),
+    ("A58 ok: what a temporary MutSpan views", True, [first, main(let("x", I), let("p", call("first", tmp(br("w", "x")))), use(rd("p")))]),
+    ("A58 ok: used within the statement", True, [peek, first2, main(let("x", I), let("p", call("first2", tmp(call("peek", tmp(br("w", "x")))))), use(rd("p")))]),
+    ("a view of a temporary struct", False, [part, main(let("p", call("part", tmp(S1))), use(rd("p")))]),
+    ("a linear temporary is only lent", False, [main(use(tmp(L1)))]),
     ("X4 ok: a cursor narrowed with through", True, [nxt, main(let("d", I), let("c", make("C", br("r", "d"), I)), let("a", call("next", io("c"))), let("b", call("next", io("c"))), use(rd("a"), rd("b")), ("assign", v("d"), I))]),
 ]
 
@@ -105,6 +116,10 @@ CLOSURE_HOLES = [
     ("H9 what a MutSpan views is read, and a @disjoint result reaches the MutSpan", [
         func("peek", [("w", "read", W)], ("return", br("r", "w")), ret=View("r", W), bounded=[("by", "w")], disjoint=True),
         main(let("x", I), let("w", br("w", "x")), let("p", call("peek", rd("w"))), use(rd("x")), use(rd("p")))]),
+    ("M8 a view of a temporary MutSpan", [
+        peek, main(let("x", I), let("p", call("peek", tmp(br("w", "x")))), use(rd("p")))]),
+    ("M10 a view of a temporary closure", [
+        keep, main(let("n", I), let("r", call("keep", fn(FS, "", use(rd("n"))))), do_(("callv", v("r.*"), [])))]),
     ("H5 a function value is copied, and called inside itself", [
         func("again", [("f", "read", FH)], let("g", cp("f")), run("f", fn(F0, "", run("g", fn(F0, ""))))),
         main(let("n", I), do("again", fn(FH, "h", let("w", br("w", "n")), run("h"), add("w.*"))))]),
