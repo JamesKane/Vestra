@@ -732,3 +732,11 @@ extension VILTests {
         #expect(checkVIL(prelude + "@nopanic func f(_ s: Span[Int]) -> Int? { s.withElement(at: 0, { x => x + 1 }) }").2.hasErrors)
     }
 }
+
+extension VILTests {
+    @Test func mapErrorReplacesTheError() {
+        let prelude = "module m\nstruct E {}\nstruct F {}\nfunc g() throws(E) {}\n"
+        #expect(!checkVIL(prelude + "func f() throws(F) { try g().mapError({ e => F() }) }").2.hasErrors)
+        #expect(checkVIL(prelude + "func f() throws(E) { try g().mapError({ e => F() }) }").2.hasErrors)
+    }
+}

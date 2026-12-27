@@ -288,6 +288,13 @@ extension TypeChecker {
                     requireExtensionBounds(f, subst, name: name, at: span)
                     return funcType(of: f, subst: subst)
                 }
+                if name == "mapError", sym == symbols.resultSym, args.count == 2,
+                   case .type(let value) = args[0], case .type(let error) = args[1] {
+                    let (mapper, f) = errorMapper(value: value, error: error)
+                    calleeFuncSymbol[exprID] = mapper
+                    pendingGenericFunc[exprID] = (mapper, [])
+                    return funcType(of: f, subst: [:])
+                }
                 if name == "rawValue", let raw = e.rawType { return raw }
                 diagnostics.error(.noMember, "enum `\(e.name)` has no member `\(name)`", at: span)
                 return types.errorType

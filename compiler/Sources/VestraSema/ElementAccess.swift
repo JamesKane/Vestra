@@ -41,6 +41,36 @@ extension TypeChecker {
     }
 }
 
+extension TypeChecker {
+    /// `result.mapError(f)`, which takes the result and replaces its error (§9):
+    /// `sink func mapError[F, using C](_ f: nonescaping (E) using C -> F) using C -> Result[T, F]`
+    func errorMapper(value: TypeID, error: TypeID) -> (SymbolID, FuncSymbol) {
+        let key = ElementAccessorKey(element: types.intern(.tuple([value, error])), mutable: false, noPanic: isInNoPanicFunction)
+        if let id = elementAccessors[key], case .func(let f) = symbols[id] { return (id, f) }
+        let mapped = symbols.addSymbol(.genericTypeParam(name: "F", isBrand: false))
+        let row = symbols.addSymbol(.genericTypeParam(name: "C", isBrand: false))
+        let mappedTy = types.intern(.typeParam(mapped))
+        let capabilities = [CapEntry(cap: types.intern(.typeParam(row)), isInout: false)]
+        let body = types.function(
+            isNoPanic: isInNoPanicFunction, isNonescaping: true, params: [FnParamType(mode: .sink, type: error)],
+            capabilities: capabilities, returnType: mappedTy)
+        var mapper = FuncSymbol(
+            name: "mapError", visibility: .public, attributes: [], isComptime: false, isStatic: false, receiverMode: .sink,
+            declFileID: currentFile, declModuleID: symbols.coreModuleID, ownerType: symbols.resultSym,
+            span: SourceSpan(fileID: currentFile, start: 0, end: 0),
+            returnType: types.intern(.nominal(symbols.resultSym, [.type(value), .type(mappedTy)])), isBuiltin: true)
+        mapper.genericParams = [
+            GenericParamInfo(symbol: mapped, name: "F", kind: .type(bounds: [])),
+            GenericParamInfo(symbol: row, name: "C", kind: .capabilityRow(bounds: [])),
+        ]
+        mapper.params = [FuncParamInfo(label: nil, name: "f", mode: .read, type: body, hasDefault: false)]
+        mapper.capabilities = capabilities
+        let id = symbols.addSymbol(.func(mapper))
+        elementAccessors[key] = id
+        return (id, mapper)
+    }
+}
+
 struct ElementAccessorKey: Hashable {
     let element: TypeID
     let mutable: Bool
