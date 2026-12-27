@@ -1,0 +1,21 @@
+// X15: open an Optional in a `match`, also inside a tuple
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+func pick(_ a: Int?, _ b: Int?) -> Int {
+    match (a, b) {
+        case (nil, nil): 0
+        case (0?, _): 1
+        case (let x?, nil): x
+        case (_, let y?): y
+    }
+}
+
+public func caseBody() {
+    var held: Int? = 3
+    match inout held {
+        case inout v?: v = 4
+        case nil: ()
+    }
+    let n = pick(held, nil)
+}

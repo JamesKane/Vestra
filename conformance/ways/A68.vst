@@ -1,0 +1,10 @@
+// A68: load with an ordering for stores, written in full
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+static flag: Atomic[UInt32] = Atomic(0)
+
+public func caseBody() {
+    let a = flag.load(order: MemoryOrder.acquire) // @ok
+    let a = flag.load(order: MemoryOrder.release) // @bad
+}

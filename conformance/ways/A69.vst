@@ -1,0 +1,13 @@
+// A69: derive for an array what it has already
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+struct Point { let x: Int }
+
+derive(Eq) for Point // @ok
+derive(Eq) for [4]Int // @bad
+
+public func caseBody() {
+    let a: [4]Int = [0; 4]
+    let same = a == a
+}

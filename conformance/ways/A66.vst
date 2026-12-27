@@ -1,0 +1,21 @@
+// A66: end a `linear` struct by taking it apart field by field
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+linear struct Part { let id: Int }
+struct Pair { // @ok
+linear struct Pair { // @bad
+    let a: Part
+    let b: Part
+}
+
+func end(_ p: sink Part) { let Part(id: _) = p }
+
+func finish(_ p: sink Pair) {
+    end(p.a)
+    end(p.b)
+}
+
+public func caseBody() {
+    finish(Pair(a: Part(id: 1), b: Part(id: 2)))
+}
