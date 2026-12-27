@@ -1,0 +1,7 @@
+// A85: let C pass in a function whose type hides that it is foreign
+module probe.driver
+
+@extern("C") public func register(_ f: @extern("C") fn(Int32) using Extern -> Unit) {} // @ok
+@extern("C") public func register(_ f: @extern("C") fn(Int32) -> Unit) {} // @bad
+
+public func caseBody() {}

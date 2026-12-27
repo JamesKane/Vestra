@@ -123,7 +123,8 @@ code), **blocked** (rests on something the spec does not define),
 | X9–X17, A62, A64–A73 | Written for the exceptions to the feature freeze and the corrections that came from the kernel spikes and the compiler (SPEC.md §16); the author's reading only. The compiler session reports that its build agrees |
 | X18, A74–A77 | Written for libraries with a C interface (SPEC.md §12.3, §13); the author's reading only. The compiler session reports that its build agrees |
 | X19, X20, A78–A82 | Written for five questions from the compiler (SPEC.md §7.2, §11, §12.3); the author's reading only. The compiler session reports that its build agrees |
-| X21, A83 | Written for views of a capability (SPEC.md §8.2); the author's reading only. The build has not been run on them |
+| X21, A83 | Written for views of a capability (SPEC.md §8.2); the author's reading only. The compiler session reports that its build agrees |
+| A84, A85 | Written for a finding of the review of SPEC.md §12.3; the author's reading only. The build has not been run on them |
 | X2 | The control is accepted, as in Rust: a type holding a `RawCell` may be moved to another core, but not shared (§7.3). It was rejected when the build above was run |
 
 ## Holes in the specification

@@ -102,7 +102,7 @@ debug-info = true
 |---|---|
 | `name` | the image's name, without the target's prefix or ending |
 | `kind` | `"program"`, `"library"` (Vestra interface) or `"c-library"` |
-| `main` | for a program under an operating system: the `public` function it starts with, with no parameters and a result of `Unit` or `Int32` |
+| `main` | for a program under an operating system: the function it starts with, with no parameters and a result of `Unit` or `Int32` |
 | `entry` | for a freestanding program, instead of `main`: the symbol where it starts |
 | `exports` | for a `library`: the packages whose interface it offers |
 | `copies` | packages to copy into this image instead of giving them one home (§13.1). They may declare no `static`. An image that uses this one and links the same package gets a copy too |
@@ -160,6 +160,10 @@ entry = "_start"
 linker-script = "ld/kernel.ld"
 objects = ["build/firmware.o"]
 ```
+
+**Not buildable yet:** a review pointed out that the compiler cannot know how a program starts, aborts or loads a library on a system of one's own, here `vectraos`. SPEC.md §13.2 therefore makes `main`, `uses`, `panic = "abort"` and libraries errors there, until it is designed what such a system supplies. The examples with `player` and `vos` show what is intended. Until then such a program has an `entry` and is linked as one image.
+
+Where this draft and SPEC.md §13.2 differ, SPEC.md is right.
 
 ## 7. What is left out
 
