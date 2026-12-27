@@ -20,6 +20,9 @@ extension TypeChecker {
             }
         }
         let isNaked = named.contains("naked"), isInterrupt = named.contains("interrupt")
+        if isNaked, let body = fn.body, !isOneAsmBlock(body) {
+            diagnostics.error(.typeMismatch, "the body of a `@naked` function is one `asm` block with only `const` and `sym` operands, in `with Asm` (§12.3)", at: fn.span)
+        }
         if isNaked && !isInterrupt && !named.contains("extern") && (!fn.params.isEmpty || sym.returnType != types.unitType) {
             diagnostics.error(.typeMismatch, "a `@naked` function with parameters or a result names its convention, as `@extern(\"C\")` does (§12.3)", at: fn.span)
         }
@@ -31,6 +34,28 @@ extension TypeChecker {
                 diagnostics.error(.interruptRow, "an `@interrupt` handler has no parameters, or one `inout` frame of a struct (§12.3)", at: fn.span)
             }
         }
+    }
+
+    private func isOneAsmBlock(_ body: Block) -> Bool {
+        var block = body
+        // The `with` may be a statement or the block's value.
+        while block.statements.count == 1 {
+            let statement = currentAST.arena[block.statements[0]].kind
+            switch statement {
+            case .with(_, let inner, _):
+                block = inner
+            case .asm(let args, _):
+                return args.allSatisfy { arg in
+                    switch arg.kind {
+                    case .volatile, .constant, .symbol, .options, .clobbers: return true
+                    case .input, .output, .inout, .lateOutput: return false
+                    }
+                }
+            default:
+                return false
+            }
+        }
+        return false
     }
 
     private func checkConvention(_ attribute: Attribute) {

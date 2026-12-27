@@ -1395,3 +1395,8 @@ struct Guard { var n: Int
         #expect(bad.hasErrors, "\(use)")
     }
 }
+
+@Test func nakedBodiesAreOneAsmBlock() {
+    let (_, bad, _) = checkSources(files: [("bad.vst", "module bad\n@naked func f() { let x = 1 }")])
+    #expect(bad.hasErrors)
+}
