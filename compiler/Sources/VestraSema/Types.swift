@@ -109,6 +109,10 @@ public enum ConstArgValue: Hashable, Sendable, CustomStringConvertible {
 public enum TypeArg: Hashable, Sendable {
     case type(TypeID)
     case const(ConstArgValue)
+    /// The argument of a `using C` parameter.
+    case row([CapEntry])
+    /// The argument of a `throws E` parameter.
+    case errors([TypeID])
 }
 
 public struct FnParamType: Hashable, Sendable {
@@ -338,6 +342,8 @@ public final class TypeTable {
                 switch arg {
                 case .type(let t): return format(t, symbols: symbols)
                 case .const(let c): return c.description
+                case .row(let r): return "using (" + r.map { format($0.cap, symbols: symbols) }.joined(separator: ", ") + ")"
+                case .errors(let es): return "throws (" + es.map { format($0, symbols: symbols) }.joined(separator: " | ") + ")"
                 }
             }.joined(separator: ", ")
             return "\(name)[\(formatted)]"

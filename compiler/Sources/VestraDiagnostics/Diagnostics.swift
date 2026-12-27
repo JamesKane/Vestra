@@ -29,6 +29,8 @@ public enum DiagnosticTag: String, Sendable, CaseIterable {
     case slotNotEmpty = "slot-not-empty"
     case viewEscapes = "view-escapes"
     case unimplemented = "unimplemented"
+    case rowBound = "row-bound"
+    case rowCapture = "row-capture"
     case notShareable = "not-shareable"
     case nonExhaustive = "non-exhaustive"
 }

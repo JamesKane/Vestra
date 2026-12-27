@@ -107,14 +107,25 @@ public struct SemaRules {
         return map
     }
 
+    /// A row parameter's entry is replaced by the whole row given for it.
+    public func substituteRow(_ row: [CapEntry], with subst: [SymbolID: TypeArg]) -> [CapEntry] {
+        CapEntry.row(row.flatMap { entry -> [CapEntry] in
+            if case .typeParam(let sym) = types[entry.cap], case .row(let replacement) = subst[sym] {
+                return replacement
+            }
+            return [CapEntry(cap: substitute(entry.cap, with: subst), isInout: entry.isInout)]
+        })
+    }
+
     public func substitute(_ typeID: TypeID, with subst: [SymbolID: TypeArg]) -> TypeID {
         if subst.isEmpty { return typeID }
         switch types[typeID] {
         case .typeParam(let sym):
-            if case .type(let replacement) = subst[sym] {
-                return replacement
+            switch subst[sym] {
+            case .type(let replacement): return replacement
+            case .errors(let members): return types.errorSet(members) ?? types.neverType
+            default: return typeID
             }
-            return typeID
         case .assocType(let base, let protoSym, let name):
             let newBase = substitute(base, with: subst)
             if let resolved = resolveAssocType(on: newBase, protocolSym: protoSym, name: name) {
@@ -130,6 +141,8 @@ public struct SemaRules {
                         return .const(rep)
                     }
                     return .const(c)
+                case .row(let r): return .row(substituteRow(r, with: subst))
+                case .errors(let es): return .errors(types.errorMembers(types.errorSet(es.map { substitute($0, with: subst) })))
                 }
             }
             return types.intern(.nominal(sym, newArgs))
@@ -154,7 +167,7 @@ public struct SemaRules {
                 isNonescaping: ne,
                 brands: br,
                 params: ps.map { FnParamType(mode: $0.mode, type: substitute($0.type, with: subst)) },
-                capabilities: caps.map { CapEntry(cap: substitute($0.cap, with: subst), isInout: $0.isInout) },
+                capabilities: substituteRow(caps, with: subst),
                 throwsType: th.map { substitute($0, with: subst) },
                 returnType: substitute(ret, with: subst)
             )
@@ -777,6 +790,8 @@ public struct SemaRules {
                 case .type(let t): return mentionsTypeParamOrBrand(t)
                 case .const(.param): return true
                 case .const: return false
+                case .row(let r): return r.contains { mentionsTypeParamOrBrand($0.cap) }
+                case .errors(let es): return es.contains { mentionsTypeParamOrBrand($0) }
                 }
             }
         case .array(let elem, let count):

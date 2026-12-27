@@ -91,23 +91,9 @@ extension TypeChecker {
         }
 
         // Enforce required capabilities in caller's active capability row (§8.1)
-        requireRow(fnCaps, at: span)
-
         // An `inout` method writes through its receiver.
         if let sym = calleeFuncSymbol[calleeExpr], case .func(let f) = symbols[sym], f.receiverMode == .inout {
             checkInoutReceiver(of: calleeExpr, method: f.name)
-        }
-
-        // Enforce `try` / `try?` / `try!` on throwing calls (§9)
-        if let fnThrowsTy {
-            if !inTryContext {
-                diagnostics.error(
-                    .typeMismatch,
-                    "call can throw `\(types.format(fnThrowsTy, symbols: symbols))` and must be marked with `try`, `try?`, or `try!`",
-                    at: span
-                )
-            }
-            thrownInTry.append(contentsOf: types.errorMembers(fnThrowsTy))
         }
 
         // Check arity (accounting for default parameters on known FuncSymbol)
@@ -132,10 +118,28 @@ extension TypeChecker {
 
         // Call-site generic type & const inference when explicit `[...]` args were not supplied.
         var inferredSubst: [SymbolID: TypeArg] = [:]
-        let genericParamSet: Set<SymbolID> = Set(funcInfo?.genericParams.map(\.symbol) ?? [])
-        let isUninstantiatedGeneric = !genericParamSet.isEmpty && pendingGenericFunc[calleeExpr] != nil
+        let isUninstantiatedGeneric = !(funcInfo?.genericParams.isEmpty ?? true) && pendingGenericFunc[calleeExpr] != nil
+        var typeParams: Set<SymbolID> = []
+        var rowVars: Set<SymbolID> = []
+        var errorVars: Set<SymbolID> = []
+        if isUninstantiatedGeneric, let f = funcInfo {
+            for p in f.genericParams {
+                switch p.kind {
+                case .type, .constant: typeParams.insert(p.symbol)
+                case .capabilityRow: rowVars.insert(p.symbol)
+                case .errorSet: errorVars.insert(p.symbol)
+                }
+            }
+        }
+        var rowContributions: [SymbolID: [CapEntry]] = [:]
+        var errorContributions: [SymbolID: [TypeID]] = [:]
+        var argTypes: [Int: TypeID] = [:]
 
-        for (i, arg) in args.enumerated() {
+        // Closure literals are checked last: their rows are inferred against what the
+        // other arguments have already fixed (§8.2).
+        let order = args.indices.sorted { !isClosureLiteral(args[$0].expr) && isClosureLiteral(args[$1].expr) }
+        for i in order {
+            let arg = args[i]
             if let f = funcInfo, i < f.params.count {
                 let expectedLabel = f.params[i].label
                 if expectedLabel != arg.label {
@@ -144,33 +148,117 @@ extension TypeChecker {
                     diagnostics.error(.typeMismatch, "argument label mismatch: expected \(expStr), found \(gotStr)", at: arg.span)
                 }
             }
-            if i < fnParams.count {
-                let param = fnParams[i]
-                if param.mode == .inout && !arg.isInout {
-                    diagnostics.error(.typeMismatch, "`inout` parameter requires `&` at call site", at: arg.span)
-                } else if param.mode != .inout && arg.isInout {
-                    diagnostics.error(.typeMismatch, "unexpected `&` for non-`inout` parameter", at: arg.span)
-                }
-                let paramTy = rules.substitute(param.type, with: inferredSubst)
-                let expectedForArg: TypeID? = (isUninstantiatedGeneric && typeContainsAnySymbol(paramTy, in: genericParamSet)) ? nil : paramTy
-                let argTy = checkExpr(arg.expr, expected: expectedForArg)
-                if param.mode == .inout {
-                    checkMutableLValue(arg.expr, at: arg.span)
-                }
-                if isUninstantiatedGeneric {
-                    unifyGeneric(
-                        pattern: paramTy,
-                        concrete: types.defaultLiteralType(argTy),
-                        genericParams: genericParamSet,
-                        subst: &inferredSubst
-                    )
-                }
-                let finalParamTy = rules.substitute(param.type, with: inferredSubst)
-                checkAssignable(from: argTy, to: finalParamTy, at: arg.span)
-                checkFunctionValueViewBounds(exprID: arg.expr, targetType: finalParamTy, at: arg.span)
-            } else {
+            guard i < fnParams.count else {
                 _ = checkExpr(arg.expr, expected: nil)
+                continue
             }
+            let param = fnParams[i]
+            if param.mode == .inout && !arg.isInout {
+                diagnostics.error(.typeMismatch, "`inout` parameter requires `&` at call site", at: arg.span)
+            } else if param.mode != .inout && arg.isInout {
+                diagnostics.error(.typeMismatch, "unexpected `&` for non-`inout` parameter", at: arg.span)
+            }
+            let paramTy = rules.substitute(param.type, with: inferredSubst)
+            let expectedForArg: TypeID? = (isUninstantiatedGeneric && typeContainsAnySymbol(paramTy, in: typeParams)) ? nil : paramTy
+
+            var openRowVar: SymbolID? = nil
+            var openErrorVar: SymbolID? = nil
+            var namedRow: [CapEntry] = []
+            var namedErrors: [TypeID] = []
+            if case .function(_, _, _, _, _, let row, let thrown, _) = types[param.type] {
+                let rowsHere = row.compactMap { entry -> SymbolID? in
+                    if case .typeParam(let sym) = types[entry.cap], rowVars.contains(sym) { return sym }
+                    return nil
+                }
+                let errorsHere = types.errorMembers(thrown).compactMap { member -> SymbolID? in
+                    if case .typeParam(let sym) = types[member], errorVars.contains(sym) { return sym }
+                    return nil
+                }
+                if rowsHere.count > 1 || errorsHere.count > 1 {
+                    diagnostics.error(.typeMismatch, "a parameter has two undetermined row or error-set parameters; write the arguments", at: arg.span)
+                }
+                openRowVar = rowsHere.first
+                openErrorVar = errorsHere.first
+                namedRow = row.filter { entry in rowsHere.first.map { types.intern(.typeParam($0)) != entry.cap } ?? true }
+                namedErrors = types.errorMembers(thrown).filter { member in errorsHere.first.map { types.intern(.typeParam($0)) != member } ?? true }
+            }
+
+            var argTy: TypeID
+            let isLiteral = isClosureLiteral(arg.expr)
+            var bodyRow: [CapEntry] = []
+            var bodyErrors: [TypeID] = []
+            if isLiteral {
+                let savedRow = inferredRow, savedErrors = inferredErrors
+                inferredRow = openRowVar == nil ? nil : []
+                inferredErrors = openErrorVar == nil ? nil : []
+                let savedOpen = openClosure
+                openClosure = arg.expr
+                argTy = checkExpr(arg.expr, expected: expectedForArg)
+                openClosure = savedOpen
+                bodyRow = inferredRow ?? []
+                bodyErrors = inferredErrors ?? []
+                inferredRow = savedRow
+                inferredErrors = savedErrors
+            } else {
+                argTy = checkExpr(arg.expr, expected: expectedForArg)
+                if case .function(_, _, _, _, _, let row, let thrown, _) = types[argTy] {
+                    bodyRow = row
+                    bodyErrors = types.errorMembers(thrown)
+                }
+            }
+            if let openRowVar {
+                rowContributions[openRowVar, default: []] += bodyRow.filter { need in
+                    !namedRow.contains { $0.cap == need.cap && ($0.isInout || !need.isInout) }
+                }
+            }
+            if let openErrorVar {
+                errorContributions[openErrorVar, default: []] += bodyErrors.filter { !namedErrors.contains($0) }
+            }
+            if param.mode == .inout {
+                checkMutableLValue(arg.expr, at: arg.span)
+            }
+            if isUninstantiatedGeneric {
+                unifyGeneric(
+                    pattern: paramTy,
+                    concrete: types.defaultLiteralType(argTy),
+                    genericParams: typeParams,
+                    subst: &inferredSubst
+                )
+            }
+            argTypes[i] = argTy
+        }
+
+        for v in rowVars { inferredSubst[v] = .row(CapEntry.row(rowContributions[v] ?? [])) }
+        for v in errorVars { inferredSubst[v] = .errors(types.errorMembers(types.errorSet(errorContributions[v] ?? []))) }
+
+        for (i, var argTy) in argTypes.sorted(by: { $0.key < $1.key }) {
+            let finalParamTy = rules.substitute(fnParams[i].type, with: inferredSubst)
+            if isClosureLiteral(args[i].expr) {
+                // The literal was checked against a type that still had parameters in it.
+                argTy = rules.substitute(argTy, with: inferredSubst)
+                exprTypes[currentFile]?[args[i].expr] = argTy
+            }
+            checkAssignable(from: argTy, to: finalParamTy, at: args[i].span)
+            checkFunctionValueViewBounds(exprID: args[i].expr, targetType: finalParamTy, at: args[i].span)
+        }
+
+        let calleeRow = rules.substituteRow(fnCaps, with: inferredSubst)
+        for (v, p) in (funcInfo?.genericParams ?? []).map({ ($0.symbol, $0) }) where rowVars.contains(v) {
+            if case .row(let row) = inferredSubst[v] { checkRowArgument(row, of: p, at: span) }
+        }
+        requireRow(calleeRow, at: span)
+
+        // Enforce `try` / `try?` / `try!` on throwing calls (§9)
+        let calleeThrows = fnThrowsTy.flatMap { types.errorSet([rules.substitute($0, with: inferredSubst)]) }
+        if let calleeThrows {
+            if !inTryContext {
+                diagnostics.error(
+                    .typeMismatch,
+                    "call can throw `\(types.format(calleeThrows, symbols: symbols))` and must be marked with `try`, `try?`, or `try!`",
+                    at: span
+                )
+            }
+            thrownInTry.append(contentsOf: types.errorMembers(calleeThrows))
         }
 
         // Enforce `comptime func` call rules (§10):
@@ -220,6 +308,10 @@ extension TypeChecker {
                 if typeContainsAnyUnresolvedParam(t) { return false }
             case .const(let c):
                 if case .param = c { return false }
+            case .row(let r):
+                if r.contains(where: { typeContainsAnyUnresolvedParam($0.cap) }) { return false }
+            case .errors(let es):
+                if es.contains(where: { typeContainsAnyUnresolvedParam($0) }) { return false }
             }
         }
         return true
@@ -488,6 +580,42 @@ extension TypeChecker {
             return false
         default:
             return false
+        }
+    }
+
+    private func isClosureLiteral(_ expr: ExprID) -> Bool {
+        if case .closure = currentAST.arena[expr].kind { return true }
+        return false
+    }
+
+    /// A row given for a row parameter: nothing forbidden (§8.4), and within the
+    /// parameter's bound (§8.2).
+    func checkRowArgument(_ row: [CapEntry], of param: GenericParamInfo, at span: SourceSpan) {
+        for entry in row where isCapabilityForbidden(entry.cap) {
+            diagnostics.error(.forbiddenCapability, "the row of `\(param.name)` contains forbidden capability `\(types.format(entry.cap, symbols: symbols))`", at: span)
+        }
+        guard case .capabilityRow(let bounds) = param.kind, !bounds.isEmpty else { return }
+        for entry in row {
+            var admitted = !entry.isInout
+            if case .nominal(let sym, _) = types[entry.cap] {
+                switch symbols[sym] {
+                case .struct, .protocol: break
+                default: admitted = false
+                }
+            } else if case .typeParam = types[entry.cap] {
+                // The caller's own row parameter.
+            } else {
+                admitted = false
+            }
+            for bound in bounds {
+                if case .nominal(let proto, _) = types[bound],
+                   !rules.conforms(entry.cap, to: proto, typeParamBounds: typeParamBounds) {
+                    admitted = false
+                }
+            }
+            if !admitted {
+                diagnostics.error(.rowBound, "`\(entry.isInout ? "inout " : "")\(types.format(entry.cap, symbols: symbols))` does not meet the bound on row parameter `\(param.name)`", at: span)
+            }
         }
     }
 

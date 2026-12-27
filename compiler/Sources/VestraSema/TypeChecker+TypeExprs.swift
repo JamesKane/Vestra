@@ -17,6 +17,9 @@ extension TypeChecker {
                 return types.primitive(prim)
             }
             if path.parts.count == 1, let gpSym = genericScope[path.parts[0]] {
+                if errorSetParams.contains(gpSym) && !allowsErrorSetParam {
+                    diagnostics.error(.typeMismatch, "error-set parameter `\(path.parts[0])` may be used only in `throws(...)`, in `Result` and as an argument to another (§9)", at: node.span)
+                }
                 return types.intern(.typeParam(gpSym))
             }
             if path.parts.count == 1, let (protoSym, protoSelf) = protocolAssocScope[path.parts[0]] {
@@ -62,8 +65,12 @@ extension TypeChecker {
                     return .type(resolveType(t))
                 case .expr(let e): return .const(evalConstExpr(e) ?? .unevaluated("expr"))
                 case .assocBinding: return nil
-                case .row, .errorSet, .assocRow, .assocSet:
-                    unimplemented("a row or error-set argument", at: garg.span)
+                case .row(let items):
+                    return .row(resolveRowItems(items))
+                case .errorSet(let members):
+                    return .errors(resolveErrorMembers(members))
+                case .assocRow, .assocSet:
+                    unimplemented("an associated row or set", at: garg.span)
                     return nil
                 }
             }
@@ -162,6 +169,9 @@ extension TypeChecker {
     /// set when it lists several.
     func resolveThrows(_ expr: TypeExprID?) -> TypeID? {
         guard let expr else { return nil }
+        let saved = allowsErrorSetParam
+        allowsErrorSetParam = true
+        defer { allowsErrorSetParam = saved }
         guard case .errorSet(let members) = currentAST.arena[expr].kind else {
             return types.errorSet([resolveType(expr)])
         }

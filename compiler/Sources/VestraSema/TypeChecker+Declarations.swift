@@ -177,14 +177,13 @@ extension TypeChecker {
                 let sym = symbols.addSymbol(.genericConstParam(name: name, type: types.intType))
                 return GenericParamInfo(symbol: sym, name: name, kind: .constant(types.intType))
             case .errorSet(let name, _):
-                unimplemented("an error-set parameter", at: p.span)
                 let sym = symbols.addSymbol(.genericTypeParam(name: name, isBrand: false))
-                return GenericParamInfo(symbol: sym, name: name, kind: .type(bounds: []))
+                errorSetParams.insert(sym)
+                return GenericParamInfo(symbol: sym, name: name, kind: .errorSet(bounds: []))
 
             case .capabilityRow(let name, let bound):
                 let sym = symbols.addSymbol(.capabilityRowParam(name: name))
-                if bound != nil { unimplemented("a bound on a capability row", at: p.span) }
-                return GenericParamInfo(symbol: sym, name: name, kind: .capabilityRow)
+                return GenericParamInfo(symbol: sym, name: name, kind: .capabilityRow(bounds: []))
             }
         }
     }
@@ -310,10 +309,22 @@ extension TypeChecker {
                 let sym = info[i].symbol
                 info[i] = GenericParamInfo(symbol: sym, name: info[i].name, kind: .type(bounds: bounds))
                 typeParamBounds[sym] = bounds
-            case .capabilityRow, .errorSet:
-                break
+            case .capabilityRow(_, let boundExpr):
+                info[i] = GenericParamInfo(symbol: info[i].symbol, name: info[i].name, kind: .capabilityRow(bounds: resolveBounds(boundExpr)))
+            case .errorSet(_, let boundExpr):
+                let bounds = resolveBounds(boundExpr)
+                typeParamBounds[info[i].symbol] = bounds
+                info[i] = GenericParamInfo(symbol: info[i].symbol, name: info[i].name, kind: .errorSet(bounds: bounds))
             }
         }
+    }
+
+    func resolveBounds(_ expr: TypeExprID?) -> [TypeID] {
+        guard let expr else { return [] }
+        if case .composition(let parts) = currentAST.arena[expr].kind {
+            return parts.map { resolveType($0) }
+        }
+        return [resolveType(expr)]
     }
 
     func pushGenericScope(_ params: [GenericParamInfo]) -> [String: SymbolID] {
@@ -1100,12 +1111,12 @@ extension TypeChecker {
     /// Every capability in a callee's row is in scope with at least the required mode (§8.2).
     func requireRow(_ row: [CapEntry], at span: SourceSpan) {
         for entry in row {
-            // Row parameters are not inferred yet.
-            if case .typeParam(let sym) = types[entry.cap], case .capabilityRowParam = symbols[sym] {
-                continue
-            }
             let name = types.format(entry.cap, symbols: symbols)
             guard let isInout = activeCapabilities[entry.cap] else {
+                if inferredRow != nil {
+                    inferredRow?.append(entry)
+                    continue
+                }
                 diagnostics.error(.forbiddenCapability, "call requires capability `\(name)` which is not in scope", at: span)
                 continue
             }
@@ -1133,7 +1144,8 @@ extension TypeChecker {
             switch gp.kind {
             case .type: return .type(types.intern(.typeParam(gp.symbol)))
             case .constant: return .const(.param(gp.symbol))
-            case .capabilityRow: return .type(types.intern(.typeParam(gp.symbol)))
+            case .capabilityRow: return .row([CapEntry(cap: types.intern(.typeParam(gp.symbol)), isInout: false)])
+            case .errorSet: return .errors([types.intern(.typeParam(gp.symbol))])
             }
         }
         return types.intern(.nominal(symID, args))

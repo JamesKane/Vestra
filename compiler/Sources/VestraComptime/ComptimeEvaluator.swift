@@ -2106,6 +2106,10 @@ public final class ComptimeEvaluator {
     private func formatTypeArg(_ arg: TypeArg) -> String {
         switch arg {
         case .type(let t): return program.types.format(t, symbols: program.symbols)
+        case .row(let r):
+            return "using (" + r.map { program.types.format($0.cap, symbols: program.symbols) }.joined(separator: ", ") + ")"
+        case .errors(let es):
+            return "throws (" + es.map { program.types.format($0, symbols: program.symbols) }.joined(separator: " | ") + ")"
         case .const(let c):
             switch c {
             case .int(let i): return "\(i)"

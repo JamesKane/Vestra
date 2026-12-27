@@ -122,14 +122,29 @@ extension TypeChecker {
         }
     }
 
+    func resolveRowItems(_ items: [RowItem]) -> [CapEntry] {
+        CapEntry.row(items.map { CapEntry(cap: resolveType($0.type), isInout: $0.isInout) })
+    }
+
+    func resolveErrorMembers(_ members: [TypeExprID]) -> [TypeID] {
+        let saved = allowsErrorSetParam
+        allowsErrorSetParam = true
+        defer { allowsErrorSetParam = saved }
+        return types.errorMembers(types.errorSet(members.map { resolveType($0) }))
+    }
+
     func resolveBracketArgAsTypeArg(_ arg: BracketArg) -> TypeArg {
         switch arg.kind {
         case .type(let tyExpr):
             return .type(resolveType(tyExpr))
         case .assocBinding(_, let tyExpr):
             return .type(resolveType(tyExpr))
-        case .row, .errorSet, .assocRow, .assocSet:
-            unimplemented("a row or error-set argument", at: arg.span)
+        case .row(let items):
+            return .row(resolveRowItems(items))
+        case .errorSet(let members):
+            return .errors(resolveErrorMembers(members))
+        case .assocRow, .assocSet:
+            unimplemented("an associated row or set", at: arg.span)
             return .type(types.errorType)
         case .arg(let callArg):
             if let cv = evalConstExpr(callArg.expr) {

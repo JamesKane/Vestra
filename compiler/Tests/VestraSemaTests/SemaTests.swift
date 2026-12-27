@@ -618,3 +618,47 @@ func dial() throws(NetError) -> Int { 1 }
         #expect(diag.hasErrors, "\(bad)")
     }
 }
+
+private let effectfulHOFs = """
+capability struct Db { private let t: Unit }
+capability struct Log { private let t: Unit }
+struct DbError {}
+struct Timeout {}
+func query() using Db throws(DbError) -> Int { 1 }
+func note() using Log {}
+capability struct Regs { private let c: RawCell[UInt32] }
+func touch() using Regs {}
+func wait() throws(Timeout) {}
+func retry[using C, throws E](_ body: nonescaping () using C throws(E) -> Int) using C throws(E) -> Int { try body() }
+func shared[using C: Shareable](_ body: nonescaping () using C -> Unit) using C { body() }
+
+"""
+
+@Test func rowsAndErrorSetsAreInferredFromClosures() {
+    let (_, ok, okSm) = checkSources(files: [("ok.vst", "module ok\n" + effectfulHOFs + """
+    func f() using Db, Log throws(DbError | Timeout) -> Int {
+        try retry({
+            note()
+            try wait()
+            return try query()
+        })
+    }
+    func g() -> Int { retry({ 1 }) }
+    func h() using Db throws(DbError) -> Int { try retry(query) }
+    func i(_ d: sink Db) { with Db = d { retry({ using (Db) => 1 }) } }
+    """)])
+    #expect(!ok.hasErrors, "\(ok.renderAll(using: okSm))")
+
+    for bad in [
+        "func f() throws(DbError) -> Int { try retry({ try query() }) }",
+        "func f() using Db -> Int { retry({ try query() }) }",
+        "func f() using Db throws(Timeout) -> Int { try retry(query) }",
+        "func f() -> Int { retry({ try wait()\n return 1 }) }",
+        "func f() using Regs { shared({ touch() }) }",
+        "func f() using Log { retry({ using (Db) => 1 }) }",
+        "func f[throws E](_ e: E) {}",
+    ] {
+        let (_, diag, _) = checkSources(files: [("bad.vst", "module bad\n" + effectfulHOFs + bad)])
+        #expect(diag.hasErrors, "\(bad)")
+    }
+}

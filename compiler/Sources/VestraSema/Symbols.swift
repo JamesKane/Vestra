@@ -67,7 +67,8 @@ public struct GenericParamInfo: Sendable {
     public enum Kind: Sendable {
         case type(bounds: [TypeID])
         case constant(TypeID)
-        case capabilityRow
+        case capabilityRow(bounds: [TypeID])
+        case errorSet(bounds: [TypeID])
     }
     public let symbol: SymbolID
     public let name: String

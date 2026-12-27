@@ -206,6 +206,8 @@ extension TypeChecker {
         isInComptimeContext = fn.isComptime || savedComptime
         currentReceiverMode = fn.receiverMode
         loopStack = []
+        inferredRow = nil
+        inferredErrors = nil
         activeCapabilities = Dictionary(fSym.capabilities.map { ($0.cap, $0.isInout) }, uniquingKeysWith: { $0 || $1 })
 
         pushScope()

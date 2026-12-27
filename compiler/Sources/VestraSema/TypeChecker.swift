@@ -48,6 +48,14 @@ public final class TypeChecker {
     var thrownInTry: [TypeID] = []
     /// What the `try`s of the innermost `do` propagate; `nil` outside a `do`.
     var doErrors: [TypeID]? = nil
+    /// Set in a closure whose row, or error set, is being inferred from its body.
+    var inferredRow: [CapEntry]? = nil
+    var inferredErrors: [TypeID]? = nil
+    /// The closure literal whose body those belong to.
+    var openClosure: ExprID? = nil
+    var errorSetParams: Set<SymbolID> = []
+    /// Whether an error-set parameter may be named here.
+    var allowsErrorSetParam = false
     var catchTypes: [FileID: [PatternID: TypeID]] = [:]
     var loopStack: [String?] = []
     var genericScope: [String: SymbolID] = [:]

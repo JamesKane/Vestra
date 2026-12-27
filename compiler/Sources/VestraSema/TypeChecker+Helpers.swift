@@ -144,7 +144,7 @@ extension TypeChecker {
         types.function(
             isNoPanic: f.isBuiltin || f.attributes.contains { $0.name == "nopanic" },
             params: f.params.map { FnParamType(mode: $0.mode, type: rules.substitute($0.type, with: subst)) },
-            capabilities: f.capabilities.map { CapEntry(cap: rules.substitute($0.cap, with: subst), isInout: $0.isInout) },
+            capabilities: rules.substituteRow(f.capabilities, with: subst),
             throwsType: types.errorSet([f.throwsType.map { rules.substitute($0, with: subst) }].compactMap { $0 }),
             returnType: rules.substitute(f.returnType, with: subst)
         )
@@ -248,6 +248,17 @@ extension TypeChecker {
 
     func verifyGenericBounds(params: [GenericParamInfo], subst: [SymbolID: TypeArg], at span: SourceSpan) {
         for p in params {
+            if case .errorSet(let bounds) = p.kind, case .errors(let members) = subst[p.symbol] {
+                for b in bounds {
+                    guard case .nominal(let protoSym, _) = types[b] else { continue }
+                    for member in members where !rules.conforms(member, to: protoSym, typeParamBounds: typeParamBounds) {
+                        diagnostics.error(.typeMismatch, "error type `\(types.format(member, symbols: symbols))` does not conform to protocol `\(symbols.name(of: protoSym))`", at: span)
+                    }
+                }
+            }
+            if case .capabilityRow = p.kind, case .row(let row) = subst[p.symbol] {
+                checkRowArgument(row, of: p, at: span)
+            }
             guard case .type(let bounds) = p.kind, !bounds.isEmpty else { continue }
             guard case .type(let argTy) = subst[p.symbol] else { continue }
             for b in bounds {
@@ -301,6 +312,8 @@ extension TypeChecker {
                 case .type(let t): return typeContainsAnySymbol(t, in: set)
                 case .const(.param(let s)): return set.contains(s)
                 case .const: return false
+                case .row(let r): return r.contains { typeContainsAnySymbol($0.cap, in: set) }
+                case .errors(let es): return es.contains { typeContainsAnySymbol($0, in: set) }
                 }
             }
         case .array(let e, let c):

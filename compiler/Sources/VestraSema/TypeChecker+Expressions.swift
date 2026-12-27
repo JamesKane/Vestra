@@ -190,21 +190,21 @@ extension TypeChecker {
             return types.errorType
 
         case .closure(let closureBrands, let params, let body):
-            if currentAST.arena.closureHeads[exprID] != nil {
-                unimplemented("a parameter type or captured row in a closure head", at: node.span)
-            }
+            let head = currentAST.arena.closureHeads[exprID]
             var expectedParamTypes: [TypeID] = []
             var expectedRet: TypeID? = nil
             var isExpectedSendable = false
             var isExpectedNonescaping = false
             var expectedRow: [CapEntry] = []
             var expectedThrows: TypeID? = nil
+            var expectedModes: [ParamMode] = []
             var freshSkolems: [SymbolID] = []
 
             if let exp = expected,
                case .function(let expSendable, _, let expNonescaping, let expBrands, let fnParams, let expRow, let expThrows, let ret) = types[exp] {
                 expectedRow = expRow
                 expectedThrows = expThrows
+                expectedModes = fnParams.map(\.mode)
                 isExpectedSendable = expSendable
                 isExpectedNonescaping = expNonescaping
                 let brandNames = !closureBrands.isEmpty ? closureBrands : expBrands
@@ -236,14 +236,47 @@ extension TypeChecker {
             pushScope()
             var paramFnTypes: [FnParamType] = []
             for (i, pName) in params.enumerated() {
-                let pTy = i < expectedParamTypes.count ? expectedParamTypes[i] : types.errorType
-                bindLocal(pName, type: pTy, isMutable: false)
-                paramFnTypes.append(FnParamType(mode: .read, type: pTy))
+                var pTy = i < expectedParamTypes.count ? expectedParamTypes[i] : types.errorType
+                var mode: ParamMode = i < expectedModes.count ? expectedModes[i] : .read
+                if let head, i < head.paramTypes.count, let written = head.paramTypes[i] {
+                    let writtenTy = resolveType(written)
+                    if i < expectedParamTypes.count {
+                        checkAssignable(from: pTy, to: writtenTy, at: currentAST.arena[written].span)
+                    }
+                    pTy = writtenTy
+                }
+                if let head, i < head.paramModes.count, let written = head.paramModes[i] {
+                    if i < expectedModes.count && written != mode {
+                        diagnostics.error(.typeMismatch, "closure parameter `\(pName)` is written `\(written.rawValue)`, but the expected type has `\(mode.rawValue)`", at: node.span)
+                    }
+                    mode = written
+                }
+                bindLocal(pName, type: pTy, isMutable: mode == .inout)
+                paramFnTypes.append(FnParamType(mode: mode, type: pTy))
             }
             // The row is that of the type the closure is checked against, never that of
             // the place it is written (§7.4). A body row is not inferred yet.
             let savedCaps = activeCapabilities
             activeCapabilities = Dictionary(expectedRow.map { ($0.cap, $0.isInout) }, uniquingKeysWith: { $0 || $1 })
+            // `using (...)` in the head captures capabilities of the place it is written.
+            for item in head?.capturedRow ?? [] {
+                let cap = resolveType(item.type)
+                let at = currentAST.arena[item.type].span
+                if !isExpectedNonescaping {
+                    diagnostics.error(.rowCapture, "only a closure passed to a `nonescaping` parameter can capture a row", at: at)
+                } else if item.isInout {
+                    diagnostics.error(.rowCapture, "a capability cannot be captured `inout`", at: at)
+                } else if isMarkerCapability(cap) {
+                    diagnostics.error(.rowCapture, "a built-in marker cannot be captured", at: at)
+                } else if savedCaps[cap] == nil {
+                    diagnostics.error(.rowCapture, "`\(types.format(cap, symbols: symbols))` is not in scope here", at: at)
+                } else {
+                    if isExpectedSendable && !rules.conforms(cap, to: symbols.shareableProtoSym, typeParamBounds: typeParamBounds) {
+                        diagnostics.error(.notShareable, "`@sendable` closure captures `\(types.format(cap, symbols: symbols))`, which is not `Shareable`", at: at)
+                    }
+                    activeCapabilities[cap] = activeCapabilities[cap] ?? false
+                }
+            }
             // Errors likewise stop at the closure.
             let savedThrows = currentThrowsType, savedTry = inTryContext
             let savedThrown = thrownInTry, savedDo = doErrors
@@ -251,7 +284,16 @@ extension TypeChecker {
             inTryContext = false
             thrownInTry = []
             doErrors = nil
+            let savedRow = inferredRow, savedErrors = inferredErrors
+            if openClosure != exprID {
+                inferredRow = nil
+                inferredErrors = nil
+            }
             let bodyTy = checkBlock(body, expected: expectedRet)
+            if openClosure != exprID {
+                inferredRow = savedRow
+                inferredErrors = savedErrors
+            }
             currentThrowsType = savedThrows
             inTryContext = savedTry
             thrownInTry = savedThrown
@@ -530,6 +572,10 @@ extension TypeChecker {
     private func requirePropagable(_ errors: [TypeID], verb: String, at span: SourceSpan) {
         let declared = types.errorMembers(currentThrowsType)
         for error in errors where error != types.errorType && !declared.contains(error) {
+            if inferredErrors != nil {
+                inferredErrors?.append(error)
+                continue
+            }
             let name = types.format(error, symbols: symbols)
             diagnostics.error(
                 .typeMismatch,
@@ -541,8 +587,13 @@ extension TypeChecker {
         }
     }
 
+    private func isMarkerCapability(_ cap: TypeID) -> Bool {
+        if case .nominal(let sym, _) = types[cap] { return symbols.builtinCapabilities.values.contains(sym) }
+        return false
+    }
+
     private func requireDiscardableErrors(_ errors: [TypeID], by what: String, at span: SourceSpan) {
-        for error in errors where !rules.conforms(error, to: symbols.discardableProtoSym, typeParamBounds: [:]) {
+        for error in errors where !rules.conforms(error, to: symbols.discardableProtoSym, typeParamBounds: typeParamBounds) {
             diagnostics.error(.linearNotConsumed, "\(what) would discard a `linear` error of type `\(types.format(error, symbols: symbols))` (§5.5)", at: span)
         }
     }
@@ -565,7 +616,7 @@ extension TypeChecker {
                 var bound = types.errorType
                 switch node.kind {
                 case .typedMember(let path, _, let sub):
-                    if let member = errorMember(named: path, in: raised, at: node.span) {
+                    if let member = errorMember(named: path, in: raised, patternSpan: node.span) {
                         bound = member
                         bindPattern(sub, type: member, isMutable: false)
                         if isIrrefutablePattern(sub) {
@@ -612,7 +663,7 @@ extension TypeChecker {
         return resultTy
     }
 
-    private func errorMember(named path: DottedName, in members: [TypeID], at span: SourceSpan) -> TypeID? {
+    private func errorMember(named path: DottedName, in members: [TypeID], patternSpan span: SourceSpan) -> TypeID? {
         let name = path.joined.split(separator: ".").last.map(String.init) ?? path.joined
         let found = members.filter { member in
             switch types[member] {
@@ -622,6 +673,11 @@ extension TypeChecker {
             }
         }
         if found.count == 1 { return found[0] }
+        // An error-set parameter may turn out to contain any type (§9).
+        let isAbstract = members.contains { if case .typeParam(let s) = types[$0] { return errorSetParams.contains(s) } else { return false } }
+        if found.isEmpty && isAbstract, let sym = resolveTypeSymbol(path: path, span: span) {
+            return types.intern(.nominal(sym, []))
+        }
         diagnostics.error(
             .typeMismatch,
             found.isEmpty ? "this `do` block cannot throw `\(path.joined)`" : "`\(path.joined)` names more than one error type here",

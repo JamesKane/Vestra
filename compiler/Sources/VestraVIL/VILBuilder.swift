@@ -88,7 +88,8 @@ public final class VILBuilder {
                 switch gp.kind {
                 case .type: return .type(program.types.intern(.typeParam(gp.symbol)))
                 case .constant: return .const(.param(gp.symbol))
-                case .capabilityRow: return .type(program.types.errorType)
+                case .capabilityRow: return .row([CapEntry(cap: program.types.intern(.typeParam(gp.symbol)), isInout: false)])
+                case .errorSet: return .errors([program.types.intern(.typeParam(gp.symbol))])
                 }
             }
             return program.types.intern(.nominal(symID, args))
@@ -97,7 +98,8 @@ public final class VILBuilder {
                 switch gp.kind {
                 case .type: return .type(program.types.intern(.typeParam(gp.symbol)))
                 case .constant: return .const(.param(gp.symbol))
-                case .capabilityRow: return .type(program.types.errorType)
+                case .capabilityRow: return .row([CapEntry(cap: program.types.intern(.typeParam(gp.symbol)), isInout: false)])
+                case .errorSet: return .errors([program.types.intern(.typeParam(gp.symbol))])
                 }
             }
             return program.types.intern(.nominal(symID, args))
