@@ -300,6 +300,11 @@ extension TypeChecker {
         for call in omittedDefaults {
             for callee in Set(call.parameters.flatMap { defaultCallees[call.function]?[$0] ?? [] }) {
                 requirePromises(call.promises, of: callee, "a default argument evaluated here calls", at: call.span)
+                // It runs on the caller's stack (§12.7).
+                if case .func(let f) = symbols[callee], f.capabilities.contains(where: { isSuspend($0.cap) }) {
+                    defaultSuspendCalls[call.span, default: []].append(callee)
+                    if let from = call.node { flowEvents.append(FlowEvent(from: from, kind: .call(callee), span: call.span)) }
+                }
             }
             if let first = call.parameters.first(where: { defaultRows[call.function]?[$0]?.contains { isSuspend($0.cap) } ?? false }) {
                 suspendingDefaults[call.span] = call.written.filter { $0 > first }.count

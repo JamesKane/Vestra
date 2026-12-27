@@ -47,7 +47,9 @@ public final class VILVerifier {
                 case .budget(let bytes): callee = bytes
                 case .unknown, nil: callee = 0
                 }
-                let total = UInt64(max(kept, 1)) &+ callee
+                // An omitted default is run here too.
+                let deepest = (program.defaultSuspendCalls[span] ?? []).reduce(callee) { max($0, need($1).bytes) }
+                let total = UInt64(max(kept, 1)) &+ deepest
                 if total > most.bytes { most = (total, span) }
             }
             visiting.remove(function)

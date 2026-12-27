@@ -289,7 +289,7 @@ extension TypeChecker {
             }
             let omitted = f.params.indices.filter { f.params[$0].hasDefault && !filled.contains($0) }
             if !omitted.isEmpty, inferredRow == nil, let symbol = calleeFuncSymbol[calleeExpr] {
-                omittedDefaults.append((symbol, omitted, activeCapabilities, promises, slots, span))
+                omittedDefaults.append((symbol, omitted, activeCapabilities, promises, slots, currentNode, span))
             }
         }
         // A compiler-known operation with no declaration of its own, and a function

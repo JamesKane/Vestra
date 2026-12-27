@@ -104,6 +104,7 @@ public final class TypedProgram {
     /// Calls at which an omitted argument suspends, with the number of written
     /// arguments evaluated after it.
     public let suspendingDefaults: [SourceSpan: Int]
+    public let defaultSuspendCalls: [SourceSpan: [SymbolID]]
     /// Calls whose row has a row parameter, which may hold it.
     public let maybeSuspendingCalls: Set<SourceSpan>
     public let genericCalls: [GenericCall]
@@ -137,6 +138,7 @@ public final class TypedProgram {
         genericInstantiations: [GenericInstantiation],
         suspendingCalls: Set<SourceSpan> = [],
         suspendingDefaults: [SourceSpan: Int] = [:],
+        defaultSuspendCalls: [SourceSpan: [SymbolID]] = [:],
         maybeSuspendingCalls: Set<SourceSpan> = [],
         genericCalls: [GenericCall] = [],
         trappingStores: Set<SourceSpan> = [],
@@ -167,6 +169,7 @@ public final class TypedProgram {
         self.genericInstantiations = genericInstantiations
         self.suspendingCalls = suspendingCalls
         self.suspendingDefaults = suspendingDefaults
+        self.defaultSuspendCalls = defaultSuspendCalls
         self.maybeSuspendingCalls = maybeSuspendingCalls
         self.genericCalls = genericCalls
         self.trappingStores = trappingStores

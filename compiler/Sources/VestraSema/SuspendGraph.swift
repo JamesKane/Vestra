@@ -159,10 +159,11 @@ extension TypeChecker {
             }
         }
 
+        func suspends(_ span: SourceSpan) -> Bool { suspendingCalls.contains(span) || defaultSuspendCalls[span] != nil }
         var edges: [SuspendNode: [(to: SuspendNode, span: SourceSpan)]] = [:]
         var order: [SuspendNode] = []
         for event in flowEvents {
-            guard suspendingCalls.contains(event.span) || maybeSuspendingCalls.contains(event.span),
+            guard suspends(event.span) || maybeSuspendingCalls.contains(event.span),
                   case .body(let to) = target(event) else { continue }
             if edges[event.from] == nil { order.append(event.from) }
             edges[event.from, default: []].append((to, event.span))
@@ -187,7 +188,7 @@ extension TypeChecker {
                 }
             }
             return flowEvents.contains { event in
-                guard suspendingCalls.contains(event.span), case .body(let to) = target(event) else { return false }
+                guard suspends(event.span), case .body(let to) = target(event) else { return false }
                 return leadingIn.contains(to)
             }
         }
@@ -202,7 +203,7 @@ extension TypeChecker {
                     guard reported.insert(edge.span).inserted else { continue }
                     let chain = (path[start...].map { describe($0.node) } + [describe(edge.to)]).joined(separator: " → ")
                     let spans = path[(start + 1)...].compactMap(\.span) + [edge.span]
-                    if spans.allSatisfy({ suspendingCalls.contains($0) }) {
+                    if spans.allSatisfy(suspends) {
                         diagnostics.error(.suspendingRecursion, "suspending functions may not recurse: \(chain) (§12.7)", at: edge.span)
                     } else if isEnteredSuspending(Set(path[start...].map(\.node))) {
                         diagnostics.error(.suspendingRecursion, "an instantiation that suspends recurses: \(chain) (§12.7)", at: edge.span)

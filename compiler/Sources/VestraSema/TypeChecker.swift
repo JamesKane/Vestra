@@ -114,7 +114,9 @@ public final class TypeChecker {
     /// What the default of each parameter needs of the row where it is evaluated (§7.1).
     var defaultRows: [SymbolID: [Int: [CapEntry]]] = [:]
     /// Calls that leave defaults to be evaluated, judged once every default is checked.
-    var omittedDefaults: [(function: SymbolID, parameters: [Int], active: [TypeID: Bool], promises: Promises, written: [Int], span: SourceSpan)] = []
+    var omittedDefaults: [(function: SymbolID, parameters: [Int], active: [TypeID: Bool], promises: Promises, written: [Int], node: SuspendNode?, span: SourceSpan)] = []
+    /// What an omitted default calls that suspends, by the call that omits it.
+    var defaultSuspendCalls: [SourceSpan: [SymbolID]] = [:]
     /// Calls at which an omitted argument suspends (§7.1), with the number of
     /// written arguments that are evaluated after it.
     var suspendingDefaults: [SourceSpan: Int] = [:]
@@ -389,6 +391,7 @@ public final class TypeChecker {
             genericInstantiations: genericInstantiations,
             suspendingCalls: suspendingCalls,
             suspendingDefaults: suspendingDefaults,
+            defaultSuspendCalls: defaultSuspendCalls,
             maybeSuspendingCalls: maybeSuspendingCalls,
             genericCalls: genericCalls,
             trappingStores: trappingStores,

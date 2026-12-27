@@ -98,4 +98,10 @@ struct OwnershipAuditTests {
     func legalViews(_ program: String) {
         #expect(accepted(Self.views + program))
     }
+
+    @Test("A default argument that suspends is a call made where it is left out")
+    func suspendingDefault() {
+        #expect(!accepted("func s(_ n: Int = f()) {}\nfunc f() using Suspend -> Int { s(); return 1 }"))
+        #expect(accepted("func p() using Suspend -> Int { 1 }\nfunc s(_ n: Int = p()) {}\nfunc f() using Suspend { s() }"))
+    }
 }
