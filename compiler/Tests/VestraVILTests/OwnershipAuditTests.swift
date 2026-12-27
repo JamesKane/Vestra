@@ -448,4 +448,15 @@ struct OwnershipAuditTests {
         #expect(!accepted("func f(_ xs: inout MutSpan[Int]) { for part in xs.chunks(2) { part = xs } }"))
         #expect(!accepted("func f(_ xs: sink MutChunks[Int]) { for part in xs { part[0] = 1 } }"))
     }
+
+    @Test("Bounds no type can meet are refused, and `some` is not a field's type (§7.3)")
+    func writtenBounds() {
+        let base = "protocol Store[T] { func get() -> T }\nprotocol Flags: Store[Bool] {}\n"
+        #expect(accepted(base + "func one[S: Flags & Store[Bool]](_ s: S) {}"))
+        #expect(!accepted(base + "func two[S: Flags & Store[Int]](_ s: S) {}"))
+        #expect(!accepted(base + "func two[S: Store[Int] & Store[Bool]](_ s: S) {}"))
+        #expect(!accepted(base + "func two(_ s: some Store[Int] & Store[Bool]) {}"))
+        #expect(!accepted("protocol Named { func id() -> Int }\nstruct Held { let v: some Named }"))
+        #expect(!accepted("protocol Named { func id() -> Int }\nenum Held { case one(some Named) }"))
+    }
 }

@@ -410,6 +410,7 @@ public final class TypeChecker {
         checkSuspendingRecursion()
         checkElementArguments()
         checkPackedFields()
+        checkWrittenBounds()
 
         var program = TypedProgram(
             target: target,

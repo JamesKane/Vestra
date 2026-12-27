@@ -362,3 +362,102 @@ extension TypeChecker {
         }
     }
 }
+
+extension TypeChecker {
+    /// The bounds of each `some P` written in a type.
+    private func opaqueBounds(in type: TypeID) -> [[TypeID]] {
+        switch types[type] {
+        case .someBound(let bounds, _): return [bounds]
+        case .optional(let inner): return opaqueBounds(in: inner)
+        case .array(let element, _): return opaqueBounds(in: element)
+        case .tuple(let elements): return elements.flatMap { opaqueBounds(in: $0) }
+        case .nominal(_, let args):
+            return args.flatMap { arg -> [[TypeID]] in
+                if case .type(let t) = arg { return opaqueBounds(in: t) }
+                return []
+            }
+        case .function(_, _, _, _, let params, _, _, let result):
+            return params.flatMap { opaqueBounds(in: $0.type) } + opaqueBounds(in: result)
+        default: return []
+        }
+    }
+
+    /// The arguments each protocol is asked for by `bound` and what it refines,
+    /// where they name no parameter.
+    private func gatherArguments(of bound: TypeID, into found: inout [SymbolID: Set<[TypeArg]>], visited: inout Set<TypeID>) {
+        guard visited.insert(bound).inserted, case .nominal(let symbol, let args) = types[bound],
+              case .protocol(let p) = symbols[symbol] else { return }
+        let positional = args.filter { if case .pin = $0 { return false }; return true }
+        let concrete = positional.allSatisfy { arg in
+            if case .type(let t) = arg { return !mentionsParameter(t) }
+            return true
+        }
+        if !positional.isEmpty, concrete { found[symbol, default: []].insert(positional) }
+        let substitution = rules.buildSubstitution(params: p.genericParams, args: positional)
+        for parent in p.superProtocols {
+            gatherArguments(of: rules.substitute(parent, with: substitution), into: &found, visited: &visited)
+        }
+    }
+
+    private func mentionsParameter(_ type: TypeID) -> Bool {
+        switch types[type] {
+        case .typeParam, .assocType, .error: return true
+        case .optional(let inner): return mentionsParameter(inner)
+        case .array(let element, _): return mentionsParameter(element)
+        case .tuple(let elements): return elements.contains { mentionsParameter($0) }
+        case .nominal(_, let args):
+            return args.contains { arg in
+                if case .type(let t) = arg { return mentionsParameter(t) }
+                return false
+            }
+        default: return false
+        }
+    }
+
+    private func requireSatisfiable(_ bounds: [TypeID], at span: SourceSpan) {
+        var found: [SymbolID: Set<[TypeArg]>] = [:], visited: Set<TypeID> = []
+        for bound in bounds { gatherArguments(of: bound, into: &found, visited: &visited) }
+        for (symbol, arguments) in found where arguments.count > 1 {
+            diagnostics.error(.duplicateConformance, "no type meets these bounds: it conforms to `\(symbols.name(of: symbol))` once, whatever the arguments (§7.3)", at: span)
+            return
+        }
+    }
+
+    /// §7.3: bounds that no type can meet are an error, and `some P` is not the
+    /// type of a field, a payload or a `static`.
+    func checkWrittenBounds() {
+        func check(_ generics: [GenericParamInfo], at span: SourceSpan) {
+            for param in generics {
+                if case .type(let bounds) = param.kind { requireSatisfiable(bounds, at: span) }
+            }
+        }
+        func refuseOpaque(_ type: TypeID, _ what: String, at span: SourceSpan) {
+            if !opaqueBounds(in: type).isEmpty {
+                diagnostics.error(.typeMismatch, "\(what) may not have a `some` type (§7.3)", at: span)
+            }
+        }
+        for symbol in symbols.symbols {
+            switch symbol {
+            case .func(let f):
+                currentFile = f.declFileID
+                check(f.genericParams, at: f.span)
+                for type in f.params.map(\.type) + [f.returnType] {
+                    for bounds in opaqueBounds(in: type) { requireSatisfiable(bounds, at: f.span) }
+                }
+            case .struct(let s):
+                currentFile = s.declFileID
+                check(s.genericParams, at: s.span)
+                for field in s.fields { refuseOpaque(field.type, "a field", at: field.span) }
+            case .enum(let e):
+                currentFile = e.declFileID
+                check(e.genericParams, at: e.span)
+                for payload in e.cases.flatMap(\.payloads) { refuseOpaque(payload.type, "a payload", at: e.span) }
+            case .protocol(let p):
+                currentFile = p.declFileID
+                check(p.genericParams, at: p.span)
+            default:
+                break
+            }
+        }
+    }
+}
