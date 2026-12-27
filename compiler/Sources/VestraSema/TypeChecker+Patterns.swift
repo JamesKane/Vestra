@@ -9,8 +9,8 @@ extension TypeChecker {
     func bindPattern(_ patID: PatternID, type: TypeID, isMutable: Bool) {
         let node = currentAST.arena[patID]
         switch node.kind {
-        case .path:
-            unimplemented("a dotted constant or case pattern", at: node.span)
+        case .path(let path):
+            bindPathPattern(path, type: type, at: node.span)
         case .inoutBinding(let inner):
             unimplemented("an `inout` binding", at: node.span)
             bindPattern(inner, type: type, isMutable: true)
@@ -115,6 +115,43 @@ extension TypeChecker {
         }
     }
 
+    /// `Type.CONST`, `module.CONST` or `Enum.case` (§14).
+    private func bindPathPattern(_ path: DottedName, type: TypeID, at span: SourceSpan) {
+        guard let name = path.parts.last else { return }
+        let owner = DottedName(parts: Array(path.parts.dropLast()), span: path.span)
+        var constant: SymbolID? = nil
+        if let module = fileImports[currentFile]?[owner.parts.joined(separator: ".")] {
+            constant = symbols[module].members[name]
+        } else if let sym = resolveTypeSymbol(path: owner, span: span) {
+            switch symbols[sym] {
+            case .struct(let s):
+                constant = s.consts[name]
+            case .enum(let e):
+                if let c = e.cases.first(where: { $0.name == name }) {
+                    if case .nominal(let scrutinee, _) = types[type], scrutinee == sym {
+                        if !c.payloads.isEmpty {
+                            diagnostics.error(.typeMismatch, "case `.\(name)` has a payload, which the pattern does not take", at: span)
+                        }
+                    } else if type != types.errorType {
+                        diagnostics.error(.typeMismatch, "`\(e.name).\(name)` cannot match type `\(types.format(type, symbols: symbols))`", at: span)
+                    }
+                    return
+                }
+                constant = e.consts[name]
+            default:
+                break
+            }
+        } else {
+            return
+        }
+        guard let constant, case .const(let c) = symbols[constant] else {
+            diagnostics.error(.noMember, "`\(path.parts.joined(separator: "."))` is not a constant or a case", at: span)
+            return
+        }
+        checkVisibility(of: constant, name: name, at: span)
+        checkAssignable(from: c.type, to: type, at: span)
+    }
+
     func isIrrefutablePattern(_ patID: PatternID) -> Bool {
         switch currentAST.arena[patID].kind {
         case .wildcard, .ident, .letBinding:
@@ -179,8 +216,10 @@ extension TypeChecker {
                 var covered: Set<String> = []
                 do {
                     for pID in patterns {
-                        if case .enumCase(let name, _) = currentAST.arena[pID].kind {
-                            covered.insert(name)
+                        switch currentAST.arena[pID].kind {
+                        case .enumCase(let name, _): covered.insert(name)
+                        case .path(let path): if let name = path.parts.last { covered.insert(name) }
+                        default: break
                         }
                     }
                 }

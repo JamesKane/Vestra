@@ -257,6 +257,32 @@ extension TypeChecker {
         asmHere = []
     }
 
+    /// `sym:` names a function or a `static`, an `@interrupt` handler included (§12.3).
+    private func checkSymbolOperand(_ expr: ExprID) {
+        var found: SymbolID? = nil
+        switch currentAST.arena[expr].kind {
+        case .ident(let name):
+            if lookupLocal(name) == nil { found = symbols[currentModule].members[name] }
+        case .member(let base, let name):
+            if case .ident(let owner) = currentAST.arena[base].kind, lookupLocal(owner) == nil,
+               let sym = symbols[currentModule].members[owner] {
+                if case .struct(let s) = symbols[sym] { found = s.staticMethods[name] ?? s.methods[name] }
+            }
+        default:
+            break
+        }
+        if let found {
+            switch symbols[found] {
+            case .func, .staticVar:
+                checkVisibility(of: found, name: "symbol", at: currentAST.arena[expr].span)
+                return
+            default:
+                break
+            }
+        }
+        diagnostics.error(.typeMismatch, "a `sym:` operand names a function or a `static` (§12.3)", at: currentAST.arena[expr].span)
+    }
+
     func checkBlockInFreshScope(_ block: Block, expected: TypeID?) {
         pushScope()
         _ = checkBlock(block, expected: expected)
@@ -573,14 +599,25 @@ extension TypeChecker {
                 switch arg.kind {
                 case .input(let ops), .output(let ops), .inout(let ops):
                     for op in ops { _ = checkExpr(op.expr, expected: nil) }
-                case .lateOutput(let ops), .constant(let ops), .symbol(let ops):
-                    unimplemented("`lateout`, `const` and `sym` `asm` operands", at: arg.span)
+                case .lateOutput(let ops):
                     for op in ops { _ = checkExpr(op.expr, expected: nil) }
+                case .constant(let ops):
+                    for op in ops {
+                        let type = checkExpr(op.expr, expected: nil)
+                        if type != types.errorType && type != types.strConstType
+                            && !(types.isInteger(types.defaultLiteralType(type)) && evalConstExpr(op.expr) != nil) {
+                            diagnostics.error(.typeMismatch, "a `const:` operand is a compile-time integer or `StrConst` (§12.3)", at: op.span)
+                        }
+                    }
+                case .symbol(let ops):
+                    for op in ops { checkSymbolOperand(op.expr) }
                 case .volatile, .clobbers, .options:
                     break
                 }
             }
-            return types.unitType
+            // `noreturn` is the author's promise that control never leaves (§12.3).
+            let noReturn = args.contains { if case .options(let names) = $0.kind { return names.contains("noreturn") }; return false }
+            return noReturn ? types.neverType : types.unitType
         }
     }
 }

@@ -65,6 +65,8 @@ public final class TypeChecker {
     var handledStack: Set<SourceSpan> = []
     /// The `asm` blocks of the closure being checked (§12.7).
     var asmHere: [SourceSpan] = []
+    /// What is bound where the closure being checked is written.
+    var outerCapabilities: [TypeID: Bool] = [:]
     /// What `SuspendGraph` is built from.
     var flowEvents: [FlowEvent] = []
     var currentNode: SuspendNode? = nil

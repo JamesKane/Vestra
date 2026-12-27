@@ -30,6 +30,7 @@ public enum DiagnosticTag: String, Sendable, CaseIterable {
     case viewEscapes = "view-escapes"
     case unimplemented = "unimplemented"
     case rowBound = "row-bound"
+    case brandEscapes = "brand-escapes"
     case missingCapability = "missing-capability"
     case unreachable = "unreachable"
     case needsDisjoint = "needs-disjoint"

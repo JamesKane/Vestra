@@ -26,6 +26,8 @@ public struct FieldInfo: Sendable {
     public let declFileID: FileID
     public let declModuleID: ModuleID
     public let span: SourceSpan
+    /// The `N` of `@bits(N)`.
+    public var bits: Int? = nil
 
     public init(
         name: String,
@@ -114,6 +116,8 @@ public struct StructSymbol: Sendable {
     public var consts: [String: SymbolID] = [:]
     public var hasDeinit: Bool = false
     public var isDeinitNoPanic: Bool = false
+    /// Declared `@repr(packed)`.
+    public var isPacked: Bool = false
     public var isAssertedSendable: Bool = false
     public var isAssertedShareable: Bool = false
     public var assertedSendableNeeds: [AssertedNeed] = []

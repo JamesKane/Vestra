@@ -113,6 +113,9 @@ extension TypeChecker {
             diagnostics.error(.typeMismatch, "cannot call value of type `\(types.format(calleeTy, symbols: symbols))`", at: span)
             return types.errorType
         }
+        if calleeTraits.contains(.interrupt) {
+            diagnostics.error(.interruptRow, "an `@interrupt fn` cannot be called: only the hardware enters it (§12.3)", at: span)
+        }
         if calleeTraits.contains(.linear) { noteMoved(calleeExpr) }
 
         // Enforce required capabilities in caller's active capability row (§8.1)
@@ -798,7 +801,7 @@ extension TypeChecker {
             default: cap = nil
             }
             if let cap, let isInout = activeCapabilities[cap] {
-                if !isInout {
+                if !isInout && !useInoutWhileInferring(cap) {
                     diagnostics.error(.typeMismatch, "`\(method)` is `inout`, but `\(name)` is bound `read`", at: currentAST.arena[recv].span)
                 }
                 return

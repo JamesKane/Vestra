@@ -89,6 +89,18 @@ extension TypeChecker {
             isMutPtr = sv.isNoInit
         case .const(let cs):
             targetTy = cs.type
+        case .func(let f) where indexExpr == nil:
+            // §12.3: the address of a function is a function pointer; a handler's
+            // cannot be called.
+            if f.attributes.contains(where: { $0.name == "interrupt" }) { return handlerPointerType }
+            if !f.genericParams.isEmpty || f.ownerType != nil {
+                unimplemented("`addr` of a generic function or a method", at: span)
+                return types.errorType
+            }
+            return types.function(
+                traits: .pointer, isNoPanic: f.attributes.contains { $0.name == "nopanic" },
+                params: f.params.map { FnParamType(mode: $0.mode, type: $0.type) }, capabilities: f.capabilities,
+                throwsType: f.throwsType, returnType: f.returnType)
         default:
             diagnostics.error(.typeMismatch, "`addr(...)` requires a `static` declaration, found `\(path.joined)`", at: path.span)
             return types.errorType

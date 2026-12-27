@@ -157,6 +157,8 @@ public struct FnTraits: OptionSet, Hashable, Sendable {
     public static let pointer = FnTraits(rawValue: 4)
     /// The type of a named function used as a value.
     public static let named = FnTraits(rawValue: 8)
+    /// `@interrupt fn`: the address of a handler, which only the hardware enters.
+    public static let interrupt = FnTraits(rawValue: 16)
 }
 
 /// The type of an escaping closure literal (SPEC §7.4): anonymous, holding its captures.
@@ -394,6 +396,7 @@ public final class TypeTable {
         case .function(let traits, let nopanic, let nonesc, let brands, let params, let row, let throwsTy, let ret):
             var prefix = ""
             if let budget = traits.budget { prefix += "@stack(max: \(budget)) " }
+            if traits.contains(.interrupt) { prefix += "@interrupt " }
             if traits.contains(.sendable) { prefix += "@sendable " }
             if nopanic { prefix += "@nopanic " }
             if nonesc { prefix += "nonescaping " }

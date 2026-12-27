@@ -136,7 +136,20 @@ public final class TargetLayout {
                             at: f.span
                         )
                     }
-                    if let maxBits = bitWidthOfBitfieldType(f.type) {
+                    if case .nominal(let inner, _) = types[f.type], case .enum(let e) = symbols[inner], e.rawType != nil {
+                        // Every value of the field must be a case (§6.3).
+                        let values = Set(e.cases.compactMap { c -> Int64? in
+                            if case .int(let n) = c.rawValue, c.payloads.isEmpty { return n }
+                            return nil
+                        })
+                        if !(bits > 0 && bits <= 16 && (0..<(1 << bits)).allSatisfy { values.contains(Int64($0)) }) {
+                            diagnostics.error(
+                                .typeMismatch,
+                                "`@bits(\(bits))` on field `\(f.name)` needs an enum with a case for every value of \(bits) bits (§6.3)",
+                                at: f.span
+                            )
+                        }
+                    } else if let maxBits = bitWidthOfBitfieldType(f.type) {
                         if bits <= 0 || bits > maxBits {
                             diagnostics.error(
                                 .typeMismatch,

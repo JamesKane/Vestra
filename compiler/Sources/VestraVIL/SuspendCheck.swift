@@ -77,7 +77,8 @@ struct SuspendCheck {
         return kept.reduce(0) { total, id in
             let local = fn.locals[id.rawValue]
             switch local.kind {
-            case .param, .closureCapture, .temp: return total
+            // A `read` or `inout` parameter is the caller's storage.
+            case .param(mode: .read), .param(mode: .inout), .closureCapture, .temp: return total
             default: return total + (program.rules.layout(of: local.type)?.size ?? 0)
             }
         }

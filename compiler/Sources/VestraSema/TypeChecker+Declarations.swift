@@ -398,11 +398,18 @@ extension TypeChecker {
         currentSelfType = savedSelf
         genericScope = savedGen
 
+        for index in fields.indices { fields[index].bits = bitWidth(of: fields[index]) }
         sym.fields = fields
         sym.methods = methods
         sym.staticMethods = staticMethods
         sym.consts = consts
         sym.hasDeinit = hasDeinit
+        sym.isPacked = s.attributes.contains { attribute in
+            attribute.name == "repr" && attribute.args.contains {
+                if case .ident("packed") = currentAST.arena[$0.expr].kind { return true }
+                return false
+            }
+        }
         symbols.updateSymbol(symID) { $0 = .struct(sym) }
     }
 
@@ -1357,7 +1364,7 @@ extension TypeChecker {
                 diagnostics.error(isCapabilityForbidden(entry.cap) ? .forbiddenCapability : .missingCapability, "call requires capability `\(name)` which is not in scope", at: span)
                 continue
             }
-            if entry.isInout && !isInout {
+            if entry.isInout && !isInout && !useInoutWhileInferring(entry.cap) {
                 diagnostics.error(.missingCapability, "call requires `inout \(name)`, but it is bound `read`", at: span)
             }
         }

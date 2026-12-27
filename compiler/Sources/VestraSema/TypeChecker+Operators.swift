@@ -184,6 +184,7 @@ extension TypeChecker {
            case .function(let t2, let np2, _, _, let p2, let row2, let th2, let r2) = types[dst],
            p1.count == p2.count {
             if t1.contains(.linear) && !t2.contains(.linear) { return false }
+            if t1.contains(.interrupt) != t2.contains(.interrupt) { return false }
             // A smaller budget fits where a larger one is expected (§12.7).
             if let have = t1.budget, let wanted = t2.budget, have > wanted { return false }
             let rowFits = row1.allSatisfy { need in

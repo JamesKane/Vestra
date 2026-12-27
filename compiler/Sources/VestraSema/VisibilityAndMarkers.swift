@@ -666,6 +666,7 @@ public struct SemaRules {
             if case .struct(let s) = symbols[sym] {
                 let subst = buildSubstitution(params: s.genericParams, args: args)
                 let fieldTypes = s.fields.map { substitute($0.type, with: subst) }
+                if s.isPacked { return packedLayout(of: s, fieldTypes: fieldTypes) }
                 let isC = s.attributes.contains { $0.name == "repr" }
                 return aggregateLayout(of: fieldTypes, reorder: !isC)
             }
@@ -699,6 +700,25 @@ public struct SemaRules {
         default:
             return nil
         }
+    }
+
+    /// §6.3: in order, each field from the lowest free bit, one of `@bits(N)` in
+    /// `N` bits and any other from the next free byte.
+    private func packedLayout(of s: StructSymbol, fieldTypes: [TypeID]) -> TypeLayout? {
+        var bit = 0
+        var hasPad = false
+        for (field, type) in zip(s.fields, fieldTypes) {
+            if let width = field.bits {
+                bit += width
+            } else {
+                guard let l = layout(of: type) else { return nil }
+                if bit % 8 != 0 { hasPad = true }
+                bit = (bit + 7) / 8 * 8 + l.size * 8
+                if l.hasPadding { hasPad = true }
+            }
+        }
+        if bit % 8 != 0 { hasPad = true }
+        return TypeLayout(size: (bit + 7) / 8, align: 1, hasPadding: hasPad)
     }
 
     private func aggregateLayout(of memberTypes: [TypeID], reorder: Bool) -> TypeLayout? {
@@ -921,6 +941,17 @@ public struct SemaRules {
         }
     }
 
+    /// Whether every value of `bits` bits, or of the raw type, is a case.
+    private func coversEveryPattern(_ e: EnumSymbol, bits: Int?) -> Bool {
+        guard let raw = e.rawType, e.cases.allSatisfy({ $0.payloads.isEmpty }) else { return false }
+        guard let width = bits ?? layout(of: raw).map({ $0.size * 8 }), width <= 16 else { return false }
+        let values = Set(e.cases.compactMap { c -> Int64? in
+            if case .int(let n) = c.rawValue { return n }
+            return nil
+        })
+        return (0..<(1 << width)).allSatisfy { values.contains(Int64($0)) }
+    }
+
     private func firstInvalidBitPatternType(in typeID: TypeID, visited: Set<TypeID> = []) -> String? {
         if visited.contains(typeID) { return nil }
         var next = visited
@@ -932,7 +963,19 @@ public struct SemaRules {
         case .nominal(let sym, _):
             if sym == symbols.ptrSym { return "Ptr" }
             if sym == symbols.mutPtrSym { return "MutPtr" }
-            if case .enum(let e) = symbols[sym] { return "enum \(e.name)" }
+            if case .enum(let e) = symbols[sym] {
+                return coversEveryPattern(e, bits: nil) ? nil : "enum \(e.name)"
+            }
+            // §4.2: a `@bits(1)` `Bool` or an enum without gaps takes any pattern of its bits.
+            if case .struct(let s) = symbols[sym], s.fields.contains(where: { $0.bits != nil }) {
+                for field in s.fields {
+                    if field.bits == 1 && field.type == types.boolType { continue }
+                    if let bits = field.bits, case .nominal(let inner, _) = types[field.type],
+                       case .enum(let e) = symbols[inner], coversEveryPattern(e, bits: bits) { continue }
+                    if let bad = firstInvalidBitPatternType(in: field.type, visited: next) { return bad }
+                }
+                return nil
+            }
             for child in directHeldTypes(of: typeID) {
                 if let bad = firstInvalidBitPatternType(in: child, visited: next) { return bad }
             }

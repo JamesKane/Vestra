@@ -138,9 +138,12 @@ extension TypeChecker {
             diagnostics.error(.typeMismatch, "an error set of two or more types is written only in `throws(...)`", at: node.span)
             return types.errorType
 
-        case .handlerPointer:
-            unimplemented("a handler pointer type", at: node.span)
-            return types.errorType
+        case .handlerPointer(let attributes):
+            if !attributes.contains(where: { $0.name == "interrupt" }) {
+                diagnostics.error(.typeMismatch, "`fn` is written with its parameters and result, unless it is `@interrupt fn` (§7.3)", at: node.span)
+                return types.errorType
+            }
+            return handlerPointerType
 
         case .function(let attrs, let isNonEsc, let isLinear, let isFnPointer, let brands, let params, let effects, let ret):
             // §12.7: an `fn` that can suspend states a budget.
@@ -220,6 +223,10 @@ extension TypeChecker {
         case .composition(let bs):
             return types.intern(.someBound(bs.map { resolveBound($0) }))
         }
+    }
+
+    var handlerPointerType: TypeID {
+        types.function(traits: [.pointer, .interrupt], returnType: types.unitType)
     }
 
     private func stackBudget(_ attrs: [Attribute], isFnPointer: Bool) -> FnTraits {

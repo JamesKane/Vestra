@@ -1278,7 +1278,7 @@ private final class FnLowerCtx {
            (mName == "to" || mName == "toWrapping")
         {
             _ = lowerExpr(recvExpr, mode: .read)
-            if mName == "to" { emit(.checkedCast(span: span)) }
+            if mName == "to" && !isLosslessConversion(from: exprType(recvExpr), to: resultType) { emit(.checkedCast(span: span)) }
             return LoweredValue(operand: .constant(mName), type: resultType)
         }
 
@@ -2017,6 +2017,17 @@ private final class FnLowerCtx {
     }
 
     // MARK: - Helpers
+
+    /// §9.1: every value of the source fits the target.
+    private func isLosslessConversion(from source: TypeID, to target: TypeID) -> Bool {
+        let types = builder.program.types, rules = builder.program.rules
+        guard types.isInteger(source), types.isInteger(target),
+              let from = rules.layout(of: source), let to = rules.layout(of: target) else { return false }
+        let fromSigned = types.format(source, symbols: builder.program.symbols).hasPrefix("Int")
+        let toSigned = types.format(target, symbols: builder.program.symbols).hasPrefix("Int")
+        if fromSigned == toSigned { return from.size <= to.size }
+        return !fromSigned && from.size < to.size
+    }
 
     /// §9.1: a shift by a constant in `0..<T.bitWidth` cannot trap.
     private func isShiftInRange(_ op: BinaryOp, by amount: ExprID, of type: TypeID) -> Bool {

@@ -299,6 +299,9 @@ extension TypeChecker {
             // The row is that of the type the closure is checked against, never that of
             // the place it is written (§7.4). A body row is not inferred yet.
             let savedCaps = activeCapabilities
+            let savedOuter = outerCapabilities
+            outerCapabilities = savedCaps
+            defer { outerCapabilities = savedOuter }
             activeCapabilities = Dictionary(expectedRow.map { ($0.cap, $0.isInout) }, uniquingKeysWith: { $0 || $1 })
             // `using (...)` in the head captures capabilities of the place it is written.
             for item in head?.capturedRow ?? [] {
@@ -368,7 +371,7 @@ extension TypeChecker {
                 let skolemSet = Set(freshSkolems)
                 if typeContainsAnySymbol(bodyTy, in: skolemSet) {
                     diagnostics.error(
-                        .typeMismatch,
+                        .brandEscapes,
                         "branded value cannot escape its rank-2 closure scope",
                         at: body.span
                     )
@@ -432,7 +435,7 @@ extension TypeChecker {
             }
             if !isLinear {
                 for (name, mutSpan) in mutatedCaptures.sorted(by: { $0.key < $1.key }) {
-                    diagnostics.error(.exclusivity, "only a `linear` escaping closure may change its capture `\(name)` (§7.4)", at: mutSpan)
+                    diagnostics.error(.moveOutOfCapture, "only a `linear` escaping closure may change its capture `\(name)` (§7.4)", at: mutSpan)
                 }
             }
             let signature: TypeID
@@ -590,6 +593,14 @@ extension TypeChecker {
         }
         diagnostics.error(.noMember, "cannot find `\(name)` in scope", at: span)
         return types.errorType
+    }
+
+    func useInoutWhileInferring(_ capability: TypeID) -> Bool {
+        guard let index = inferredRow?.firstIndex(where: { $0.cap == capability }),
+              outerCapabilities[capability] == true else { return false }
+        inferredRow?[index] = CapEntry(cap: capability, isInout: true)
+        activeCapabilities[capability] = true
+        return true
     }
 
     /// In a closure whose row is being inferred, naming a capability puts it in
