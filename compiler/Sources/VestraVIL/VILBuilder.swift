@@ -290,7 +290,7 @@ public final class VILBuilder {
         next.insert(ty)
         switch program.types[ty] {
         case .nominal(let sym, _):
-            if sym == program.symbols.mutSpanSym { return true }
+            if sym == program.symbols.mutSpanSym || sym == program.symbols.mutChunksSym { return true }
             return program.rules.directHeldTypes(of: ty).contains { isWritableViewType($0, visited: next) }
         case .tuple(let es):
             return es.contains { isWritableViewType($0, visited: next) }
@@ -1742,9 +1742,25 @@ private final class FnLowerCtx {
                 for a in args { _ = lowerExpr(a.expr, mode: .read) }
                 emit(.splitOrChunks(span: span))
                 let dst = makeTemp(type: resultType, span: span)
+                emit(.initPlace(Place(root: dst), value: .constant(mName), isNilInit: false, span: span))
                 // The pieces view the array, never a temporary span of it.
                 if let p = recvVal.place { emit(.loanBorrow(dest: dst, place: p, mode: .inoutMut, span: span)) }
                 else { derive(dst, from: [recvVal], span: span) }
+                return LoweredValue(operand: .local(dst), type: resultType, localID: dst)
+            }
+
+            // `MutChunks.next()` writes the sequence. The piece takes the sequence's
+            // bound and holds no loan on it, so pieces stay apart (§5.3 rule 5).
+            if mName == "next", case .nominal(let sym, _) = builder.program.types[recvTy], sym == builder.program.symbols.mutChunksSym {
+                let recvVal = lowerExpr(recvExpr, mode: .inout)
+                if let p = recvVal.place {
+                    let access = makeTemp(type: recvTy, span: span)
+                    emit(.initPlace(Place(root: access), value: .constant("next"), isNilInit: false, span: span))
+                    emit(.loanBorrow(dest: access, place: p, mode: .inoutMut, span: span))
+                }
+                let dst = makeTemp(type: resultType, span: span)
+                emit(.initPlace(Place(root: dst), value: .constant("next"), isNilInit: false, span: span))
+                derive(dst, from: [recvVal], span: span)
                 return LoweredValue(operand: .local(dst), type: resultType, localID: dst)
             }
 

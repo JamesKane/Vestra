@@ -788,6 +788,15 @@ extension TypeChecker {
             case .nominal(let sym, let args) where (sym == symbols.spanSym || sym == symbols.mutSpanSym),
                  .nominal(let sym, let args) where sym == symbols.optionalSym || sym == symbols.rangeSym:
                 if case .type(let t) = args.first { elemTy = t } else { elemTy = types.errorType }
+            case .nominal(let sym, let args) where sym == symbols.mutChunksSym:
+                // §7.5: each step gives an owned piece, as an iterator does.
+                if case .type(let t) = args.first {
+                    elemTy = types.intern(.nominal(symbols.mutSpanSym, [.type(t)]))
+                    iteratorLoops[currentFile, default: [:]][iterExpr] = elemTy
+                    if isPlaceExpr(iterExpr) { checkMutableLValue(iterExpr, at: currentAST.arena[iterExpr].span) }
+                } else {
+                    elemTy = types.errorType
+                }
             default:
                 if let element = iteratorElement(iterTy, at: currentAST.arena[iterExpr].span) {
                     elemTy = element

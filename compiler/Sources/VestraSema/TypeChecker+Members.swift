@@ -254,8 +254,12 @@ extension TypeChecker {
                     return types.function(params: [FnParamType(mode: .read, type: types.intType)], returnType: types.intern(.tuple([baseTy, baseTy])))
                 }
                 if name == "chunks" {
-                    return types.function(params: [FnParamType(mode: .read, type: types.intType)], returnType: types.intern(.nominal(symbols.spanSym, [.type(baseTy)])))
+                    return types.function(params: [FnParamType(mode: .read, type: types.intType)], returnType: types.intern(.nominal(symbols.mutChunksSym, [.type(elemTy)])))
                 }
+            }
+            if sym == symbols.mutChunksSym, case .type(let elemTy) = args.first, name == "next" {
+                let piece = types.intern(.nominal(symbols.mutSpanSym, [.type(elemTy)]))
+                return types.function(isNoPanic: true, returnType: types.optional(piece))
             }
             if sym == symbols.rawCellSym, case .type(let inner) = args.first {
                 if name == "unwrap" {

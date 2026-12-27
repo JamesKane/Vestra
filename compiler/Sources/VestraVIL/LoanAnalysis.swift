@@ -406,7 +406,7 @@ struct LoanAnalysis {
     }
 
     private func isMutSpan(_ ty: TypeID) -> Bool {
-        if case .nominal(let sym, _) = program.types[ty] { return sym == program.symbols.mutSpanSym }
+        if case .nominal(let sym, _) = program.types[ty] { return sym == program.symbols.mutSpanSym || sym == program.symbols.mutChunksSym }
         return false
     }
 
@@ -415,7 +415,7 @@ struct LoanAnalysis {
         if seen.contains(ty) { return false }
         let next = seen.union([ty])
         if case .nominal(let sym, let args) = program.types[ty],
-           sym == program.symbols.spanSym || sym == program.symbols.mutSpanSym,
+           sym == program.symbols.spanSym || sym == program.symbols.mutSpanSym || sym == program.symbols.mutChunksSym,
            case .type(let element) = args.first
         {
             return !program.rules.isEscapable(element) || viewsAView(element, next)

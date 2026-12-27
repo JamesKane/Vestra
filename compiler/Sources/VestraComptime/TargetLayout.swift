@@ -262,6 +262,9 @@ public final class TargetLayout {
             if sym == symbols.spanSym || sym == symbols.mutSpanSym {
                 return TypeLayoutInfo(size: ptrBytes * 2, alignment: ptrBytes, hasPadding: false)
             }
+            if sym == symbols.mutChunksSym {
+                return TypeLayoutInfo(size: ptrBytes * 3, alignment: ptrBytes, hasPadding: false)
+            }
             if sym == symbols.rawCellSym, case .type(let inner) = args.first {
                 // §12.1: RawCell[T] has the size, alignment, and layout of T.
                 return layout(of: inner)

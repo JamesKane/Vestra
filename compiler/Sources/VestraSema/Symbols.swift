@@ -332,6 +332,8 @@ public final class SymbolTable {
     public let mutPtrSym: SymbolID
     public let spanSym: SymbolID
     public let mutSpanSym: SymbolID
+    /// The sequence `MutSpan.chunks` gives: a writable view of the whole, piece by piece.
+    public let mutChunksSym: SymbolID
     public let rawCellSym: SymbolID
     /// What `a..<b` and `a..b` make (§7.5). No program can write its name.
     public let rangeSym: SymbolID
@@ -459,6 +461,7 @@ public final class SymbolTable {
         let mutPtrSym = addBuiltinStruct("MutPtr", typeParams: ["T"])
         let spanSym = addBuiltinStruct("Span", modifiers: [.nonescaping], typeParams: ["T"])
         let mutSpanSym = addBuiltinStruct("MutSpan", modifiers: [.unique, .nonescaping], typeParams: ["T"])
+        let mutChunksSym = addBuiltinStruct("MutChunks", modifiers: [.unique, .nonescaping], typeParams: ["T"])
         let rawCellSym = addBuiltinStruct("RawCell", typeParams: ["T"])
         let rangeSym = addBuiltinStruct("$Range", typeParams: ["T"])
         if case .struct(var range) = syms[Int(rangeSym.rawValue)], let param = range.genericParams.first {
@@ -719,6 +722,7 @@ public final class SymbolTable {
         self.mutPtrSym = mutPtrSym
         self.spanSym = spanSym
         self.mutSpanSym = mutSpanSym
+        self.mutChunksSym = mutChunksSym
         self.rawCellSym = rawCellSym
         self.rangeSym = rangeSym
         self.fiberSym = fiberSym

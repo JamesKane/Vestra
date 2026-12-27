@@ -1848,7 +1848,7 @@ extension TypeChecker {
         func isCopyable(_ type: TypeID, _ seen: Set<TypeID> = []) -> Bool {
             if seen.contains(type) { return true }
             if case .nominal(let s, _) = types[type] {
-                if s == symbols.mutSpanSym { return false }
+                if s == symbols.mutSpanSym || s == symbols.mutChunksSym { return false }
                 if s == symbols.spanSym { return true }
                 switch symbols[s] {
                 case .struct(let d) where d.modifiers.contains(.unique) || d.modifiers.contains(.linear) || d.modifiers.contains(.capability): return false
@@ -1906,7 +1906,7 @@ extension TypeChecker {
     /// Whether a value of the type holds a `MutSpan` by value (§5.8).
     private func holdsWritableView(_ type: TypeID, _ seen: Set<TypeID> = []) -> Bool {
         if seen.contains(type) { return false }
-        if case .nominal(let s, _) = types[type], s == symbols.mutSpanSym { return true }
+        if case .nominal(let s, _) = types[type], s == symbols.mutSpanSym || s == symbols.mutChunksSym { return true }
         if case .nominal(let s, _) = types[type], s == symbols.spanSym { return false }
         return rules.directHeldTypes(of: type).contains { holdsWritableView($0, seen.union([type])) }
     }

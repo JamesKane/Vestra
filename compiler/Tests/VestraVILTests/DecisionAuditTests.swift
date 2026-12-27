@@ -71,4 +71,24 @@ struct DecisionAuditTests {
         #expect(diagnose(e + "derive(Eq) for E\nfunc f(_ x: E) -> Bool { x == E.a }") == [])
         #expect(diagnose(e + "func f(_ x: E) -> Int { match x { case E.a: 1\n case .b: 2 } }") == [])
     }
+
+    private static let chunked = "func take(_ a: inout MutSpan[Int], _ b: inout MutSpan[Int]) {}\nfunc f() { var x: [4]Int = [0; 4]\n var c = x.mutSpan().chunks(2)\n"
+
+    @Test("Pieces of `chunks` stand beside each other while the array stays held (§5.3 rule 5)", arguments: [
+        "var p = c.next()!\n var q = c.next()!\n take(&p, &q)\n p[0] = 1 }",
+        "for piece in c { var d = piece\n d[0] = 1 }\n x[0] = 2 }",
+        "var kept: MutSpan[Int]? = nil\n for piece in c { kept = piece }\n _ = kept.take() }",
+    ])
+    func chunkPieces(_ rest: String) {
+        #expect(diagnose(Self.chunked + rest) == [])
+    }
+
+    @Test("The array is not used while a piece or the sequence is (§5.4)", arguments: [
+        "var p = c.next()!\n x[0] = 1\n p[0] = 1 }",
+        "x[0] = 1\n _ = c.next() }",
+        "let d = x.mutSpan().chunks(2)\n _ = d.next() }",
+    ])
+    func chunksHoldTheArray(_ rest: String) {
+        #expect(diagnose(Self.chunked + rest).count == 1)
+    }
 }

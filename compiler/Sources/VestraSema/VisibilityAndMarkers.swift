@@ -112,7 +112,8 @@ public struct SemaRules {
         case .tuple(let elems), .errorSet(let elems):
             return elems
         case .nominal(let sym, let args):
-            if sym == symbols.ptrSym || sym == symbols.mutPtrSym || sym == symbols.spanSym || sym == symbols.mutSpanSym {
+            if sym == symbols.ptrSym || sym == symbols.mutPtrSym || sym == symbols.spanSym || sym == symbols.mutSpanSym
+                || sym == symbols.mutChunksSym {
                 // Pointers and spans point to T; they do not hold T by value.
                 return []
             }
@@ -543,7 +544,8 @@ public struct SemaRules {
         case .tuple(let elems): return elems.allSatisfy { isTrivial($0, visited: nextVisited) }
         case .nominal(let sym, _):
             if sym == symbols.ptrSym || sym == symbols.mutPtrSym { return true }
-            if sym == symbols.spanSym || sym == symbols.mutSpanSym || sym == symbols.rawCellSym || sym == symbols.atomicSym {
+            if sym == symbols.spanSym || sym == symbols.mutSpanSym || sym == symbols.mutChunksSym
+                || sym == symbols.rawCellSym || sym == symbols.atomicSym {
                 return false
             }
             switch symbols[sym] {
@@ -668,7 +670,7 @@ public struct SemaRules {
                 || !(typeParamBounds[param] ?? []).contains { boundImpliesMarker($0, marker: symbols.escapableProtoSym) }
         case .assocType, .someBound, .dynBound:
             return isFunctionValue(type, typeParamBounds: typeParamBounds) || !isEscapable(type)
-        case .nominal(let sym, let args) where sym == symbols.spanSym || sym == symbols.mutSpanSym:
+        case .nominal(let sym, let args) where sym == symbols.spanSym || sym == symbols.mutSpanSym || sym == symbols.mutChunksSym:
             guard case .type(let element) = args.first else { return false }
             return !isEscapable(element) || holds(element)
         default:
@@ -700,7 +702,7 @@ public struct SemaRules {
             }
             return false
         case .nominal(let sym, _):
-            if sym == symbols.spanSym || sym == symbols.mutSpanSym { return false }
+            if sym == symbols.spanSym || sym == symbols.mutSpanSym || sym == symbols.mutChunksSym { return false }
             switch symbols[sym] {
             case .struct(let s):
                 if s.modifiers.contains(.nonescaping) { return false }
@@ -772,7 +774,7 @@ public struct SemaRules {
             if sym == symbols.rawCellSym { return !key.asShared && holds(typeArgs, false, &seen) }
             if sym == symbols.atomicSym { return holds(typeArgs, false, &seen) }
             if sym == symbols.spanSym { return holds(typeArgs, true, &seen) }
-            if sym == symbols.mutSpanSym { return holds(typeArgs, key.asShared, &seen) }
+            if sym == symbols.mutSpanSym || sym == symbols.mutChunksSym { return holds(typeArgs, key.asShared, &seen) }
             // A failed test must leave nothing marked as visited.
             func meets(_ needs: [AssertedNeed], _ visited: Set<ThreadSafetyKey>) -> Bool {
                 var seen = visited
@@ -804,7 +806,7 @@ public struct SemaRules {
     }
 
     private func isBuiltinView(_ typeID: TypeID) -> Bool {
-        if case .nominal(let sym, _) = types[typeID] { return sym == symbols.spanSym || sym == symbols.mutSpanSym }
+        if case .nominal(let sym, _) = types[typeID] { return sym == symbols.spanSym || sym == symbols.mutSpanSym || sym == symbols.mutChunksSym }
         return false
     }
 
@@ -847,6 +849,9 @@ public struct SemaRules {
             }
             if sym == symbols.spanSym || sym == symbols.mutSpanSym {
                 return TypeLayout(size: target.pointerBytes * 2, align: target.pointerBytes, hasPadding: false)
+            }
+            if sym == symbols.mutChunksSym {
+                return TypeLayout(size: target.pointerBytes * 3, align: target.pointerBytes, hasPadding: false)
             }
             if sym == symbols.rawCellSym, case .type(let inner) = args.first {
                 // SPEC §12.1: RawCell[T] has the size, alignment, and layout of T.

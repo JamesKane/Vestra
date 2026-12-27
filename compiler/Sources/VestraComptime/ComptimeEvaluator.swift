@@ -1287,7 +1287,7 @@ public final class ComptimeEvaluator {
             case .nominal(let sym, let args):
                 if sym == program.symbols.ptrSym || sym == program.symbols.mutPtrSym
                     || sym == program.symbols.spanSym || sym == program.symbols.mutSpanSym
-                    || sym == program.symbols.rawCellSym || sym == program.symbols.atomicSym,
+                    || sym == program.symbols.mutChunksSym || sym == program.symbols.rawCellSym || sym == program.symbols.atomicSym,
                    case .type(let elem) = args.first
                 {
                     return .typeValue(elem)

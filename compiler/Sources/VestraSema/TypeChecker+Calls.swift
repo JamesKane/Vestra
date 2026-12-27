@@ -1133,6 +1133,8 @@ extension TypeChecker {
             checkMutableLValue(recv, at: at)
         case .nominal(let sym, _) where sym == symbols.mutSpanSym && (name == "split" || name == "chunks") && isPlaceExpr(recv):
             checkMutableLValue(recv, at: at, throughView: true)
+        case .nominal(let sym, _) where sym == symbols.mutChunksSym && name == "next" && isPlaceExpr(recv):
+            checkMutableLValue(recv, at: at)
         default:
             break
         }
