@@ -125,6 +125,11 @@ public final class TypeChecker {
     /// Whether an error-set parameter may be named here.
     var allowsErrorSetParam = false
     var allowsRowProjection = false
+    /// The constraints a method or an extension's method adds to parameters declared
+    /// further out, by method.
+    var methodConstraints: [SymbolID: [WhereRequirement]] = [:]
+    /// The vector widths a `const` list of lanes is shuffled within.
+    var shuffleWidths: [SymbolID: [Int]] = [:]
     var foreignSignatures: [ForeignSignature] = []
     /// The `asm` of a body that suspends only for some instantiations (§12.7).
     var conditionalAsm: [SuspendNode: SourceSpan] = [:]
@@ -160,6 +165,7 @@ public final class TypeChecker {
         case typeOf
         case loadAs
         case asFunction
+        case shuffle(element: TypeID, lanes: ConstArgValue)
         case ptrFromAddress(ptrSym: SymbolID, elemType: TypeID)
         case rawMemoryOp(params: [FnParamType], returnType: TypeID, opName: String)
         case volatileLoad(explicitType: TypeID?)

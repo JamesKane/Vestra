@@ -424,7 +424,7 @@ private func checkSources(libs: [(String, String)] = [], files: [(String, String
     func barrier() {}
 
     struct Box[T] { public let value: T }
-    extension Box[T] {
+    extension[T] Box[T] {
         public func get() -> T { self.value }
     }
 
@@ -464,7 +464,7 @@ private func checkSources(libs: [(String, String)] = [], files: [(String, String
 
     protocol Tag { func id() -> Int }
     struct Key[B] { public let n: Int }
-    extension Key[B]: Tag { func id() -> Int { self.n } }
+    extension[B] Key[B]: Tag { func id() -> Int { self.n } }
     func withKey(_ f: nonescaping [B](Key[B]) -> Unit) { f(Key(n: 0)) }
     func badBrandDyn() {
         withKey({ [A] k =>
@@ -1419,4 +1419,41 @@ struct Guard { var n: Int
     #expect(block("asm(in: [v: x], options: [fast]) { \"nop {v}\" }"))
     #expect(block("asm(in: [v: x, v: x]) { \"nop {v}\" }"))
     #expect(block("asm(in: [\"x0\": x, \"x0\": x]) { \"nop\" }"))
+}
+
+@Test func whereClausesExtensionHeadersAndShuffle() {
+    func errors(_ source: String) -> [String] {
+        let (_, diag, _) = checkSources(files: [("t.vst", "module t\n" + source)])
+        return diag.diagnostics.map { $0.tag.rawValue }
+    }
+    let prelude = """
+    protocol Source { type Item
+        func get() -> Item }
+    struct Bytes { let b: UInt8 }
+    extension Bytes: Source { type Item = UInt8
+        func get() -> UInt8 { self.b } }
+    struct Words { let w: UInt32 }
+    extension Words: Source { type Item = UInt32
+        func get() -> UInt32 { self.w } }
+    protocol Nested where Outer.Item == UInt8 { type Outer: Source }
+    struct Box[T] { let t: T }
+
+    """
+    #expect(errors(prelude + """
+    struct Good { let x: Int }
+    extension Good: Nested { type Outer = Bytes }
+    func use[N: Nested](o: N.Outer) -> UInt8 { o.get() }
+    extension[T: Source] Box[T] where T.Item == UInt8 { func low() -> Bool { self.t.get() < 16 } }
+    func a(b: Box[Bytes]) -> Bool { b.low() }
+    func s(v: [4]UInt32) -> [2]UInt32 { v.shuffle[[3, 0]]() }
+    """) == [])
+    #expect(errors(prelude + "struct Bad {}\nextension Bad: Nested { type Outer = Words }") == ["type-mismatch"])
+    #expect(errors(prelude + "func f[I: Source](i: I) where I == Int {}") == ["type-mismatch"])
+    #expect(errors(prelude + "extension Box[T] { func m() {} }") == ["type-mismatch"])
+    #expect(errors("func s(v: [4]UInt32) -> [1]UInt32 { v.shuffle[[4]]() }") == ["comptime-assert"])
+    #expect(errors("""
+    struct C { let n: Int
+        func get() -> Int { self.n } }
+    func f() { let p = addr(C.get) }
+    """).contains("type-mismatch"))
 }

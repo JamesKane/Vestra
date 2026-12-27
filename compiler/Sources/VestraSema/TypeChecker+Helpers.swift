@@ -87,7 +87,7 @@ extension TypeChecker {
     }
 
     func checkAddrExpr(path: DottedName, indexExpr: ExprID?, exprID: ExprID, expected: TypeID?, at span: SourceSpan) -> TypeID {
-        let targetSym: SymbolID?
+        var targetSym: SymbolID?
         if path.parts.count == 1 {
             targetSym = symbols[currentModule].members[path.parts[0]]
         } else {
@@ -95,6 +95,20 @@ extension TypeChecker {
             let member = path.parts.last!
             targetSym = (fileImports[currentFile]?[modKey] ?? symbols.findModule(fullName: modKey))
                 .flatMap { symbols[$0].members[member] }
+        }
+        // `Type.method` (§12.3).
+        if targetSym == nil && path.parts.count >= 2 {
+            let prefix = Array(path.parts.dropLast(2))
+            let module = prefix.isEmpty ? currentModule
+                : fileImports[currentFile]?[prefix.joined(separator: ".")] ?? symbols.findModule(fullName: prefix.joined(separator: "."))
+            if let module, let owner = symbols[module].members[path.parts[path.parts.count - 2]]
+                ?? (prefix.isEmpty ? symbols[symbols.coreModuleID].members[path.parts[0]] : nil) {
+                switch symbols[owner] {
+                case .struct(let s): targetSym = s.staticMethods[path.parts.last!] ?? s.methods[path.parts.last!]
+                case .enum(let e): targetSym = e.staticMethods[path.parts.last!] ?? e.methods[path.parts.last!]
+                default: break
+                }
+            }
         }
         guard let sym = targetSym else {
             diagnostics.error(.noMember, "cannot find `static` declaration `\(path.joined)` for `addr(...)`", at: path.span)
@@ -115,17 +129,17 @@ extension TypeChecker {
             // cannot be called.
             if f.attributes.contains(where: { $0.name == "interrupt" }) { return handlerPointerType }
             // A generic function takes its type arguments from the `fn` type expected.
-            if !f.genericParams.isEmpty && f.ownerType == nil {
+            if f.ownerType != nil && !f.isStatic {
+                diagnostics.error(.typeMismatch, "a method with a receiver has no address: write a closure that calls it (§12.3)", at: span)
+                return types.errorType
+            }
+            if !f.genericParams.isEmpty {
                 pendingGenericFunc[exprID] = (sym, [])
                 if let made = instantiatedFunctionValue(exprID, funcType(of: f, subst: [:]), expected: expected, at: span) {
                     return expected ?? made
                 }
                 pendingGenericFunc[exprID] = nil
                 diagnostics.error(.typeMismatch, "`addr` of a generic function needs an `fn` type that fixes its arguments (§7.3)", at: span)
-                return types.errorType
-            }
-            if !f.genericParams.isEmpty || (f.ownerType != nil && !f.isStatic) {
-                unimplemented("`addr` of a generic method or an instance method", at: span)
                 return types.errorType
             }
             return types.function(
@@ -254,7 +268,7 @@ extension TypeChecker {
     }
 
     /// What one block's operands must agree on (§12.3).
-    func checkAsmShape(_ args: [AsmArg], at span: SourceSpan) {
+    func checkAsmShape(_ args: [AsmArg], templates: [String], at span: SourceSpan) {
         var names: Set<String> = []
         var inputRegisters: Set<String> = [], outputRegisters: Set<String> = []
         var hasOutput = false, isVolatile = true
@@ -286,8 +300,32 @@ extension TypeChecker {
                 }
             }
         }
+        let named = args.reduce(into: names) { found, arg in
+            if case .constant(let ops) = arg.kind { found.formUnion(ops.map(\.register)) }
+            if case .symbol(let ops) = arg.kind { found.formUnion(ops.map(\.register)) }
+        }
+        for template in templates { checkBraces(template, operands: named, at: span) }
         if !isVolatile && !hasOutput {
             diagnostics.error(.typeMismatch, "a block with no outputs must be volatile (§12.3)", at: span)
+        }
+    }
+
+    /// A brace of the assembly's own is doubled; a single one encloses the name of
+    /// an operand (§12.3).
+    private func checkBraces(_ template: String, operands: Set<String>, at span: SourceSpan) {
+        var rest = Substring(template)
+        while let brace = rest.firstIndex(where: { $0 == "{" || $0 == "}" }) {
+            let after = rest.index(after: brace)
+            if after < rest.endIndex && rest[after] == rest[brace] {
+                rest = rest[rest.index(after: after)...]
+                continue
+            }
+            if rest[brace] == "{", let close = rest[after...].firstIndex(of: "}"), operands.contains(String(rest[after..<close])) {
+                rest = rest[rest.index(after: close)...]
+                continue
+            }
+            diagnostics.error(.typeMismatch, "a single brace encloses the name of an operand; one of the assembly's own is doubled (§12.3)", at: span)
+            return
         }
     }
 
@@ -418,6 +456,9 @@ extension TypeChecker {
 
     func verifyGenericBounds(params: [GenericParamInfo], subst: [SymbolID: TypeArg], at span: SourceSpan) {
         for p in params {
+            if case .const(.list(let positions)) = subst[p.symbol] {
+                for width in shuffleWidths[p.symbol] ?? [] { for position in positions { checkLane(position, within: width, at: span) } }
+            }
             checkWhereRequirements(of: p.symbol, subst: subst, at: span)
             if case .errorSet(let bounds) = p.kind, case .errors(let members) = subst[p.symbol] {
                 for b in bounds {

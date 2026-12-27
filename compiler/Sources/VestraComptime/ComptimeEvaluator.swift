@@ -2032,6 +2032,10 @@ public final class ComptimeEvaluator {
             return .int(TargetInt(unsigned: u, kind: kind, pointerBits: ptrBits))
         case .bool(let b):
             return .bool(b)
+        case .list(let values):
+            var element = program.types.intType
+            if case .array(let held, _) = program.types[expectedType] { element = held }
+            return .array(elementType: element, elements: values.map { constArgToValue($0, expectedType: element) })
         case .param, .unevaluated:
             return .unit
         }
@@ -2176,6 +2180,7 @@ public final class ComptimeEvaluator {
             case .bool(let b): return "\(b)"
             case .param(let s): return program.symbols.name(of: s)
             case .unevaluated(let s): return s
+            case .list: return c.description
             }
         }
     }

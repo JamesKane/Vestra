@@ -51,6 +51,9 @@ extension TypeChecker {
                 return targetTy ?? types.errorType
             case .typeOf:
                 return types.intern(.nominal(symbols.typeSym, []))
+            case .shuffle:
+                diagnostics.error(.typeMismatch, "`shuffle` names its lanes, as in `shuffle[[1, 0]]()` (§11)", at: span)
+                return types.errorType
             case .asFunction:
                 diagnostics.error(.typeMismatch, "`asFunction` names the function type, as in `asFunction[F]()`", at: span)
                 return types.errorType

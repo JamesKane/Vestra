@@ -84,6 +84,7 @@ public enum ConstArgValue: Hashable, Sendable, CustomStringConvertible {
     case uint(UInt64)
     case bool(Bool)
     case param(SymbolID)
+    case list([ConstArgValue])
     case unevaluated(String)
 
     public var asInt: Int? {
@@ -101,6 +102,7 @@ public enum ConstArgValue: Hashable, Sendable, CustomStringConvertible {
         case .bool(let b): return b ? "true" : "false"
         case .param(let sym): return "const#\(sym.rawValue)"
         case .unevaluated(let s): return s
+        case .list(let values): return "[\(values.map(\.description).joined(separator: ", "))]"
         }
     }
 }

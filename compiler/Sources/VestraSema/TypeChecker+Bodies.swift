@@ -278,6 +278,13 @@ extension TypeChecker {
         let savedBounds = typeParamBounds
         defer { typeParamBounds = savedBounds }
         for (param, bounds) in fSym.extensionBounds { typeParamBounds[param, default: []] += bounds }
+        let savedProjections = rules.projectionBounds, savedPins = rules.projectionPins
+        defer { rules.projectionBounds = savedProjections; rules.projectionPins = savedPins }
+        for requirement in methodConstraints[symID] ?? [] {
+            rules.projectionBounds[requirement.subject, default: []] += requirement.bounds
+            if let wanted = requirement.equals { rules.projectionPins[requirement.subject] = wanted }
+        }
+        for param in fSym.genericParams.map(\.symbol) + Array(fSym.extensionBounds.keys) { assumeRequirements(of: param) }
         let savedGen = pushGenericScope(fSym.genericParams)
         let savedRet = currentReturnType
         let savedThrows = currentThrowsType
@@ -767,7 +774,7 @@ extension TypeChecker {
             activeCapabilities = savedCaps
             return res
 
-        case .asm(let args, _):
+        case .asm(let args, let templates):
             requireBuiltinCapability(["Asm"], operation: "inline `asm`", at: node.span)
             asmHere.append(node.span)
             for arg in args {
@@ -799,7 +806,7 @@ extension TypeChecker {
                     break
                 }
             }
-            checkAsmShape(args, at: node.span)
+            checkAsmShape(args, templates: templates, at: node.span)
             // `noreturn` is the author's promise that control never leaves (§12.3).
             let noReturn = args.contains { if case .options(let names) = $0.kind { return names.contains("noreturn") }; return false }
             return noReturn ? types.neverType : types.unitType

@@ -35,6 +35,9 @@ extension TypeChecker {
                 diagnostics.error(.noMember, "type parameter `\(path.parts[0])` has no associated type `\(assocName)`", at: node.span)
                 return types.errorType
             }
+            if path.parts.count > 2, let gpSym = genericScope[path.parts[0]] {
+                return projectionChain(gpSym, Array(path.parts.dropFirst()), at: node.span)?.0 ?? types.errorType
+            }
             guard let symID = resolveTypeSymbol(path: path, span: node.span) else {
                 return types.errorType
             }
@@ -416,6 +419,12 @@ extension TypeChecker {
                 return c.value
             }
             return nil
+        case .arrayLiteral(let elements):
+            let values = elements.compactMap { evalConstExpr($0) }
+            return values.count == elements.count ? .list(values) : nil
+        case .arrayRepeat(let value, let count):
+            guard let element = evalConstExpr(value), let n = evalConstExpr(count)?.asInt, n >= 0, n <= 1 << 16 else { return nil }
+            return .list(Array(repeating: element, count: n))
         case .unary(.negate, let inner):
             if case .int(let v) = evalConstExpr(inner) {
                 return .int(-v)

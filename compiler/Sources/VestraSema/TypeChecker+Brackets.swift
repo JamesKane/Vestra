@@ -40,6 +40,10 @@ extension TypeChecker {
             return asFunction(args.first.map { resolveBracketArgAsType($0) } ?? types.errorType, at: span)
         }
 
+        if case .shuffle(let element, let lanes) = pendingBuiltinCalls[baseExpr] {
+            return shuffle(element, lanes: lanes, list: args, at: span)
+        }
+
         // `p.cast[U]()`
         if case .ptrCast(let ptrSym) = pendingBuiltinCalls[baseExpr] {
             let elemTy = args.first.map { resolveBracketArgAsType($0) } ?? types.errorType

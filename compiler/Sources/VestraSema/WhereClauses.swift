@@ -5,8 +5,12 @@ import VestraSyntax
 // §7.2: what a `where` clause adds to the parameters of its declaration.
 extension TypeChecker {
     /// Adds the bounds to their parameters and returns the `const` predicates,
-    /// which are checked at each instantiation.
-    func applyWhere(_ clauses: [WhereConstraint], to params: inout [GenericParamInfo], at span: SourceSpan) -> [ExprID] {
+    /// which are checked at each instantiation. What a clause says of a parameter of
+    /// an enclosing declaration, or of the target of an extension, goes to `enclosing`.
+    func applyWhere(
+        _ clauses: [WhereConstraint], to params: inout [GenericParamInfo], enclosing: inout EnclosingConstraints,
+        at span: SourceSpan
+    ) -> [ExprID] {
         var predicates: [ExprID] = []
         let savedScope = genericScope
         defer { genericScope = savedScope }
@@ -14,78 +18,248 @@ extension TypeChecker {
             genericScope[param.name] = param.symbol
             if case .type(let bounds) = param.kind, !bounds.isEmpty { typeParamBounds[param.symbol] = bounds }
         }
+        func add(_ bounds: [TypeID], to root: SymbolID) {
+            typeParamBounds[root, default: []] += bounds
+            guard let index = params.firstIndex(where: { $0.symbol == root }) else {
+                enclosing.bounds[root, default: []] += bounds
+                return
+            }
+            let kind: GenericParamInfo.Kind
+            switch params[index].kind {
+            case .type(let had): kind = .type(bounds: had + bounds)
+            case .capabilityRow(let had): kind = .capabilityRow(bounds: had + bounds)
+            case .errorSet(let had): kind = .errorSet(bounds: had + bounds)
+            case .constant: return
+            }
+            params[index] = GenericParamInfo(symbol: params[index].symbol, name: params[index].name, kind: kind)
+        }
+        func record(_ requirement: WhereRequirement, of root: SymbolID) {
+            if params.contains(where: { $0.symbol == root }) {
+                whereRequirements[root, default: []].append(requirement)
+            } else {
+                enclosing.requirements.append(requirement)
+            }
+        }
         for clause in clauses {
             switch clause {
             case .predicate(let expr):
                 predicates.append(expr)
             case .bound(let subject, let bound):
-                if case .named(let path, let args) = currentAST.arena[subject].kind, args.isEmpty, path.parts.count == 1,
-                   let index = params.firstIndex(where: { $0.name == path.parts[0] }),
-                   case .type(let bounds) = params[index].kind
-                {
-                    let all = bounds + resolveBounds(bound)
-                    params[index] = GenericParamInfo(symbol: params[index].symbol, name: params[index].name, kind: .type(bounds: all))
-                    typeParamBounds[params[index].symbol] = all
-                } else if !boundAssociatedMember(subject, bound, of: params) {
-                    unimplemented("a `where` bound on anything but a type parameter of this declaration", at: currentAST.arena[subject].span)
+                guard let (root, names) = constraintSubject(subject) else { continue }
+                let bounds = resolveBounds(bound)
+                if names.isEmpty {
+                    add(bounds, to: root)
+                    assumeRequirements(of: root)
+                    continue
                 }
+                guard let (type, kind) = projectionChain(root, names, at: currentAST.arena[subject].span) else { continue }
+                if kind == .errorSet {
+                    for one in bounds {
+                        if case .nominal(let sym, _) = types[one], case .protocol(let marker) = symbols[sym], !marker.isBuiltin {
+                            diagnostics.error(.typeMismatch, "an error set is bounded only by markers (§9)", at: currentAST.arena[subject].span)
+                        }
+                    }
+                }
+                rules.projectionBounds[type, default: []] += bounds
+                record(WhereRequirement(subject: type, kind: kind, bounds: bounds), of: root)
             case .sameType(let subject, let value):
-                if !pinSameType(subject, value, in: &params) {
-                    unimplemented("this same-type constraint in `where`", at: currentAST.arena[subject].span)
+                let at = currentAST.arena[subject].span
+                guard let (root, names) = constraintSubject(subject) else { continue }
+                if names.isEmpty {
+                    diagnostics.error(.typeMismatch, "a parameter is not fixed by `==`: write the type in its place (§7.2)", at: at)
+                    continue
+                }
+                guard let (type, kind) = projectionChain(root, names, at: at) else { continue }
+                if kind != .type {
+                    diagnostics.error(.typeMismatch, "a row or an error set is pinned in brackets, not with `==` (§7.3)", at: at)
+                    continue
+                }
+                let wanted = resolveType(value)
+                // One step is a pin on the parameter's bound, as `I: P[A = T]` is.
+                if names.count == 1, case .assocType(_, let protoSym, let name) = types[type] {
+                    add([types.intern(.nominal(protoSym, [.pin(name, .type(wanted))]))], to: root)
+                } else if wanted != type {
+                    rules.projectionPins[type] = wanted
+                    record(WhereRequirement(subject: type, kind: .type, bounds: [], equals: wanted), of: root)
                 }
             }
         }
         return predicates
     }
 
-    /// `where E.Env: Shareable`: assumed in the body, proved where it is instantiated.
-    private func boundAssociatedMember(_ subject: TypeExprID, _ bound: TypeExprID, of params: [GenericParamInfo]) -> Bool {
-        guard case .named(let path, let args) = currentAST.arena[subject].kind, args.isEmpty, path.parts.count == 2,
-              let param = params.first(where: { $0.name == path.parts[0] }),
-              case .type(let paramBounds) = param.kind,
-              let declaring = protocolDeclaring(path.parts[1], in: paramBounds),
-              case .protocol(let p) = symbols[declaring]
-        else { return false }
-        let name = path.parts[1]
-        let kind: WhereRequirement.Kind = p.assocRows[name] != nil ? .row : p.assocSets[name] != nil ? .errorSet : .type
-        let savedRow = allowsRowProjection, savedSet = allowsErrorSetParam
-        allowsRowProjection = true
-        allowsErrorSetParam = true
-        let type = resolveType(subject)
-        allowsRowProjection = savedRow
-        allowsErrorSetParam = savedSet
-        // A pinned member is a type of its own, with bounds nothing can add to.
-        guard case .assocType = types[type] else { return false }
-        let bounds = resolveBounds(bound)
-        for one in bounds {
-            if case .nominal(let sym, _) = types[one], case .protocol(let marker) = symbols[sym] {
-                if kind == .errorSet && !marker.isBuiltin {
-                    diagnostics.error(.typeMismatch, "an error set is bounded only by markers (§9)", at: currentAST.arena[subject].span)
-                }
-            }
+    /// The left side of a constraint: a parameter, then any associated members (§7.2).
+    private func constraintSubject(_ subject: TypeExprID) -> (SymbolID, [String])? {
+        guard case .named(let path, let args) = currentAST.arena[subject].kind, args.isEmpty,
+              let root = genericScope[path.parts[0]] else {
+            diagnostics.error(
+                .typeMismatch, "a constraint is about a parameter or an associated type of one (§7.2)",
+                at: currentAST.arena[subject].span)
+            return nil
         }
-        rules.projectionBounds[type, default: []] += bounds
-        whereRequirements[param.symbol, default: []].append(WhereRequirement(subject: type, kind: kind, bounds: bounds))
-        return true
+        return (root, Array(path.parts.dropFirst()))
     }
 
-    /// Proves the associated-member bounds of one parameter for one instantiation.
+    /// `root.A.B`, with the kind of its last member.
+    func projectionChain(_ root: SymbolID, _ names: [String], at span: SourceSpan) -> (TypeID, WhereRequirement.Kind)? {
+        var base = types.intern(.typeParam(root))
+        var bounds = typeParamBounds[root] ?? []
+        var kind = WhereRequirement.Kind.type
+        for name in names {
+            guard let declaring = protocolDeclaring(name, in: bounds), case .protocol(let p) = symbols[declaring] else {
+                diagnostics.error(.noMember, "`\(types.format(base, symbols: symbols))` has no associated type `\(name)`", at: span)
+                return nil
+            }
+            kind = p.assocRows[name] != nil ? .row : p.assocSets[name] != nil ? .errorSet : .type
+            let savedRow = allowsRowProjection, savedSet = allowsErrorSetParam
+            allowsRowProjection = true
+            allowsErrorSetParam = true
+            base = projection(of: base, protocolSym: declaring, name: name, at: span)
+            allowsRowProjection = savedRow
+            allowsErrorSetParam = savedSet
+            bounds = (p.assocTypes[name] ?? []) + (rules.projectionBounds[base] ?? [])
+        }
+        return (base, kind)
+    }
+
+    /// What the protocols bounding a parameter promise of members further down, by
+    /// their own `where` clauses.
+    func assumeRequirements(of parameter: SymbolID) {
+        var seen: Set<SymbolID> = []
+        var work = typeParamBounds[parameter] ?? []
+        while !work.isEmpty {
+            guard case .nominal(let sym, _) = types[work.removeFirst()], seen.insert(sym).inserted,
+                  case .protocol(let p) = symbols[sym] else { continue }
+            work += p.superProtocols
+            for requirement in p.whereRequirements {
+                var type = types.intern(.typeParam(parameter))
+                for step in requirement.steps {
+                    type = types.intern(.assocType(base: type, protocolSym: step.protocolSym, name: step.name))
+                }
+                for bound in requirement.bounds where !(rules.projectionBounds[type]?.contains(bound) ?? false) {
+                    rules.projectionBounds[type, default: []].append(bound)
+                }
+                if let wanted = requirement.equals { rules.projectionPins[type] = wanted }
+            }
+        }
+    }
+
+    /// Proves one constraint for one instantiation.
+    func checkRequirement(_ requirement: WhereRequirement, subst: [SymbolID: TypeArg], at span: SourceSpan) {
+        let what = types.format(requirement.subject, symbols: symbols)
+        if requirement.kind == .row {
+            let row = rules.substituteRow([CapEntry(cap: requirement.subject, isInout: false)], with: subst)
+            checkRow(row, against: requirement.bounds, named: "row `\(what)`", at: span)
+            return
+        }
+        let found = rules.substitute(requirement.subject, with: subst)
+        if let equals = requirement.equals {
+            let wanted = rules.substitute(equals, with: subst)
+            if found != wanted && found != requirement.subject {
+                diagnostics.error(
+                    .typeMismatch,
+                    "`where` asks `\(what)` to be `\(types.format(wanted, symbols: symbols))`, not `\(types.format(found, symbols: symbols))`",
+                    at: span)
+            }
+        }
+        for member in requirement.kind == .errorSet ? types.errorMembers(found) : [found] {
+            for bound in requirement.bounds {
+                guard case .nominal(let protoSym, _) = types[bound],
+                      !rules.conforms(member, to: protoSym, typeParamBounds: typeParamBounds) else { continue }
+                diagnostics.error(
+                    .typeMismatch,
+                    "`\(types.format(member, symbols: symbols))` does not conform to protocol `\(symbols.name(of: protoSym))`, as `where` asks of `\(what)`",
+                    at: span)
+            }
+        }
+    }
+
+    /// Proves the constraints on one parameter's members for one instantiation.
     func checkWhereRequirements(of parameter: SymbolID, subst: [SymbolID: TypeArg], at span: SourceSpan) {
-        for requirement in whereRequirements[parameter] ?? [] {
-            let what = types.format(requirement.subject, symbols: symbols)
-            if requirement.kind == .row {
-                let row = rules.substituteRow([CapEntry(cap: requirement.subject, isInout: false)], with: subst)
-                checkRow(row, against: requirement.bounds, named: "row `\(what)`", at: span)
+        for requirement in whereRequirements[parameter] ?? [] { checkRequirement(requirement, subst: subst, at: span) }
+    }
+
+    /// The `where` clause of a `protocol`: of its parameters, and of its associated
+    /// members and theirs, inherited ones included.
+    func applyProtocolWhere(_ clauses: [WhereConstraint], to sym: inout ProtocolSymbol, symID: SymbolID) {
+        let selfBounds = [types.intern(.nominal(symID, []))]
+        for clause in clauses {
+            let subject: TypeExprID
+            var bounds: [TypeID] = []
+            var equals: TypeID?
+            switch clause {
+            case .predicate(let expr):
+                sym.wherePredicates.append(expr)
+                continue
+            case .bound(let s, let bound):
+                subject = s
+                bounds = resolveBounds(bound)
+            case .sameType(let s, let value):
+                subject = s
+                equals = resolveType(value)
+            }
+            let at = currentAST.arena[subject].span
+            guard case .named(let path, let args) = currentAST.arena[subject].kind, args.isEmpty else {
+                diagnostics.error(.typeMismatch, "a constraint is about a parameter or an associated type (§7.2)", at: at)
                 continue
             }
-            let found = rules.substitute(requirement.subject, with: subst)
-            for member in requirement.kind == .errorSet ? types.errorMembers(found) : [found] {
-                for bound in requirement.bounds {
-                    guard case .nominal(let protoSym, _) = types[bound],
-                          !rules.conforms(member, to: protoSym, typeParamBounds: typeParamBounds) else { continue }
+            if path.parts.count == 1, let index = sym.genericParams.firstIndex(where: { $0.name == path.parts[0] }),
+               case .type(let had) = sym.genericParams[index].kind, equals == nil {
+                let param = sym.genericParams[index]
+                sym.genericParams[index] = GenericParamInfo(symbol: param.symbol, name: param.name, kind: .type(bounds: had + bounds))
+                continue
+            }
+            var steps: [(protocolSym: SymbolID, name: String)] = []
+            var within = selfBounds
+            for name in path.parts {
+                guard let declaring = protocolDeclaring(name, in: within), case .protocol(let p) = symbols[declaring] else { break }
+                steps.append((declaring, name))
+                within = p.assocTypes[name] ?? []
+            }
+            guard steps.count == path.parts.count, equals == nil || steps.count > 1 else {
+                diagnostics.error(.typeMismatch, "a constraint is about a parameter or an associated type (§7.2)", at: at)
+                continue
+            }
+            // A bare member of its own adds to what it is declared with.
+            let name = path.parts[0]
+            if steps.count == 1 && steps[0].protocolSym == symID {
+                if sym.assocTypes[name] != nil { sym.assocTypes[name]! += bounds }
+                if sym.assocRows[name] != nil { sym.assocRows[name]! += bounds }
+                if sym.assocSets[name] != nil { sym.assocSets[name]! += bounds }
+            } else {
+                sym.whereRequirements.append(ProtocolWhereRequirement(steps: steps, bounds: bounds, equals: equals))
+            }
+            symbols.updateSymbol(symID) { $0 = .protocol(sym) }
+        }
+    }
+
+    /// Every conformance meets what the protocol's `where` asks (§7.2).
+    func checkProtocolRequirements(
+        of proto: ProtocolSymbol, target: TypeID, bindings: [String: TypeID], at span: SourceSpan
+    ) {
+        for requirement in proto.whereRequirements {
+            var type = target
+            var known = true
+            for (index, step) in requirement.steps.enumerated() {
+                if index == 0, let bound = bindings[step.name] {
+                    type = bound
+                } else if let next = rules.resolveAssocType(on: type, protocolSym: step.protocolSym, name: step.name) {
+                    type = next
+                } else {
+                    known = false
+                    break
+                }
+            }
+            let what = requirement.steps.map(\.name).joined(separator: ".")
+            guard known else { continue }
+            if let wanted = requirement.equals, wanted != type {
+                diagnostics.error(.typeMismatch, "`\(proto.name)` asks `\(what)` to be `\(types.format(wanted, symbols: symbols))`", at: span)
+            }
+            for bound in requirement.bounds {
+                if case .nominal(let protoSym, _) = types[bound],
+                   !rules.conforms(type, to: protoSym, typeParamBounds: typeParamBounds) {
                     diagnostics.error(
                         .typeMismatch,
-                        "`\(types.format(member, symbols: symbols))` does not conform to protocol `\(symbols.name(of: protoSym))`, as `where` asks of `\(what)`",
+                        "`\(what)` = `\(types.format(type, symbols: symbols))` does not conform to `\(symbols.name(of: protoSym))`, as `\(proto.name)` asks",
                         at: span)
                 }
             }
@@ -100,21 +274,6 @@ extension TypeChecker {
             else { return nil }
             return (path.parts[0], bound)
         }
-    }
-
-    /// `where I.Element == U8` says what `I: Iterator[Element = U8]` says.
-    private func pinSameType(_ subject: TypeExprID, _ value: TypeExprID, in params: inout [GenericParamInfo]) -> Bool {
-        guard case .named(let path, let args) = currentAST.arena[subject].kind, args.isEmpty, path.parts.count == 2,
-              let index = params.firstIndex(where: { $0.name == path.parts[0] }),
-              case .type(var bounds) = params[index].kind,
-              // The member may be inherited by the bound (§7.3).
-              let at = bounds.firstIndex(where: { protocolDeclaring(path.parts[1], in: [$0]) != nil }),
-              case .nominal(let protoSym, let pins) = types[bounds[at]]
-        else { return false }
-        bounds[at] = types.intern(.nominal(protoSym, pins + [.pin(path.parts[1], .type(resolveType(value)))]))
-        params[index] = GenericParamInfo(symbol: params[index].symbol, name: params[index].name, kind: .type(bounds: bounds))
-        typeParamBounds[params[index].symbol] = bounds
-        return true
     }
 
     /// Checks `where N > 0` for the arguments of one instantiation.
@@ -159,4 +318,11 @@ struct WhereRequirement {
     let subject: TypeID
     let kind: Kind
     let bounds: [TypeID]
+    var equals: TypeID? = nil
+}
+
+/// What a `where` clause says of parameters declared further out.
+struct EnclosingConstraints {
+    var bounds: [SymbolID: [TypeID]] = [:]
+    var requirements: [WhereRequirement] = []
 }

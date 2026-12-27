@@ -153,7 +153,17 @@ public struct StructSymbol: Sendable {
 /// A bound an `@asserted` conformance puts on one of the type's arguments (§7.3).
 public struct AssertedNeed: Sendable {
     public let argument: Int
-    public let marker: SymbolID
+    public let marker: SymbolID?
+    /// The members of the argument the need is about, and the type one must be.
+    public var steps: [(protocolSym: SymbolID, name: String)] = []
+    public var equals: TypeID? = nil
+}
+
+/// What a protocol's `where` says of a member further down.
+public struct ProtocolWhereRequirement: Sendable {
+    public let steps: [(protocolSym: SymbolID, name: String)]
+    public let bounds: [TypeID]
+    public let equals: TypeID?
 }
 
 public struct EnumSymbol: Sendable {
@@ -184,6 +194,8 @@ public struct EnumSymbol: Sendable {
 }
 
 public struct ProtocolSymbol: Sendable {
+    public var whereRequirements: [ProtocolWhereRequirement] = []
+    public var wherePredicates: [ExprID] = []
     public let name: String
     public let visibility: Visibility
     public let attributes: [Attribute]

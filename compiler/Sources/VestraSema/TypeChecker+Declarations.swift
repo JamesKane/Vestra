@@ -356,7 +356,8 @@ extension TypeChecker {
         for attribute in s.attributes where attribute.name == "threadbound" { handledThreadbound.insert(attribute.span) }
         resolveGenericParamTypes(s.generics, info: &sym.genericParams)
         let savedGen = pushGenericScope(sym.genericParams)
-        sym.wherePredicates = applyWhere(s.whereClause, to: &sym.genericParams, at: s.span)
+        var outer = EnclosingConstraints()
+        sym.wherePredicates = applyWhere(s.whereClause, to: &sym.genericParams, enclosing: &outer, at: s.span)
         let savedSelf = currentSelfType
         currentSelfType = nominalSelfType(symID: symID, genericParams: sym.genericParams)
 
@@ -462,7 +463,8 @@ extension TypeChecker {
         for attribute in e.attributes where attribute.name == "threadbound" { handledThreadbound.insert(attribute.span) }
         resolveGenericParamTypes(e.generics, info: &sym.genericParams)
         let savedGen = pushGenericScope(sym.genericParams)
-        sym.wherePredicates = applyWhere(e.whereClause, to: &sym.genericParams, at: e.span)
+        var outer = EnclosingConstraints()
+        sym.wherePredicates = applyWhere(e.whereClause, to: &sym.genericParams, enclosing: &outer, at: e.span)
         let savedSelf = currentSelfType
         currentSelfType = nominalSelfType(symID: symID, genericParams: sym.genericParams)
 
@@ -525,7 +527,6 @@ extension TypeChecker {
     func resolveProtocolDecl(_ p: ProtocolDecl, symID: SymbolID) {
         guard case .protocol(var sym) = symbols[symID] else { return }
         resolveGenericParamTypes(p.generics, info: &sym.genericParams)
-        if !p.whereClause.isEmpty { unimplemented("a `where` clause on a `protocol`", at: p.span) }
         let savedGen = pushGenericScope(sym.genericParams)
         let savedSelf = currentSelfType
         let savedAssoc = protocolAssocScope
@@ -603,60 +604,85 @@ extension TypeChecker {
         currentSelfType = savedSelf
         genericScope = savedGen
         symbols.updateSymbol(symID) { $0 = .protocol(sym) }
+        applyProtocolWhere(p.whereClause, to: &sym, symID: symID)
+        symbols.updateSymbol(symID) { $0 = .protocol(sym) }
     }
 
-    /// The bounds a generic extension states, against the arguments of its target.
+    /// What a conditional conformance needs of the target's arguments.
     private func assertedNeeds(
-        _ generics: [GenericParam], of target: TypeExprID, where whereClause: [WhereConstraint], at span: SourceSpan
+        _ generics: [GenericParam], of target: TypeExprID, _ constraints: EnclosingConstraints
     ) -> [AssertedNeed] {
         guard case .named(_, let targetArgs) = currentAST.arena[target].kind else { return [] }
         var needs: [AssertedNeed] = []
-        // Only a type parameter says anything about which types conform.
-        let stated = generics.compactMap { generic -> (String, TypeExprID?)? in
-            if case .type(let name, let bound) = generic.kind { return (name, bound) }
-            return nil
+        let positions = targetArgs.enumerated().compactMap { position, argument -> (SymbolID, Int)? in
+            guard case .type(let t) = argument.kind, case .named(let path, _) = currentAST.arena[t].kind,
+                  let param = genericScope[path.joined] else { return nil }
+            return (param, position)
         }
-        for (name, bound) in stated + whereBounds(whereClause).map({ ($0.name, Optional($0.bound)) }) {
-            guard !name.isEmpty,
-                  let position = targetArgs.firstIndex(where: { arg in
-                      guard case .type(let t) = arg.kind, case .named(let path, _) = currentAST.arena[t].kind else { return false }
-                      return path.joined == name
-                  })
-            else {
-                unimplemented("a generic `extension` whose parameters are not the target's arguments", at: span)
-                continue
+        let at = Dictionary(positions, uniquingKeysWith: { first, _ in first })
+        var bounds = constraints.bounds
+        // Bounds written in the header.
+        for generic in generics {
+            if case .type(let name, let bound) = generic.kind, let param = genericScope[name] {
+                bounds[param, default: []] += resolveBounds(bound)
             }
-            for marker in resolveBounds(bound) {
-                if case .nominal(let sym, _) = types[marker] { needs.append(AssertedNeed(argument: position, marker: sym)) }
+        }
+        for (param, list) in bounds {
+            guard let position = at[param] else { continue }
+            for bound in list {
+                guard case .nominal(let sym, let pins) = types[bound] else { continue }
+                needs.append(AssertedNeed(argument: position, marker: sym))
+                for case .pin(let name, .type(let wanted)) in pins {
+                    needs.append(AssertedNeed(argument: position, marker: nil, steps: [(sym, name)], equals: wanted))
+                }
+            }
+        }
+        for requirement in constraints.requirements where requirement.kind != .row {
+            var type = requirement.subject
+            var steps: [(protocolSym: SymbolID, name: String)] = []
+            while case .assocType(let base, let protoSym, let name) = types[type] {
+                steps.insert((protoSym, name), at: 0)
+                type = base
+            }
+            guard case .typeParam(let root) = types[type], let position = at[root] else { continue }
+            for bound in requirement.bounds {
+                if case .nominal(let sym, _) = types[bound] {
+                    needs.append(AssertedNeed(argument: position, marker: sym, steps: steps))
+                }
+            }
+            if let wanted = requirement.equals {
+                needs.append(AssertedNeed(argument: position, marker: nil, steps: steps, equals: wanted))
             }
         }
         return needs
     }
 
-    /// The bounds `extension[T: P] Box[T]` puts on the parameters of `Box`. Each of
-    /// its parameters must be, by name, an argument of the target.
+    /// What `extension[T: P] Box[T] where ...` asks of the parameters of `Box`. Each
+    /// parameter the extension declares is by itself an argument of the target, once,
+    /// and it declares every parameter it names (§7.2).
     func extensionBounds(
         _ generics: [GenericParam], of target: TypeExprID, where whereClause: [WhereConstraint], at span: SourceSpan
-    ) -> [SymbolID: [TypeID]] {
+    ) -> EnclosingConstraints {
+        var constraints = EnclosingConstraints()
         guard case .named(_, let targetArgs) = currentAST.arena[target].kind else {
-            unimplemented("a generic `extension` of this type", at: span)
-            return [:]
+            if !generics.isEmpty || !whereClause.isEmpty {
+                diagnostics.error(.typeMismatch, "an extension's parameters are arguments of the type it extends (§7.2)", at: span)
+            }
+            return constraints
         }
-        func isArgument(_ name: String) -> Bool {
-            targetArgs.contains { arg in
-                switch arg.kind {
-                case .type(let t):
-                    if case .named(let path, _) = currentAST.arena[t].kind { return path.joined == name }
-                    return false
-                case .expr(let e):
-                    if case .ident(name) = currentAST.arena[e].kind { return true }
-                    return false
-                default:
-                    return false
-                }
+        let arguments: [String?] = targetArgs.map { argument in
+            switch argument.kind {
+            case .type(let t):
+                if case .named(let path, let args) = currentAST.arena[t].kind, args.isEmpty { return path.joined }
+                return nil
+            case .expr(let e):
+                if case .ident(let name) = currentAST.arena[e].kind { return name }
+                return nil
+            default:
+                return nil
             }
         }
-        var added: [SymbolID: [TypeID]] = [:]
+        var declared: Set<String> = []
         for generic in generics {
             let name: String
             var bound: TypeExprID? = nil
@@ -665,26 +691,23 @@ extension TypeChecker {
             case .constant(let n, _): name = n
             case .capabilityRow(let n, let b), .errorSet(let n, let b): (name, bound) = (n, b)
             }
-            guard isArgument(name), let param = genericScope[name] else {
-                unimplemented("a generic `extension` whose parameters are not the target's arguments", at: span)
+            declared.insert(name)
+            guard arguments.filter({ $0 == name }).count == 1, let param = genericScope[name] else {
+                diagnostics.error(.typeMismatch, "`\(name)` is not, by itself and once, an argument of the extended type (§7.2)", at: span)
                 continue
             }
             let bounds = resolveBounds(bound)
-            if !bounds.isEmpty { added[param, default: []] += bounds }
-        }
-        let names = Set(generics.map { generic -> String in
-            switch generic.kind {
-            case .type(let name, _), .capabilityRow(let name, _), .errorSet(let name, _): return name
-            case .constant: return ""
+            if !bounds.isEmpty {
+                constraints.bounds[param, default: []] += bounds
+                typeParamBounds[param, default: []] += bounds
             }
-        })
-        for (name, bound) in whereBounds(whereClause) where names.contains(name) {
-            if let param = genericScope[name] { added[param, default: []] += resolveBounds(bound) }
         }
-        if whereBounds(whereClause).filter({ names.contains($0.name) }).count != whereClause.count {
-            unimplemented("this `where` clause on a generic `extension` or `derive`", at: span)
+        for case .some(let name) in arguments where !declared.contains(name) && genericScope[name] != nil {
+            diagnostics.error(.typeMismatch, "an extension declares every parameter it names: `\(name)` is not declared (§7.2)", at: span)
         }
-        return added
+        var none: [GenericParamInfo] = []
+        _ = applyWhere(whereClause, to: &none, enclosing: &constraints, at: span)
+        return constraints
     }
 
     func resolveExtensionDecl(_ ext: ExtensionDecl) {
@@ -696,13 +719,13 @@ extension TypeChecker {
         defer { typeParamBounds = savedBounds }
         var addedBounds: [SymbolID: [TypeID]] = [:]
         var needs: [AssertedNeed] = []
-        if ext.generics.isEmpty && !ext.whereClause.isEmpty {
-            unimplemented("a `where` clause on an `extension` without generic parameters", at: ext.span)
-        }
-        if !ext.generics.isEmpty && !isMarkerAssertion {
-            addedBounds = extensionBounds(ext.generics, of: ext.targetType, where: ext.whereClause, at: ext.span)
-            for (param, bounds) in addedBounds { typeParamBounds[param, default: []] += bounds }
-            needs = assertedNeeds(ext.generics, of: ext.targetType, where: ext.whereClause, at: ext.span)
+        var constraints = EnclosingConstraints()
+        let savedProjections = rules.projectionBounds, savedPins = rules.projectionPins
+        defer { rules.projectionBounds = savedProjections; rules.projectionPins = savedPins }
+        if !isMarkerAssertion {
+            constraints = extensionBounds(ext.generics, of: ext.targetType, where: ext.whereClause, at: ext.span)
+            addedBounds = constraints.bounds
+            needs = assertedNeeds(ext.generics, of: ext.targetType, constraints)
         }
         let conformanceTarget: ConformanceTarget?
         let targetOriginModule: ModuleID?
@@ -761,7 +784,9 @@ extension TypeChecker {
                     at: ext.span
                 )
             }
-            let needs = assertedNeeds(ext.generics, of: ext.targetType, where: ext.whereClause, at: ext.span)
+            let needs = assertedNeeds(
+                ext.generics, of: ext.targetType,
+                extensionBounds(ext.generics, of: ext.targetType, where: ext.whereClause, at: ext.span))
             symbols.updateSymbol(targetSym) { kind in
                 switch kind {
                 case .struct(var s):
@@ -805,10 +830,11 @@ extension TypeChecker {
                 if case .function(let fn) = currentAST.arena[mDeclID].kind {
                     let mSymID = createAndResolveMethod(fn, ownerType: ownerSym ?? symbols.typeSym)
                     declSymbols[currentFile]?[mDeclID] = mSymID
+                    if !constraints.requirements.isEmpty { methodConstraints[mSymID, default: []] += constraints.requirements }
                     if !addedBounds.isEmpty {
                         symbols.updateSymbol(mSymID) { kind in
                             if case .func(var f) = kind {
-                                f.extensionBounds = addedBounds
+                                f.extensionBounds.merge(addedBounds) { $0 + $1 }
                                 kind = .func(f)
                             }
                         }
@@ -938,6 +964,7 @@ extension TypeChecker {
                         }
                     }
                     checkAssocBindings(of: proto, rows: rowBindings, sets: setBindings, at: ext.span)
+                    checkProtocolRequirements(of: proto, target: targetTy, bindings: assocBindings, at: ext.span)
                     let protoSelf = nominalSelfType(symID: protoSym, genericParams: proto.genericParams)
                     for (reqMethod, reqSymID) in proto.methods {
                         let implSymID: SymbolID?
@@ -997,12 +1024,11 @@ extension TypeChecker {
             break
         }
         var needs: [AssertedNeed] = []
-        if !d.generics.isEmpty {
-            for (param, bounds) in extensionBounds(d.generics, of: d.targetType, where: d.whereClause, at: d.span) {
-                typeParamBounds[param, default: []] += bounds
-            }
-            needs = assertedNeeds(d.generics, of: d.targetType, where: d.whereClause, at: d.span)
-        }
+        let savedProjections = rules.projectionBounds, savedPins = rules.projectionPins
+        defer { rules.projectionBounds = savedProjections; rules.projectionPins = savedPins }
+        needs = assertedNeeds(
+            d.generics, of: d.targetType,
+            extensionBounds(d.generics, of: d.targetType, where: d.whereClause, at: d.span))
         guard case .nominal(let targetSym, let targetArgs) = types[targetTy] else {
             diagnostics.error(
                 .typeMismatch,
@@ -1309,7 +1335,9 @@ extension TypeChecker {
         // A parameter's bound may name its siblings.
         let savedGen = pushGenericScope(sym.genericParams)
         resolveGenericParamTypes(fn.generics, info: &sym.genericParams)
-        sym.wherePredicates = applyWhere(fn.whereClause, to: &sym.genericParams, at: fn.span)
+        var outer = EnclosingConstraints()
+        sym.wherePredicates = applyWhere(fn.whereClause, to: &sym.genericParams, enclosing: &outer, at: fn.span)
+        sym.extensionBounds = outer.bounds
 
         sym.params = fn.params.map { p in
             FuncParamInfo(

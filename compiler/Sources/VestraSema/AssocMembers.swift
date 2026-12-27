@@ -61,7 +61,8 @@ extension TypeChecker {
             return types.errorSet(members) ?? types.neverType
         default:
             // A pinned row is spliced by the row that holds it.
-            return types.intern(.assocType(base: base, protocolSym: protocolSym, name: name))
+            let still = types.intern(.assocType(base: base, protocolSym: protocolSym, name: name))
+            return rules.projectionPins[still] ?? still
         }
     }
 

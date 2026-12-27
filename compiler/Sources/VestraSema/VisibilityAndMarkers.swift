@@ -10,13 +10,19 @@ public struct SemaRules {
     public let target: TargetConfig
     /// What a `where` clause says of an associated member of a parameter (§7.2).
     public var projectionBounds: [TypeID: [TypeID]] = [:]
+    /// A member some `where` fixes, further than one step from its parameter.
+    public var projectionPins: [TypeID: TypeID] = [:]
 
     /// Whether such a clause gives `type` this protocol.
     func assumes(_ type: TypeID, _ protoSym: SymbolID) -> Bool {
-        projectionBounds[type]?.contains { bound in
+        var given = projectionBounds[type] ?? []
+        if case .assocType(_, let owner, let name) = types[type], case .protocol(let p) = symbols[owner] {
+            given += p.assocTypes[name] ?? []
+        }
+        return given.contains { bound in
             if case .nominal(let sym, _) = types[bound] { return sym == protoSym || protocolInherits(sym, from: protoSym) }
             return false
-        } ?? false
+        }
     }
 
     public init(types: TypeTable, symbols: SymbolTable, target: TargetConfig = .macOSArm64) {
@@ -150,7 +156,8 @@ public struct SemaRules {
             if let members = resolveAssocSet(on: newBase, protocolSym: protoSym, name: name) {
                 return types.errorSet(members) ?? types.neverType
             }
-            return types.intern(.assocType(base: newBase, protocolSym: protoSym, name: name))
+            let still = types.intern(.assocType(base: newBase, protocolSym: protoSym, name: name))
+            return projectionPins[still] ?? still
         case .nominal(let sym, let args):
             let newArgs = args.map { arg -> TypeArg in
                 switch arg {
@@ -381,8 +388,17 @@ public struct SemaRules {
         guard case .nominal(let sym, let args) = types[typeID],
               let info = symbols.conformances[ConformanceKey(target: .nominal(sym), protocolSym: protoSym)] else { return true }
         return info.needs.allSatisfy { need in
-            guard need.argument < args.count, case .type(let argument) = args[need.argument] else { return true }
-            return conforms(argument, to: need.marker, typeParamBounds: typeParamBounds)
+            guard need.argument < args.count, case .type(var found) = args[need.argument] else { return true }
+            for step in need.steps {
+                if let next = resolveAssocType(on: found, protocolSym: step.protocolSym, name: step.name) {
+                    found = next
+                } else {
+                    found = types.intern(.assocType(base: found, protocolSym: step.protocolSym, name: step.name))
+                }
+            }
+            if let wanted = need.equals { return found == wanted }
+            guard let marker = need.marker else { return true }
+            return conforms(found, to: marker, typeParamBounds: typeParamBounds)
         }
     }
 
@@ -678,7 +694,8 @@ public struct SemaRules {
                     let argument = typeArgs[need.argument]
                     if need.marker == symbols.sendableProtoSym { return holds([argument], false, &seen) }
                     if need.marker == symbols.shareableProtoSym { return holds([argument], true, &seen) }
-                    return conforms(argument, to: need.marker)
+                    guard let marker = need.marker else { return true }
+                    return conforms(argument, to: marker)
                 }
             }
             switch symbols[sym] {

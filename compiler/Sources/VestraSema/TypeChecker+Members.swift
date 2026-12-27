@@ -92,6 +92,10 @@ extension TypeChecker {
                     return types.function(isNoPanic: true, params: [FnParamType(mode: .read, type: baseTy), FnParamType(mode: .read, type: baseTy)], returnType: baseTy)
                 }
             }
+            if name == "shuffle" && types.isNumeric(elem) {
+                pendingBuiltinCalls[exprID] = .shuffle(element: elem, lanes: count)
+                return types.function(returnType: types.errorType)
+            }
             switch name {
             case "count": return types.intType
             case "span":
@@ -281,7 +285,7 @@ extension TypeChecker {
                 if let mSym = s.methods[name], case .func(let f) = symbols[mSym] {
                     checkVisibility(of: mSym, name: name, at: span)
                     calleeFuncSymbol[exprID] = mSym
-                    requireExtensionBounds(f, subst, name: name, at: span)
+                    requireExtensionBounds(f, subst, name: name, at: span, method: mSym)
                     if !f.genericParams.isEmpty {
                         pendingGenericFunc[exprID] = (mSym, args)
                     }
@@ -295,7 +299,7 @@ extension TypeChecker {
                 if let mSym = e.methods[name], case .func(let f) = symbols[mSym] {
                     checkVisibility(of: mSym, name: name, at: span)
                     calleeFuncSymbol[exprID] = mSym
-                    requireExtensionBounds(f, subst, name: name, at: span)
+                    requireExtensionBounds(f, subst, name: name, at: span, method: mSym)
                     return funcType(of: f, subst: subst)
                 }
                 if name == "mapError", sym == symbols.resultSym, args.count == 2,
@@ -394,7 +398,8 @@ extension TypeChecker {
             if let members = rules.resolveAssocSet(on: newBase, protocolSym: pSym, name: name) {
                 return types.errorSet(members) ?? types.neverType
             }
-            return types.intern(.assocType(base: newBase, protocolSym: pSym, name: name))
+            let still = types.intern(.assocType(base: newBase, protocolSym: pSym, name: name))
+            return rules.projectionPins[still] ?? still
         case .errorSet(let members):
             return types.errorSet(members.map { replaceProtocolSelf($0, protoSelf: protoSelf, with: replacement) }) ?? types.neverType
         case .optional(let inner):
@@ -534,10 +539,12 @@ extension TypeChecker {
     }
 
     /// A method of a generic extension exists where the extension's bounds hold (§7.2).
-    private func requireExtensionBounds(_ f: FuncSymbol, _ subst: [SymbolID: TypeArg], name: String, at span: SourceSpan) {
+    private func requireExtensionBounds(_ f: FuncSymbol, _ subst: [SymbolID: TypeArg], name: String, at span: SourceSpan, method: SymbolID) {
+        for requirement in methodConstraints[method] ?? [] { checkRequirement(requirement, subst: subst, at: span) }
         for (param, bounds) in f.extensionBounds {
             guard case .type(let argument) = subst[param] else { continue }
             for bound in bounds {
+                checkPins(of: argument, against: bound, at: span)
                 guard case .nominal(let proto, _) = types[bound],
                       !rules.conforms(argument, to: proto, typeParamBounds: typeParamBounds) else { continue }
                 diagnostics.error(.noMember, "`\(name)` needs `\(types.format(argument, symbols: symbols))` to be `\(symbols.name(of: proto))`", at: span)
