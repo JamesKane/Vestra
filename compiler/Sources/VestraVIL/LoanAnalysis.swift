@@ -208,6 +208,9 @@ struct LoanAnalysis {
         if root.isNonescaping || p.projections.contains(.deref) || isInoutPattern(p.root) {
             bound.formUnion(state.locals[p.root]?.bound ?? [])
         }
+        if fn.capabilityHolders.contains(p.root) {
+            for held in state.locals[p.root]?.bound ?? [] { bound.insert(Held(source: held.source, access: mode)) }
+        }
         return bound
     }
 
@@ -416,7 +419,15 @@ struct LoanAnalysis {
                 if case .place(let q) = held.source { return q.root == id }
                 return false
             }
-            if views { state.locals[other]?.spoiled = Spoil(cause: cause, place: dying, at: span) }
+            if views && fn.capabilityHolders.contains(id) {
+                // The capability's place lives on, and the view holds it too.
+                state.locals[other]?.bound = loans.bound.filter { held in
+                    if case .place(let q) = held.source { return q.root != id }
+                    return true
+                }
+            } else if views {
+                state.locals[other]?.spoiled = Spoil(cause: cause, place: dying, at: span)
+            }
         }
         state.locals[id] = nil
     }

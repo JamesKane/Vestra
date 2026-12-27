@@ -873,3 +873,23 @@ extension VILTests {
         #expect(checkVIL(prelude + "func f() -> Span[UInt8] { var p = Pool(store: [0; 4])\n with Pool = &p { return Pool.view() } }").2.hasErrors)
     }
 }
+
+extension VILTests {
+    @Test func aViewOfACapabilityBoundToAPlaceViewsThePlace() {
+        let pool = """
+        module t
+        capability struct Pool {
+            var buf: [4]UInt8
+            func view() -> Span[UInt8] { self.buf.span() }
+        }
+
+        """
+        #expect(!checkVIL(pool + "func f(p: inout Pool) -> Span[UInt8] { with Pool = &p { return Pool.view() } }").2.hasErrors)
+        #expect(checkVIL(pool + """
+        func f() -> Span[UInt8] {
+            var p = Pool(buf: [0; 4])
+            with Pool = &p { return Pool.view() }
+        }
+        """).2.hasErrors)
+    }
+}

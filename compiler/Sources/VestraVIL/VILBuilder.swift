@@ -976,6 +976,7 @@ private final class FnLowerCtx {
                         if let named { emit(.initPlace(Place(root: named), value: .constant("with"), isNilInit: false, span: wb.span)) }
                         let holder = named ?? anchor("$cap", depth: scopeDepth, span: wb.span)
                         emit(.loanBorrow(dest: holder, place: p, mode: mode, span: wb.span))
+                        fn.capabilityHolders.insert(holder)
                     } else if builder.isLinearType(val.type, typeParamBounds: typeParamBounds) {
                         builder.diagnostics.error(.linearNotConsumed, "`with` binding cannot own a `linear` temporary (§8.2)", at: wb.span)
                     } else if let holder = bindCapability(wb, depth: scopeDepth) {

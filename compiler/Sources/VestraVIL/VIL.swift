@@ -357,6 +357,9 @@ public final class VILFunction {
     public var isNoFloat = false
     /// Temporaries whose value became part of another, so that nothing is left to destroy.
     public var consumedTemps: Set<LocalID> = []
+    /// What a `with` binds to a place: the capability is that place, so a view of
+    /// it is a view of the place.
+    public var capabilityHolders: Set<LocalID> = []
     public let isInterrupt: Bool
     public let returnType: TypeID
     public let throwsType: TypeID?
