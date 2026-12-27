@@ -1,0 +1,15 @@
+// A90: compare an enum that has no `Eq`
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+enum Status: UInt32 {
+    case ok = 0
+    case bad = 1
+}
+
+derive(Eq) for Status // @ok
+derive(Clone) for Status // @bad
+
+func isOk(_ s: Status) -> Bool { s == .ok }
+
+public func caseBody() {}

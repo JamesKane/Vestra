@@ -125,6 +125,7 @@ code), **blocked** (rests on something the spec does not define),
 | X19, X20, A78–A82 | Written for five questions from the compiler (SPEC.md §7.2, §11, §12.3); the author's reading only. The compiler session reports that its build agrees |
 | X21, A83 | Written for views of a capability (SPEC.md §8.2); the author's reading only. The compiler session reports that its build agrees |
 | A84, A85 | Written for a finding of the review of SPEC.md §12.3; the author's reading only. The build has not been run on them |
+| X22, A86–A94 | Written for the answers to an audit of the checker; the author's reading only. The build has not been run on them |
 | X2 | The control is accepted, as in Rust: a type holding a `RawCell` may be moved to another core, but not shared (§7.3). It was rejected when the build above was run |
 
 ## Holes in the specification

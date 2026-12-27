@@ -1,0 +1,14 @@
+// A93: a `match` arm that an earlier one covers
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+func name(_ n: Int) -> Int {
+    match n {
+        case 1: 10
+        case 1 | 2: 20 // @ok
+        case 1: 20 // @bad
+        default: 0
+    }
+}
+
+public func caseBody() {}

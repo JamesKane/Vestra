@@ -3,7 +3,7 @@ module probe.driver
 forbid RawMemory, Mmio, Asm, Extern
 import probe.model
 
-unique struct Token {
+capability struct Token {
     private let seal: UInt8
 }
 

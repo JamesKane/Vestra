@@ -190,6 +190,18 @@ ERRORS = [
 
 # Arrays: SPEC.md §5.3 rules 4 and 5, §5.5, §5.7, §7.5. `a.#0` is a[0], `a.#?` is a[i], and `s.*.@0` is s[0] of a span.
 O, SI, MI = Opt(St("L")), Slice("r", INT), Slice("w", INT)
+nil2 = make("D", ("nil", St("L")), ("nil", St("L")))
+fill = func("fill", [("d", "inout", St("D"))], use(sk(("take", v("d.q")))), ("assign", v("d.q"), ("nil", St("L"))), ("put", v("d.q"), L1))
+CONFORMANCE += [
+    ("D1 ok: a struct whose linear slots are all nil", True, [main(let("d", nil2))]),
+    ("D2 ok: filled, then taken", True, [main(let("d", nil2), ("put", v("d.p"), L1), use(sk(("take", v("d.p")))))]),
+    ("D3 bad: one slot is filled", False, [main(let("d", nil2), ("put", v("d.p"), L1))]),
+    ("D4 bad: one of two is taken", False, [main(let("d", nil2), ("put", v("d.p"), L1), ("put", v("d.q"), L1), use(sk(("take", v("d.p")))))]),
+    ("D5 bad: a call may have filled it", False, [fill, main(let("d", nil2), do("fill", io("d")))]),
+    ("D6 bad: filled on one path", False, [main(let("d", nil2), ("if", None, [("put", v("d.p"), L1)], []))]),
+    ("D7 bad: itself linear", False, [main(let("d", make("E", ("nil", St("L")))))]),
+    ("D8 ok: one slot moved out, the other nil", True, [main(let("d", make("D", ("nil", St("L")), ("nil", St("L")))), use(sk(mv("d.q"))))]),
+]
 ints, nils = ("array", [I, I, I]), ("array", [("nil", LL)] * 3)
 span, mspan = (lambda p: ("span", "r", v(p))), (lambda p: ("span", "w", v(p)))
 empty = lambda x: ("forsink", "z", v(x), [end("z")])

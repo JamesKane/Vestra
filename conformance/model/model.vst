@@ -153,7 +153,7 @@ public unique struct IrqCtx {
 public func sleep(_ ctx: ThreadCtx) {}
 
 // The same authority as a struct capability (used by extra/X1 only).
-public unique struct CanSleep {
+public capability struct CanSleep {
     private let seal: UInt8
 }
 
@@ -196,7 +196,7 @@ public unique struct Core {
     private let seal: UInt8
 }
 
-public func runOn(_ core: sink Core, _ work: @sendable (sink Counter) -> Unit, _ c: sink Counter) {
+public func runOn[F: ((sink Counter) -> Unit) & Sendable](_ core: sink Core, _ work: sink F, _ c: sink Counter) {
     work(c)
 }
 
@@ -209,7 +209,7 @@ public unique struct CellCounter {
     public func bump() {}
 }
 
-public func runClosure(_ core: sink Core, _ work: @sendable () -> Unit) {
+public func runClosure[F: (() -> Unit) & Sendable](_ core: sink Core, _ work: sink F) {
     work()
 }
 

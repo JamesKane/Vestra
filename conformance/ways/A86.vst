@@ -1,0 +1,23 @@
+// A86: let a struct go out of scope with one of its slots filled
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+linear struct Loan {
+    let id: Int
+}
+
+func end(_ l: sink Loan) {
+    let Loan(id: _) = l
+}
+
+struct Pair {
+    var a: Loan?
+    var b: Loan?
+}
+
+public func caseBody() {
+    var pair = Pair(a: nil, b: nil)
+    pair.a.put(Loan(id: 1))
+    if let l = pair.a.take() { end(l) } // @ok
+    if let l = pair.b.take() { end(l) } // @bad
+}

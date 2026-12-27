@@ -45,6 +45,8 @@ STRUCTS = {                                         # name: (fields, flags)
     "V": ({"at": R}, ""),                            # an error that views something
     "M": ({"at": W}, "linear"),                      # and one that must be handled
     "J": ({"g": Fun([("read", Fun([], INT))], INT)}, ""),
+    "D": ({"p": Opt(St("L")), "q": Opt(St("L"))}, ""),      # two slots for linear values
+    "E": ({"p": Opt(St("L"))}, "linear"),                   # one, in a struct that is itself linear
 }
 
 def Two(t):
