@@ -62,7 +62,18 @@ extension TypeChecker {
             diagnostics.error(.noMember, "type `\(p.rawValue)` has no member `\(name)`", at: span)
             return types.errorType
 
-        case .array(let elem, _):
+        case .array(let elem, let count):
+            // §11: lane-wise comparisons and reductions of numeric arrays.
+            if types.isNumeric(elem) {
+                if ["laneEq", "laneNe", "laneLt", "laneLe", "laneGt", "laneGe"].contains(name) {
+                    return types.function(
+                        params: [FnParamType(mode: .read, type: baseTy)],
+                        returnType: types.array(element: types.boolType, count: count))
+                }
+                if ["sum", "min", "max"].contains(name) {
+                    return types.function(returnType: elem)
+                }
+            }
             switch name {
             case "count": return types.intType
             case "span":

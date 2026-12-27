@@ -85,6 +85,9 @@ extension TypeChecker {
         var isMutPtr = false
         switch symbols[sym] {
         case .staticVar(let sv):
+            if sv.isThreadLocal {
+                diagnostics.error(.typeMismatch, "a `@thread_local static` has no `addr`: it is reached only by `\(sv.name).access(f)` (§4.3)", at: path.span)
+            }
             targetTy = sv.type
             isMutPtr = sv.isNoInit
         case .const(let cs):

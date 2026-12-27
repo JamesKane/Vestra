@@ -210,6 +210,8 @@ public struct StaticSymbol: Sendable {
     public let declModuleID: ModuleID
     public let span: SourceSpan
     public var type: TypeID
+    /// Declared `@thread_local`.
+    public var isThreadLocal: Bool = false
 }
 
 public enum SymbolKind: Sendable {
@@ -461,6 +463,25 @@ public final class SymbolTable {
         mods[0].members["stackSize"] = operation(
             "stackSize", params: [param("of", "body", .read, body(nonescaping: true))],
             returns: types.intType, isStatic: false, owner: nil)
+
+        // `select(mask, t, f)`, lane by lane (§11).
+        let tSelect = addSym(.genericTypeParam(name: "T", isBrand: false))
+        let nSelect = addSym(.genericConstParam(name: "N", type: types.intType))
+        let laneTy = types.intern(.typeParam(tSelect))
+        let lanesTy = types.array(element: laneTy, count: .param(nSelect))
+        var selectFn = FuncSymbol(
+            name: "select", visibility: .public, attributes: [], isComptime: false, isStatic: false, receiverMode: nil,
+            declFileID: dummyFile, declModuleID: coreMod, ownerType: nil, span: dummySpan, returnType: lanesTy,
+            isBuiltin: true)
+        selectFn.genericParams = [
+            GenericParamInfo(symbol: tSelect, name: "T", kind: .type(bounds: [])),
+            GenericParamInfo(symbol: nSelect, name: "N", kind: .constant(types.intType)),
+        ]
+        selectFn.params = [
+            param(nil, "mask", .read, types.array(element: types.boolType, count: .param(nSelect))),
+            param(nil, "t", .read, lanesTy), param(nil, "f", .read, lanesTy),
+        ]
+        mods[0].members["select"] = addSym(.func(selectFn))
 
         // Built-in intrinsics
         let tParamLoad = addSym(.genericTypeParam(name: "T", isBrand: false))

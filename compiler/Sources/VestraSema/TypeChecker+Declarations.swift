@@ -149,7 +149,7 @@ extension TypeChecker {
             declSymbols[ast.fileID]?[declID] = id
 
         case .static(let st):
-            let sym = StaticSymbol(
+            var sym = StaticSymbol(
                 name: st.name,
                 visibility: st.visibility,
                 isNoInit: st.attributes.contains { $0.name == "noinit" },
@@ -158,6 +158,7 @@ extension TypeChecker {
                 span: st.span,
                 type: types.errorType
             )
+            sym.isThreadLocal = st.attributes.contains { $0.name == "thread_local" }
             let id = symbols.addSymbol(.staticVar(sym))
             registerTopLevel(id, named: st.name, in: moduleID, attrs: st.attributes, at: st.span)
             declSymbols[ast.fileID]?[declID] = id

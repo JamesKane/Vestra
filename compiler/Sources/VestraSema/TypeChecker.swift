@@ -65,6 +65,8 @@ public final class TypeChecker {
     var handledStack: Set<SourceSpan> = []
     /// The `asm` blocks of the closure being checked (§12.7).
     var asmHere: [SourceSpan] = []
+    /// The built-in `access` of each `@thread_local static`.
+    var threadLocalAccessors: [SymbolID: SymbolID] = [:]
     /// What is bound where the closure being checked is written.
     var outerCapabilities: [TypeID: Bool] = [:]
     /// What `SuspendGraph` is built from.

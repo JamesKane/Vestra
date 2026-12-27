@@ -94,6 +94,11 @@ extension TypeChecker {
             return resolveImplicitMember(name, expected: expected, at: node.span)
 
         case .member(let baseExpr, let name):
+            if let local = threadLocal(baseExpr) {
+                if name == "access" { return threadLocalAccess(local.symbol, local.info, exprID: exprID) }
+                diagnostics.error(.typeMismatch, "a `@thread_local static` is reached only by `\(local.info.name).access(f)` (§4.3)", at: node.span)
+                return types.errorType
+            }
             return checkMemberAccess(exprID: exprID, baseExpr: baseExpr, name: name, isOptionalChain: false, at: node.span)
 
         case .optionalMember(let baseExpr, let name):
@@ -635,6 +640,10 @@ extension TypeChecker {
         case .const(let c):
             return c.type
         case .staticVar(let s):
+            if s.isThreadLocal {
+                diagnostics.error(.typeMismatch, "a `@thread_local static` is reached only by `\(s.name).access(f)` (§4.3)", at: currentAST.arena[exprID].span)
+                return types.errorType
+            }
             return s.type
         default:
             return types.errorType
