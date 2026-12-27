@@ -157,6 +157,11 @@ extension TypeChecker {
                 }
             }
         }
+        // The type the call is expected to have, used where the arguments say nothing.
+        var hint: [SymbolID: TypeArg] = [:]
+        if isUninstantiatedGeneric, let expected {
+            unifyGeneric(pattern: retTy, concrete: expected, genericParams: typeParams, subst: &hint)
+        }
         var rowContributions: [SymbolID: [CapEntry]] = [:]
         var errorContributions: [SymbolID: [TypeID]] = [:]
         var argTypes: [Int: TypeID] = [:]
@@ -217,6 +222,16 @@ extension TypeChecker {
 
             var argTy: TypeID
             let isLiteral = isClosureLiteral(arg.expr)
+            var openHere: Set<SymbolID> = []
+            if isLiteral && isUninstantiatedGeneric {
+                // A closure is checked against the parameter's signature even where
+                // its result is still to be inferred (§8.2).
+                let known = inferredSubst.merging(hint) { fixed, _ in fixed }
+                if case .function = types[signatureTy] {
+                    expectedForArg = rules.substitute(signatureTy, with: known)
+                    openHere = typeParams.filter { known[$0] == nil }
+                }
+            }
             var bodyRow: [CapEntry] = []
             var bodyErrors: [TypeID] = []
             if isLiteral {
@@ -225,7 +240,10 @@ extension TypeChecker {
                 inferredErrors = openErrorVar == nil ? nil : []
                 let savedOpen = openClosure
                 openClosure = arg.expr
+                let savedOpenResults = openResultParams
+                openResultParams = openHere
                 argTy = checkExpr(arg.expr, expected: expectedForArg)
+                openResultParams = savedOpenResults
                 openClosure = savedOpen
                 bodyRow = inferredRow ?? []
                 bodyErrors = inferredErrors ?? []
@@ -256,10 +274,20 @@ extension TypeChecker {
                     genericParams: typeParams.union(errorVars),
                     subst: &inferredSubst
                 )
+                // A function type, or a parameter bounded by one, takes the signature.
+                if case .function = types[signatureTy] {
+                    unifyGeneric(
+                        pattern: signatureTy,
+                        concrete: callableSignature(argTy),
+                        genericParams: typeParams,
+                        subst: &inferredSubst
+                    )
+                }
             }
             argTypes[i] = argTy
         }
 
+        for (v, arg) in hint where inferredSubst[v] == nil { inferredSubst[v] = arg }
         for v in rowVars { inferredSubst[v] = .row(CapEntry.row(rowContributions[v] ?? [])) }
         for v in errorVars {
             // What closures throw, with what the other arguments fixed.

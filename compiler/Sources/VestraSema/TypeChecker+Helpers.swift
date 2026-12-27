@@ -222,6 +222,12 @@ extension TypeChecker {
             }
         case (.errorSet(let members), _):
             unifyErrorSet(pattern: members, concrete: types.errorMembers(concrete), genericParams: genericParams, subst: &subst)
+        case (.function(_, _, _, _, let pParams, _, _, let pResult), .function(_, _, _, _, let cParams, _, _, let cResult))
+            where pParams.count == cParams.count:
+            for (p, c) in zip(pParams, cParams) {
+                unifyGeneric(pattern: p.type, concrete: c.type, genericParams: genericParams, subst: &subst)
+            }
+            unifyGeneric(pattern: pResult, concrete: cResult, genericParams: genericParams, subst: &subst)
         case (.typeParam(let sym), _) where genericParams.contains(sym):
             if subst[sym] == nil {
                 subst[sym] = .type(concrete)

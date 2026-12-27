@@ -821,3 +821,18 @@ struct Guard { var n: Int
     let (_, diags, sm) = checkSources(files: [("m.vst", "module m\nfunc wrapped[T](_ v: sink T) -> T? { v }")])
     #expect(!diags.hasErrors, "\(diags.renderAll(using: sm))")
 }
+
+@Test func aClosureIsCheckedWhileItsResultIsStillOpen() {
+    let prelude = """
+    module m
+    func twice[A](_ body: nonescaping () -> A) -> A { body() }
+
+    """
+    let good = ["func f() -> Int { twice({ 7 }) }", "func f() -> UInt8 { twice({ 7 }) }"]
+    for body in good {
+        let (_, diags, sm) = checkSources(files: [("m.vst", prelude + body)])
+        #expect(!diags.hasErrors, "\(diags.renderAll(using: sm))")
+    }
+    let (_, diags, _) = checkSources(files: [("m.vst", prelude + "func f() -> Bool { let n = twice({ 7 })\n n }")])
+    #expect(diags.hasErrors)
+}

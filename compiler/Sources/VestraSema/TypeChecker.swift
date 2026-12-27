@@ -63,6 +63,8 @@ public final class TypeChecker {
     var errorSetParams: Set<SymbolID> = []
     /// Whether an error-set parameter may be named here.
     var allowsErrorSetParam = false
+    /// Type parameters of a call that its closure arguments may still determine.
+    var openResultParams: Set<SymbolID> = []
     var catchTypes: [FileID: [PatternID: TypeID]] = [:]
     var loopStack: [String?] = []
     /// Positions in `loopStack` that a `break` has left.
