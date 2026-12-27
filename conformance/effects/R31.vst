@@ -10,7 +10,7 @@ func tick() using Suspend throws(fx.Cancelled) { try fx.checkpoint() }
     deinit {}
 }
 
-func hold[T](_ v: sink T) using Suspend throws(fx.Cancelled) -> T {
+func hold[T: Discardable](_ v: sink T) using Suspend throws(fx.Cancelled) -> T {
     try tick()
     v
 }
