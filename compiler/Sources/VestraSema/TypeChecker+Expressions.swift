@@ -198,14 +198,18 @@ extension TypeChecker {
             var expectedRow: [CapEntry] = []
             var expectedThrows: TypeID? = nil
             var expectedModes: [ParamMode] = []
+            var expectedTraits: FnTraits = []
+            var hasExpectedSignature = false
             var freshSkolems: [SymbolID] = []
 
             if let exp = expected,
-               case .function(let expSendable, _, let expNonescaping, let expBrands, let fnParams, let expRow, let expThrows, let ret) = types[exp] {
+               case .function(let expTraits, _, let expNonescaping, let expBrands, let fnParams, let expRow, let expThrows, let ret) = types[exp] {
                 expectedRow = expRow
                 expectedThrows = expThrows
                 expectedModes = fnParams.map(\.mode)
-                isExpectedSendable = expSendable
+                hasExpectedSignature = true
+                isExpectedSendable = expTraits.contains(.sendable)
+                expectedTraits = expTraits
                 isExpectedNonescaping = expNonescaping
                 let brandNames = !closureBrands.isEmpty ? closureBrands : expBrands
                 if !expBrands.isEmpty {
@@ -284,13 +288,22 @@ extension TypeChecker {
             inTryContext = false
             thrownInTry = []
             doErrors = nil
+            // Passed to a `nonescaping` parameter it borrows its captures and takes that
+            // type; otherwise it escapes, and has a type of its own (§7.4).
+            let isEscaping = !isExpectedNonescaping && !expectedTraits.contains(.pointer)
             let savedRow = inferredRow, savedErrors = inferredErrors
+            if !hasExpectedSignature {
+                openClosure = exprID
+                inferredRow = []
+                inferredErrors = []
+            }
             if openClosure != exprID {
                 inferredRow = nil
                 inferredErrors = nil
             }
             let bodyTy = checkBlock(body, expected: expectedRet)
-            if openClosure != exprID {
+            let bodyRow = inferredRow ?? [], bodyErrors = inferredErrors ?? []
+            if openClosure != exprID || !hasExpectedSignature {
                 inferredRow = savedRow
                 inferredErrors = savedErrors
             }
@@ -347,15 +360,39 @@ extension TypeChecker {
             }
 
             let retTy = expectedRet ?? types.defaultLiteralType(bodyTy)
-            if let exp = expected, case .function = types[exp] {
+            if expectedTraits.contains(.pointer) && !captures.isEmpty {
+                diagnostics.error(.typeMismatch, "a closure that captures is not an `fn` (§7.3)", at: node.span)
+            }
+            if !isEscaping || expectedTraits.contains(.pointer), let exp = expected, hasExpectedSignature {
                 return exp
             }
-            return types.function(
-                isSendable: isExpectedSendable,
-                brands: closureBrands,
-                params: paramFnTypes,
-                returnType: retTy
-            )
+
+            let isLinear = expectedTraits.contains(.linear)
+            for (name, info) in captures.sorted(by: { $0.key < $1.key }) where !rules.conforms(info.type, to: symbols.escapableProtoSym, typeParamBounds: typeParamBounds) {
+                diagnostics.error(.viewEscapes, "an escaping closure cannot capture `\(name)`, which is `nonescaping` (§7.4)", at: info.span)
+            }
+            if !isLinear {
+                for (name, mutSpan) in mutatedCaptures.sorted(by: { $0.key < $1.key }) {
+                    diagnostics.error(.exclusivity, "only a `linear` escaping closure may change its capture `\(name)` (§7.4)", at: mutSpan)
+                }
+            }
+            let signature: TypeID
+            if let exp = expected, hasExpectedSignature {
+                signature = exp
+            } else {
+                signature = types.function(
+                    params: paramFnTypes,
+                    capabilities: bodyRow,
+                    throwsType: types.errorSet(bodyErrors),
+                    returnType: retTy
+                )
+            }
+            return types.closure(ClosureInfo(
+                signature: signature,
+                captures: captures.sorted(by: { $0.key < $1.key }).map { (name: $0.key, type: $0.value.type) },
+                isLinear: isLinear,
+                changesCaptures: !mutatedCaptures.isEmpty
+            ))
 
         case .comptimeBlock(let b):
             let savedComptime = isInComptimeContext

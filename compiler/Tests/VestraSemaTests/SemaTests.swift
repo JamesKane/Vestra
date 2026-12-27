@@ -17,6 +17,7 @@ private func checkSources(libs: [(String, String)] = [], files: [(String, String
     }
     let checker = TypeChecker(diagnostics: diag)
     let program = checker.check(libFiles: libASTs, sourceFiles: fileASTs)
+    diag.flushDeferred()
     return (program, diag, sm)
 }
 
@@ -659,6 +660,51 @@ func shared[using C: Shareable](_ body: nonescaping () using C -> Unit) using C 
         "func f[throws E](_ e: E) {}",
     ] {
         let (_, diag, _) = checkSources(files: [("bad.vst", "module bad\n" + effectfulHOFs + bad)])
+        #expect(diag.hasErrors, "\(bad)")
+    }
+}
+
+private let closureFixture = """
+capability struct Db { private let seal: UInt8 }
+func find() using Db -> Int { 1 }
+func one() -> Int { 1 }
+linear struct Ticket { sink func redeem() {} }
+func run[F: () -> Int](_ f: sink F) -> Int { f() }
+func once[F: linear () -> Unit](_ f: sink F) { f() }
+func threads[F: (() -> Unit) & Sendable](_ f: sink F) { f() }
+
+"""
+
+@Test func closuresHaveTheirOwnTypes() {
+    let (_, ok, okSm) = checkSources(files: [("ok.vst", "module ok\n" + closureFixture + """
+    struct Hold[F: () using Db -> Int] { let body: F }
+    func make() -> some () -> Int { { 2 } }
+    func f(_ t: sink Ticket) using Db {
+        _ = Hold(body: { find() })
+        _ = run(one)
+        _ = make()
+        once({ t.redeem() })
+        let n = 3
+        let g = { n + 1 }
+        _ = g()
+        threads({ _ = n })
+        let p: fn() -> Int = one
+        _ = run(p)
+    }
+    """)])
+    #expect(!ok.hasErrors, "\(ok.renderAll(using: okSm))")
+
+    for bad in [
+        "func f(_ g: () -> Int) {}",
+        "struct S { let body: () -> Int }",
+        "func f() using Db { _ = run({ find() }) }",
+        "func f() { var n = 0\n let g = { n += 1 } }",
+        "func f(_ s: Span[UInt8]) { let g = { s.count } }",
+        "func f() { var n = 0\n let p: fn() -> Int = { n } }",
+        "func f(_ p: fn() -> Int) { let q: fn() using Db -> Int = p }",
+        "func f(_ c: sink RawCell[UInt32]) { threads({ let x = c.ptr() })\n let y = c }\nstruct W { let p: Ptr[UInt8] } func g(_ w: sink W) { threads({ let a = w.p }) }",
+    ] {
+        let (_, diag, _) = checkSources(files: [("bad.vst", "module bad\n" + closureFixture + bad)])
         #expect(diag.hasErrors, "\(bad)")
     }
 }

@@ -144,6 +144,26 @@ public struct CapEntry: Hashable, Sendable {
     }
 }
 
+/// What a function type says beyond its signature.
+public struct FnTraits: OptionSet, Hashable, Sendable {
+    public let rawValue: UInt8
+    public init(rawValue: UInt8) { self.rawValue = rawValue }
+    public static let sendable = FnTraits(rawValue: 1)
+    public static let linear = FnTraits(rawValue: 2)
+    /// `fn(...)`: a code address with no captures.
+    public static let pointer = FnTraits(rawValue: 4)
+    /// The type of a named function used as a value.
+    public static let named = FnTraits(rawValue: 8)
+}
+
+/// The type of an escaping closure literal (SPEC §7.4): anonymous, holding its captures.
+public struct ClosureInfo: Sendable {
+    public let signature: TypeID
+    public let captures: [(name: String, type: TypeID)]
+    public let isLinear: Bool
+    public let changesCaptures: Bool
+}
+
 public enum TypeKind: Hashable, Sendable {
     case error
     case primitive(PrimitiveKind)
@@ -152,7 +172,7 @@ public enum TypeKind: Hashable, Sendable {
     case optional(TypeID)
     case tuple([TypeID])
     case function(
-        isSendable: Bool,
+        traits: FnTraits,
         isNoPanic: Bool,
         isNonescaping: Bool,
         brands: [String],
@@ -164,6 +184,7 @@ public enum TypeKind: Hashable, Sendable {
     /// Two or more error types (SPEC §9). One is that type itself and none is no
     /// error set at all, so build it with `TypeTable.errorSet`.
     case errorSet([TypeID])
+    case closure(Int)
     case typeParam(SymbolID)
     case assocType(base: TypeID, protocolSym: SymbolID, name: String)
     case someBound([TypeID])
@@ -237,7 +258,7 @@ public final class TypeTable {
     /// The one place a function type is built, so that its shape can grow without
     /// touching every caller.
     public func function(
-        isSendable: Bool = false,
+        traits: FnTraits = [],
         isNoPanic: Bool = false,
         isNonescaping: Bool = false,
         brands: [String] = [],
@@ -247,7 +268,7 @@ public final class TypeTable {
         returnType: TypeID
     ) -> TypeID {
         intern(.function(
-            isSendable: isSendable,
+            traits: traits,
             isNoPanic: isNoPanic,
             isNonescaping: isNonescaping,
             brands: brands,
@@ -270,6 +291,18 @@ public final class TypeTable {
         let members = Set(types.flatMap { errorMembers($0) }).sorted()
         if members.count > 1 { return intern(.errorSet(members)) }
         return members.first
+    }
+
+    public private(set) var closures: [ClosureInfo] = []
+
+    public func closure(_ info: ClosureInfo) -> TypeID {
+        closures.append(info)
+        return intern(.closure(closures.count - 1))
+    }
+
+    public func closureInfo(_ id: TypeID) -> ClosureInfo? {
+        if case .closure(let index) = self[id] { return closures[index] }
+        return nil
     }
 
     public func intern(_ kind: TypeKind) -> TypeID {
@@ -353,11 +386,15 @@ public final class TypeTable {
             return "\(format(inner, symbols: symbols))?"
         case .tuple(let elems):
             return "(\(elems.map { format($0, symbols: symbols) }.joined(separator: ", ")))"
-        case .function(let sendable, let nopanic, let nonesc, let brands, let params, let row, let throwsTy, let ret):
+        case .closure(let index):
+            return "closure \(format(closures[index].signature, symbols: symbols))"
+        case .function(let traits, let nopanic, let nonesc, let brands, let params, let row, let throwsTy, let ret):
             var prefix = ""
-            if sendable { prefix += "@sendable " }
+            if traits.contains(.sendable) { prefix += "@sendable " }
             if nopanic { prefix += "@nopanic " }
             if nonesc { prefix += "nonescaping " }
+            if traits.contains(.linear) { prefix += "linear " }
+            if traits.contains(.pointer) { prefix += "fn" }
             if !brands.isEmpty { prefix += "[\(brands.joined(separator: ", "))]" }
             let ps = params.map { p -> String in
                 let m = p.mode == .read ? "" : "\(p.mode.rawValue) "

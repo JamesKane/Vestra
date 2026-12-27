@@ -85,7 +85,7 @@ extension TypeChecker {
         }
 
         // Regular function / method / closure call
-        guard case .function(_, _, _, _, let fnParams, let fnCaps, let fnThrowsTy, let retTy) = types[calleeTy] else {
+        guard case .function(_, _, _, _, let fnParams, let fnCaps, let fnThrowsTy, let retTy) = types[callableSignature(calleeTy)] else {
             diagnostics.error(.typeMismatch, "cannot call value of type `\(types.format(calleeTy, symbols: symbols))`", at: span)
             return types.errorType
         }
@@ -159,13 +159,19 @@ extension TypeChecker {
                 diagnostics.error(.typeMismatch, "unexpected `&` for non-`inout` parameter", at: arg.span)
             }
             let paramTy = rules.substitute(param.type, with: inferredSubst)
-            let expectedForArg: TypeID? = (isUninstantiatedGeneric && typeContainsAnySymbol(paramTy, in: typeParams)) ? nil : paramTy
+            var expectedForArg: TypeID? = (isUninstantiatedGeneric && typeContainsAnySymbol(paramTy, in: typeParams)) ? nil : paramTy
+            // A parameter bounded by a function type: a closure is checked against the bound.
+            var signatureTy = param.type
+            if let bound = functionBound(of: param.type) {
+                signatureTy = bound
+                if isClosureLiteral(arg.expr) { expectedForArg = rules.substitute(bound, with: inferredSubst) }
+            }
 
             var openRowVar: SymbolID? = nil
             var openErrorVar: SymbolID? = nil
             var namedRow: [CapEntry] = []
             var namedErrors: [TypeID] = []
-            if case .function(_, _, _, _, _, let row, let thrown, _) = types[param.type] {
+            if case .function(_, _, _, _, _, let row, let thrown, _) = types[signatureTy] {
                 let rowsHere = row.compactMap { entry -> SymbolID? in
                     if case .typeParam(let sym) = types[entry.cap], rowVars.contains(sym) { return sym }
                     return nil
@@ -201,7 +207,7 @@ extension TypeChecker {
                 inferredErrors = savedErrors
             } else {
                 argTy = checkExpr(arg.expr, expected: expectedForArg)
-                if case .function(_, _, _, _, _, let row, let thrown, _) = types[argTy] {
+                if case .function(_, _, _, _, _, let row, let thrown, _) = types[callableSignature(argTy)] {
                     bodyRow = row
                     bodyErrors = types.errorMembers(thrown)
                 }
@@ -433,7 +439,8 @@ extension TypeChecker {
                expSym == sym {
                 effectiveArgs = expArgs
             }
-            let subst = rules.buildSubstitution(params: s.genericParams, args: effectiveArgs)
+            var subst = rules.buildSubstitution(params: s.genericParams, args: effectiveArgs)
+            var inferred: [SymbolID: TypeArg] = [:]
             var providedFields: Set<String> = []
             for (idx, arg) in args.enumerated() {
                 let field: FieldInfo?
@@ -446,7 +453,18 @@ extension TypeChecker {
                     if !providedFields.insert(field.name).inserted {
                         diagnostics.error(.typeMismatch, "duplicate argument for field `\(field.name)` of `\(s.name)`", at: arg.span)
                     }
-                    let fieldTy = rules.substitute(field.type, with: subst)
+                    var fieldTy = rules.substitute(field.type, with: subst)
+                    // A field of a function-bounded type parameter fixes it to the argument's type.
+                    if effectiveArgs.isEmpty, case .typeParam(let param) = types[field.type],
+                       s.genericParams.contains(where: { $0.symbol == param }),
+                       let bound = functionBound(of: field.type) {
+                        let argTy = checkExpr(arg.expr, expected: isClosureLiteral(arg.expr) ? bound : nil)
+                        checkAssignable(from: argTy, to: bound, at: arg.span)
+                        inferred[param] = .type(argTy)
+                        subst[param] = .type(argTy)
+                        fieldTy = argTy
+                        continue
+                    }
                     let argTy = checkExpr(arg.expr, expected: fieldTy)
                     checkAssignable(from: argTy, to: fieldTy, at: arg.span)
                 } else {
@@ -465,6 +483,10 @@ extension TypeChecker {
                     "missing field(s) in `\(s.name)` initializer: \(missing.joined(separator: ", "))",
                     at: span
                 )
+            }
+            if effectiveArgs.isEmpty && !inferred.isEmpty {
+                effectiveArgs = s.genericParams.compactMap { inferred[$0.symbol] }
+                if effectiveArgs.count != s.genericParams.count { effectiveArgs = [] }
             }
             return types.intern(.nominal(sym, effectiveArgs))
 

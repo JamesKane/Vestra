@@ -53,6 +53,8 @@ public final class TypeChecker {
     var inferredErrors: [TypeID]? = nil
     /// The closure literal whose body those belong to.
     var openClosure: ExprID? = nil
+    /// Set while resolving a bound, where a function type needs no `nonescaping`.
+    var allowsFunctionBound = false
     var errorSetParams: Set<SymbolID> = []
     /// Whether an error-set parameter may be named here.
     var allowsErrorSetParam = false

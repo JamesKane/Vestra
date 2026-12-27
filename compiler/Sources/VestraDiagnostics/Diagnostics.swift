@@ -72,6 +72,20 @@ public struct Diagnostic: Sendable, Hashable {
 /// Collects and renders structured diagnostics with stable `[<tag>]` codes.
 public final class DiagnosticEngine {
     public private(set) var diagnostics: [Diagnostic] = []
+    private var deferred: [Diagnostic] = []
+
+    /// An error that must not stop the passes that follow, so that a program's other
+    /// mistakes are still found. `flushDeferred` adds these to `diagnostics`.
+    public func deferError(_ tag: DiagnosticTag, _ message: String, at span: SourceSpan) {
+        let count = diagnostics.count
+        error(tag, message, at: span)
+        if diagnostics.count > count { deferred.append(diagnostics.removeLast()) }
+    }
+
+    public func flushDeferred() {
+        for diagnostic in deferred { emit(diagnostic) }
+        deferred = []
+    }
 
     public init() {}
 

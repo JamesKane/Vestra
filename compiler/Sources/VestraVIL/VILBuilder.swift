@@ -1288,10 +1288,14 @@ private final class FnLowerCtx {
 
         let resultIsNonescaping = builder.isNonescapingType(resultType, typeParamBounds: typeParamBounds)
 
+        // Calling a `linear` function value consumes it (§7.4).
+        let consumesCallee = fSym == nil && builder.isLinearType(exprType(calleeExpr), typeParamBounds: typeParamBounds)
+        if consumesCallee { _ = lowerExpr(calleeExpr, mode: .sink) }
+
         // Evaluate receiver if method call (`obj.method(...)`)
         let rawCallee: ExprID
         if case .bracketApply(let inner, _) = ast.arena[calleeExpr].kind { rawCallee = inner } else { rawCallee = calleeExpr }
-        if case .member(let recvExpr, _) = ast.arena[rawCallee].kind {
+        if !consumesCallee, case .member(let recvExpr, _) = ast.arena[rawCallee].kind {
             let recvTy = exprType(recvExpr)
             switch builder.program.types[recvTy] {
             case .module, .metatype:
@@ -1315,7 +1319,7 @@ private final class FnLowerCtx {
                 viewSourceThroughByParamName["self"] = throughSrcs
                 defaultViewSources.append(contentsOf: bySrcs)
             }
-        } else if fSym == nil {
+        } else if fSym == nil && !builder.isLinearType(calleeTy, typeParamBounds: typeParamBounds) {
             // Indirect call through a closure/function variable
             _ = lowerExpr(calleeExpr, mode: .read)
         }
@@ -1350,7 +1354,8 @@ private final class FnLowerCtx {
             }
 
             // If this argument is a closure, emit borrows for every outer place it captures! (§5.6, A6)
-            if case .closure = ast.arena[arg.expr].kind, let nested = fn.nestedClosures.last {
+            if case .closure = ast.arena[arg.expr].kind, builder.program.types.closureInfo(exprType(arg.expr)) == nil,
+               let nested = fn.nestedClosures.last {
                 for cap in nested.capturedOuterAccesses {
                     if let outerLocal = lookupLocal(cap.outerName) {
                         let b = freshBorrow()
@@ -1682,9 +1687,13 @@ private final class FnLowerCtx {
         let paramTypes: [TypeID]
         let retTy: TypeID
         let throwsTy: TypeID?
-        if case .function(_, let np, _, _, let ps, _, let th, let r) = builder.program.types[closureType] {
+        // A closure with a type of its own escapes: it takes its captures by value.
+        let info = builder.program.types.closureInfo(closureType)
+        var paramModes: [ParamMode] = []
+        if case .function(_, let np, _, _, let ps, _, let th, let r) = builder.program.types[info?.signature ?? closureType] {
             isNoPanic = np
             paramTypes = ps.map(\.type)
+            paramModes = ps.map(\.mode)
             retTy = r
             throwsTy = th
         } else {
@@ -1730,9 +1739,23 @@ private final class FnLowerCtx {
             outerScopes: outerSnap
         )
 
+        cCtx.pushScope()
+        // A `linear` closure owns what it captured, and must consume the `linear` part.
+        for cap in info?.captures ?? [] {
+            guard let outer = lookupLocal(cap.name) else { continue }
+            let isMutable = fn.locals[outer.rawValue].isMutable
+            let kind: LocalKind = info?.isLinear == true
+                ? .local
+                : .closureCapture(outerName: cap.name, isMutable: isMutable, outerType: cap.type)
+            let local = cCtx.declareLocal(name: cap.name, type: cap.type, isMutable: isMutable, kind: kind, span: span)
+            cCtx.emit(.initPlace(Place(root: local), value: .constant("capture"), isNilInit: false, span: span))
+            cCtx.captureLocals[cap.name] = local
+        }
+
         for (i, pName) in params.enumerated() {
             let pTy = i < paramTypes.count ? paramTypes[i] : builder.program.types.errorType
-            let pl = cCtx.declareLocal(name: pName, type: pTy, isMutable: false, kind: .param(mode: .read), span: span)
+            let mode = i < paramModes.count ? paramModes[i] : .read
+            let pl = cCtx.declareLocal(name: pName, type: pTy, isMutable: mode == .inout, kind: .param(mode: mode), span: span)
             cCtx.emit(.initPlace(Place(root: pl), value: .constant("param"), isNilInit: false, span: span))
         }
 
@@ -1743,6 +1766,16 @@ private final class FnLowerCtx {
         }
         closureFn.computePredecessors()
         fn.nestedClosures.append(closureFn)
+
+        // The captures of an escaping closure are copied or moved in where it is written.
+        for cap in info?.captures ?? [] {
+            guard let outer = lookupLocal(cap.name) else { continue }
+            if builder.isImplicitlyCopyable(cap.type) {
+                emit(.copyPlace(Place(root: outer), explicit: false, dest: nil, span: span))
+            } else {
+                emit(.movePlace(Place(root: outer), dest: nil, span: span))
+            }
+        }
 
         // §5.5: A closure may not capture a linear value.
         for cap in closureFn.locals {

@@ -104,8 +104,13 @@ extension TypeChecker {
                 return false
             }
         }
+        // A value with a function-type bound can be used where that function type fits.
+        if case .function = types[dst], let bound = functionBound(of: src) {
+            return isAssignable(from: bound, to: dst)
+        }
         if case .someBound(let bounds) = types[dst] {
             return bounds.allSatisfy { b in
+                if case .function = types[b] { return isAssignable(from: src, to: b) }
                 if case .nominal(let pSym, _) = types[b] {
                     return rules.conforms(src, to: pSym, typeParamBounds: typeParamBounds)
                 }
@@ -164,18 +169,36 @@ extension TypeChecker {
         if case .tuple(let e1) = types[src], case .tuple(let e2) = types[dst], e1.count == e2.count {
             return zip(e1, e2).allSatisfy { isAssignable(from: $0, to: $1) }
         }
-        // Function compatibility: a smaller row or error set fits a larger one, and
-        // `@nopanic` may only be dropped (§8.2, §9).
-        if case .function(_, let np1, _, _, let p1, let row1, let th1, let r1) = types[src],
-           case .function(_, let np2, _, _, let p2, let row2, let th2, let r2) = types[dst],
+        // Function compatibility (§8.2, §9).
+        if case .closure(let index) = types[src] {
+            let info = types.closures[index]
+            if case .function(let traits, _, _, _, _, _, _, _) = types[dst] {
+                // A linear closure never becomes ordinary; only one with no captures is an `fn`.
+                if info.isLinear && !traits.contains(.linear) { return false }
+                if traits.contains(.pointer) && !info.captures.isEmpty { return false }
+                return isAssignable(from: info.signature, to: dst)
+            }
+            if let bound = functionBound(of: dst) { return isAssignable(from: src, to: bound) }
+        }
+        if case .function(let t1, let np1, let ne1, _, let p1, let row1, let th1, let r1) = types[src],
+           case .function(let t2, let np2, _, _, let p2, let row2, let th2, let r2) = types[dst],
            p1.count == p2.count {
+            if t1.contains(.linear) && !t2.contains(.linear) { return false }
             let rowFits = row1.allSatisfy { need in
                 row2.contains { $0.cap == need.cap && ($0.isInout || !need.isInout) }
             }
             let throwsFits = Set(types.errorMembers(th1)).isSubset(of: types.errorMembers(th2))
+            if t2.contains(.pointer) {
+                if ne1 || !(t1.contains(.named) || t1.contains(.pointer)) { return false }
+                // Only a named function converts to a larger row or set (§8.2).
+                if !t1.contains(.named) && (row1 != row2 || types.errorMembers(th1) != types.errorMembers(th2)) { return false }
+            }
             return rowFits && throwsFits && (np1 || !np2)
                 && zip(p1, p2).allSatisfy { $0.mode == $1.mode && isAssignable(from: $0.type, to: $1.type) }
                 && isAssignable(from: r1, to: r2)
+        }
+        if case .function = types[src], let bound = functionBound(of: dst) {
+            return isAssignable(from: src, to: bound)
         }
         return false
     }
@@ -214,6 +237,23 @@ extension TypeChecker {
         default:
             return false
         }
+    }
+
+    /// The function type among the bounds of a type parameter or `some` type.
+    func functionBound(of type: TypeID) -> TypeID? {
+        let bounds: [TypeID]
+        switch types[type] {
+        case .typeParam(let sym): bounds = typeParamBounds[sym] ?? []
+        case .someBound(let bs): bounds = bs
+        default: return nil
+        }
+        return bounds.first { if case .function = types[$0] { return true } else { return false } }
+    }
+
+    /// The signature a value of `type` is called with.
+    func callableSignature(_ type: TypeID) -> TypeID {
+        if let info = types.closureInfo(type) { return info.signature }
+        return functionBound(of: type) ?? type
     }
 
     func checkAssignable(from src: TypeID, to dst: TypeID, at span: SourceSpan) {

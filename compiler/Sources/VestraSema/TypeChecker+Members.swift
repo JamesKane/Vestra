@@ -300,7 +300,7 @@ extension TypeChecker {
             return types.intern(.tuple(es.map { replaceProtocolSelf($0, protoSelf: protoSelf, with: replacement) }))
         case .function(let s, let np, let ne, let br, let ps, let cs, let th, let r):
             return types.function(
-                isSendable: s,
+                traits: s,
                 isNoPanic: np,
                 isNonescaping: ne,
                 brands: br,

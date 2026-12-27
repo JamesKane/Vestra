@@ -66,6 +66,8 @@ public struct SemaRules {
         switch types[typeID] {
         case .error, .primitive, .intLiteral, .floatLiteral, .metatype, .module, .typeParam, .assocType, .someBound, .dynBound, .function:
             return []
+        case .closure(let index):
+            return types.closures[index].captures.map(\.type)
         case .array(let elem, _):
             return [elem]
         case .optional(let inner):
@@ -162,7 +164,7 @@ public struct SemaRules {
             return types.errorSet(members.map { substitute($0, with: subst) }) ?? types.neverType
         case .function(let s, let np, let ne, let br, let ps, let caps, let th, let ret):
             return types.function(
-                isSendable: s,
+                traits: s,
                 isNoPanic: np,
                 isNonescaping: ne,
                 brands: br,
@@ -213,6 +215,15 @@ public struct SemaRules {
             }) {
                 return true
             }
+        }
+
+        // A function-type bound implies `Escapable`, and `Discardable` unless `linear` (§7.4).
+        if case .typeParam(let tpSym) = types[typeID], let bounds = typeParamBounds[tpSym],
+           bounds.contains(where: { bound in
+               if case .function = types[bound] { return boundImpliesMarker(bound, marker: protoSym) }
+               return false
+           }) {
+            return true
         }
 
         // Derived marker protocols (§7.3)
@@ -339,6 +350,7 @@ public struct SemaRules {
         nextVisited.insert(typeID)
         switch types[typeID] {
         case .error: return true
+        case .function(let traits, _, _, _, _, _, _, _): return traits.contains(.pointer)
         case .primitive(let p): return p != .str
         case .intLiteral, .floatLiteral: return true
         case .array(let elem, _): return isTrivial(elem, visited: nextVisited)
@@ -380,6 +392,11 @@ public struct SemaRules {
         var nextVisited = visited
         nextVisited.insert(typeID)
         switch types[typeID] {
+        case .function(let traits, _, _, _, _, _, _, _):
+            return !traits.contains(.linear)
+        case .closure(let index):
+            let info = types.closures[index]
+            return !info.isLinear && info.captures.allSatisfy { isDiscardable($0.type, visited: nextVisited) }
         case .error, .primitive, .intLiteral, .floatLiteral, .metatype, .module:
             return true
         case .typeParam:
@@ -418,6 +435,8 @@ public struct SemaRules {
             return p != .str
         case .function(_, _, let isNonEsc, _, _, _, _, _):
             return !isNonEsc
+        case .closure:
+            return true
         case .dynBound:
             return false
         case .someBound(let bounds):
@@ -444,6 +463,10 @@ public struct SemaRules {
     }
 
     private func boundImpliesMarker(_ boundTy: TypeID, marker: SymbolID) -> Bool {
+        if case .function(let traits, _, _, _, _, _, _, _) = types[boundTy] {
+            return marker == symbols.escapableProtoSym
+                || (marker == symbols.discardableProtoSym && !traits.contains(.linear))
+        }
         guard case .nominal(let bSym, _) = types[boundTy] else { return false }
         if bSym == marker || bSym == symbols.primitiveProtoSym || bSym == symbols.trivialProtoSym {
             return true
@@ -479,8 +502,14 @@ public struct SemaRules {
         switch types[typeID] {
         case .error, .primitive, .intLiteral, .floatLiteral, .metatype, .module:
             return true
-        case .function(let sendable, _, _, _, _, _, _, _):
-            return sendable
+        case .function(let traits, _, _, _, _, _, _, _):
+            // A named function and an `fn` pointer capture nothing.
+            return !traits.isDisjoint(with: [.sendable, .pointer, .named])
+        case .closure(let index):
+            // §7.3: an ordinary closure that changes a capture is neither.
+            let info = types.closures[index]
+            if info.changesCaptures && !info.isLinear { return false }
+            return holds(info.captures.map(\.type), key.asShared, &seen)
         case .nominal(let sym, let args):
             let typeArgs: [TypeID] = args.compactMap { if case .type(let t) = $0 { return t } else { return nil } }
             if sym == symbols.ptrSym || sym == symbols.mutPtrSym { return false }

@@ -256,9 +256,15 @@ extension TypeChecker {
         switch node.kind {
         case .binding(let isMut, let pat, let tyExpr, let valExpr):
             let annotated = tyExpr.map { resolveType($0) }
-            let rawValTy = checkExpr(valExpr, expected: annotated)
-            let finalTy = annotated ?? types.defaultLiteralType(rawValTy)
-            if let annotated {
+            // Against a bound, a closure or function keeps its own type (§7.4).
+            var bound = annotated.flatMap { functionBound(of: $0) }
+            if let annotated, case .function(let traits, _, let nonescaping, _, _, _, _, _) = types[annotated],
+               !nonescaping && !traits.contains(.pointer) {
+                bound = annotated
+            }
+            let rawValTy = checkExpr(valExpr, expected: bound ?? annotated)
+            let finalTy = bound != nil ? rawValTy : annotated ?? types.defaultLiteralType(rawValTy)
+            if let annotated = bound ?? annotated {
                 checkAssignable(from: rawValTy, to: annotated, at: currentAST.arena[valExpr].span)
                 checkFunctionValueViewBounds(exprID: valExpr, targetType: annotated, at: currentAST.arena[valExpr].span)
             }

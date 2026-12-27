@@ -142,6 +142,7 @@ extension TypeChecker {
 
     func funcType(of f: FuncSymbol, subst: [SymbolID: TypeArg]) -> TypeID {
         types.function(
+            traits: .named,
             isNoPanic: f.isBuiltin || f.attributes.contains { $0.name == "nopanic" },
             params: f.params.map { FnParamType(mode: $0.mode, type: rules.substitute($0.type, with: subst)) },
             capabilities: rules.substituteRow(f.capabilities, with: subst),
@@ -262,6 +263,17 @@ extension TypeChecker {
             guard case .type(let bounds) = p.kind, !bounds.isEmpty else { continue }
             guard case .type(let argTy) = subst[p.symbol] else { continue }
             for b in bounds {
+                if case .function = types[b] {
+                    let wanted = rules.substitute(b, with: subst)
+                    if !isAssignable(from: argTy, to: wanted) {
+                        diagnostics.error(
+                            .typeMismatch,
+                            "type `\(types.format(argTy, symbols: symbols))` does not meet the bound `\(types.format(wanted, symbols: symbols))`",
+                            at: span
+                        )
+                    }
+                    continue
+                }
                 if case .nominal(let protoSym, _) = types[b] {
                     if !rules.conforms(argTy, to: protoSym, typeParamBounds: typeParamBounds) {
                         diagnostics.error(

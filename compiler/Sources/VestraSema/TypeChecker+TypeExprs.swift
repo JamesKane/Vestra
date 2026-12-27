@@ -119,8 +119,18 @@ extension TypeChecker {
             return types.errorType
 
         case .function(let attrs, let isNonEsc, let isLinear, let isFnPointer, let brands, let params, let effects, let ret):
-            if isLinear { unimplemented("a `linear` function type", at: node.span) }
-            if isFnPointer { unimplemented("an `fn` pointer type", at: node.span) }
+            if isLinear && isNonEsc { unimplemented("a `nonescaping linear` function type", at: node.span) }
+            if !isNonEsc && !isFnPointer && !allowsFunctionBound {
+                diagnostics.deferError(
+                    .typeMismatch,
+                    "a bare function type is a bound, not the type of a value: write `nonescaping`, `fn(...)`, `some ...`, or make it a bound on a type parameter (§7.2)",
+                    at: node.span
+                )
+            }
+            // Nothing inside the signature is itself a bound.
+            let savedAllows = allowsFunctionBound
+            allowsFunctionBound = false
+            defer { allowsFunctionBound = savedAllows }
             let savedGen = genericScope
             for b in brands {
                 let bSym = symbols.addSymbol(.genericTypeParam(name: b, isBrand: true))
@@ -144,7 +154,11 @@ extension TypeChecker {
             let retTy = resolveType(ret)
             genericScope = savedGen
             return types.function(
-                isSendable: attrs.contains { $0.name == "sendable" },
+                traits: FnTraits([
+                    attrs.contains { $0.name == "sendable" } ? .sendable : [],
+                    isLinear ? .linear : [],
+                    isFnPointer ? .pointer : [],
+                ] as [FnTraits]),
                 isNoPanic: attrs.contains { $0.name == "nopanic" },
                 isNonescaping: isNonEsc,
                 brands: brands,
@@ -155,13 +169,13 @@ extension TypeChecker {
             )
 
         case .someBound(let bs):
-            return types.intern(.someBound(bs.map { resolveType($0) }))
+            return types.intern(.someBound(bs.map { resolveBound($0) }))
 
         case .dynBound(let bs):
             return types.intern(.dynBound(bs.map { resolveType($0) }))
 
         case .composition(let bs):
-            return types.intern(.someBound(bs.map { resolveType($0) }))
+            return types.intern(.someBound(bs.map { resolveBound($0) }))
         }
     }
 
@@ -186,6 +200,13 @@ extension TypeChecker {
             return ty
         }
         return types.errorSet(resolved)
+    }
+
+    func resolveBound(_ expr: TypeExprID) -> TypeID {
+        let saved = allowsFunctionBound
+        allowsFunctionBound = true
+        defer { allowsFunctionBound = saved }
+        return resolveType(expr)
     }
 
     func resolveTypeSymbol(path: DottedName, span: SourceSpan) -> SymbolID? {

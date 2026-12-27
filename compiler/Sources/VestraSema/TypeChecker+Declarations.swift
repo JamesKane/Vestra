@@ -301,9 +301,9 @@ extension TypeChecker {
                 var bounds: [TypeID] = []
                 if let bExpr = boundExpr {
                     if case .composition(let parts) = currentAST.arena[bExpr].kind {
-                        bounds = parts.map { resolveType($0) }
+                        bounds = parts.map { resolveBound($0) }
                     } else {
-                        bounds = [resolveType(bExpr)]
+                        bounds = [resolveBound(bExpr)]
                     }
                 }
                 let sym = info[i].symbol

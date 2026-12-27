@@ -174,6 +174,7 @@ public enum Driver {
 
         let status = analyze(libASTs: libASTs, inputASTs: inputASTs, diagnostics: diagnostics)
         Attributes.reportUnknown(in: libASTs + inputASTs, to: diagnostics)
+        diagnostics.flushDeferred()
 
         if diagnostics.hasErrors {
             fputs(diagnostics.renderAll(using: sources) + "\n", stderr)
