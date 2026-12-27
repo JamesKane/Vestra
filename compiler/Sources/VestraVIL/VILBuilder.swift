@@ -664,9 +664,8 @@ private final class FnLowerCtx {
                     let b = freshBorrow()
                     emit(.beginBorrow(b, Place(root: place.root), mode: .inoutMut, span: node.span))
                     emit(.endBorrow(b, span: node.span))
-                } else {
-                    emit(.assignPlace(place, value: rhsVal.operand, isNilAssign: rhsVal.isNilLiteral, span: node.span))
                 }
+                emit(.assignPlace(place, value: rhsVal.operand, isNilAssign: rhsVal.isNilLiteral, span: node.span))
             }
             return nil
 
@@ -825,6 +824,13 @@ private final class FnLowerCtx {
             emit(.consumingLoopBegin(place: p, span: span))
         }
 
+        var sequence: LocalID? = nil
+        if !isSink, let p = iterVal.place {
+            let held = makeTemp(type: iterVal.type, span: span)
+            emit(.loanBorrow(dest: held, place: p, mode: .read, span: ast.arena[iterExpr].span))
+            sequence = held
+        }
+
         let headerBB = fn.addBlock(label: "for.cond")
         let bodyBB = fn.addBlock(label: "for.body")
         let exitBB = fn.addBlock(label: "for.exit")
@@ -836,6 +842,7 @@ private final class FnLowerCtx {
         terminate(.condBr(thenBlock: bodyBB, elseBlock: exitBB))
 
         switchToBlock(bodyBB)
+        if let sequence { emit(.loanUse(sequence, span: span)) }
         pushScope()
         let elemLocal = makeTemp(type: elemTy, span: span)
         let elemVal = LoweredValue(operand: .local(elemLocal), type: elemTy, localID: elemLocal, viewSources: iterVal.viewSources)
@@ -1997,6 +2004,12 @@ private final class FnLowerCtx {
                         emit(.assumeKnownNil(Place(root: lid, projections: [.constIndex(idx)]), span: pat.span))
                     }
                 }
+            }
+            // A binding of a move-only part borrows it, and holds it while it is used.
+            if isBorrowed, let source = borrowSource, !builder.isImplicitlyCopyable(value.type),
+               !builder.isNonescapingType(value.type, typeParamBounds: typeParamBounds)
+            {
+                emit(.loanBorrow(dest: lid, place: source, mode: .read, span: pat.span))
             }
             if builder.isNonescapingType(value.type, typeParamBounds: typeParamBounds) {
                 localViewSources[lid] = value.viewSources

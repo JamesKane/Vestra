@@ -369,6 +369,10 @@ public final class VILVerifier {
         case .clearKnownNil(let p, _):
             state.clearNilOverlapping(p)
 
+        // §5.7: a writable view of `p` may fill it.
+        case .loanBorrow(_, let p, .inoutMut, _):
+            state.clearNilOverlapping(p)
+
         case .beginBorrow(_, let p, let mode, let span):
             if emitDiagnostics {
                 checkPlaceInitialized(p, state: state, fn: fn, at: span)

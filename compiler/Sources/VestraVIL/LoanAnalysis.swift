@@ -150,6 +150,8 @@ struct LoanAnalysis {
             }
             access(place, .inoutMut, at: span)
             state.locals[dest] = LocalLoans(bound: held(place, .inoutMut))
+        case .loanUse(let id, let span):
+            use(id, at: span)
         case .loanStore(let dest, let value, let span):
             store(dest, value, at: span)
         case .loanCall(let args, let dest, let resultType, let span):

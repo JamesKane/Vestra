@@ -295,6 +295,8 @@ public enum VILInstruction: Sendable {
     case loanLend(dest: LocalID, place: Place, span: SourceSpan)
     /// The result of a call takes its sources from the arguments.
     case loanCall(args: [LoanArg], dest: LocalID?, resultType: TypeID, span: SourceSpan)
+    /// A value that must still be usable here.
+    case loanUse(LocalID, span: SourceSpan)
     /// The temporaries of a statement end.
     case tempEnd([LocalID], span: SourceSpan)
 
@@ -499,6 +501,7 @@ public enum VILPrinter {
         case .loanLend(let d, let p, _): return "loan_lend \(d) = \(p)"
         case .loanCall(let args, let d, _, _):
             return "loan_call \(d.map(\.description) ?? "-") <- [\(args.map { $0.value?.description ?? "-" }.joined(separator: ", "))]"
+        case .loanUse(let l, _): return "loan_use \(l)"
         case .tempEnd(let ls, _): return "temp_end [\(ls.map(\.description).joined(separator: ", "))]"
         case .call(_, let name, _, _, let args, let d, _):
             let aStr = args.map { "\($0.mode.rawValue) \($0.operand)" }.joined(separator: ", ")
