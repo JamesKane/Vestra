@@ -1224,3 +1224,21 @@ struct Guard { var n: Int
         #expect(bad.hasErrors, "\(source)")
     }
 }
+
+@Test func whereClausesAreChecked() {
+    let prelude = """
+    module m
+    protocol Show { func show() -> Int }
+    struct A {}
+    func f[T](_ x: T) -> Int where T: Show { x.show() }
+    func h[const N: Int]() where N > 0, N & (N - 1) == 0 {}
+    struct R[const N: Int] where N > 0 { let a: [N]Int }
+
+    """
+    let (_, ok, sm) = checkSources(files: [("ok.vst", prelude + "func i() { h[4]() }\nfunc j(_ r: R[1]) {}")])
+    #expect(!ok.hasErrors, "\(ok.renderAll(using: sm))")
+    for use in ["func g() -> Int { f(A()) }", "func i() { h[3]() }", "func j(_ r: R[0]) {}"] {
+        let (_, bad, _) = checkSources(files: [("bad.vst", prelude + use)])
+        #expect(bad.hasErrors, "\(use)")
+    }
+}

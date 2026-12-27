@@ -115,9 +115,13 @@ public struct ConformanceInfo: Sendable {
     public let span: SourceSpan
     /// What a generic extension asks of the target's arguments (§7.2).
     public var needs: [AssertedNeed] = []
+    /// The target's parameters, which the associated types may mention.
+    public var genericParams: [GenericParamInfo] = []
 }
 
 public struct StructSymbol: Sendable {
+    /// `where` predicates over `const` parameters (§7.2).
+    public var wherePredicates: [ExprID] = []
     public let name: String
     public let visibility: Visibility
     public let modifiers: [StructModifier]
@@ -149,6 +153,8 @@ public struct AssertedNeed: Sendable {
 }
 
 public struct EnumSymbol: Sendable {
+    /// `where` predicates over `const` parameters (§7.2).
+    public var wherePredicates: [ExprID] = []
     public let name: String
     public let visibility: Visibility
     public let modifiers: [StructModifier]
@@ -189,6 +195,8 @@ public struct ProtocolSymbol: Sendable {
 }
 
 public struct FuncSymbol: Sendable {
+    /// `where` predicates over `const` parameters (§7.2).
+    public var wherePredicates: [ExprID] = []
     public let name: String
     public let visibility: Visibility
     public let attributes: [Attribute]

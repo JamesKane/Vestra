@@ -49,6 +49,8 @@ public final class TypeChecker {
     var constantOrderings: [FileID: Set<ExprID>] = [:]
     /// The names that stand for a `static`, which nothing can be moved out of.
     var staticNames: [FileID: Set<ExprID>] = [:]
+    /// The values of `const` parameters while a `where` predicate is evaluated.
+    var constBindings: [SymbolID: ConstArgValue] = [:]
     /// Names that are read as types: a callee, or the base of a static member.
     var typeNames: Set<ExprID> = []
     /// The literal about to be negated, and the place about to be assigned.

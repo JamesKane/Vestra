@@ -356,6 +356,7 @@ extension TypeChecker {
         for attribute in s.attributes where attribute.name == "threadbound" { handledThreadbound.insert(attribute.span) }
         resolveGenericParamTypes(s.generics, info: &sym.genericParams)
         let savedGen = pushGenericScope(sym.genericParams)
+        sym.wherePredicates = applyWhere(s.whereClause, to: &sym.genericParams, at: s.span)
         let savedSelf = currentSelfType
         currentSelfType = nominalSelfType(symID: symID, genericParams: sym.genericParams)
 
@@ -459,6 +460,7 @@ extension TypeChecker {
         for attribute in e.attributes where attribute.name == "threadbound" { handledThreadbound.insert(attribute.span) }
         resolveGenericParamTypes(e.generics, info: &sym.genericParams)
         let savedGen = pushGenericScope(sym.genericParams)
+        sym.wherePredicates = applyWhere(e.whereClause, to: &sym.genericParams, at: e.span)
         let savedSelf = currentSelfType
         currentSelfType = nominalSelfType(symID: symID, genericParams: sym.genericParams)
 
@@ -519,6 +521,7 @@ extension TypeChecker {
     func resolveProtocolDecl(_ p: ProtocolDecl, symID: SymbolID) {
         guard case .protocol(var sym) = symbols[symID] else { return }
         resolveGenericParamTypes(p.generics, info: &sym.genericParams)
+        if !p.whereClause.isEmpty { unimplemented("a `where` clause on a `protocol`", at: p.span) }
         let savedGen = pushGenericScope(sym.genericParams)
         let savedSelf = currentSelfType
         let savedAssoc = protocolAssocScope
@@ -824,6 +827,14 @@ extension TypeChecker {
                 }
 
                 let key = ConformanceKey(target: target, protocolSym: protoSym)
+                var targetParams: [GenericParamInfo] = []
+                if let ownerSym {
+                    switch symbols[ownerSym] {
+                    case .struct(let s): targetParams = s.genericParams
+                    case .enum(let e): targetParams = e.genericParams
+                    default: break
+                    }
+                }
                 let info = ConformanceInfo(
                     declFileID: currentFile,
                     declModuleID: currentModule,
@@ -831,7 +842,8 @@ extension TypeChecker {
                     assocBindings: assocBindings,
                     methods: extMethods,
                     span: ext.span,
-                    needs: needs
+                    needs: needs,
+                    genericParams: targetParams
                 )
                 if !symbols.registerConformance(key: key, info: info) {
                     diagnostics.error(
@@ -1229,6 +1241,7 @@ extension TypeChecker {
         // A parameter's bound may name its siblings.
         let savedGen = pushGenericScope(sym.genericParams)
         resolveGenericParamTypes(fn.generics, info: &sym.genericParams)
+        sym.wherePredicates = applyWhere(fn.whereClause, to: &sym.genericParams, at: fn.span)
 
         sym.params = fn.params.map { p in
             FuncParamInfo(

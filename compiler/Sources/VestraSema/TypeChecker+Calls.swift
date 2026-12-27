@@ -416,6 +416,7 @@ extension TypeChecker {
                 }
             }
             verifyGenericBounds(params: f.genericParams, subst: inferredSubst, at: span)
+            checkPredicates(f.wherePredicates, in: f.declFileID, params: f.genericParams, subst: inferredSubst, at: span)
             if let fnSym = calleeFuncSymbol[calleeExpr] { checkThreadLocalAccess(fnSym, inferredSubst, at: span) }
             if let fnSym = calleeFuncSymbol[calleeExpr] {
                 let resolvedArgs = f.genericParams.compactMap { inferredSubst[$0.symbol] }

@@ -66,6 +66,7 @@ extension TypeChecker {
             }
             let fnSubst = rules.buildSubstitution(params: f.genericParams, args: fnArgs)
             verifyGenericBounds(params: f.genericParams, subst: fnSubst, at: span)
+            checkPredicates(f.wherePredicates, in: f.declFileID, params: f.genericParams, subst: fnSubst, at: span)
             subst.merge(fnSubst) { _, new in new }
             calleeFuncSymbol[exprID] = fnSym
             genericCalls.append(GenericCall(callee: fnSym, arguments: subst, span: span))

@@ -189,6 +189,9 @@ public struct SemaRules {
         }
         if let target, let info = symbols.conformances[ConformanceKey(target: target, protocolSym: protocolSym)],
            let boundTy = info.assocBindings[name] {
+            if case .nominal(_, let args) = types[base], !info.genericParams.isEmpty {
+                return substitute(boundTy, with: buildSubstitution(params: info.genericParams, args: args))
+            }
             return boundTy
         }
         return nil

@@ -132,6 +132,16 @@ extension TypeChecker {
                     }
                 }
             }
+            switch symbols[symID] {
+            case .struct(let s) where !s.wherePredicates.isEmpty:
+                checkPredicates(s.wherePredicates, in: s.declFileID, params: s.genericParams,
+                                subst: rules.buildSubstitution(params: s.genericParams, args: resolvedArgs), at: node.span)
+            case .enum(let e) where !e.wherePredicates.isEmpty:
+                checkPredicates(e.wherePredicates, in: e.declFileID, params: e.genericParams,
+                                subst: rules.buildSubstitution(params: e.genericParams, args: resolvedArgs), at: node.span)
+            default:
+                break
+            }
             return types.intern(.nominal(symID, resolvedArgs))
 
         case .array(let countExpr, let elemExpr):
@@ -360,7 +370,7 @@ extension TypeChecker {
         case .ident(let name):
             if let gpSym = genericScope[name] {
                 // A type parameter in brackets is a type, not a constant.
-                if case .genericConstParam = symbols[gpSym] { return .param(gpSym) }
+                if case .genericConstParam = symbols[gpSym] { return constBindings[gpSym] ?? .param(gpSym) }
                 return nil
             }
             if let sym = symbols[currentModule].members[name], case .const(let c) = symbols[sym] {
@@ -400,6 +410,10 @@ extension TypeChecker {
         case .binary(let op, let lhs, let rhs):
             let lv = evalConstExpr(lhs)
             let rv = evalConstExpr(rhs)
+            if case .bool(let l) = lv, case .bool(let r) = rv {
+                if op == .logicalAnd { return .bool(l && r) }
+                if op == .logicalOr { return .bool(l || r) }
+            }
             if case .int(let l) = lv, case .int(let r) = rv {
                 switch op {
                 case .eq: return .bool(l == r)
