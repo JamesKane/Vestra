@@ -97,6 +97,10 @@ A66	ways/A66.vst	reject	added	pass	linear-not-consumed	5.5	Added 2026-12-27.
 A67	ways/A67.vst	reject	added	pass	type-mismatch	7.3	Added 2026-12-27.
 A68	ways/A68.vst	reject	added	pass	invalid-ordering	12.2	Added 2026-12-27.
 A69	ways/A69.vst	reject	added	pass	duplicate-conformance	10	Added 2026-12-27.
+A70	ways/A70.vst	reject	added	pass	use-before-init	5.7	Added 2026-12-27.
+A71	ways/A71.vst	reject	added	pass	type-mismatch	5.7	Added 2026-12-27.
+A72	ways/A72.vst	reject	added	pass	type-mismatch	7.3	Added 2026-12-27.
+A73	ways/A73.vst	reject	added	pass	duplicate-member	7.3	Added 2026-12-27.
 X1	extra/X1.vst	reject	extra	pass	interrupt-row	8.2	
 X2	extra/X2.vst	reject	extra	pass	use-after-move	7.3	A RawCell[T] is Sendable when T is, so only the second use is an error.
 X3	extra/X3.vst	accept	extra	pass			
@@ -113,6 +117,7 @@ X13	extra/X13.vst	accept	extra	pass		3	Added 2026-12-27.
 X14	extra/X14.vst	accept	extra	pass		4.1	Added 2026-12-27.
 X15	extra/X15.vst	accept	extra	pass		9	Added 2026-12-27.
 X16	extra/X16.vst	accept	extra	pass		6.1	Added 2026-12-27.
+X17	extra/X17.vst	accept	extra	pass		5.6	Added 2026-12-27.
 F1	effects/F1.vst	accept	effects	pass		9	
 F2	effects/F2.vst	accept	effects	pass		12.6	
 F3	effects/F3.vst	accept	effects	pass		12.6	

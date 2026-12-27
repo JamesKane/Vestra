@@ -159,6 +159,7 @@ public capability struct CanSleep {
 
 public func sleepHere() using CanSleep {}
 
+@repr(C)
 public struct TrapFrame {
     public var x0: UInt64
 }

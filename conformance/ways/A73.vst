@@ -1,0 +1,12 @@
+// A73: give two members of a protocol one name
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+protocol Job {
+    type Value
+    throws Failure // @ok
+    throws Value // @bad
+    func run() -> Value
+}
+
+public func caseBody() {}

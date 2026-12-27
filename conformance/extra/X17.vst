@@ -1,0 +1,28 @@
+// X17: change what a `match inout` holds once its binding is no longer used, and nested `inout` names
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+enum State {
+    case waiting(left: Int)
+    case done
+}
+
+func step(_ s: inout State) {
+    match inout s {
+        case .waiting(inout n): {
+            n -= 1
+            if n == 0 { s = .done }
+        }
+        case .done: ()
+    }
+}
+
+public func caseBody() {
+    var s: State = .waiting(left: 1)
+    step(&s)
+    var pairs: [2](Int, Int) = [(1, 2), (3, 4)]
+    for inout (a, let b) in pairs { a += b }
+    let least: Int
+    if pairs[0].0 < pairs[1].0 { least = pairs[0].0 } else { least = pairs[1].0 }
+    let twice = least * 2
+}

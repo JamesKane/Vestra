@@ -21,7 +21,7 @@ early-destruction reports as not reproduced.
 | 07 | Per-function CPU features | **Specified** (§12.3): `@cpu` |
 | 08 | C data symbols, weak definitions | **Specified** (§4.3): `@extern("C") static`, optionally `@weak`. Before 2026-12-26 this row said "probably expressible", which was wrong |
 | 09 | Thread-local variables | **Specified** (§4.3): `@thread_local static`, reached only through a callback that cannot suspend |
-| 10 | One definition per global | **Specified** within one program (§4.3). No dynamic-linking model |
+| 10 | One definition per global | **Specified** within one program (§4.3). Dynamic linking is required, and not designed yet (§16) |
 | 11 | Large C arrays | **Does not arise:** there is no C header import, and so no check of a layout against C headers |
 | 12 | Atomics on existing memory | **Specified** (§12.1) |
 | S1 | Volatile and interior mutability | **Specified:** access width and compiler ordering (§12.2), barriers as `asm` in a library (§12.3), `RawCell` (§12.4), and `atomicFence` between cores (§12.2, unreviewed) |

@@ -120,7 +120,7 @@ code), **blocked** (rests on something the spec does not define),
 | A28–A32, X5 | Written for the fourth review's findings; closed or legal on the author's reading |
 | A33–A44, X6–X8 | Written for the rules added on 2026-12-23; the author's reading only |
 | A45–A61, A63 | Written for later corrections; the author's reading only. The core calculus models what is behind A48–A61 and A63 |
-| X9–X16, A62, A64–A69 | Written for the exceptions to the feature freeze and the corrections that came from the kernel spikes and the compiler (SPEC.md §16); the author's reading only. The build has not been run on them |
+| X9–X17, A62, A64–A73 | Written for the exceptions to the feature freeze and the corrections that came from the kernel spikes and the compiler (SPEC.md §16); the author's reading only. The build has not been run on them |
 | X2 | The control is accepted, as in Rust: a type holding a `RawCell` may be moved to another core, but not shared (§7.3). It was rejected when the build above was run |
 
 ## Holes in the specification
