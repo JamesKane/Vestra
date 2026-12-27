@@ -18,6 +18,12 @@ extension TypeChecker {
                 diagnostics.error(.typeMismatch, "`toWrapping` converts between integer types only (§4.2)", at: span)
             }
             pendingBuiltinCalls[exprID] = .numericConvert(targetType: targetTy)
+            if case .member(_, let conversion) = currentAST.arena[baseExpr].kind {
+                if conversion == "toChecked" { return types.function(returnType: types.optional(targetTy)) }
+                if conversion == "toSaturating" && targetTy != types.errorType && !types.isInteger(targetTy) {
+                    diagnostics.error(.typeMismatch, "`toSaturating` converts to an integer (§4.2)", at: span)
+                }
+            }
             return types.function(returnType: targetTy)
         }
 

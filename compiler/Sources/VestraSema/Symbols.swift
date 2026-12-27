@@ -606,6 +606,20 @@ public final class SymbolTable {
         panicFn.params = [FuncParamInfo(label: nil, name: "msg", mode: .read, type: types.strConstType, hasDefault: false)]
         mods[0].members["panic"] = addSym(.func(panicFn))
 
+        // §12.2
+        var compilerFenceFn = FuncSymbol(
+            name: "compilerFence", visibility: .public, attributes: [], isComptime: false, isStatic: false, receiverMode: nil,
+            declFileID: dummyFile, declModuleID: coreMod, ownerType: nil, span: dummySpan, returnType: types.unitType,
+            isBuiltin: true)
+        compilerFenceFn.params = []
+        mods[0].members["compilerFence"] = addSym(.func(compilerFenceFn))
+        var atomicFenceFn = FuncSymbol(
+            name: "atomicFence", visibility: .public, attributes: [], isComptime: false, isStatic: false, receiverMode: nil,
+            declFileID: dummyFile, declModuleID: coreMod, ownerType: nil, span: dummySpan, returnType: types.unitType,
+            isBuiltin: true)
+        atomicFenceFn.params = [FuncParamInfo(label: nil, name: "order", mode: .read, type: types.intern(.nominal(memoryOrderSym, [])), hasDefault: false)]
+        mods[0].members["atomicFence"] = addSym(.func(atomicFenceFn))
+
         var assertFn = FuncSymbol(
             name: "assert",
             visibility: .public,

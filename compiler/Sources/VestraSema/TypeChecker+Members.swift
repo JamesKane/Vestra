@@ -20,7 +20,7 @@ extension TypeChecker {
 
         case .primitive(let p):
             if p.isNumeric {
-                if name == "to" || name == "toWrapping" {
+                if name == "to" || name == "toWrapping" || name == "toChecked" || name == "toSaturating" {
                     pendingBuiltinCalls[exprID] = .numericConvert(targetType: nil)
                     return types.function(returnType: types.errorType)
                 }
@@ -50,6 +50,12 @@ extension TypeChecker {
             }
             if p == .strConst && name == "str" {
                 return types.function(returnType: types.strType)
+            }
+            if p == .str || p == .strConst {
+                if name == "count" { return types.intType }
+                if name == "bytes" {
+                    return types.function(isNoPanic: true, returnType: types.intern(.nominal(symbols.spanSym, [.type(types.intern(.primitive(.uint8)))])))
+                }
             }
             if p == .str && name == "baseAddress" {
                 return types.uintType
@@ -246,6 +252,7 @@ extension TypeChecker {
                     requireExtensionBounds(f, subst, name: name, at: span)
                     return funcType(of: f, subst: subst)
                 }
+                if name == "rawValue", let raw = e.rawType { return raw }
                 diagnostics.error(.noMember, "enum `\(e.name)` has no member `\(name)`", at: span)
                 return types.errorType
 
@@ -446,6 +453,10 @@ extension TypeChecker {
                 if let mSym = e.staticMethods[name], case .func(let f) = symbols[mSym] {
                     checkVisibility(of: mSym, name: name, at: span)
                     return funcType(of: f, subst: [:])
+                }
+                // `E.from(raw:)` yields the case that has the value, if one does (§6.3).
+                if name == "from", let raw = e.rawType {
+                    return types.function(isNoPanic: true, params: [FnParamType(mode: .read, type: raw)], returnType: types.optional(inner))
                 }
                 diagnostics.error(.noMember, "enum `\(e.name)` has no static member `\(name)`", at: span)
                 return types.errorType

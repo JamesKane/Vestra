@@ -1465,7 +1465,7 @@ private final class FnLowerCtx {
         // `.to[T]()` / `.toWrapping[T]()`
         if case .bracketApply(let innerCallee, _) = ast.arena[calleeExpr].kind,
            case .member(let recvExpr, let mName) = ast.arena[innerCallee].kind,
-           (mName == "to" || mName == "toWrapping")
+           ["to", "toWrapping", "toChecked", "toSaturating"].contains(mName)
         {
             _ = lowerExpr(recvExpr, mode: .read)
             if mName == "to" && !isLosslessConversion(from: exprType(recvExpr), to: resultType) { emit(.checkedCast(span: span)) }
@@ -1475,8 +1475,8 @@ private final class FnLowerCtx {
         if case .member(let recvExpr, let mName) = ast.arena[calleeExpr].kind {
             let recvTy = exprType(recvExpr)
 
-            // `a.span()` / `a.mutSpan()`
-            if mName == "span" || mName == "mutSpan" {
+            // `a.span()` / `a.mutSpan()`, and the bytes of a `Str`
+            if mName == "span" || mName == "mutSpan" || (mName == "bytes" && recvTy == builder.program.types.strType) {
                 let isMut = (mName == "mutSpan")
                 let recvVal = lowerExpr(recvExpr, mode: isMut ? .inout : .read)
                 let dst = makeTemp(type: resultType, span: span)
@@ -1486,7 +1486,7 @@ private final class FnLowerCtx {
             }
 
             // `StrConst.str()` -> static data view (empty/unbounded)
-            if mName == "str" && recvTy == builder.program.types.strConstType {
+            if (mName == "str" || mName == "bytes") && recvTy == builder.program.types.strConstType {
                 _ = lowerExpr(recvExpr, mode: .read)
                 let dst = makeTemp(type: resultType, span: span)
                 return LoweredValue(operand: .local(dst), type: resultType, localID: dst)

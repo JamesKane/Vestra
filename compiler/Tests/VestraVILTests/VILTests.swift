@@ -651,3 +651,25 @@ extension VILTests {
         #expect(!checkVIL("module m\nfunc f[T: Primitive](_ x: T) -> (T, T) { (x, x) }").2.hasErrors)
     }
 }
+
+extension VILTests {
+    @Test func conversionAndEnumBuiltins() {
+        let source = """
+        module m
+        enum E: UInt8 { case a = 1 }
+        func f(_ x: Int, _ e: E, _ s: StrConst, _ t: Str) -> Int {
+            let _ = x.toChecked[UInt8]()
+            let _ = x.toSaturating[UInt8]()
+            let _ = e.rawValue
+            let _ = E.from(raw: 1)
+            let _ = t.bytes()
+            compilerFence()
+            atomicFence(.seqCst)
+            return s.count + t.count
+        }
+        """
+        let diagnostics = checkVIL(source).2
+        #expect(!diagnostics.hasErrors)
+        #expect(checkVIL("module m\nfunc f() { atomicFence(.relaxed) }").2.hasErrors)
+    }
+}
