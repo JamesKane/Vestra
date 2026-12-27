@@ -544,6 +544,7 @@ class Checker:
                 y = self.temp(View(m, zt), b); self.born(y)
                 own = self.vars[z].bound if nonescaping(zt) else frozenset(); place = b - own
                 if zt[:2] == ("view", "w") and not (self.rules.temp_view and views_a_view(f.out)): place = set()
+                if f.name[:6] in ("split_", "chunks"): place = set()     # M15: pieces view the array, never the span
             elif a[0] != mode: raise Reject("type", "mode")
             elif mode == "read" and type_at(self.need(a[1][0]).t, a[1][1:])[0][0] == "fun":
                 ft = type_at(self.vars[a[1][0]].t, a[1][1:])[0]

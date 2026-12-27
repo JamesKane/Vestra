@@ -530,11 +530,11 @@ time a span views a range of cells, and an index picked by chance stands for `a[
 - Elements of an array at different constants are independent (§5.3 rule 4); any other two indexes overlap, and so do all elements
   reached through a span.
 - An element at a constant index can be known to be `nil`, one at a dynamic index never.
-- Pieces hold what the split span held, and the span. A chunk holds what its sequence did, but not the sequence.
+- Pieces hold what the split span held, and the span if it has a name. A chunk holds what its sequence did, but not the sequence.
 - A loop holds its array until it ends. One that consumes a linear array cannot be left.
 - A closure that uses `a[i]` captures all of `a`.
 
-All 29 hand-written programs do as expected. `run.py arrays` found 0 that went wrong among 37,359 accepted programs (776,000
+All 31 hand-written programs do as expected. `run.py arrays` found 0 that went wrong among 37,359 accepted programs (776,000
 statements). Each rule was broken in turn:
 
 | Broken rule | Found after |
@@ -546,6 +546,9 @@ statements). Each rule was broken in turn:
 | A chunk does not hold what the sequence does | 3 |
 | A loop does not hold its array | 1 |
 | A loop over a linear array may be left | 162 |
+
+After the exception for pieces of a temporary span (M15) the search ran again from other seeds: 0 of 28,001 went wrong, and each broken rule was found
+within 1,400 programs.
 
 The first generator missed the third of these and never called `next`; it now has setups aimed at both. Pieces of
 arrays of `MutSpan`s are the least exercised.

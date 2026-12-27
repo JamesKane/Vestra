@@ -199,6 +199,8 @@ ARRAYS = [
     ("N6 split, both pieces used", True, sliced(split_, add("p.l.*.@0"), add("p.r.*.@?"), add("p.l.*.@0"), add("s.*.@0"))),
     ("A27 the span is used while pieces live", False, sliced(split_, add("p.l.*.@0"), add("s.*.@1"), add("p.r.*.@0"))),
     ("N7 split of a temporary", True, go(let("p", call("split_i", ("itemp", mspan("a")))), add("p.l.*.@0"), add("p.r.*.@0"), add("a.#0"))),
+    ("N7b the same, of an array of spans", True, [main(let("i", I), let("a", ("array", [br("r", "i")] * 3)), let("p", call("split_r", ("itemp", mspan("a")))), use(rd("p.l.*.@0")), use(rd("p.r.*.@0")))]),
+    ("N7c the array is used while those pieces live", False, [main(let("i", I), let("a", ("array", [br("r", "i")] * 3)), let("p", call("split_r", ("itemp", mspan("a")))), use(rd("a.#0")), use(rd("p.l.*.@0")))]),
     ("N8 chunks live side by side", True, sliced(let("c", call("chunks_i", io("s"))), let("x", call("next_i", io("c"))), let("y", call("next_i", io("c"))), use(io("x")), use(io("y")), use(io("x")))),
     ("N9 the span is used while a chunk lives", False, sliced(let("c", call("chunks_i", io("s"))), let("x", call("next_i", io("c"))), add("s.*.@0"), use(io("x")))),
     ("A16 a slot filled at a dynamic index", False, slots(("put", v("a.#?"), L1), ("assign", v("a.#0"), ("nil", LL)), empty("a"))),
