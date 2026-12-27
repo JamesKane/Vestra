@@ -187,4 +187,25 @@ struct GenericsAuditTests {
         #expect(!found.contains { $0.contains("cannot assign") })
         #expect(!found.isEmpty)
     }
+
+    @Test("A constant that recurses without end is an error, not a crash")
+    func endlessRecursion() {
+        let diags = DiagnosticEngine()
+        let sm = SourceManager()
+        let source = "module t\ncomptime func r(_ n: Int) -> Int { r(n + 1) }\nconst X = r(0)\n"
+        let fid = sm.addFile(path: "test.vst", content: source)
+        let ast = Parser.parse(file: sm.file(for: fid), diagnostics: diags)
+        let typed = TypeChecker(diagnostics: diags, target: .macOSArm64).check(libFiles: [], sourceFiles: [ast])
+        #expect(!diags.hasErrors)
+        let comptime = ComptimeEvaluator(program: typed, diagnostics: diags)
+        comptime.maxCallDepth = 5
+        _ = comptime.runAll()
+        #expect(diags.diagnostics.contains { $0.message.contains("nested more than 5 deep") })
+    }
+
+    @Test("A closure's row is inferred against a `some` bound (§8.2)")
+    func someRow() {
+        let found = diagnose("capability struct Db {}\nfunc run[using C](_ f: sink some () using C -> Unit) using C { f() }\nfunc use() using Db {}\nfunc g() using Db { run({ use() }) }")
+        #expect(found == [])
+    }
 }

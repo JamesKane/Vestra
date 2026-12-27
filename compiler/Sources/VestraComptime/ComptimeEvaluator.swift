@@ -51,6 +51,10 @@ public final class ComptimeEvaluator {
     }
 
     private var steps: Int = 0
+    /// Each call nests the interpreter, so how deep calls go is bounded before
+    /// the compiler's own stack is.
+    public var maxCallDepth = 2000
+    private var callDepth = 0
     private var constCache: [SymbolID: ComptimeValue] = [:]
     private var constEvaluating: Set<SymbolID> = []
     private var expandedDerives: [ExpandedDerive] = []
@@ -1657,6 +1661,12 @@ public final class ComptimeEvaluator {
             calleeFrame.bind(param.name, argVals[i])
         }
 
+        guard callDepth < maxCallDepth else {
+            throw EvalSignal.fail(
+                tag: .comptimeAssert, message: "`comptime` calls are nested more than \(maxCallDepth) deep in `\(fSym.name)`", span: span)
+        }
+        callDepth += 1
+        defer { callDepth -= 1 }
         do {
             return try evalBlock(body, frame: calleeFrame)
         } catch EvalSignal.returnValue(let rv) {

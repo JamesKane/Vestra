@@ -205,11 +205,11 @@ public struct SemaRules {
             return types.intern(.tuple(elems.map { substitute($0, with: subst) }))
         case .errorSet(let members):
             return types.errorSet(members.map { substitute($0, with: subst) }) ?? types.neverType
-        case .someBound(let bounds, let origin?):
-            let arguments = origin.arguments.map { substitute(argument: $0, with: subst) }
-            return types.intern(.someBound(
-                bounds.map { substitute($0, with: subst) },
-                of: OpaqueOrigin(function: origin.function, arguments: arguments)))
+        case .someBound(let bounds, let origin):
+            let owned = origin.map {
+                OpaqueOrigin(function: $0.function, arguments: $0.arguments.map { substitute(argument: $0, with: subst) })
+            }
+            return types.intern(.someBound(bounds.map { substitute($0, with: subst) }, of: owned))
         case .closure(let index):
             // A closure checked against a signature with parameters in it (§8.2).
             let info = types.closures[index]
