@@ -681,3 +681,20 @@ extension VILTests {
         #expect(checkVIL(prelude + "{ let _ = a + a }").2.hasErrors)
     }
 }
+
+extension VILTests {
+    @Test func unalignedAccessAndLoadAs() {
+        let source = """
+        module m
+        func g() {}
+        func f(_ p: MutPtr[UInt32], _ b: Span[UInt8]) using RawMemory -> UInt {
+            let v = p.loadUnaligned()
+            p.storeUnaligned(v)
+            let _ = b.loadAs[UInt32](at: 0)
+            let h: fn() -> Unit = g
+            return h.address
+        }
+        """
+        #expect(!checkVIL(source).2.hasErrors)
+    }
+}

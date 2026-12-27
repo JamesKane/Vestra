@@ -27,6 +27,15 @@ extension TypeChecker {
             return types.function(returnType: targetTy)
         }
 
+        // `bytes.loadAs[T](at: i)`
+        if case .loadAs = pendingBuiltinCalls[baseExpr] {
+            let target = args.first.map { resolveBracketArgAsType($0) } ?? types.errorType
+            if target != types.errorType && !rules.conforms(target, to: symbols.trivialProtoSym, typeParamBounds: typeParamBounds) {
+                diagnostics.error(.typeMismatch, "`loadAs` needs a `Trivial` type (§4.2)", at: span)
+            }
+            return types.function(params: [FnParamType(mode: .read, type: types.intType)], returnType: types.optional(target))
+        }
+
         // `p.cast[U]()`
         if case .ptrCast(let ptrSym) = pendingBuiltinCalls[baseExpr] {
             let elemTy = args.first.map { resolveBracketArgAsType($0) } ?? types.errorType

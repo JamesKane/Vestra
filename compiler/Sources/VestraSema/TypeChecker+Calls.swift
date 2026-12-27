@@ -51,6 +51,10 @@ extension TypeChecker {
                 return targetTy ?? types.errorType
             case .typeOf:
                 return types.intern(.nominal(symbols.typeSym, []))
+            case .loadAs:
+                // Reached only without the type it loads.
+                diagnostics.error(.typeMismatch, "`loadAs` names its type, as in `loadAs[UInt32](at:)`", at: span)
+                return types.errorType
             case .ptrFromAddress(let ptrSym, let elemTy):
                 requireBuiltinCapability(["RawMemory"], operation: "`fromAddress`", at: span)
                 if let arg = args.first {

@@ -143,6 +143,7 @@ public final class TypeChecker {
         case none
         case numericConvert(targetType: TypeID?)
         case typeOf
+        case loadAs
         case ptrFromAddress(ptrSym: SymbolID, elemType: TypeID)
         case rawMemoryOp(params: [FnParamType], returnType: TypeID, opName: String)
         case volatileLoad(explicitType: TypeID?)

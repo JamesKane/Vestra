@@ -18,6 +18,9 @@ extension TypeChecker {
         case .metatype(let inner):
             return lookupStaticMember(on: inner, name: name, exprID: exprID, at: span)
 
+        case .function(let traits, _, _, _, _, _, _, _) where traits.contains(.pointer) && name == "address":
+            return types.uintType
+
         case .primitive(let p):
             if p.isNumeric {
                 if name == "to" || name == "toWrapping" || name == "toChecked" || name == "toSaturating" {
@@ -159,11 +162,24 @@ extension TypeChecker {
             }
             if sym == symbols.ptrSym || sym == symbols.mutPtrSym {
                 let elemTy = args.first.flatMap { if case .type(let t) = $0 { return t } else { return nil } } ?? types.errorType
-                if ["load", "store", "initialize", "take"].contains(name), let at = currentAST.arena[exprID].span as SourceSpan? {
+                if ["load", "store", "initialize", "take", "loadUnaligned", "storeUnaligned"].contains(name), let at = currentAST.arena[exprID].span as SourceSpan? {
                     checkPointerElement(elemTy, operation: "`\(name)`", at: at)
                 }
                 if name == "address" {
                     return types.uintType
+                }
+                if (name == "loadUnaligned" || name == "storeUnaligned") && elemTy != types.errorType
+                    && !rules.conforms(elemTy, to: symbols.trivialProtoSym, typeParamBounds: typeParamBounds) {
+                    diagnostics.error(.typeMismatch, "`\(name)` needs a `Trivial` element (§12.1)", at: currentAST.arena[exprID].span)
+                }
+                if name == "loadUnaligned" {
+                    pendingBuiltinCalls[exprID] = .rawMemoryOp(params: [], returnType: elemTy, opName: "`loadUnaligned`")
+                    return types.function(returnType: elemTy)
+                }
+                if name == "storeUnaligned" && sym == symbols.mutPtrSym {
+                    let ps = [FnParamType(mode: .sink, type: elemTy)]
+                    pendingBuiltinCalls[exprID] = .rawMemoryOp(params: ps, returnType: types.unitType, opName: "`storeUnaligned`")
+                    return types.function(params: ps, returnType: types.unitType)
                 }
                 if name == "offset" || name == "byteOffset" {
                     let ps = [FnParamType(mode: .read, type: types.intType)]
@@ -197,6 +213,11 @@ extension TypeChecker {
             }
             if sym == symbols.spanSym || sym == symbols.mutSpanSym {
                 let elemTy = args.first.flatMap { if case .type(let t) = $0 { return t } else { return nil } } ?? types.errorType
+                // §4.2: reinterpret bytes of a buffer.
+                if name == "loadAs" && elemTy == types.intern(.primitive(.uint8)) {
+                    pendingBuiltinCalls[exprID] = .loadAs
+                    return types.function(returnType: types.errorType)
+                }
                 if name == "count" { return types.intType }
                 if name == "baseAddress" { return types.uintType }
                 if name == "pointer" {
