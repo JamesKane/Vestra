@@ -429,6 +429,15 @@ extension TypeChecker {
         }
     }
 
+    /// The bounds of a type parameter, which may be a function type (§7.2).
+    func resolveTypeBounds(_ expr: TypeExprID?) -> [TypeID] {
+        guard let expr else { return [] }
+        if case .composition(let parts) = currentAST.arena[expr].kind {
+            return parts.map { resolveBound($0) }
+        }
+        return [resolveBound(expr)]
+    }
+
     func resolveBounds(_ expr: TypeExprID?) -> [TypeID] {
         guard let expr else { return [] }
         if case .composition(let parts) = currentAST.arena[expr].kind {
@@ -745,7 +754,7 @@ extension TypeChecker {
         // Bounds written in the header.
         for generic in generics {
             if case .type(let name, let bound) = generic.kind, let param = genericScope[name] {
-                bounds[param, default: []] += resolveBounds(bound)
+                bounds[param, default: []] += resolveTypeBounds(bound)
             }
         }
         for (param, list) in bounds {
@@ -820,7 +829,8 @@ extension TypeChecker {
                 diagnostics.error(.typeMismatch, "`\(name)` is not, by itself and once, an argument of the extended type (§7.2)", at: span)
                 continue
             }
-            let bounds = resolveBounds(bound)
+            let bounds: [TypeID]
+            if case .type = generic.kind { bounds = resolveTypeBounds(bound) } else { bounds = resolveBounds(bound) }
             if !bounds.isEmpty {
                 constraints.bounds[param, default: []] += bounds
                 typeParamBounds[param, default: []] += bounds

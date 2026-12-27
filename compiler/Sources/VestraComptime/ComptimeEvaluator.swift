@@ -257,23 +257,9 @@ public final class ComptimeEvaluator {
         }
 
         // 6. Evaluate protocol `comptime { ... }` conformance requirements (§7.3, §10).
-        for check in program.protocolComptimeChecks {
-            guard case .protocol(let proto) = program.symbols[check.protocolSym] else { continue }
-            for req in proto.comptimeRequirements {
-                guard let ast = program.asts[req.fileID],
-                      let modID = program.fileModules[req.fileID] else { continue }
-                let label = "conformance of `\(program.types.format(check.targetType, symbols: program.symbols))` to `\(proto.name)`"
-                runTopLevelComptimeBlock(
-                    req.block,
-                    fileID: req.fileID,
-                    ast: ast,
-                    moduleID: modID,
-                    typeSubst: [:],
-                    selfType: check.targetType,
-                    instantiationLabel: label,
-                    reportSpanOverride: check.span
-                )
-            }
+        // Those of a generic target run with its instantiations, in `checkType`.
+        for check in program.protocolComptimeChecks where program.rules.isFixed(.type(check.targetType)) {
+            runRequirements(check, of: check.targetType, at: check.span)
         }
 
         // 7. Expand & validate `derive(P) for T` declarations (§10).
@@ -395,6 +381,25 @@ public final class ComptimeEvaluator {
     }
 
     /// The `where` of every concrete type the program writes or builds (§7.2).
+    private func runRequirements(_ check: ProtocolComptimeCheck, of type: TypeID, at span: SourceSpan) {
+        guard case .protocol(let proto) = program.symbols[check.protocolSym] else { return }
+        for req in proto.comptimeRequirements {
+            guard let ast = program.asts[req.fileID],
+                  let modID = program.fileModules[req.fileID] else { continue }
+            let label = "conformance of `\(program.types.format(type, symbols: program.symbols))` to `\(proto.name)`"
+            runTopLevelComptimeBlock(
+                req.block,
+                fileID: req.fileID,
+                ast: ast,
+                moduleID: modID,
+                typeSubst: [:],
+                selfType: type,
+                instantiationLabel: label,
+                reportSpanOverride: span
+            )
+        }
+    }
+
     private func checkTypePredicates() {
         for fileID in program.fileOrder {
             guard let ast = program.asts[fileID], let types = program.exprTypes[fileID] else { continue }
@@ -446,6 +451,12 @@ public final class ComptimeEvaluator {
             }
             let subst = program.rules.buildSubstitution(params: params, args: args)
             checkPredicates(predicates, in: file, typeSubst: subst, at: span)
+            // §7.3: each instantiation that conforms is a conformance.
+            for check in program.protocolComptimeChecks where !program.rules.isFixed(.type(check.targetType)) {
+                guard case .nominal(symbol, _) = program.types[check.targetType],
+                      program.rules.conforms(type, to: check.protocolSym) else { continue }
+                runRequirements(check, of: type, at: span)
+            }
             for type in held { checkType(program.rules.substitute(type, with: subst), at: span, depth: depth + 1) }
         default:
             break

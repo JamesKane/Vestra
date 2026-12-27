@@ -461,13 +461,15 @@ extension TypeChecker {
             inferredSubst[v] = .errors(types.errorMembers(types.errorSet(members)))
         }
 
-        for (i, var argTy) in argTypes.sorted(by: { $0.key < $1.key }) {
+        // A literal was checked against a type that still had parameters in it.
+        for (i, argTy) in argTypes where isClosureLiteral(args[i].expr) {
+            let settled = rules.substitute(argTy, with: inferredSubst)
+            argTypes[i] = settled
+            exprTypes[currentFile]?[args[i].expr] = settled
+            for (v, filled) in inferredSubst where filled == .type(argTy) { inferredSubst[v] = .type(settled) }
+        }
+        for (i, argTy) in argTypes.sorted(by: { $0.key < $1.key }) {
             let finalParamTy = rules.substitute(fnParams[slots[i]].type, with: inferredSubst)
-            if isClosureLiteral(args[i].expr) {
-                // The literal was checked against a type that still had parameters in it.
-                argTy = rules.substitute(argTy, with: inferredSubst)
-                exprTypes[currentFile]?[args[i].expr] = argTy
-            }
             checkAssignable(from: argTy, to: finalParamTy, at: args[i].span)
             checkFunctionValueViewBounds(exprID: args[i].expr, targetType: finalParamTy, at: args[i].span)
         }

@@ -1652,6 +1652,19 @@ private final class FnLowerCtx {
 
     // MARK: - Call Lowering (§5.4, §5.6)
 
+    /// What a value of `type` is called as: its own signature, or the function type
+    /// that bounds it (§7.2).
+    private func signature(of type: TypeID) -> TypeID {
+        if let info = builder.program.types.closureInfo(type) { return info.signature }
+        let bounds: [TypeID]
+        switch builder.program.types[type] {
+        case .typeParam(let param): bounds = typeParamBounds[param] ?? []
+        case .someBound(let written): bounds = written
+        default: return type
+        }
+        return bounds.first { if case .function = builder.program.types[$0] { return true } else { return false } } ?? type
+    }
+
     private func lowerCall(
         calleeExpr: ExprID,
         args: [CallArg],
@@ -1933,7 +1946,7 @@ private final class FnLowerCtx {
             paramModes = f.params.map(\.mode)
             paramNames = f.params.map(\.name)
             declaredParamTypes = f.params.map(\.type)
-        } else if case .function(_, _, _, _, let fnParams, _, let thrown, let result) = builder.program.types[calleeTy] {
+        } else if case .function(_, _, _, _, let fnParams, _, let thrown, let result) = builder.program.types[signature(of: calleeTy)] {
             declaredResults = [result] + (thrown.map { [$0] } ?? [])
             paramModes = fnParams.map(\.mode)
             paramNames = fnParams.enumerated().map { "arg\($0.offset)" }
@@ -1988,7 +2001,7 @@ private final class FnLowerCtx {
         }
 
         var calleeRow = fSym?.capabilities ?? []
-        if fSym == nil, case .function(_, _, _, _, _, let row, _, _) = builder.program.types[calleeTy] { calleeRow = row }
+        if fSym == nil, case .function(_, _, _, _, _, let row, _, _) = builder.program.types[signature(of: calleeTy)] { calleeRow = row }
         for entry in calleeRow {
             guard let (name, type) = capabilityValue(entry.cap), let local = lookupLocal(name) else { continue }
             let mode: ParamMode = entry.isInout ? .inout : .read

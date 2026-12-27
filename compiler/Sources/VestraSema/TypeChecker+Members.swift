@@ -294,6 +294,7 @@ extension TypeChecker {
                     }
                     return funcType(of: f, subst: subst)
                 }
+                if let adopted = adoptedMember(name, of: baseTy, isStatic: false, exprID: exprID, at: span) { return adopted }
                 diagnostics.error(.noMember, "type `\(s.name)` has no member `\(name)`", at: span)
                 return types.errorType
 
@@ -313,6 +314,7 @@ extension TypeChecker {
                     return funcType(of: f, subst: [:])
                 }
                 if name == "rawValue", let raw = e.rawType { return raw }
+                if let adopted = adoptedMember(name, of: baseTy, isStatic: false, exprID: exprID, at: span) { return adopted }
                 diagnostics.error(.noMember, "enum `\(e.name)` has no member `\(name)`", at: span)
                 return types.errorType
 
@@ -529,6 +531,7 @@ extension TypeChecker {
                         return rules.substitute(field.type, with: subst)
                     }
                 }
+                if let adopted = adoptedMember(name, of: inner, isStatic: true, exprID: exprID, at: span) { return adopted }
                 diagnostics.error(.noMember, "type `\(s.name)` has no static member `\(name)`", at: span)
                 return types.errorType
             case .enum(let e):
@@ -562,10 +565,41 @@ extension TypeChecker {
                 return types.errorType
             }
 
+        case .typeParam, .assocType:
+            // A `static` requirement is called on the parameter that stands for the type.
+            var bounds: [TypeID] = []
+            if case .typeParam(let param) = types[inner] { bounds = typeParamBounds[param] ?? [] }
+            if case .assocType(_, let protoSym, let member) = types[inner] {
+                bounds = rules.projectionBounds[inner] ?? []
+                if case .protocol(let p) = symbols[protoSym] { bounds += p.assocTypes[member] ?? [] }
+            }
+            if let methodTy = lookupProtocolMethod(in: bounds, selfType: inner, name: name, exprID: exprID, at: span),
+               let symbol = calleeFuncSymbol[exprID], case .func(let f) = symbols[symbol], f.isStatic {
+                return methodTy
+            }
+            fallthrough
+
         default:
             diagnostics.error(.noMember, "type `\(types.format(inner, symbols: symbols))` has no static member `\(name)`", at: span)
             return types.errorType
         }
+    }
+
+    /// A reflective default that `derive` adopted is a member of the type (§10).
+    private func adoptedMember(_ name: String, of type: TypeID, isStatic: Bool, exprID: ExprID, at span: SourceSpan) -> TypeID? {
+        guard case .nominal(let sym, _) = types[type] else { return nil }
+        let found = symbols.conformances.keys
+            .filter { key in
+                guard key.target == .nominal(sym), case .protocol(let p) = symbols[key.protocolSym],
+                      let adopted = p.reflectiveDefaults[name], case .func(let f) = symbols[adopted.symID] else { return false }
+                return f.isStatic == isStatic && rules.conforms(type, to: key.protocolSym, typeParamBounds: typeParamBounds)
+            }
+            .map(\.protocolSym).sorted()
+        guard let proto = found.first else { return nil }
+        if found.count > 1 {
+            diagnostics.error(.duplicateMember, "`\(name)` is a member of more than one protocol of `\(types.format(type, symbols: symbols))`", at: span)
+        }
+        return lookupProtocolMethod(in: [types.intern(.nominal(proto, []))], selfType: type, name: name, exprID: exprID, at: span)
     }
 
     /// A method of a generic extension exists where the extension's bounds hold (§7.2).

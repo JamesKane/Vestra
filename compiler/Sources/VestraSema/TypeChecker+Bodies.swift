@@ -569,8 +569,12 @@ extension TypeChecker {
                !nonescaping && !traits.contains(.pointer) {
                 bound = annotated
             }
-            let rawValTy = checkExpr(valExpr, expected: bound ?? annotated)
-            let finalTy = bound != nil ? rawValTy : annotated ?? types.defaultLiteralType(rawValTy)
+            // On a local `some` hides nothing: it is a bound the value is held to (§7.3).
+            var isOpaque = false
+            if let annotated, case .someBound = types[annotated] { isOpaque = true }
+            let rawValTy = checkExpr(valExpr, expected: bound ?? (isOpaque ? nil : annotated))
+            if isOpaque { bound = annotated }
+            let finalTy = bound != nil ? types.defaultLiteralType(rawValTy) : annotated ?? types.defaultLiteralType(rawValTy)
             // A literal with no context type is an `Int`, and fits one.
             if annotated == nil && rawValTy == types.intLiteralType, case .intLiteral(let raw) = currentAST.arena[valExpr].kind {
                 checkLiteralRange(raw, negated: false, types.intType, at: currentAST.arena[valExpr].span)

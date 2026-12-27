@@ -214,6 +214,14 @@ public struct SemaRules {
             return types.intern(.tuple(elems.map { substitute($0, with: subst) }))
         case .errorSet(let members):
             return types.errorSet(members.map { substitute($0, with: subst) }) ?? types.neverType
+        case .closure(let index):
+            // A closure checked against a signature with parameters in it (§8.2).
+            let info = types.closures[index]
+            let signature = substitute(info.signature, with: subst)
+            if signature == info.signature { return typeID }
+            return types.closure(ClosureInfo(
+                signature: signature, captures: info.captures, isLinear: info.isLinear,
+                changesCaptures: info.changesCaptures))
         case .function(let s, let np, let ne, let br, let ps, let caps, let th, let ret):
             return types.function(
                 traits: s,

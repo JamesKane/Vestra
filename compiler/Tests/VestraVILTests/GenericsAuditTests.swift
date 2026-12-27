@@ -1,4 +1,5 @@
 import Testing
+import VestraComptime
 import VestraCore
 import VestraDiagnostics
 import VestraSema
@@ -12,6 +13,7 @@ private func diagnose(_ body: String) -> [String] {
     let fid = sm.addFile(path: "test.vst", content: "module t\n\(body)\n")
     let ast = Parser.parse(file: sm.file(for: fid), diagnostics: diags)
     let typed = TypeChecker(diagnostics: diags, target: .macOSArm64).check(libFiles: [], sourceFiles: [ast])
+    if !diags.hasErrors { _ = ComptimeEvaluator(program: typed, diagnostics: diags).runAll() }
     if !diags.hasErrors {
         VILVerifier(program: typed, diagnostics: diags).verifyAll(VILBuilder(program: typed, diagnostics: diags).buildAll())
     }
@@ -77,6 +79,46 @@ struct GenericsAuditTests {
         "protocol P { func g[T](_ x: T) }\nstruct S {}\nextension S: P { func g(_ x: Int) {} }",
     ])
     func unfit(_ program: String) {
+        #expect(diagnose(program).count == 1)
+    }
+
+    @Test("Constants written with calls and constructions have their types", arguments: [
+        "comptime func dbl(_ n: Int) -> Int { n * 2 }\nfunc f() -> Int { X }\nconst X = dbl(2) + 1\nconst Y = X + 1",
+        "comptime func two() -> Int { 2 }\nconst X = two()\nfunc f() -> Int { X }",
+        "struct P { let a: Int }\nconst X = P(a: 1)\nfunc f() -> Int { X.a }",
+    ])
+    func constants(_ program: String) {
+        #expect(diagnose(program) == [])
+    }
+
+    @Test("A constant defined by itself", arguments: [
+        "comptime func f(_ a: Int) -> Int { a }\nconst A = f(B)\nconst B = f(A)",
+    ])
+    func cyclicConstant(_ program: String) {
+        #expect(diagnose(program) == ["`A` is defined in terms of itself"])
+    }
+
+    @Test("Members reached through bounds and derivations", arguments: [
+        "protocol P { static func z() -> Int }\nstruct S {}\nextension S: P { static func z() -> Int { 1 } }\nfunc f[T: P]() -> Int { T.z() }\nfunc g() { _ = f[S]() }",
+        "protocol Show { comptime func count() -> Int { 2 } }\nstruct P { let a: Int }\nderive(Show) for P\nfunc f() -> Int { P(a: 1).count() }",
+        "protocol Zero { comptime static func zero() -> Self { Self.make({ f => 0 }) } }\nstruct P { let a: Int }\nderive(Zero) for P\nfunc f() { let p: P = P.zero(); _ = p }",
+        "protocol P {}\nstruct S { let x: Int }\nextension S: P {}\nfunc f() -> Int { let s: some P = S(x: 1); let n = s.x; let t = s; _ = t; return n }",
+        "capability struct Db {}\nfunc run[using C, F: () using C -> Unit](_ f: sink F) using C { f() }\nfunc use() using Db {}\nfunc g() using Db { run({ use() }) }",
+        "func a[T, F: (sink T) -> Unit](_ x: sink T, _ g: sink F) { g(x) }\nfunc b[T](_ x: sink T, _ g: sink some (sink T) -> Unit) { g(x) }",
+        "struct W[F: () -> Unit] { let f: F }\nprotocol P { func go() }\nextension[F: () -> Unit] W[F]: P { func go() { self.f() } }",
+    ])
+    func members(_ program: String) {
+        #expect(diagnose(program).filter { !$0.contains("never uses") } == [])
+    }
+
+    @Test("A comptime requirement runs for each instantiation of a generic conformance (§7.3)")
+    func genericRequirement() {
+        let program = """
+            protocol Small { comptime { assert(Type.of(Self).size <= 4, "too big") } }
+            struct R[T] { var a: T }
+            extension[T] R[T]: Small {}
+            func g(_ r: R[UInt64]) {}
+            """
         #expect(diagnose(program).count == 1)
     }
 }
