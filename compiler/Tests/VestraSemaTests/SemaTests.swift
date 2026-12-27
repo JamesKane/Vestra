@@ -858,3 +858,17 @@ struct Guard { var n: Int
     let (_, bad, _) = checkSources(files: [("m.vst", prelude + "let n: Bool = with RawMemory { id(1) }\n 1 }")])
     #expect(bad.hasErrors)
 }
+
+@Test func aCatchArmShowsWhatAnErrorSetContains() {
+    let prelude = """
+    module m
+    struct Stop { let n: Int }
+    struct Other { let n: Int }
+    func retry[throws E: Discardable](_ body: nonescaping () throws(E) -> Int) throws(E) -> Int {
+
+    """
+    let (_, diags, sm) = checkSources(files: [("m.vst", prelude + "do { return try body() }\n catch Stop(let c) { throw c }\n catch { }\n try body() }")])
+    #expect(!diags.hasErrors, "\(diags.renderAll(using: sm))")
+    let (_, bad, _) = checkSources(files: [("m.vst", prelude + "do { return try body() }\n catch Stop(let c) { throw Other(n: 1) }\n catch { }\n try body() }")])
+    #expect(bad.hasErrors)
+}

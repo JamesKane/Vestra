@@ -315,6 +315,8 @@ extension TypeChecker {
             }
             // Errors likewise stop at the closure.
             let savedThrows = currentThrowsType, savedDo = doErrors
+            let savedShown = shownInErrorSet
+            shownInErrorSet = []
             currentThrowsType = expectedThrows
             doErrors = nil
             // Passed to a `nonescaping` parameter it borrows its captures and takes that
@@ -338,6 +340,7 @@ extension TypeChecker {
             }
             currentThrowsType = savedThrows
             doErrors = savedDo
+            shownInErrorSet = savedShown
             activeCapabilities = savedCaps
             popScope()
             _ = scopeDepthAtClosure.popLast()
@@ -485,7 +488,7 @@ extension TypeChecker {
             // `throw` returns the error from the function; a `do` catches only `try` (§9).
             let members = types.errorMembers(currentThrowsType)
             let got = types.defaultLiteralType(checkExpr(inner, expected: members.count == 1 ? members[0] : nil))
-            if members.count == 1 && types.errorMembers(got).count == 1 {
+            if members.count == 1 && types.errorMembers(got).count == 1 && !shownInErrorSet.contains(got) {
                 checkAssignable(from: got, to: members[0], at: currentAST.arena[inner].span)
             } else if got != types.errorType {
                 requirePropagable(types.errorMembers(got), verb: "`throw` returns", at: node.span)
@@ -657,7 +660,7 @@ extension TypeChecker {
 
     private func requirePropagable(_ errors: [TypeID], verb: String, at span: SourceSpan) {
         let declared = types.errorMembers(currentThrowsType)
-        for error in errors where error != types.errorType && !declared.contains(error) {
+        for error in errors where error != types.errorType && !declared.contains(error) && !shownInErrorSet.contains(error) {
             if inferredErrors != nil {
                 inferredErrors?.append(error)
                 continue
@@ -734,7 +737,16 @@ extension TypeChecker {
                 remaining = []
             }
             let target = expected ?? (bodyTy == types.neverType ? nil : bodyTy)
+            // Matching a type an abstract set need not contain shows that it does.
+            let shown = shownInErrorSet.count
+            if let pat = clause.pattern, let caught = catchTypes[currentFile]?[pat],
+               !raised.contains(caught), caught != types.errorType,
+               types.errorMembers(currentThrowsType).contains(where: isErrorSetParam)
+            {
+                shownInErrorSet.append(caught)
+            }
             let catchTy = checkBlock(clause.body, expected: target)
+            shownInErrorSet.removeSubrange(shown...)
             if let target, catchTy != types.neverType && target != types.unitType {
                 checkAssignable(from: catchTy, to: target, at: clause.span)
             }
@@ -749,6 +761,11 @@ extension TypeChecker {
         return resultTy
     }
 
+    private func isErrorSetParam(_ type: TypeID) -> Bool {
+        if case .typeParam(let s) = types[type] { return errorSetParams.contains(s) }
+        return false
+    }
+
     private func errorMember(named path: DottedName, in members: [TypeID], patternSpan span: SourceSpan) -> TypeID? {
         let name = path.joined.split(separator: ".").last.map(String.init) ?? path.joined
         let found = members.filter { member in
@@ -760,7 +777,7 @@ extension TypeChecker {
         }
         if found.count == 1 { return found[0] }
         // An error-set parameter may turn out to contain any type (§9).
-        let isAbstract = members.contains { if case .typeParam(let s) = types[$0] { return errorSetParams.contains(s) } else { return false } }
+        let isAbstract = members.contains(where: isErrorSetParam)
         if found.isEmpty && isAbstract, let sym = resolveTypeSymbol(path: path, span: span) {
             return types.intern(.nominal(sym, []))
         }

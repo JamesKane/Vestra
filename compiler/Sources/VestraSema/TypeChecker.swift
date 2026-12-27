@@ -63,6 +63,8 @@ public final class TypeChecker {
     var errorSetParams: Set<SymbolID> = []
     /// Whether an error-set parameter may be named here.
     var allowsErrorSetParam = false
+    /// Types an enclosing `catch` arm has shown an error-set parameter to contain (§9).
+    var shownInErrorSet: [TypeID] = []
     /// Type parameters of a call that its closure arguments may still determine.
     var openResultParams: Set<SymbolID> = []
     /// Captures each enclosing closure moves out of: it calls them, or passes them as `sink`.
