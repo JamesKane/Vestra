@@ -2,7 +2,7 @@
 
 *A plain-English guide to Vestra for programmers coming from C, C++, Go, Swift, or Rust. No type-theory jargon — just what the language does, why it works that way, and how to read and write it.*
 
-> **Note on status:** Vestra is a language specification under active development. The authoritative rules live in [SPEC.md](SPEC.md), and the compiler in `compiler/` does not yet implement everything shown here.
+> **Note on status:** Vestra is a language specification under active development. The authoritative rules live in [SPEC.md](SPEC.md), and the compiler in `compiler/` does not yet implement everything shown here. It checks programs, but does not produce runnable code yet.
 
 ---
 
@@ -58,6 +58,7 @@ A few things to notice right away:
 - **Bindings:**
   - `let x = 10` — immutable local variable.
   - `var x = 10` — mutable local variable.
+  - `let x: Int` — declared now, given its value later: once on every path before you use it. The first value is always the whole thing, so you can't build a struct up field by field.
   - `const LIMIT: Int = 64` — compile-time constant.
   - `static COUNTER: Atomic[Int] = Atomic(0)` — fixed-address global storage, always initialized at compile time (never with hidden startup code). Plain mutable globals do not exist.
 
@@ -66,7 +67,7 @@ A few things to notice right away:
 Vestra has `Int8`..`Int128`, `UInt8`..`UInt128`, pointer-sized `Int`/`UInt`, `Float32`, `Float64`, and `Bool`.
 
 - **Overflow always stops the program — in debug *and* release builds.** `+`, `-`, `*`, division by zero, and out-of-range shifts trap consistently in every build profile. The program you test is the program you ship.
-- **Want wrap-around math?** Ask for it explicitly with `&+`, `&-`, `&*`, and `.shiftedWrapping(left: n)`. You can also use `.addingChecked` (returns `(value, didOverflow)`) or `.addingSaturating` (clamps at min/max).
+- **Want wrap-around math?** Ask for it explicitly with `&+`, `&-`, `&*`, and `.shiftedWrapping(left: n)`. You can also use `.addingChecked` (returns `(value, didOverflow)`), `.addingSaturating` (clamps at min/max), or `a.dividingChecked(b)` (returns `nil` where `/` would trap).
 - **No surprise conversions.** Integers never silently widen, truncate, or change sign:
   - `x.to[UInt32]()` — converts, trapping if `x` doesn't fit.
   - `x.toChecked[UInt32]()` — returns `UInt32?` (`nil` if out of range).
@@ -92,6 +93,8 @@ func firstByteShort(_ data: Span[UInt8]) -> UInt8 {
     data.get(0) ?? 0
 }
 ```
+
+In a `match`, a `?` after a pattern opens the optional: `case let b?:` binds what is inside, and `case nil:` is the empty case.
 
 You also get optional chaining (`header?.length`) and force-unwrap (`opt!`, which traps on `nil`). And a nullable pointer `Ptr[T]?` is guaranteed to be a single machine word (where `0` means `nil`), matching C's `T*`.
 
@@ -234,6 +237,8 @@ for inout item in items {
     item += 1
 }
 ```
+
+Names in the pattern are editable unless you write `let`: `for inout (total, let step) in pairs { total += step }`.
 
 ---
 
@@ -446,6 +451,8 @@ with Alloc = myArena, Log = serialLog {
 
 Inside `parseConfig`, `Alloc` and `Log` are in scope automatically — no threading them manually through 15 layers of function parameters, yet every function in the chain still declares honestly what it uses.
 
+The block only *borrows* `myArena`. So something you allocated inside may still be used after the block, for as long as `myArena` itself is around.
+
 ### The Four Built-In Unsafe Capabilities
 
 There is no `unsafe` keyword. Low-level power is split into four fine-grained capabilities:
@@ -468,7 +475,7 @@ func readStatusReg(_ base: UInt) -> UInt32 {
 }
 ```
 
-Even better, any module or package can ban them at the top of the file:
+Even better, any module can ban them at the top of the file, and a package can ban them for all its modules in its manifest (section 12):
 
 ```vestra
 module driver.net
@@ -517,9 +524,9 @@ When using a protocol, you choose the exact performance trade-off:
 
 1. **`[T: Hasher]` (Generic parameter):** The compiler generates a specialized version for each concrete type. Direct calls, zero overhead.
 2. **`some Hasher` (Opaque return type):** Return a specific concrete type without naming it in your public API. Still zero overhead.
-3. **`dyn Hasher` (Borrowed interface view):** Two machine words (pointer to the value + method table). Calls go through the table, **never allocates**, and borrows the value in place (it is a `nonescaping` view).
+3. **`dyn Hasher` (Borrowed interface view):** Two machine words (pointer to the value + method table). Calls go through the table, **never allocates**, and borrows the value in place (it is a `nonescaping` view). If the protocol leaves a type open, you must fill it in, even one it inherits: `dyn Source[Item = UInt8]`.
 
-You can also pass compile-time constants as generic parameters (`struct Ring[T, const N: Int] where N > 0`) and validate invariants with `where` clauses.
+You can also pass compile-time constants as generic parameters (`struct Ring[T, const N: Int] where N > 0`) and validate invariants with `where` clauses. A `where` can also reach inside a type: `where I.Element: Eq`.
 
 ### Closures
 
@@ -533,7 +540,7 @@ Closures are written `{ params => body }`. How they capture outer variables is d
   Because such a closure may change what it borrowed, it must never run inside itself. So if a function receives one, it can call it as often as it likes, but it cannot `copy` it. If you store one in a struct, you need `inout` access to the struct to call it. (Closures marked `@shareable` change nothing, so neither limit applies to them.) What it borrowed is free again when the call ends, unless the function hands back something that still holds the closure; then it stays locked for as long as you use that.
 - **Escaping closures** (stored in a struct, returned, or sent to another thread): copy or move their captures into their own inline value. Because each closure keeps its own concrete size, you never get a surprise heap allocation; functions accept them via a generic bound like `func later[F: linear () -> Unit](_ job: sink F)`.
 - **Once-only closures (`linear`):** Guaranteed to run exactly once, so they can consume `linear` values (like retiring a `Loan` inside a `withLock` callback or a scheduled job).
-- **Plain function pointers (`fn(Int) -> Int`):** Just a single code address with no captures — compatible with C callbacks when marked `@extern("C")`.
+- **Plain function pointers (`fn(Int) -> Int`):** Just a single code address with no captures — compatible with C callbacks when marked `@extern("C")`. To get one for a method, write a small closure that calls it.
 
 ### Keeping Handles From Two Devices Separate (`[Brand]`)
 
@@ -641,12 +648,12 @@ const PAGE_ALIGNED: Int = alignUp(5000, to: 4096)
       x86Flush()
   }
   ```
-  Unlike C's `#ifdef` or Rust's `#[cfg]`, **every branch is parsed and type-checked** against a matching target configuration from your manifest, so code for other architectures doesn't silently break while you work on your own machine.
+  Unlike C's `#ifdef` or Rust's `#[cfg]`, **every branch is parsed and type-checked** against a matching target configuration from your manifest, so code for other architectures doesn't silently break while you work on your own machine. A normal build checks the names and types in such code. Run `vestra check --all-targets` in CI to get every check, borrows and moves included, for each target you list.
 - **Embedding binary assets:** `static FONT: [embedSize("font.bin")]UInt8 = embedBytes("font.bin")`.
 
 ### Hardware Layout, SIMD, MMIO, Assembly, and C FFI
 
-- **Fixed arrays & portable SIMD (`[N]T`):** Always laid out contiguously like a C array. Numeric arrays support lane-wise wrapping math (`&+`, `&-`, `&*`), comparisons (`a.laneEq(b)`), branch-free `select(mask, a, b)`, and reductions (`.sum()`, `.min()`, `.max()`). Plain `a == b` compares whole arrays and returns a `Bool`.
+- **Fixed arrays & portable SIMD (`[N]T`):** Always laid out contiguously like a C array. Numeric arrays support lane-wise wrapping math (`&+`, `&-`, `&*`), comparisons (`a.laneEq(b)`), branch-free `select(mask, a, b)`, reordering (`v.shuffle[[3, 2, 1, 0]]()`), and reductions (`.sum()`, `.min()`, `.max()`). Plain `a == b` compares whole arrays and returns a `Bool`.
 - **Exact layouts:** `@repr(C)`, `@repr(packed)`, `@repr(packed(N))`, `@repr(align(N))`, `@repr(union)`, and bitfields with `@bits(N)`. Misaligned packed fields cannot be borrowed by address — you read or assign them by value, preventing hardware alignment faults.
 - **Safe byte parsing:** `bytes.loadAs[Header](at: offset)` decodes fixed-layout plain structs from any `Span[UInt8]` without needing `RawMemory` or alignment guarantees.
 - **Inline assembly (`Asm`):**
@@ -659,12 +666,77 @@ const PAGE_ALIGNED: Int = alignUp(5000, to: 4096)
       out
   }
   ```
+  A brace that belongs to the assembly itself is doubled: `"st1 {{v0.16b}}, [{p}]"`.
 - **Interrupt handlers & no-FP builds:** `@interrupt func irqHandler()`, `@nofp` (forbids floating-point and vector registers — even for `memcpy`), and `@cpu("avx2")` (gated on `Asm` so callers must check CPU support first).
 - **C interop (`Extern`):** `@extern("C") func write(_ fd: Int32, _ buf: Ptr[UInt8], _ n: UInt) -> Int` (plus `"sysv64"`, `"win64"`, `"aapcs"`, `"aapcs64"`, and `"efiapi"`).
+  - Only types that C has may cross: numbers, `Bool`, pointers, C function pointers, enums with a backing integer, and plain `@repr(C)` structs. No `Span`, no `throws`.
+  - A function pointer that comes *from* C says `using Extern` in its type, so calling it needs the permission too.
+  - `p.asFunction[F]()` turns an address you looked up at run time into a C function pointer.
+  - C++ exceptions and `longjmp` must never pass through Vestra code, because its cleanup would be skipped.
 
 ---
 
-## 12. Quick Map: Coming from Another Language
+## 12. Packages, Programs, and Libraries
+
+> These rules are new and in [SPEC.md](SPEC.md) §13. The compiler cannot build programs or libraries yet, and reading the manifest is still being worked on.
+
+### The Manifest: `Vestra.toml`
+
+Every package has one `Vestra.toml` that lists what is in it and what to build:
+
+```toml
+[package]
+name = "player"
+targets = ["aarch64-macos", "x86_64-linux"]
+features = ["trace"]
+forbid = ["Asm"]
+
+[modules]
+"player" = ["src/main.vst"]
+"player.audio" = ["src/audio/mixer.vst", "src/audio/output.vst"]
+
+[dependencies]
+std = { toolchain = true }
+codec = { path = "../codec" }
+
+[[image]]
+name = "player"
+kind = "program"
+main = "player.run"
+panic = "abort"
+```
+
+- **Every source file is listed by name.** No wildcards, so nobody can slip a file into your module. Forget one, and the compiler tells you.
+- **A module's name starts with its package's name,** so every `import` shows where it leads.
+- **A build never runs code from a package.** There are no build scripts. If you generate source files, do it before you call `vestra build`.
+- **No version numbers for now.** A dependency is a folder, or comes with the compiler. A program contains exactly one build of each package.
+- **`main` is an ordinary function that you name here.** It takes nothing and returns nothing or an `Int32` exit status. A kernel gives an `entry` symbol instead.
+
+### Dynamic Libraries
+
+There are two ways to share code between separately built files:
+
+| | C interface | Vestra interface |
+|---|---|---|
+| Works with | any language, any compiler version | Vestra code from the same compiler |
+| Keeps ownership, errors, and capabilities | no | yes |
+| Must match exactly | not checked | checked before `main` runs |
+
+A library's manifest says which packages it **exports**, and everything `public` in them is available. The price of the Vestra interface is that *any* change to it, even an added function, means rebuilding the programs that use it. Changing only the body of an ordinary function does not.
+
+Three rules are worth knowing:
+
+1. **A package that has a `static` lives in exactly one library.** Two copies of an "is this device taken?" flag would hand out the device twice.
+2. **Libraries are never unloaded,** so a function pointer or a string constant from one stays valid.
+3. **Generic code is compiled into whoever uses it.** A fix in `Vec` therefore rebuilds its users.
+
+If you are writing your own operating system, a target can name the image that starts programs on it. The compiler then puts a small start function into each program, which checks all libraries before `main` runs.
+
+**Still being designed:** loading a Vestra library while the program runs, hot reload, and replacing a library inside running programs. See [docs/07-dynamic-linking.md](docs/07-dynamic-linking.md).
+
+---
+
+## 13. Quick Map: Coming from Another Language
 
 | Concept | C / C++ | Rust | Swift | Vestra |
 |---|---|---|---|---|
@@ -678,6 +750,7 @@ const PAGE_ALIGNED: Int = alignUp(5000, to: 4096)
 | Interfaces / traits | virtual / concepts | `trait` / `dyn Trait` | `protocol` / `any P` | `protocol` / `[T: P]` / `dyn P` |
 | Unsafe boundary | none | `unsafe { ... }` | `UnsafePointer` | `with RawMemory` / `Mmio` / `Asm` / `Extern` + `forbid` |
 | Conditional compile | `#ifdef` | `#[cfg(...)]` | `#if` | `comptime if cfg...` (all branches checked) |
+| Package manifest | CMake, make, ... | `Cargo.toml` | `Package.swift` | `Vestra.toml` (no build scripts) |
 | Audit trail | external tools | `grep unsafe` | manual | `vestra audit --unsafe / --asm / --capabilities / --stack` |
 
 ---
@@ -686,6 +759,7 @@ const PAGE_ALIGNED: Int = alignUp(5000, to: 4096)
 
 - **[SPEC.md](SPEC.md)** — The complete, exact language specification and grammar.
 - **[ENFORCEMENT.md](ENFORCEMENT.md)** — How Vestra catches 18 real OS/driver safety bugs (forged handles, dropped DMA loans, wrong-device queues, raw MMIO bypasses) at compile time.
-- **[conformance/effects/](conformance/effects/)** — Worked examples of capabilities, error sets, and lightweight fibers (`F1`–`F8` for valid programs, `R1`–`R30` for mistakes the compiler rejects).
+- **[conformance/effects/](conformance/effects/)** — Worked examples of capabilities, error sets, and lightweight fibers (`F1`–`F8` for valid programs, `R1`–`R32` for mistakes the compiler rejects).
 - **[docs/05-core-calculus.md](docs/05-core-calculus.md)** — A small, tested model of the borrowing rules in sections 4–6, and the holes it found.
+- **[docs/08-package-manifest.md](docs/08-package-manifest.md)** — More examples of `Vestra.toml`, and the reasons behind it.
 - **[conformance/controls/](conformance/controls/)** — Short, idiomatic examples of valid ownership, linear tables, and view patterns (`W1`–`W11`).
