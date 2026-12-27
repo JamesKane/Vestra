@@ -79,7 +79,10 @@ extension TypeChecker {
                     break
                 }
             }
-            checkMutableLValue(base, at: currentAST.arena[base].span)
+            // An element of a fixed array is part of it, like a field.
+            var isArray = false
+            if let baseTy = exprTypes[currentFile]?[base], case .array = types[baseTy] { isArray = true }
+            checkMutableLValue(base, at: currentAST.arena[base].span, throughView: throughView && isArray)
 
         default:
             // A view just made is nobody else's.

@@ -365,4 +365,11 @@ struct OwnershipAuditTests {
     func errorSetInExpression() {
         #expect(accepted("nonescaping struct V { var at: Span[Int] }\nfunc f() { let r: Result[Int, Int | V] = Result[Int, Int | V].ok(1)\n _ = r }"))
     }
+
+    @Test("A view in an element of a `sink` array may be written through, one in a `let` may not")
+    func sinkArrayOfViews() {
+        #expect(accepted("func f(_ a: sink [3]MutSpan[Int]) { a[1][0] = 1 }"))
+        #expect(!accepted("func f(_ a: [3]MutSpan[Int]) { a[1][0] = 1 }"))
+        #expect(!accepted("func f(_ x: sink MutSpan[Int]) { let a: [1]MutSpan[Int] = [x]\n a[0][0] = 1 }"))
+    }
 }
