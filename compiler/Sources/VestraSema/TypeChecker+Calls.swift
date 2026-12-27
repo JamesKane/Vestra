@@ -231,6 +231,29 @@ extension TypeChecker {
                 omittedDefaults.append((symbol, omitted, activeCapabilities, span))
             }
         }
+        // A compiler-known operation with no declaration of its own, and a function
+        // value, take only the labels named here.
+        if funcInfo == nil {
+            var callee = calleeExpr
+            if case .bracketApply(let inner, _) = currentAST.arena[callee].kind { callee = inner }
+            var allowed: Set<String> = []
+            if case .member(_, let member) = currentAST.arena[callee].kind {
+                if member == "split" { allowed = ["at"] }
+                if member == "shiftedWrapping" { allowed = ["left", "right"] }
+                if member == "offset" { allowed = ["by"] }
+                if member == "from" { allowed = ["raw"] }
+                if member == "loadAs" { allowed = ["at"] }
+                if ["load", "store", "exchange"].contains(member) || member.hasPrefix("fetch") { allowed = ["order"] }
+                if member.hasPrefix("compareExchange") { allowed = ["expected", "desired", "success", "failure", "order"] }
+            }
+            if case .function = types[calleeTy] {
+                for arg in args {
+                    if let label = arg.label, !allowed.contains(label) {
+                        diagnostics.error(.typeMismatch, "argument label mismatch: expected no label, found `\(label):`", at: arg.span)
+                    }
+                }
+            }
+        }
         // A numeric literal waits for the other arguments that are not closures.
         func rank(_ i: Int) -> Int {
             var expr = args[i].expr
