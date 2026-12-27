@@ -25,6 +25,37 @@ struct VILTests {
         return (fns, typed, diags)
     }
 
+    @Test("A stack budget rejects what no build could fit in it")
+    func stackBudgetLowerBound() {
+        let prelude = """
+        module sb
+        func tick() using Suspend { Fiber.pause() }
+        protocol Store { @stack(max: 256) func save() using Suspend }
+        struct D {}
+
+        """
+        func impl(_ body: String) -> String {
+            "extension D: Store { func save() using Suspend { \(body) } }"
+        }
+        let good = [
+            impl("tick()"),
+            impl("var b: [4096]UInt8 = [0; 4096]\n _ = b[0]\n tick()"),
+            impl("var b: [64]UInt8 = [0; 64]\n tick()\n _ = b[0]"),
+        ]
+        let bad = [
+            impl("var b: [4096]UInt8 = [0; 4096]\n tick()\n _ = b[0]"),
+            "func deep() using Suspend { var b: [300]UInt8 = [0; 300]\n tick()\n _ = b[0] }\n" + impl("deep()"),
+        ]
+        for body in good {
+            let (_, _, diags) = checkVIL(prelude + body)
+            #expect(!diags.hasErrors, "\(body): \(diags.diagnostics.map(\.message))")
+        }
+        for body in bad {
+            let (_, _, diags) = checkVIL(prelude + body)
+            #expect(diags.diagnostics.contains { $0.tag == .stackBudget }, "\(body)")
+        }
+    }
+
     @Test("No @threadbound value is live across a suspending call")
     func threadboundAcrossSuspension() {
         let prelude = """

@@ -23,6 +23,8 @@ public final class TypeChecker {
     var suspendingCalls: Set<SourceSpan> = []
     var maybeSuspendingCalls: Set<SourceSpan> = []
     var genericCalls: [GenericCall] = []
+    var suspendCallees: [SourceSpan: SuspendCallee] = [:]
+    var budgetObligations: [BudgetObligation] = []
     var handledThreadbound: Set<SourceSpan> = []
     var deriveSites: [DeriveSite] = []
     var protocolComptimeChecks: [ProtocolComptimeCheck] = []
@@ -192,6 +194,8 @@ public final class TypeChecker {
             suspendingCalls: suspendingCalls,
             maybeSuspendingCalls: maybeSuspendingCalls,
             genericCalls: genericCalls,
+            suspendCallees: suspendCallees,
+            budgetObligations: budgetObligations,
             deriveSites: deriveSites,
             protocolComptimeChecks: protocolComptimeChecks
         )

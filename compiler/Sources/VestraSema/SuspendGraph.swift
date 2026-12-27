@@ -48,7 +48,8 @@ extension TypeChecker {
         }
     }
 
-    func noteFlow(_ calleeExpr: ExprID, _ args: [CallArg], at span: SourceSpan) {
+    func noteFlow(_ calleeExpr: ExprID, _ calleeTy: TypeID, _ args: [CallArg], at span: SourceSpan) {
+        noteNeed(calleeExpr, calleeTy, args, at: span)
         guard let from = currentNode else { return }
         func add(_ kind: FlowEvent.Kind) { flowEvents.append(FlowEvent(from: from, kind: kind, span: span)) }
         if let callee = calleeFuncSymbol[calleeExpr] {
@@ -62,6 +63,38 @@ extension TypeChecker {
             for arg in args {
                 if let value = flowValue(arg.expr) { add(.invoke(value)) }
             }
+        }
+    }
+
+    /// What the call needs of the stack, and what its arguments must fit in.
+    private func noteNeed(_ calleeExpr: ExprID, _ calleeTy: TypeID, _ args: [CallArg], at span: SourceSpan) {
+        let function = calleeFuncSymbol[calleeExpr]
+        var parameters: [FnParamType] = []
+        if case .function(_, _, _, _, let p, _, _, _) = types[callableSignature(calleeTy)] { parameters = p }
+        for (arg, parameter) in zip(args, parameters) {
+            var type = parameter.type
+            if case .optional(let inner) = types[type] { type = inner }
+            guard case .function(let traits, _, _, _, _, _, _, _) = types[type], let bytes = traits.budget,
+                  case .body(.function(let value)) = flowValue(arg.expr), case .func(let f) = symbols[value] else { continue }
+            budgetObligations.append(BudgetObligation(function: f.span, bytes: bytes))
+        }
+
+        guard suspendingCalls.contains(span) else { return }
+        // Through a generic bound the need is the implementation's, not the budget.
+        var isStatic = false
+        if case .member(let receiver, _) = currentAST.arena[calleeExpr].kind, let type = exprTypes[currentFile]?[receiver] {
+            if case .typeParam = types[type] { isStatic = true }
+        }
+        if let function, case .func(let f) = symbols[function] {
+            if let bytes = f.stackBudget, !isStatic {
+                suspendCallees[span] = .budget(bytes)
+            } else {
+                suspendCallees[span] = .direct(function)
+            }
+        } else if case .function(let traits, _, _, _, _, _, _, _) = types[callableSignature(calleeTy)], let bytes = traits.budget {
+            suspendCallees[span] = .budget(bytes)
+        } else {
+            suspendCallees[span] = .unknown
         }
     }
 

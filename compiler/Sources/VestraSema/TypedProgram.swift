@@ -12,6 +12,21 @@ public struct GenericCall: Sendable {
     public let span: SourceSpan
 }
 
+/// What a suspending call needs of the stack beyond its caller's frame (§12.7).
+public enum SuspendCallee: Sendable {
+    /// Computed from the body, if the compiler has it.
+    case direct(SymbolID)
+    /// The declared budget of a requirement or an `fn` type.
+    case budget(UInt64)
+    case unknown
+}
+
+/// A function that must fit in a budget, and where that was asked of it.
+public struct BudgetObligation: Sendable {
+    public let function: SourceSpan
+    public let bytes: UInt64
+}
+
 public struct GenericInstantiation: Hashable, Sendable {
     public let symbol: SymbolID
     public let typeArgs: [TypeArg]
@@ -78,6 +93,8 @@ public final class TypedProgram {
     /// Calls whose row has a row parameter, which may hold it.
     public let maybeSuspendingCalls: Set<SourceSpan>
     public let genericCalls: [GenericCall]
+    public let suspendCallees: [SourceSpan: SuspendCallee]
+    public let budgetObligations: [BudgetObligation]
     public let deriveSites: [DeriveSite]
     public let protocolComptimeChecks: [ProtocolComptimeCheck]
 
@@ -99,6 +116,8 @@ public final class TypedProgram {
         suspendingCalls: Set<SourceSpan> = [],
         maybeSuspendingCalls: Set<SourceSpan> = [],
         genericCalls: [GenericCall] = [],
+        suspendCallees: [SourceSpan: SuspendCallee] = [:],
+        budgetObligations: [BudgetObligation] = [],
         deriveSites: [DeriveSite],
         protocolComptimeChecks: [ProtocolComptimeCheck]
     ) {
@@ -119,6 +138,8 @@ public final class TypedProgram {
         self.suspendingCalls = suspendingCalls
         self.maybeSuspendingCalls = maybeSuspendingCalls
         self.genericCalls = genericCalls
+        self.suspendCallees = suspendCallees
+        self.budgetObligations = budgetObligations
         self.deriveSites = deriveSites
         self.protocolComptimeChecks = protocolComptimeChecks
     }

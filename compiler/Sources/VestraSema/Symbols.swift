@@ -182,6 +182,8 @@ public struct FuncSymbol: Sendable {
     public var without: [TypeID] = []
     public var throwsType: TypeID? = nil
     public var returnType: TypeID
+    /// The `@stack(max:)` of a protocol requirement (§12.7).
+    public var stackBudget: UInt64? = nil
     public var isBuiltin: Bool = false
 }
 

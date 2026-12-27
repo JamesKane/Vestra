@@ -20,12 +20,53 @@ public final class VILVerifier {
             verify(fn)
         }
         checkInstantiations(functions)
+        checkBudgets(functions)
     }
 
     /// The type parameters each function, its closures included, needs not to be
     /// thread-bound.
     private var obligations: [SymbolID: Set<SymbolID>] = [:]
     private var verifying: SymbolID? = nil
+
+    private var keptAcross: [SymbolID: [SourceSpan: Int]] = [:]
+
+    /// §12.7: a lower bound on what each budgeted function needs. A frame that
+    /// makes a suspending call is at least a byte, and holds what lives across it.
+    /// What passes this may still be too large; only generated code can tell.
+    private func checkBudgets(_ functions: [VILFunction]) {
+        var known: [SymbolID: (bytes: UInt64, at: SourceSpan?)] = [:]
+        var visiting: Set<SymbolID> = []
+        func need(_ function: SymbolID) -> (bytes: UInt64, at: SourceSpan?) {
+            if let found = known[function] { return found }
+            guard visiting.insert(function).inserted else { return (0, nil) }
+            var most: (bytes: UInt64, at: SourceSpan?) = (0, nil)
+            for (span, kept) in (keptAcross[function] ?? [:]).sorted(by: { $0.key.start < $1.key.start }) {
+                let callee: UInt64
+                switch program.suspendCallees[span] {
+                case .direct(let sym): callee = need(sym).bytes
+                case .budget(let bytes): callee = bytes
+                case .unknown, nil: callee = 0
+                }
+                let total = UInt64(max(kept, 1)) &+ callee
+                if total > most.bytes { most = (total, span) }
+            }
+            visiting.remove(function)
+            known[function] = most
+            return most
+        }
+        var reported: Set<SourceSpan> = []
+        for obligation in program.budgetObligations {
+            for fn in functions {
+                guard let sym = fn.symbol, case .func(let f) = program.symbols[sym], f.span == obligation.function else { continue }
+                let found = need(sym)
+                guard found.bytes > obligation.bytes, let at = found.at, reported.insert(at).inserted else { continue }
+                diagnostics.error(
+                    .stackBudget,
+                    "`\(f.name)` needs at least \(found.bytes) bytes of stack here, and its budget is \(obligation.bytes) (§12.7)",
+                    at: at)
+            }
+        }
+    }
 
     /// §12.7: where a type is abstract, the check is made at each instantiation.
     private func checkInstantiations(_ functions: [VILFunction]) {
@@ -92,6 +133,7 @@ public final class VILVerifier {
         )
         suspend.run()
         if let verifying { obligations[verifying, default: []].formUnion(suspend.mustNotBeThreadbound) }
+        if !fn.isClosure, let sym = fn.symbol { keptAcross[sym] = suspend.keptAcross }
         runPass5NoPanicAndDeinit(fn, stateAtInst: pass1)
 
         for closure in fn.nestedClosures {

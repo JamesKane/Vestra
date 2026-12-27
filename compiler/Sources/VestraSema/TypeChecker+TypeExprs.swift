@@ -223,15 +223,21 @@ extension TypeChecker {
     }
 
     private func stackBudget(_ attrs: [Attribute], isFnPointer: Bool) -> FnTraits {
-        guard isFnPointer, let attribute = attrs.first(where: { $0.name == "stack" }) else { return [] }
+        guard isFnPointer, let bytes = stackBytes(attrs) else { return [] }
+        return .budgeted(bytes)
+    }
+
+    /// The `N` of `@stack(max: N)`.
+    func stackBytes(_ attrs: [Attribute]) -> UInt64? {
+        guard let attribute = attrs.first(where: { $0.name == "stack" }) else { return nil }
         if let argument = attribute.args.first, argument.label == "max",
            case .intLiteral(let text) = currentAST.arena[argument.expr].kind,
            let bytes = UInt64(text.replacingOccurrences(of: "_", with: ""))
         {
-            return .budgeted(bytes)
+            return bytes
         }
         unimplemented("a stack budget that is not written as `max:` and a decimal number", at: attribute.span)
-        return []
+        return nil
     }
 
     /// The type written in `throws(...)`: `nil` for none (or `Never`), and an error

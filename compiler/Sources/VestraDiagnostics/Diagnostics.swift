@@ -38,6 +38,7 @@ public enum DiagnosticTag: String, Sendable, CaseIterable {
     case threadboundSuspend = "threadbound-suspend"
     case asmInSuspending = "asm-in-suspending"
     case suspendingRecursion = "suspending-recursion"
+    case stackBudget = "stack-budget"
     case rowCapture = "row-capture"
     case notShareable = "not-shareable"
     case nonExhaustive = "non-exhaustive"

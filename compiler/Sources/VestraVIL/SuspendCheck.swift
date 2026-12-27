@@ -19,6 +19,8 @@ struct SuspendCheck {
     /// Type parameters a value of whose type is live at a suspending call: their
     /// arguments must not be `@threadbound`.
     var mustNotBeThreadbound: Set<SymbolID> = []
+    /// The bytes of this frame's locals that are live across each suspending call.
+    var keptAcross: [SourceSpan: Int] = [:]
 
     mutating func run() {
         guard !loansAtCall.isEmpty else { return }
@@ -51,12 +53,32 @@ struct SuspendCheck {
                     for arg in args where arg.mode == .sink {
                         if let value = arg.value, fn.locals[value.rawValue].kind == .temp { across.remove(value) }
                     }
+                    if program.suspendingCalls.contains(span) {
+                        keptAcross[span] = max(keptAcross[span] ?? 0, bytes(across, loans, block.id, index))
+                    }
                     if !reported.contains(span), let name = threadbound(across, loans, block.id, index) {
                         reported.insert(span)
                         report(name, at: span)
                     }
                 }
                 transfer(inst, &live)
+            }
+        }
+    }
+
+    /// The size of the variables that must still be in the frame: those used later,
+    /// and those a live view views.
+    private func bytes(_ live: Set<LocalID>, _ loans: LoanState, _ block: BlockID, _ index: Int) -> Int {
+        var kept: Set<LocalID> = []
+        for id in live where isHeld(id, block, index) {
+            kept.insert(id)
+            for case .place(let place) in (loans.locals[id]?.bound ?? []).map(\.source) { kept.insert(place.root) }
+        }
+        return kept.reduce(0) { total, id in
+            let local = fn.locals[id.rawValue]
+            switch local.kind {
+            case .param, .closureCapture, .temp: return total
+            default: return total + (program.rules.layout(of: local.type)?.size ?? 0)
             }
         }
     }

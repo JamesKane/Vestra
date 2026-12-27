@@ -1009,6 +1009,9 @@ extension TypeChecker {
                 at: span
             )
         }
+        if let bytes = reqFn.stackBudget {
+            budgetObligations.append(BudgetObligation(function: implFn.span, bytes: bytes))
+        }
         for cap in reqFn.without where !implFn.without.contains(cap) {
             diagnostics.error(.forbiddenCapability, "`\(implFn.name)` must be `@without(\(types.format(cap, symbols: symbols)))`, as its requirement is", at: implFn.span)
         }
@@ -1067,6 +1070,7 @@ extension TypeChecker {
             )
         }
         sym.capabilities = resolveRow(fn.effects)
+        sym.stackBudget = stackBytes(fn.attributes)
         sym.without = resolveWithout(fn.attributes)
         for entry in sym.capabilities where sym.without.contains(entry.cap) {
             diagnostics.error(.forbiddenCapability, "`\(fn.name)` is `@without(\(types.format(entry.cap, symbols: symbols)))` and cannot request it", at: fn.span)
@@ -1275,7 +1279,7 @@ extension TypeChecker {
         for file in files {
             for attribute in file.allAttributes where attribute.name == "stack" && seen.insert(attribute.span).inserted {
                 if handledStack.contains(attribute.span) {
-                    diagnostics.warning(.deferredToCodegen, "this stack budget is not checked: this compiler generates no code yet", at: attribute.span)
+                    diagnostics.warning(.deferredToCodegen, "only what could fit in no build is rejected for this stack budget: this compiler generates no code yet", at: attribute.span)
                 } else {
                     diagnostics.error(.typeMismatch, "`@stack` is written only on a protocol requirement or before an `fn` type (§12.7)", at: attribute.span)
                 }
