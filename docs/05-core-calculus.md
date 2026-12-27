@@ -199,6 +199,17 @@ python3 run.py mutants 15000     # rules broken on purpose
 python3 run.py long 120000 1000000   # repaired; the second number is the first seed
 ```
 
+`compare.py` gives the same random programs to a compiler, printed as Vestra, and reports where it and the model disagree:
+
+```
+python3 compare.py path/to/vestrac 6000      # seeds; about 9,000 programs
+```
+
+It covers structs, views, slots, linear and unique values, calls, branches and loops, and not closures, errors, arrays, arenas or
+cells. On 2026-12-27, with the compiler at `b33c923`, it accepted none of the programs that the model rejects, and rejected 517 of 8,328
+that the model accepts, The shortest of each kind
+led to five errors in the compiler; the others were not looked at one by one.
+
 ## 6. Where the text needed interpreting
 
 The first two are now in §5.4. The others went with rule 6.
