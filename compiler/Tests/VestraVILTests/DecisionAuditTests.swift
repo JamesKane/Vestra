@@ -113,4 +113,16 @@ struct DecisionAuditTests {
         let found = diagnose(files: [Self.boot, "module t\nimport probe.boot\n" + program])
         #expect(found.count == 1 && found[0].contains("move"))
     }
+
+    private static let sorted = "protocol Src { type Element; func get() -> Element }\nprotocol Sorted: Src where Element: Eq & Discardable & Escapable {}\n"
+
+    @Test("Programs that were wrongly rejected", arguments: [
+        "func g() -> Int { 1 }\nstatic f: fn() -> Int = { g() }",
+        "func f() {\n // Safety: a test\n with RawMemory { let p: Ptr[UInt32] = Ptr.fromAddress(0x1000)\n _ = p.load() } }",
+        sorted + "func f[C: Sorted](_ c: C) -> Bool { c.get() == c.get() }",
+        sorted + "struct W[C: Sorted] { let c: C\n func f() -> Bool { self.c.get() == self.c.get() } }",
+    ])
+    func accepted(_ program: String) {
+        #expect(diagnose(program) == [])
+    }
 }

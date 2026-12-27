@@ -60,6 +60,8 @@ public final class TypeChecker {
     var isInNoFloatFunction = false
     var reportedFloat = false
     var isInComptimeContext: Bool = false
+    /// Checking the initializer of a `static`, outside any closure written in it.
+    var isInStaticInitializer = false
     var isInReflectiveDefault: Bool = false
     var currentReturnType: TypeID
     /// The type the first `return` of a function returning `some P` gave: there is one.

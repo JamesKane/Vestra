@@ -199,7 +199,9 @@ extension TypeChecker {
                 // Initialized at compile time (§4.3).
                 let savedComptime = isInComptimeContext
                 isInComptimeContext = true
+                isInStaticInitializer = true
                 let got = checkExpr(val, expected: expected)
+                isInStaticInitializer = false
                 isInComptimeContext = savedComptime
                 checkAssignable(from: got, to: expected, at: currentAST.arena[val].span)
             } else if !isNoInit && !isExtern {
@@ -328,13 +330,15 @@ extension TypeChecker {
             }
         }
         for (param, bounds) in fSym.extensionBounds { typeParamBounds[param, default: []] += bounds }
+        // What a bound's `where` promises of this function's own parameters holds in
+        // every later pass over it, so it is not undone with what follows.
+        for param in typeParamBounds.keys.sorted(by: { $0.rawValue < $1.rawValue }) { assumeRequirements(of: param) }
         let savedProjections = rules.projectionBounds, savedPins = rules.projectionPins
         defer { rules.projectionBounds = savedProjections; rules.projectionPins = savedPins }
         for requirement in methodConstraints[symID] ?? [] {
             rules.projectionBounds[requirement.subject, default: []] += requirement.bounds
             if let wanted = requirement.equals { rules.projectionPins[requirement.subject] = wanted }
         }
-        for param in fSym.genericParams.map(\.symbol) + Array(fSym.extensionBounds.keys) { assumeRequirements(of: param) }
         let savedGen = pushGenericScope(fSym.genericParams)
         let savedRet = currentReturnType
         let savedOpaque = opaqueReturn

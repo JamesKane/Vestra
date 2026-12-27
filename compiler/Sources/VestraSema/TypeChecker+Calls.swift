@@ -36,13 +36,27 @@ extension TypeChecker {
         return types.optional(result)
     }
 
+    /// `Ptr.fromAddress(a)` without a type in brackets takes the element type the context gives.
+    private func adoptPointee(_ calleeExpr: ExprID, expected: TypeID?) -> TypeID? {
+        guard case .ptrFromAddress(let ptrSym, _) = pendingBuiltinCalls[calleeExpr],
+              case .member(let base, _) = currentAST.arena[calleeExpr].kind, case .ident = currentAST.arena[base].kind,
+              var wanted = expected else { return nil }
+        if case .optional(let inner) = types[wanted] { wanted = inner }
+        guard case .nominal(let sym, let args) = types[wanted], sym == ptrSym, case .type(let element)? = args.first else { return nil }
+        let adopted = types.function(params: [FnParamType(mode: .read, type: types.uintType)], returnType: wanted)
+        pendingBuiltinCalls[calleeExpr] = .ptrFromAddress(ptrSym: ptrSym, elemType: element)
+        exprTypes[currentFile, default: [:]][calleeExpr] = adopted
+        return adopted
+    }
+
     private func checkPlainCall(calleeExpr: ExprID, args: [CallArg], expected: TypeID?, at span: SourceSpan) -> TypeID {
         if case .ident = currentAST.arena[calleeExpr].kind { typeNames.insert(calleeExpr) }
-        let calleeTy = checkExpr(calleeExpr, expected: nil)
+        var calleeTy = checkExpr(calleeExpr, expected: nil)
         if calleeTy == types.errorType {
             for a in args { _ = checkExpr(a.expr, expected: nil) }
             return types.errorType
         }
+        if let adopted = adoptPointee(calleeExpr, expected: expected) { calleeTy = adopted }
 
         if calleeFuncSymbol[calleeExpr] == symbols.assertSym && !isInComptimeContext {
             diagnostics.error(.comptimeAssert, "`assert` is a compile-time operation: write it in a `comptime` block (§10)", at: span)

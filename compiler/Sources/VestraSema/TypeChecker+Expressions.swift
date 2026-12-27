@@ -286,6 +286,13 @@ extension TypeChecker {
             return checkStmt(stmt, expectedExprType: nil)
 
         case .closure(let closureBrands, let params, let body):
+            // What a `static` holds runs at run time: its body is not `comptime` code (§4.3).
+            let outerComptime = isInComptimeContext, outerStatic = isInStaticInitializer
+            if outerStatic {
+                isInComptimeContext = false
+                isInStaticInitializer = false
+            }
+            defer { isInComptimeContext = outerComptime; isInStaticInitializer = outerStatic }
             let head = currentAST.arena.closureHeads[exprID]
             var expectedParamTypes: [TypeID] = []
             var expectedRet: TypeID? = nil
