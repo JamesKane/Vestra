@@ -1,7 +1,7 @@
 import VestraCore
 import VestraDiagnostics
 
-/// UTF-8 byte-level lexer for Vestra 2 (SPEC.md §3, §14).
+/// UTF-8 byte-level lexer for Vestra (SPEC.md §3, §14).
 public struct Lexer {
     private let file: SourceFile
     private let bytes: ContiguousArray<UInt8>

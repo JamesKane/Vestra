@@ -2,7 +2,7 @@
 
 ## 1.1 Design Goals & Invariants
 
-The Vestra 2 compiler (`vestrac`) is designed around the language's organizing rule (*"Everything that matters is in the signature. Nothing that matters is hidden."*) and its dual mission of **bare-metal systems** and **high-performance applications** with no dialect split:
+The Vestra compiler (`vestrac`) is designed around the language's organizing rule (*"Everything that matters is in the signature. Nothing that matters is hidden."*) and its dual mission of **bare-metal systems** and **high-performance applications** with no dialect split:
 
 1. **Soundness-first front-end:** Every compile-time safety guarantee in [SPEC.md](../SPEC.md) §15 — affine moves, linear consumption, transitive Law of Exclusivity, `nonescaping` view bounds, visibility-gated `as` casts, `forbid Cap` isolation, `@nopanic`, and rank-2 generative branding — is verified in dedicated, auditable front-end and mid-end passes before any code is lowered to LLVM IR.
 2. **Zero-cost abstraction preservation:** Marker capabilities (`RawMemory`, `Mmio`, `Asm`, `Extern`), zero-sized struct capabilities, phantom `[Brand]` parameters, and typestate wrappers must erase completely during lowering so the generated LLVM IR matches hand-written C/assembly.
@@ -53,7 +53,7 @@ flowchart TD
 
 ### Decision 1: Dedicated Mid-Level IR — VIL (Vestra Intermediate Language)
 
-Lowering directly from a typed AST to LLVM IR is untenable for Vestra 2 because five core language guarantees are **control-flow-sensitive** over **places** (locals, fields, constant-indexed array elements):
+Lowering directly from a typed AST to LLVM IR is untenable for Vestra because five core language guarantees are **control-flow-sensitive** over **places** (locals, fields, constant-indexed array elements):
 
 1. **Initialization, partial moves, and known-`nil` (§5.7):** Moving a field out of a `var` struct, reassigning it on one branch, or proving an `Optional[Linear]` is `nil` across `if`/`while`/`match` joins requires a real Control-Flow Graph (CFG) with explicit basic blocks and edges (including `try` error edges and `break`/`continue`/`return` edges).
 2. **Linear resource consumption (§5.5):** Checking that every `linear` value is transferred, destructured, or proven `nil` on every non-panicking exit path — with no implicit drop — is a clean forward dataflow problem on a CFG, and error-prone on an AST.

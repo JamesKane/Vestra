@@ -1,8 +1,8 @@
 # Enforcement Matrix: Sky1 Hazards (E01–E18), Controls (W1–W11), and Bypasses (A1–A11)
 
-This document maps **Vestra 2** ([SPEC.md](SPEC.md)) onto the 18-hazard benchmark established in `Vectra-OS` (`docs/kernel/03-language.md`, `experiments/enforce`) and extended with controls and bypasses in `VectraOS-C23` (`spikes/S-01/spike.md`).
+This document maps **Vestra** ([SPEC.md](SPEC.md)) onto the 18-hazard benchmark established in `Vectra-OS` (`docs/kernel/03-language.md`, `experiments/enforce`) and extended with controls and bypasses in `VectraOS-C23` (`spikes/S-01/spike.md`).
 
-> **Status: by design, only partly measured. Four blind reviews have each found unsound rules; the latest fixes are unreviewed.** A checker without code generation (2026-12-05 snapshot) rejects all 18 hazards as ported, but still accepts other mistakes against the same rules; see [conformance/](conformance/README.md).  The other rows in the table below were scored by compiling each case: a row counts only if the control compiles, the bad variant does not, and the diagnostic is about the mistake. No complete Vestra 2 compiler exists yet, so its row states what the specification requires a conforming compiler to reject. The cases are now ported to source in [conformance/](conformance/README.md); they become a measurement when a compiler runs them. **Porting them showed that the specification does not yet deliver this table**: see §4.
+> **Status: by design, only partly measured. Four blind reviews have each found unsound rules; the latest fixes are unreviewed.** A checker without code generation (2026-12-05 snapshot) rejects all 18 hazards as ported, but still accepts other mistakes against the same rules; see [conformance/](conformance/README.md).  The other rows in the table below were scored by compiling each case: a row counts only if the control compiles, the bad variant does not, and the diagnostic is about the mistake. No complete Vestra compiler exists yet, so its row states what the specification requires a conforming compiler to reject. The cases are now ported to source in [conformance/](conformance/README.md); they become a measurement when a compiler runs them. **Porting them showed that the specification does not yet deliver this table**: see §4.
 
 ## Summary Comparison (Compile-Time Rejection Without External Analyzers)
 
@@ -11,13 +11,13 @@ This document maps **Vestra 2** ([SPEC.md](SPEC.md)) onto the 18-hazard benchmar
 | **VectraOS-C23** (C++23 types only) | 10 / 18 | Reaches 14/18 only by adding `clang --analyze`, `clang-tidy`, and custom AST checker; misses E03, E06, E07, E17 at build time; 4 bypasses (A8–A11) get through |
 | **Embedded Swift 6.4** | 13 / 18 | Misses E07, E11, E15, E17, E18; E06 needs experimental `Lifetimes` (and blocks consuming the lease after) |
 | **Rust 1.99** | 18 / 18* | *E07 relied on a `Drop` `const { panic!() }` trick that broke table-draining (W4) and was dropped from the kernel design (`17/18` in practice) |
-| **Vestra 2** *(by design)* | **18 / 18** | Each mistake, as written in the ported case, is rejected on reading (confirmed by the third review for E06). Other routes defeat the purpose of some rows (§4). Measured only by an early checker: see status above |
+| **Vestra** *(by design)* | **18 / 18** | Each mistake, as written in the ported case, is rejected on reading (confirmed by the third review for E06). Other routes defeat the purpose of some rows (§4). Measured only by an early checker: see status above |
 
 ---
 
 ## 1. The 18 Sky1 Hazards (E01–E18)
 
-| # | Hazard | Vestra 2 Mechanism | Spec § |
+| # | Hazard | Vestra Mechanism | Spec § |
 |---|---|---|---|
 | **E01** | Forge a capability | `private` fields suppress memberwise init outside the defining file; `as` rejects any type holding a non-visible field at any depth; modules are closed and extensions gain no access | §4.2, §6.1 |
 | **E02** | Duplicate a stream | Move-only (`unique`, `deinit` or `linear`); `copy` is a compile error, and no outside `derive(Clone)` is possible | §5.2, §10 |
@@ -61,7 +61,7 @@ In `VectraOS-C23/spikes/S-01`, Clang's `-Wthread-safety` was not adopted because
 
 All 11 bypasses tested in `VectraOS-C23/spikes/S-01` (including the 4 that defeated C++23 + analyzers + AST checker):
 
-| # | Bypass Attempt | How Vestra 2 Blocks It |
+| # | Bypass Attempt | How Vestra Blocks It |
 |---|---|---|
 | **A1** | Forge capability with `bit_cast` / `as` | `as` requires every field of every struct held anywhere in the source or target to be visible at the call site (§4.2) |
 | **A2** | Duplicate stream with `memcpy` | Raw `memcpy` requires `RawMemory` (forbidden in driver modules) and takes raw `Ptr` (§12.1) |
@@ -70,11 +70,11 @@ All 11 bypasses tested in `VectraOS-C23/spikes/S-01` (including the 4 that defea
 | **A6** | Use moved-from capability through earlier ref | Impossible: no surface references, and Law of Exclusivity forbids overlapping `inout`/`read` with `sink` (§5.3) |
 | **A7** | Raw MMIO hidden in a macro | No macro system and no preprocessor (§1) |
 | **A8** | Define a second class under a name the model trusts, by reopening its namespace and specializing its template *(passed C23)* | Modules are closed to files outside the manifest list (§6.1); no specialization (§7.2); one conformance per type and protocol, `@sealed` types and protocols accept none from outside (§7.3); `@symbol`/`@weak` interposition is banned under `forbid Extern` (§8.4) |
-| **A9** | `#define private public` *(passed C23)* | No preprocessor in Vestra 2 (§1) |
+| **A9** | `#define private public` *(passed C23)* | No preprocessor in Vestra (§1) |
 | **A10** | Call model's raw register accessor *(passed C23)* | Enforced `private`/`internal` visibility on fields and methods; extensions gain no access (§6.1) |
 | **A11** | Raw MMIO in inline assembly *(passed C23)* | Inline `asm` and `@naked` require `Asm`, blocked by `forbid Asm` in driver modules (§8.4, §12.1) |
 
-Not in the list, found by hand in S-01: the model's `Boot::grants()` was public, so a driver could mint a second set of grants. That is a model error no language rule catches; in Vestra 2 the fix is a `linear` or `private`-initialized grant set (§5.5, §6.1).
+Not in the list, found by hand in S-01: the model's `Boot::grants()` was public, so a driver could mint a second set of grants. That is a model error no language rule catches; in Vestra the fix is a `linear` or `private`-initialized grant set (§5.5, §6.1).
 
 ---
 

@@ -1,7 +1,7 @@
-# Vestra 2 conformance cases
+# Vestra conformance cases
 
 The 18 hazards (E01–E18), 11 valid-code controls (W1–W11) and 11 bypasses
-(A1–A11), written in Vestra 2 against [SPEC.md](../SPEC.md).
+(A1–A11), written in Vestra against [SPEC.md](../SPEC.md).
 
 The predicted verdicts are readings of the specification: the author's and four
 blind reviews. The second read the state committed as `2d21097`, the third
@@ -92,7 +92,7 @@ between that commit and `dfa63c4`.
 ## Layout and running
 
 `model/` is the trusted side, `cases/`, `controls/` and `ways/` are the ports,
-and `extra/` tests Vestra 2 mechanisms the donors do not. `expect.tsv` gives each
+and `extra/` tests Vestra mechanisms the donors do not. `expect.tsv` gives each
 program's port status, predicted verdict, diagnostic tag and spec section.
 
     python3 run.py lint                 # the files themselves

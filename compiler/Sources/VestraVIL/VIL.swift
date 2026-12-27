@@ -317,7 +317,7 @@ public final class BasicBlock {
     }
 }
 
-/// Complete CFG representation of a Vestra 2 function, method, or closure.
+/// Complete CFG representation of a Vestra function, method, or closure.
 public final class VILFunction {
     public let name: String
     public let symbol: SymbolID?

@@ -1,14 +1,14 @@
-# A Primer on Vestra 2
+# A Primer on Vestra
 
-*A plain-English guide to Vestra 2 for programmers coming from C, C++, Go, Swift, or Rust. No type-theory jargon — just what the language does, why it works that way, and how to read and write it.*
+*A plain-English guide to Vestra for programmers coming from C, C++, Go, Swift, or Rust. No type-theory jargon — just what the language does, why it works that way, and how to read and write it.*
 
-> **Note on status:** Vestra 2 is a language specification under active development. The authoritative rules live in [SPEC.md](SPEC.md), and the compiler in `compiler/` does not yet implement everything shown here.
+> **Note on status:** Vestra is a language specification under active development. The authoritative rules live in [SPEC.md](SPEC.md), and the compiler in `compiler/` does not yet implement everything shown here.
 
 ---
 
 ## 1. The 60-Second Pitch
 
-Vestra 2 is a systems programming language built first for **operating systems, drivers, and embedded or performance-critical software**.
+Vestra is a systems programming language built first for **operating systems, drivers, and embedded or performance-critical software**.
 
 Its syntax looks a lot like Swift or Scala, and its safety guarantees feel a lot like Rust, but it makes a different set of trade-offs so you can **hold the whole language in your head**:
 
@@ -22,7 +22,7 @@ Its syntax looks a lot like Swift or Scala, and its safety guarantees feel a lot
 
 > **What a function needs from its caller is in its signature. What it does on its own authority is written in its body, at a `with`.**
 
-Pick almost any line of Vestra 2 code and you can answer five practical questions without hunting through other files:
+Pick almost any line of Vestra code and you can answer five practical questions without hunting through other files:
 
 1. **Can this allocate?** Look for `Alloc` in the function's `using` list, or a type that carries an allocator like `Vec[T, A]`. If a function is marked `@without(Alloc)`, the compiler guarantees it never allocates or frees through `Alloc`, no matter how deep its calls go.
 2. **Does this copy a big value?** Only where you see the word `copy`. Plain values of 64 bytes or less copy automatically; anything bigger or resource-owning never copies silently.
@@ -34,7 +34,7 @@ Pick almost any line of Vestra 2 code and you can answer five practical question
 
 ## 2. The Basics: Familiar Syntax, No Surprises
 
-A Vestra 2 file starts with its module name, optional `forbid` and `import` lines, and declarations in any order. Blocks always use `{ }`. Newlines end statements, so semicolons are optional.
+A Vestra file starts with its module name, optional `forbid` and `import` lines, and declarations in any order. Blocks always use `{ }`. Newlines end statements, so semicolons are optional.
 
 ```vestra
 module app.math
@@ -63,7 +63,7 @@ A few things to notice right away:
 
 ### Numbers That Don't Lie
 
-Vestra 2 has `Int8`..`Int128`, `UInt8`..`UInt128`, pointer-sized `Int`/`UInt`, `Float32`, `Float64`, and `Bool`.
+Vestra has `Int8`..`Int128`, `UInt8`..`UInt128`, pointer-sized `Int`/`UInt`, `Float32`, `Float64`, and `Bool`.
 
 - **Overflow always stops the program — in debug *and* release builds.** `+`, `-`, `*`, division by zero, and out-of-range shifts trap consistently in every build profile. The program you test is the program you ship.
 - **Want wrap-around math?** Ask for it explicitly with `&+`, `&-`, `&*`, and `.shiftedWrapping(left: n)`. You can also use `.addingChecked` (returns `(value, didOverflow)`) or `.addingSaturating` (clamps at min/max).
@@ -97,7 +97,7 @@ You also get optional chaining (`header?.length`) and force-unwrap (`opt!`, whic
 
 ### Text
 
-Vestra 2 does not bake a heap-allocated `String` into the language:
+Vestra does not bake a heap-allocated `String` into the language:
 
 - `"hello"` has type `StrConst` — a validated UTF-8 string baked into read-only static memory. It copies cheaply and can be stored anywhere.
 - `Str` is a borrowed UTF-8 view over any bytes (like a slice of a buffer). A string literal works wherever a `Str` is expected.
@@ -108,7 +108,7 @@ Vestra 2 does not bake a heap-allocated `String` into the language:
 
 ## 3. Structs, Enums, and Pattern Matching
 
-Vestra 2 has **no classes and no inheritance**. You model data with `struct` and `enum`, and shared behavior with `protocol` and `extension`.
+Vestra has **no classes and no inheritance**. You model data with `struct` and `enum`, and shared behavior with `protocol` and `extension`.
 
 ### Structs and Visibility
 
@@ -174,7 +174,7 @@ func describe(_ req: Request) -> StrConst {
 
 If you have used Rust, you are used to writing `&T`, `&mut T`, and `'a` everywhere. If you have used C++, you are used to worrying about dangling pointers and accidental deep copies.
 
-Vestra 2 replaces references with **parameter modes** on functions and methods:
+Vestra replaces references with **parameter modes** on functions and methods:
 
 | Mode | Meaning | How you pass it | On a method |
 |---|---|---|---|
@@ -246,7 +246,7 @@ Systems code often has resources that **cannot** just be silently dropped:
 - A **waiting fiber's wake-up handle** must be woken or cancelled — silently dropping it hangs the caller forever.
 - A **database transaction** must be explicitly committed or rolled back.
 
-In Vestra 2, you mark such a type `linear`:
+In Vestra, you mark such a type `linear`:
 
 ```vestra
 public linear struct Loan {
@@ -297,7 +297,7 @@ If you try to assign over a slot that might already hold a `Loan`, the compiler 
 
 ## 6. Views: Borrowing Data Without Lifetime Syntax
 
-Because Vestra 2 has no `&T` pointers, how do you pass around a slice of an array, a piece of a string, or a handle to a device's registers without copying?
+Because Vestra has no `&T` pointers, how do you pass around a slice of an array, a piece of a string, or a handle to a device's registers without copying?
 
 You use a **view** (`nonescaping` type):
 
@@ -361,7 +361,7 @@ By default, if a function returns a view, the compiler assumes it might depend o
 
 ## 7. Errors Without Exceptions (`throws` and `Result`)
 
-Vestra 2 has **no stack unwinding and no untyped exceptions**. Errors are ordinary values returned inside `Result[T, E]`.
+Vestra has **no stack unwinding and no untyped exceptions**. Errors are ordinary values returned inside `Result[T, E]`.
 
 `throws(E)` is just clean syntax for returning `Result[T, E]`:
 
@@ -425,7 +425,7 @@ For code that **must never crash** — panic handlers, audio callbacks, critical
 
 ## 8. Capabilities (`using` and `with`): Explicit Authority
 
-Instead of ambient globals (a global allocator, a global logger, global I/O) or a single coarse `unsafe { ... }` block, Vestra 2 routes all permissions through one mechanism: **`using` and `with`**.
+Instead of ambient globals (a global allocator, a global logger, global I/O) or a single coarse `unsafe { ... }` block, Vestra routes all permissions through one mechanism: **`using` and `with`**.
 
 A function asks for permissions in its signature with `using`:
 
@@ -539,7 +539,7 @@ Closures are written `{ params => body }`. How they capture outer variables is d
 
 Sometimes you discover two identical devices at runtime — they have the exact same type, so normal type checking can't stop you from accidentally submitting Device A's queue to Device B.
 
-Vestra 2 solves this with zero runtime cost using a tagged callback parameter:
+Vestra solves this with zero runtime cost using a tagged callback parameter:
 
 ```vestra
 withDevice(rawA, { [Brand] devA =>
@@ -579,7 +579,7 @@ let seven = retry(3, { 7 })   // No `try` needed when the closure can't fail!
 
 ## 10. Concurrency: Threads, Safety Markers, and Lightweight Fibers
 
-Vestra 2 does **not** put `async`/`await`, `spawn`, or channels into the grammar. Concurrency is built in libraries on top of a few compiler-checked rules.
+Vestra does **not** put `async`/`await`, `spawn`, or channels into the grammar. Concurrency is built in libraries on top of a few compiler-checked rules.
 
 ### Thread-Safety Markers (Derived Automatically)
 
@@ -621,7 +621,7 @@ If you are writing a kernel or single-threaded tool that doesn't use fibers, you
 
 ### `comptime`: No Macros, No Preprocessor
 
-Instead of `#ifdef` or token-generating macros, Vestra 2 runs pure, sandboxed Vestra functions at compile time using the **target machine's** exact integer sizes and layout:
+Instead of `#ifdef` or token-generating macros, Vestra runs pure, sandboxed Vestra functions at compile time using the **target machine's** exact integer sizes and layout:
 
 ```vestra
 comptime func alignUp(_ n: Int, to a: Int) -> Int {
@@ -666,7 +666,7 @@ const PAGE_ALIGNED: Int = alignUp(5000, to: 4096)
 
 ## 12. Quick Map: Coming from Another Language
 
-| Concept | C / C++ | Rust | Swift | Vestra 2 |
+| Concept | C / C++ | Rust | Swift | Vestra |
 |---|---|---|---|---|
 | Read-only borrow | `const T&` | `&T` | `borrowing` | `read` *(default)* |
 | Mutable borrow | `T&` | `&mut T` | `inout` | `inout` (`&x` at call site) |
@@ -685,7 +685,7 @@ const PAGE_ALIGNED: Int = alignUp(5000, to: 4096)
 ## Where to Go Next
 
 - **[SPEC.md](SPEC.md)** — The complete, exact language specification and grammar.
-- **[ENFORCEMENT.md](ENFORCEMENT.md)** — How Vestra 2 catches 18 real OS/driver safety bugs (forged handles, dropped DMA loans, wrong-device queues, raw MMIO bypasses) at compile time.
+- **[ENFORCEMENT.md](ENFORCEMENT.md)** — How Vestra catches 18 real OS/driver safety bugs (forged handles, dropped DMA loans, wrong-device queues, raw MMIO bypasses) at compile time.
 - **[conformance/effects/](conformance/effects/)** — Worked examples of capabilities, error sets, and lightweight fibers (`F1`–`F8` for valid programs, `R1`–`R30` for mistakes the compiler rejects).
 - **[docs/05-core-calculus.md](docs/05-core-calculus.md)** — A small, tested model of the borrowing rules in sections 4–6, and the holes it found.
 - **[conformance/controls/](conformance/controls/)** — Short, idiomatic examples of valid ownership, linear tables, and view patterns (`W1`–`W11`).

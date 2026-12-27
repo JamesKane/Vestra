@@ -31,7 +31,7 @@ flowchart LR
 - **Exit criterion:** `swift test` passes a smoke test that constructs an LLVM module (`i32 @main() { ret i32 0 }`), verifies it via `LLVMVerifyModule`, and emits an arm64 `.o` file.
 
 ### Phase 1: Lexer & Parser (`VestraSyntax`)
-**Goal:** Parse the entire Vestra 2 grammar ([SPEC.md](../SPEC.md) §3, §14) cleanly with zero ambiguity and accurate spans.
+**Goal:** Parse the entire Vestra grammar ([SPEC.md](../SPEC.md) §3, §14) cleanly with zero ambiguity and accurate spans.
 
 - Implement UTF-8 lexer: all 53 keywords, contextual keywords (`read`, `type`, `asm`), nested `/* */` comments, `// Safety:` trivia capture, all numeric/string/byte literals, and `hasLeadingNewline` tracking.
 - Implement recursive-descent + Pratt parser:
@@ -93,7 +93,7 @@ flowchart LR
 - **Milestone / Exit criterion:** `VESTRAC=.build/debug/vestrac python3 conformance/run.py check` passes all E01–E18, W1–W11, A1–A14, and X1–X3 (subject to any remaining spec adjustments noted in §3.3).
 
 ### Phase 6: Monomorphization & Core LLVM IR Backend (`VestraLLVM`)
-**Goal:** Compile real Vestra 2 programs to native executables on macOS (`arm64`) and Linux (`x86_64`/`aarch64`).
+**Goal:** Compile real Vestra programs to native executables on macOS (`arm64`) and Linux (`x86_64`/`aarch64`).
 
 - Implement monomorphizer over concrete `(TypeArgs, ConstArgs, CapabilityRow)` tuples, executing generic `comptime { assert(...) }` on every instantiation (§10).
 - Implement Tier V and Tier C ABI lowering (§13): zero-sized capability erasure, hidden capability parameters, `Result[T, E]` returns, `read`/`inout`/`sink` parameter passing, `Ptr[T]?` niche.

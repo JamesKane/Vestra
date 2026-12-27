@@ -28,7 +28,7 @@ public struct DriverOptions: Sendable {
 }
 
 public enum Driver {
-    public static let version = "vestrac 0.5.0-phase5 (Vestra 2)"
+    public static let version = "vestrac 0.5.0-phase5"
 
     public static func parseArguments(_ args: [String]) -> DriverOptions {
         guard let first = args.first else {
@@ -98,9 +98,9 @@ public enum Driver {
         Usage: vestrac <command> [options]
 
         Commands:
-          check [--lib <file.vst>]... <file.vst>...     Type- and safety-check Vestra 2 sources
-          dump-ast [--lib <file.vst>]... <file.vst>...  Parse and print AST for Vestra 2 sources
-          dump-vil [--lib <file.vst>]... <file.vst>...  Lower and print VIL CFG for Vestra 2 sources
+          check [--lib <file.vst>]... <file.vst>...     Type- and safety-check Vestra sources
+          dump-ast [--lib <file.vst>]... <file.vst>...  Parse and print AST for Vestra sources
+          dump-vil [--lib <file.vst>]... <file.vst>...  Lower and print VIL CFG for Vestra sources
           version                                       Print compiler version
         """
 

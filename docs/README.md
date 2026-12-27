@@ -1,6 +1,6 @@
-# Vestra 2 Compiler Design (`vestrac`)
+# Vestra Compiler Design (`vestrac`)
 
-This directory contains the architecture, high-level component design, and implementation roadmap for the **Vestra 2** compiler (`vestrac`), a custom front-end written in **Swift 6** targeting an **LLVM** backend.
+This directory contains the architecture, high-level component design, and implementation roadmap for the **Vestra** compiler (`vestrac`), a custom front-end written in **Swift 6** targeting an **LLVM** backend.
 
 ## Documents
 

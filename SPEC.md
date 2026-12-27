@@ -1,8 +1,8 @@
-# Vestra 2 Language Specification
+# Vestra Language Specification
 
-*Vestra 2 is a systems programming language designed so a developer can hold the **whole language** in their head. It combines Swift- and Scala-3-flavoured surface syntax with value semantics, affine/linear ownership, non-escapable views, and compile-time capability rows — with no garbage collector, no hidden runtime, no surface references, no lifetime annotations, and no library baked into the grammar.*
+*Vestra is a systems programming language designed so a developer can hold the **whole language** in their head. It combines Swift- and Scala-3-flavoured surface syntax with value semantics, affine/linear ownership, non-escapable views, and compile-time capability rows — with no garbage collector, no hidden runtime, no surface references, no lifetime annotations, and no library baked into the grammar.*
 
-Vestra 2 has one organizing rule:
+Vestra has one organizing rule:
 
 > **What a function needs from its caller is in its signature. What it does on its own authority is written in its body, at a `with`.**
 
@@ -12,7 +12,7 @@ A function's signature states what it borrows versus consumes (`read`/`inout`/`s
 
 ## 1. Vision, priorities, and non-goals
 
-Vestra 2 is **first a language for operating systems**: bare-metal kernels, drivers and userland services. It also suits performance-critical application code (engines, audio, numerics, simulation) that fits the same constraints, with **one language and no mode switch**. Where the two pull apart, the kernel wins. Applications should know what is absent today: stackless coroutines (fibers have a small stack each, §12.7), a dynamic-linking model, and heap containers of views (§5.4, §16). There is no freestanding vs. hosted dialect, no strict vs. managed split, and no global allocator assumption.
+Vestra is **first a language for operating systems**: bare-metal kernels, drivers and userland services. It also suits performance-critical application code (engines, audio, numerics, simulation) that fits the same constraints, with **one language and no mode switch**. Where the two pull apart, the kernel wins. Applications should know what is absent today: stackless coroutines (fibers have a small stack each, §12.7), a dynamic-linking model, and heap containers of views (§5.4, §16). There is no freestanding vs. hosted dialect, no strict vs. managed split, and no global allocator assumption.
 
 Priorities, in order: **safety, performance, security — weighted by comprehensibility.** When expressive power conflicts with comprehensibility, comprehensibility wins, and the boundary is bridged by ordinary libraries or external code generators (e.g., machine-description compilers), never by adding language magic. One exception is deliberate: effect-oriented programs (typed environment, typed errors, composable effects, structured fibers) are supported at the cost of a few extra generic forms (§7.2, §7.4, §8.2, §9). Code that does not use them need not know them. §12.6 shows the result.
 
@@ -34,7 +34,7 @@ Priorities, in order: **safety, performance, security — weighted by comprehens
 
 ## 2. The whole language
 
-**The local-reasoning test.** Pick any line of Vestra 2; a developer can answer five questions from the signatures and types in scope and the line itself, without reading another file:
+**The local-reasoning test.** Pick any line of Vestra; a developer can answer five questions from the signatures and types in scope and the line itself, without reading another file:
 
 1. Can this allocate? *(certainly not if the callee is `@without(Alloc)`, §8.5. Otherwise an `Alloc` in the row, or a type naming an allocator — `Box[T, A]`, `Vec[T, A]`, §8.3 — says that it may; their absence is not a guarantee, since a callee may bind an allocator it can name, or use a value that wraps one)*
 2. Does this copy a non-trivial value? *(only where `copy` is written; implicit copies are `Trivial` values of canonical size at most 64 bytes and read-only views of two words, §5.2; naming a `const` also writes its value out at each use, §4.3)*
@@ -128,7 +128,7 @@ Integers: `Int8`, `Int16`, `Int32`, `Int64`, `Int128`, `UInt8`, `UInt16`, `UInt3
 
 ### 4.4 Text
 
-Vestra 2 has **no owned `String` type and no heap-allocating string interpolation in the language**.
+Vestra has **no owned `String` type and no heap-allocating string interpolation in the language**.
 
 - A string literal `"..."` has type **`StrConst`**: an immutable, UTF-8-validated view over bytes in static storage. `StrConst` is `Trivial` and escapes freely, so it can be a struct field (`struct Err { let msg: StrConst }`), a `const` or a return value.
 - **`Str`** is the non-escapable UTF-8 view (§5.4) over any bytes. A literal adopts `Str` where the context expects one, and `c.str()` views a `StrConst` as a `Str`.
@@ -140,7 +140,7 @@ Vestra 2 has **no owned `String` type and no heap-allocating string interpolatio
 
 ## 5. Values, ownership, exclusivity, and views
 
-Vestra 2 has **value semantics with no surface references (`&T`/`&mut T`) and no lifetime syntax (`'a`)**. Mutation of a value owned elsewhere happens only through parameter modes.
+Vestra has **value semantics with no surface references (`&T`/`&mut T`) and no lifetime syntax (`'a`)**. Mutation of a value owned elsewhere happens only through parameter modes.
 
 ### 5.1 Parameter modes
 
@@ -451,7 +451,7 @@ Generics are always **monomorphized** (no specialization, no SFINAE, no HKT, no 
 
 ### 7.3 Protocols: `[T: P]`, `some P`, `dyn P`, and function pointers
 
-Vestra 2 keeps all three protocol uses, each with one clear cost model:
+Vestra keeps all three protocol uses, each with one clear cost model:
 
 - **`[T: P]`** — generic bound, monomorphized, statically dispatched, zero cost.
 - **`some P`** — opaque concrete type (return-position static polymorphism, no witness table). The caller knows only what is written, so it treats a `some P` result like an unconstrained type parameter: linear, and `nonescaping` with the bound §5.4 gives. Write `some P & Discardable & Escapable` (or a protocol/alias that refines both) for an ordinary owned value; the concrete type must satisfy every bound written. On a **local** (§7.4) `some` hides nothing: it states a bound the initializer is checked against, and the local keeps its concrete type with all its markers.
@@ -745,7 +745,7 @@ Nothing else in safe code traps, and no trap depends on the build profile.
 
 ## 10. Compile-time execution and reflection
 
-Vestra 2 has **no macro system**. Compile-time programming has two layers:
+Vestra has **no macro system**. Compile-time programming has two layers:
 
 1. **Pure `comptime` evaluation:** `const` declarations, `comptime { ... }` blocks, `comptime func`, and `comptime { assert(...) }` run in a deterministic, sandboxed compiler interpreter with no I/O, no clock, and no unsafe capabilities. The one exception reads a build input: `embedBytes("path")` is the contents of a file as an `[N]UInt8`, and `embedSize("path")` is `N`. The path is a literal, relative to the package root and unable to leave it, and the file counts as part of the source, so it must exist even where only an inactive branch names it: `static font: [embedSize("font.bin")]UInt8 = embedBytes("font.bin")`.
    - It computes with the **target's** semantics (pointer width, integer widths, IEEE-754 floats evaluated in software), so a result never depends on the host.
@@ -867,7 +867,7 @@ The author of a `RawMemory` **or `Mmio`** discharge owes all of the following, a
 
   `compareExchangeWeak` has the signature of `compareExchange`, and may also fail when the values are equal. The result says whether `desired` was stored, and gives the value that was found. If `failure` is left out it is `success` without its release part: `.relaxed` for `.relaxed` and `.release`, `.acquire` for `.acquire` and `.acqRel`, and `.seqCst` for `.seqCst`.
 - Calling mutating methods on a `static x: Atomic[T]` does not require `var` (interior atomic mutability is what `Atomic` is for).
-- **Memory model.** Vestra 2 adopts the C++20 memory model for `Atomic[T]`, `atomicFence` and ordinary accesses, without `consume`. In outline:
+- **Memory model.** Vestra adopts the C++20 memory model for `Atomic[T]`, `atomicFence` and ordinary accesses, without `consume`. In outline:
   - Each `Atomic` has one order of modification that every thread agrees on.
   - A `.release` (or stronger) store **synchronizes with** an `.acquire` (or stronger) load that reads its value, or a value from the chain of read-modify-writes that follows it. Fences extend this to relaxed operations beside them, as in C++20.
   - An access **happens before** another if it comes earlier in one thread's evaluation order (§5.6), or through a chain of such steps and synchronizations.
@@ -919,7 +919,7 @@ The author of a `RawMemory` **or `Mmio`** discharge owes all of the following, a
 
 ### 12.5 Kernel idioms (non-normative)
 
-The first three were language features in Vestra 1 and are library patterns here; the fourth is a region allocator. None needs anything beyond the rules above.
+The first three were language features in the prototypes and are library patterns here; the fourth is a region allocator. None needs anything beyond the rules above.
 
 - **Boot-only code (was `@kernel_init`).** Declare `capability struct BootPhase { private let token: Unit }` in the boot file. Early-boot functions say `using BootPhase`. The boot entry is the only place that can mint the value, and it binds it for one block: `with BootPhase = BootPhase(token: ()) { earlyInit() }`. No `static` may hold a `capability struct` (§8.3), so once that block ends nothing in the program can call a `using BootPhase` function again. The rule is one-way by construction.
 - **Barriers after system-register writes (was `@no_auto_barrier` and the barrier audit).** The register table belongs to the `Sysreg` library or the machine-description generator, which emits each write with the barrier its table demands and offers an explicitly named unbarriered form. `vestra audit --asm` lists every `asm` block, so each hand-placed barrier remains reviewable.
@@ -1349,7 +1349,7 @@ Binary operators are left-associative, except that comparisons and ranges do not
 
 These are the properties the rules are **designed** to give. None has been proved for the whole language. A model of the view and linearity rules is proved in part (§16), and reviews have found and closed holes in earlier drafts (§16).
 
-For every well-formed Vestra 2 program (outside discharged `RawMemory`/`Mmio`/`Asm`/`Extern` blocks, and assuming that the library types that contain such blocks uphold their own contracts that every stack has its guard region, §9.1, and that fiber runtimes meet the obligations of §12.7), a conforming implementation guarantees:
+For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm`/`Extern` blocks, and assuming that the library types that contain such blocks uphold their own contracts that every stack has its guard region, §9.1, and that fiber runtimes meet the obligations of §12.7), a conforming implementation guarantees:
 
 1. **Memory safety:** No use-after-free, no uninitialized reads, no out-of-bounds accesses, no null dereferences, no dangling `nonescaping` views, no invalid values produced by `as`.
 2. **No use-after-move:** Consumed affine bindings (including moved struct fields and `.take()`n slots) are rejected statically.
@@ -1421,7 +1421,7 @@ For every well-formed Vestra 2 program (outside discharged `RawMemory`/`Mmio`/`A
   - Potentially misaligned packed fields cannot be borrowed (§6.3); `Span.of` and `MutSpan.of` view a single place (§5.3).
   - `defer` (§5.5), and ending a value without its `deinit` by destructuring it in its defining file (§5.7).
   - Saturating arithmetic, `.toChecked`, unaligned raw access, named calling conventions, and a fixed choice of configuration for inactive `cfg` branches (§4.1, §12.1, §12.3, §10).
-- Arithmetic overflow and out-of-range shifts trap in every profile (§4.1). Vestra 1 wrapped in release (decision of 2026-12-01).
+- Arithmetic overflow and out-of-range shifts trap in every profile (§4.1). The prototypes wrapped in release (decision of 2026-12-01).
 - `unique struct` declares a move-only type (§5.2). Without it a token struct is `Trivial` and copies silently.
 - `as` checks visibility at every depth and refuses type parameters and brands (§4.2); tuples are transitively `linear` and `nonescaping` (§5.4, §5.5); `derive` requires every field visible (§10). The first two close holes found by porting the conformance cases.
 - *Accepted, not yet independently reviewed:* a `Sendable` closure changes none of its captures (§7.3); for `Sendable` and struct capabilities, generic types and pointers hold their type arguments (§5.8); an `@interrupt` function cannot be called (§12.3); unions cannot be derived (§10).
@@ -1443,7 +1443,7 @@ For every well-formed Vestra 2 program (outside discharged `RawMemory`/`Mmio`/`A
 - `Escapable` is a derived marker (§7.3). `RawCell[T]` holds its `T` and has a consuming `unwrap` (§12.4).
 - Initialization state, partial moves and known-`nil` are flow-sensitive rules (§5.7).
 - Reflection lists every field but reads and builds values only inside a `derive`d default (§10).
-- `Sendable` is a derived marker (§7.3). Vestra 1 omitted `Send`/`Sync` while `spawn` was in the language; with concurrency in libraries the compiler no longer sees the thread boundary.
+- `Sendable` is a derived marker (§7.3). The prototypes omitted `Send`/`Sync` while `spawn` was in the language; with concurrency in libraries the compiler no longer sees the thread boundary.
 - `nonescaping` closures capture by borrow (§7.4).
 - `@nopanic` is a checked attribute, required on the panic handler (§9.1).
 - `@kernel_init`, the barrier audit and compiler-emitted vector tables are library idioms, not language features (§12.5).

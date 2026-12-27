@@ -1,4 +1,4 @@
-# Embedded Swift's gaps, and what Vestra 2 says about them
+# Embedded Swift's gaps, and what Vestra says about them
 
 The findings compared against are in `../rust-to-swift-idioms/` (Embedded Swift
 6.4.0, surveyed 2026-11-27): its twelve proposals, its `Volatile` feedback, its
@@ -10,7 +10,7 @@ early-destruction reports as not reproduced.
 
 ## The proposals
 
-| # | Swift gap | Vestra 2 |
+| # | Swift gap | Vestra |
 |---|---|---|
 | 01 | Inline assembly | **Specified** (§12.3): operands, pinned registers, clobbers, `const` and `sym` operands, options. No register classes beyond pinning |
 | 02 | Module-level assembly | **Specified** (§12.3): `asm { ... }` as a declaration |
@@ -28,7 +28,7 @@ early-destruction reports as not reproduced.
 
 ## Other findings
 
-| Finding | Vestra 2 |
+| Finding | Vestra |
 |---|---|
 | No per-module ban on unsafe code | **Specified** (`forbid`, §8.4). Forbidding only one of `RawMemory` and `Mmio` gives no memory safety (§12.1) |
 | Lifetimes may end early | **Specified:** destruction at scope exit, never at last use (§5.5) |

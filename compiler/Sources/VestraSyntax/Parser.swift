@@ -1,7 +1,7 @@
 import VestraCore
 import VestraDiagnostics
 
-/// Recursive-descent + Pratt parser for Vestra 2 (SPEC.md §3, §14).
+/// Recursive-descent + Pratt parser for Vestra (SPEC.md §3, §14).
 public struct Parser {
     private let file: SourceFile
     private let tokens: [Token]

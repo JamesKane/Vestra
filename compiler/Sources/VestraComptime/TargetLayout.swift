@@ -32,7 +32,7 @@ public struct FieldLayout: Equatable, Sendable {
     }
 }
 
-/// Complete target-specific ABI layout for a Vestra 2 type (§6.3, §9, §12.1).
+/// Complete target-specific ABI layout for a Vestra type (§6.3, §9, §12.1).
 public struct TypeLayoutInfo: Equatable, Sendable {
     public let size: Int
     public let alignment: Int

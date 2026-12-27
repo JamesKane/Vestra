@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the Vestra 2 conformance cases.
+"""Run the Vestra conformance cases.
 
     run.py lint                 check the files themselves; needs no compiler
     run.py selftest             check this runner's judging
