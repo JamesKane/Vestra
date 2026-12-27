@@ -1,0 +1,9 @@
+// A78: shuffle a lane that is not there
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+public func caseBody() {
+    let v: [4]UInt32 = [1, 2, 3, 4]
+    let w = v.shuffle[[3, 2, 1, 0]]() // @ok
+    let w = v.shuffle[[4, 2, 1, 0]]() // @bad
+}

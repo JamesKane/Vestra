@@ -1,0 +1,14 @@
+// A82: leave a brace of the assembly single
+module probe.driver
+
+func clear(_ p: MutPtr[UInt8]) {
+    // Safety: the caller's sixteen bytes are writable.
+    with Asm {
+        asm(in: [p: p.address], clobbers: ["v0"]) {
+            "st1 {{v0.16b}}, [{p}]" // @ok
+            "st1 {v0.16b}, [{p}]" // @bad
+        }
+    }
+}
+
+public func caseBody() {}

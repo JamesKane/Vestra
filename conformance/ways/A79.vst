@@ -1,0 +1,8 @@
+// A79: fix a type parameter to one type
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+func twice(_ n: Int) -> Int { n * 2 } // @ok
+func twice[T](_ n: T) -> Int where T == Int { n * 2 } // @bad
+
+public func caseBody() {}

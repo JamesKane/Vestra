@@ -1,0 +1,14 @@
+// A80: extend a generic type for some shapes of its argument
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+struct Box[T] {
+    let value: T
+}
+
+extension[T] Box[T] { // @ok
+extension[T] Box[[2]T] { // @bad
+    func size() -> Int { 1 }
+}
+
+public func caseBody() {}

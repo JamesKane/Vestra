@@ -1,0 +1,14 @@
+// A81: take the address of a method with a receiver
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+struct Counter {
+    let n: Int
+    func get() -> Int { self.n }
+    static func zero() -> Int { 0 }
+}
+
+public func caseBody() {
+    let f: fn() -> Int = addr(Counter.zero) // @ok
+    let f: fn(Counter) -> Int = addr(Counter.get) // @bad
+}
