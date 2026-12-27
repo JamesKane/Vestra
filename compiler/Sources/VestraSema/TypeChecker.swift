@@ -55,6 +55,11 @@ public final class TypeChecker {
     var openClosure: ExprID? = nil
     /// Set while resolving a bound, where a function type needs no `nonescaping`.
     var allowsFunctionBound = false
+    /// The `@without` promises of the body being checked.
+    var currentWithout: [TypeID] = []
+    var handledWithout: Set<SourceSpan> = []
+    /// Set once the body has a value whose destruction cannot be checked against them.
+    var reportedWithoutDrop = false
     var errorSetParams: Set<SymbolID> = []
     /// Whether an error-set parameter may be named here.
     var allowsErrorSetParam = false
@@ -135,6 +140,8 @@ public final class TypeChecker {
                 symbolDecls[sid] = (fid, did)
             }
         }
+
+        checkUnhandledWithout(libFiles + sourceFiles)
 
         return TypedProgram(
             target: target,

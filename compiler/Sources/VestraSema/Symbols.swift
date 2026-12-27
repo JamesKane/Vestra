@@ -168,6 +168,8 @@ public struct FuncSymbol: Sendable {
     public var genericParams: [GenericParamInfo] = []
     public var params: [FuncParamInfo] = []
     public var capabilities: [CapEntry] = []
+    /// What `@without(...)` promises the whole call does not use (SPEC §8.5).
+    public var without: [TypeID] = []
     public var throwsType: TypeID? = nil
     public var returnType: TypeID
     public var isBuiltin: Bool = false

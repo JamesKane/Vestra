@@ -10,7 +10,27 @@ extension TypeChecker {
     func checkExpr(_ exprID: ExprID, expected: TypeID?) -> TypeID {
         let ty = checkExprInner(exprID, expected: expected)
         exprTypes[currentFile]?[exprID] = ty
+        if !currentWithout.isEmpty && !reportedWithoutDrop && mayRunDeinit(ty) {
+            reportedWithoutDrop = true
+            unimplemented("destroying a `\(types.format(ty, symbols: symbols))` in a `@without` function", at: currentAST.arena[exprID].span)
+        }
         return ty
+    }
+
+    /// Whether destroying a value of `type` may run a `deinit`: its own, one it holds,
+    /// or, for an abstract type not known `Trivial`, any.
+    private func mayRunDeinit(_ type: TypeID, visited: Set<TypeID> = []) -> Bool {
+        if visited.contains(type) { return false }
+        let next = visited.union([type])
+        switch types[type] {
+        case .typeParam, .assocType, .someBound, .dynBound:
+            return !rules.conforms(type, to: symbols.trivialProtoSym, typeParamBounds: typeParamBounds)
+        case .nominal(let sym, _):
+            if case .struct(let s) = symbols[sym], s.hasDeinit { return true }
+        default:
+            break
+        }
+        return rules.directHeldTypes(of: type).contains { mayRunDeinit($0, visited: next) }
     }
 
     func checkExprInner(_ exprID: ExprID, expected: TypeID?) -> TypeID {

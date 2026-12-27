@@ -106,6 +106,8 @@ extension TypeChecker {
         } else {
             funcInfo = nil
         }
+        checkWithout(callee: calleeExpr, type: calleeTy, function: funcInfo, at: span)
+
         let minArgs = funcInfo?.params.filter { !$0.hasDefault }.count ?? fnParams.count
         let maxArgs = fnParams.count
         if args.count < minArgs || args.count > maxArgs {
@@ -602,6 +604,44 @@ extension TypeChecker {
             return false
         default:
             return false
+        }
+    }
+
+    /// In a `@without(Cap)` body every call must keep the same promise (§8.5).
+    private func checkWithout(callee: ExprID, type: TypeID, function: FuncSymbol?, at span: SourceSpan) {
+        if currentWithout.isEmpty { return }
+        for cap in currentWithout {
+            let name = types.format(cap, symbols: symbols)
+            if let f = function {
+                if f.isBuiltin { continue }
+                if case .nominal(let proto, _) = types[cap], case .protocol(let p) = symbols[proto],
+                   p.methods[f.name] != nil, let owner = f.ownerType,
+                   owner == proto || rules.conforms(types.intern(.nominal(owner, [])), to: proto, typeParamBounds: typeParamBounds) {
+                    diagnostics.error(.forbiddenCapability, "`\(f.name)` is a requirement of `\(name)`, which this function is `@without`", at: span)
+                } else if !f.without.contains(cap) {
+                    diagnostics.error(.forbiddenCapability, "a `@without(\(name))` function cannot call `\(f.name)`, which is not", at: span)
+                }
+            } else if isIndirectCallee(callee, type: type) {
+                diagnostics.error(.forbiddenCapability, "a `@without(\(name))` function cannot make this indirect call", at: span)
+            }
+        }
+    }
+
+    /// A call of a function value, as opposed to a compiler-known operation.
+    private func isIndirectCallee(_ callee: ExprID, type: TypeID) -> Bool {
+        if types.closureInfo(type) != nil || functionBound(of: type) != nil { return true }
+        switch currentAST.arena[callee].kind {
+        case .ident(let name):
+            return lookupLocal(name) != nil
+        case .member(let base, let name):
+            guard let baseTy = exprTypes[currentFile]?[base], case .nominal(let sym, _) = types[baseTy],
+                  case .struct(let s) = symbols[sym] else { return false }
+            return s.fields.contains { $0.name == name }
+        case .bracketApply(let base, _):
+            if let baseTy = exprTypes[currentFile]?[base], case .function = types[baseTy] { return false }
+            return true
+        default:
+            return true
         }
     }
 

@@ -208,6 +208,8 @@ extension TypeChecker {
         loopStack = []
         inferredRow = nil
         inferredErrors = nil
+        currentWithout = fSym.without
+        reportedWithoutDrop = false
         activeCapabilities = Dictionary(fSym.capabilities.map { ($0.cap, $0.isInout) }, uniquingKeysWith: { $0 || $1 })
 
         pushScope()
@@ -220,6 +222,7 @@ extension TypeChecker {
         }
         popScope()
 
+        currentWithout = []
         currentReturnType = savedRet
         currentThrowsType = savedThrows
         isInStaticMethod = savedStatic
@@ -393,6 +396,9 @@ extension TypeChecker {
             var dischargesUnsafeMarker = false
             for b in bindings {
                 let capTy = resolveType(b.capability)
+                if currentWithout.contains(capTy) {
+                    diagnostics.error(.forbiddenCapability, "a `@without(\(types.format(capTy, symbols: symbols)))` function cannot bind it", at: b.span)
+                }
                 if isCapabilityForbidden(capTy) {
                     diagnostics.error(
                         .forbiddenCapability,

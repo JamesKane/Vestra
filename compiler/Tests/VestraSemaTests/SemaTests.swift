@@ -708,3 +708,35 @@ func threads[F: (() -> Unit) & Sendable](_ f: sink F) { f() }
         #expect(diag.hasErrors, "\(bad)")
     }
 }
+
+private let withoutFixture = """
+protocol Alloc { func grab() -> Int }
+struct Arena { let n: Int }
+extension Arena: Alloc { func grab() -> Int { 1 } }
+func plain() {}
+@without(Alloc) func quiet(_ n: Int) -> Int { n }
+struct Guard { var n: Int
+    deinit {} }
+
+"""
+
+@Test func withoutCoversTheWholeCall() {
+    let (_, ok, okSm) = checkSources(files: [("ok.vst", "module ok\n" + withoutFixture + """
+    @without(Alloc) func f(_ a: Int) -> Int { let (b, _) = a.addingChecked(1); return quiet(quiet(b)) }
+    """)])
+    #expect(!ok.hasErrors, "\(ok.renderAll(using: okSm))")
+
+    for bad in [
+        "@without(Alloc) func f() { plain() }",
+        "@without(Alloc) func f(_ a: Arena) -> Int { a.grab() }",
+        "@without(Alloc) func f[A: Alloc](_ a: A) -> Int { a.grab() }",
+        "@without(Alloc) func f(_ g: nonescaping () -> Unit) { g() }",
+        "@without(Alloc) func f() using Alloc {}",
+        "@without(Alloc) func f(_ a: sink Arena) { with Alloc = a {} }",
+        "@without(Alloc) func f(_ g: sink Guard) {}\n@without(Alloc) func h() { let g = Guard(n: 1) }",
+        "func f(_ g: nonescaping @without(Alloc) () -> Unit) {}",
+    ] {
+        let (_, diag, _) = checkSources(files: [("bad.vst", "module bad\n" + withoutFixture + bad)])
+        #expect(diag.hasErrors, "\(bad)")
+    }
+}

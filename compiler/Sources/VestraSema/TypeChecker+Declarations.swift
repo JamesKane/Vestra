@@ -978,6 +978,9 @@ extension TypeChecker {
                 at: span
             )
         }
+        for cap in reqFn.without where !implFn.without.contains(cap) {
+            diagnostics.error(.forbiddenCapability, "`\(implFn.name)` must be `@without(\(types.format(cap, symbols: symbols)))`, as its requirement is", at: implFn.span)
+        }
         if reqFn.throwsType != implFn.throwsType {
             diagnostics.error(.typeMismatch, "`throws` clause of `\(implFn.name)` does not match protocol `\(protoName)`", at: span)
         }
@@ -1029,6 +1032,10 @@ extension TypeChecker {
             )
         }
         sym.capabilities = resolveRow(fn.effects)
+        sym.without = resolveWithout(fn.attributes)
+        for entry in sym.capabilities where sym.without.contains(entry.cap) {
+            diagnostics.error(.forbiddenCapability, "`\(fn.name)` is `@without(\(types.format(entry.cap, symbols: symbols)))` and cannot request it", at: fn.span)
+        }
         sym.throwsType = resolveThrows(fn.effects.throwsType)
         sym.returnType = fn.returnType.map { resolveType($0) } ?? types.unitType
 
@@ -1100,6 +1107,24 @@ extension TypeChecker {
 
     func hasActiveCapability(_ reqCap: TypeID) -> Bool {
         activeCapabilities[reqCap] != nil
+    }
+
+    func resolveWithout(_ attributes: [Attribute]) -> [TypeID] {
+        attributes.filter { $0.name == "without" }.flatMap { attribute -> [TypeID] in
+            handledWithout.insert(attribute.span)
+            return attribute.args.map { resolveExprAsType($0.expr) }
+        }
+    }
+
+    /// `@without` is checked on functions and requirements; anywhere else it is rejected.
+    func checkUnhandledWithout(_ files: [SourceFileAST]) {
+        for file in files {
+            currentFile = file.fileID
+            var seen = handledWithout
+            for attribute in file.allAttributes where attribute.name == "without" && seen.insert(attribute.span).inserted {
+                unimplemented("`@without` here", at: attribute.span)
+            }
+        }
     }
 
     func resolveRow(_ effects: EffectClause) -> [CapEntry] {
