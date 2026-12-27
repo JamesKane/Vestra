@@ -315,6 +315,10 @@ with the rule for results that can write, they are `Fn.declared`. The generator 
 6,000 new programs, 18,122 functions, the checkers differ on 0, and with the `@disjoint` rule taken out of Lean on 589. Without the
 `sink` rule they differ on 32 of 9,045.
 
+On 2026-12-26 `compare_errors.py` showed its first difference, in 600 programs from seed 3,000,000 (the one with seed 3,000,120). Lean refuses it because of how
+it is written out: every path to a join must have the same variables, so a variable that one path moves is dropped early on the other, and that ends an
+error which views it. `core.py` needs no such drop, and is right to accept.
+
 `compare_stores.py` found no difference on 130,000 programs, about two thirds of them refused. It
 also runs the accepted ones on the Lean machine, and none got stuck. An early run found two
 faults: the Lean rules lacked assignment to a variable that was moved out (added), and

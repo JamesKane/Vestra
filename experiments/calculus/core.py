@@ -16,6 +16,10 @@ def View(m, t): return ("view", m, t)               # Span.of / MutSpan.of: one 
 def Opt(t): return ("opt", t)
 def Cell(t): return ("cell", t)                     # RawCell behind a safe wrapper
 def St(n): return ("st", n)
+def Arr(t): return ("arr", t)                       # [3]T
+def Seg(t): return ("seg", t)                       # some elements of an array: only what a view views
+def Slice(m, t): return View(m, Seg(t))             # Span[T] / MutSpan[T] of several elements
+def Chunks(t): return ("chunks", t)                 # MutChunks[T], §5.3 rule 5
 def Fun(params, ret, how=""):                       # nonescaping (T) -> U; how: "", "linear" or "shareable"
     return ("fun", tuple(params), ret, how)
 
@@ -43,9 +47,14 @@ STRUCTS = {                                         # name: (fields, flags)
     "J": ({"g": Fun([("read", Fun([], INT))], INT)}, ""),
 }
 
+def Two(t):
+    """The pair that `split` gives."""
+    n = "Two " + show_t(t); STRUCTS.setdefault(n, ({"l": Slice("w", t), "r": Slice("w", t)}, "")); return St(n)
+
 def parts(t):
     if t[0] == "st": return list(STRUCTS[t[1]][0].values())
-    if t[0] in ("opt", "cell"): return [t[1]]
+    if t[0] in ("opt", "cell", "arr", "seg"): return [t[1]]
+    if t[0] == "chunks": return [Slice("w", t[1])]
     if t[0] == "res": return [t[1], t[2]]
     if t[0] == "set": return list(t[1])
     return []
@@ -54,15 +63,16 @@ def nonescaping(t): return holds(t, lambda u: u[0] in ("view", "fun"))
 def can_write(t): return holds(t, lambda u: u[0] == "view" and u[1] == "w")
 def outer_views(t):
     """The views and function values a value holds itself, not those behind a view."""
-    return [t] if t[0] in ("view", "fun") else [u for p in parts(t) for u in outer_views(p)]
+    return [t] if t[0] in ("view", "fun") else [u for p in parts(t) for u in outer_views(p)] * (2 if t[0] == "arr" else 1)      # an array holds several
 def plants(t):
     """Something that holds a view can be stored through it."""
     return any(u[0] == "view" and (u[1] == "w" and nonescaping(u[2]) or plants(u[2])) for u in outer_views(t))
 def views_a_view(t):
     """A value of this type may hold a view of a place that holds a view."""
     return any(u[0] == "view" and (nonescaping(u[2]) or views_a_view(u[2])) for u in outer_views(t))
-def one_route(t):
+def one_route(t, several=True):
     """All that can be stored through it is one place, so a view found in there may go back in there."""
+    if not several and t[0] == "arr": return one_route(t[1])
     return len(outer_views(t)) == 1 and not any(u[0] == "view" and plants(u[2]) for u in outer_views(t))
 def linear(t): return holds(t, lambda u: u[0] == "st" and STRUCTS[u[1]][1] == "linear" or u[0] == "fun" and u[3] == "linear")
 def copyable(t, funs=False):
@@ -71,9 +81,11 @@ def copyable(t, funs=False):
                      or u[0] == "st" and STRUCTS[u[1]][1] != "")
 
 # ---- syntax ------------------------------------------------------------------
-# path:  (root, step, ...)            a step is a field name or "*" (through a view)
+# path:  (root, step, ...)            a step is a field name or "*" (through a view), or an index:
+#        "#0" "#1" "#2" of an array, "@0" "@1" of what a span views, "#?" "@?" if only known when it runs
 # expr:  ("int",) ("nil",T) ("move",p) ("copy",p) ("borrow",m,p) ("make",S,[expr])
 #        ("call",f,[arg]) ("take",p) ("unwrap",expr) ("new",T)     T: arena or cell
+#        ("array",[expr]) ("span",m,p)                              [a, b, c]; p.span(), p.mutSpan()
 #        ("callv",p,[arg])                                          calls a function value
 #        ("try",expr) ("try?",expr) ("try!",expr)                   of a Result
 #        ("okay",T,expr) ("fail",T,expr)                            a Result of type T
@@ -81,6 +93,7 @@ def copyable(t, funs=False):
 #        ("rtemp",expr) ("itemp",expr)                a temporary, borrowed `read` or `inout`; it ends with the statement
 # stmt:  ("let",x,expr) ("assign",p,expr) ("put",p,expr) ("eval",expr)
 #        ("destructure",[x],p) ("if",cond,A,B) ("while",A) ("return",expr) ("break",) ("continue",)
+#        ("for",m,x,p,A) ("forsink",x,p,A)      each element borrowed as x[0], or moved into x
 #        ("throw",expr) ("do",A,[(T,x,B)]) ("match",expr,x,A,y,B)
 #        a `catch`: T(let x), or all that is left if T is None; without a name if x is None
 #        cond: None (either way) or ("isnil",p)
@@ -106,6 +119,14 @@ BUILTIN = {
     "get_mut": Fn("get_mut", [("self", "inout", Cell(Opt(St("L"))))], View("w", Opt(St("L")))),
     "uncell": Fn("uncell", [("self", "sink", Cell(Opt(St("L"))))], Opt(St("L"))),
 }
+
+ELEMENTS = {"i": INT, "r": R, "w": W, "o": Opt(St("L"))}
+def array_builtins():
+    for n, t in ELEMENTS.items():
+        BUILTIN["split_" + n] = Fn("split_" + n, [("self", "inout", Slice("w", t))], Two(t))
+        BUILTIN["chunks_" + n] = Fn("chunks_" + n, [("self", "inout", Slice("w", t))], Chunks(t))
+        BUILTIN["next_" + n] = Fn("next_" + n, [("self", "inout", Chunks(t))], Opt(Slice("w", t)))      # does not hold the sequence
+PIECES = {"next_" + n for n in ELEMENTS}
 
 class Rules:
     """Which rules are on. AS_WRITTEN is SPEC.md before the change of 2026-12-26; REPAIRED is SPEC.md since."""
@@ -143,9 +164,15 @@ class Reject(Exception):
         super().__init__(f"{tag}: {msg}")
         self.tag = tag
 
-def overlap(p, q):
-    n = min(len(p), len(q))
-    return p[:n] == q[:n]
+def meet(s, t):
+    """May two steps from one place lead to the same storage? §5.3 rule 4: only an array's elements at different constants do not."""
+    return s == t or s[0] == t[0] == "@" or s[0] == t[0] == "#" and "?" in s + t
+def overlap(p, q): return all(meet(s, t) for s, t in zip(p[1:], q[1:])) and p[0] == q[0]
+def indexed(p): return any(s[0] in "#@" for s in p[1:])
+def fixed(p): return not any(s in ("#?", "@?") for s in p)
+def before_index(p):
+    """What a closure captures for `p`: an index that is worked out in the body is not known outside."""
+    return p[:next((i for i, s in enumerate(p) if s in ("#?", "@?")), len(p))]
 
 def type_at(t, steps):
     """The type at a path, and whether every view on the way is writable."""
@@ -155,6 +182,9 @@ def type_at(t, steps):
             if t[0] != "view": raise Reject("type", "deref")
             w = w and t[1] == "w"
             t = t[2]
+        elif s[0] in "#@":
+            if t[0] != ("arr" if s[0] == "#" else "seg"): raise Reject("type", "index")
+            t = t[1]
         else:
             if t[0] != "st" or s not in STRUCTS[t[1]][0]: raise Reject("type", s)
             t = STRUCTS[t[1]][0][s]
@@ -230,12 +260,13 @@ class Checker:
             raise Reject("exclusivity", f"{x}: {self.vars[x].poison}")
 
     # -- the central judgement: an access to a place
-    def access(self, p, k, overwrite=False, borrow=False):
+    def access(self, p, k, overwrite=False, borrow=False, span=False):
         """k is "r" or "w". Moving, assigning, dropping and inout are all "w"."""
         x = p[0]
         if x not in self.vars: raise Reject("scope", x)
         v = self.vars[x]
-        if x in self.outer: self.log[p] = max(k, self.log.get(p, "r"))      # "w" > "r"
+        if type_at(v.t, p[1:])[0][0] == "seg" and not span: raise Reject("type", "the elements of a span are no value")
+        if x in self.outer: q = before_index(p); self.log[q] = max(k, self.log.get(q, "r"))      # "w" > "r"
         whole = overwrite and len(p) == 1
         if not whole:
             self.used(x)
@@ -244,15 +275,22 @@ class Checker:
                     raise Reject("use-after-move", str(m))
         for y, o in self.vars.items():                       # §5.4: a live view holds its sources
             for kind, q, m, _ in o.bound:
-                if kind == "place" and overlap(p, q) and (k == "w" or m == "w"):
+                if kind == "place" and self.over(p, q) and (k == "w" or m == "w"):
                     self.spoil(y, f"{'.'.join(p)} was {'changed' if k == 'w' else 'read'}")
         if self.rules.turns and not whole and (self.rules.any_access_is_use or "*" in p or len(p) == 1 and not borrow):
             self.turn(x, k)
         if k == "w":
-            v.nil = {n for n in v.nil if not overlap(n, p)}
+            v.nil = {n for n in v.nil if not self.over(n, p)}
             if self.rules.nil_by_alias and self.rules.turns:
                 for y, o in self.vars.items():
                     if y != x and self.shares(x, y): o.nil = {n for n in o.nil if "*" not in n}
+
+    def over(self, p, q):
+        if "index" in self.rules.off: return p[:min(len(p), len(q))] == q[:min(len(p), len(q))]
+        return overlap(p, q)
+
+    def known_nil(self, p):
+        if fixed(p) or "nil_index" in self.rules.off: self.vars[p[0]].nil.add(p)
 
     def turn(self, u, k):
         """§5.3 rule 6: using the older of two views ends the younger."""
@@ -293,7 +331,7 @@ class Checker:
                 if not copyable(t, self.rules.fun_copy): raise Reject("copy-of-move-only")
                 self.access(p, "r")
             else:
-                if "*" in p or v.mode == "read": raise Reject("move-out-of-borrow")
+                if "*" in p or v.mode == "read" or indexed(p): raise Reject("move-out-of-borrow")
                 if v.cap: raise Reject("move-out-of-capture", p[0])
                 if any(STRUCTS[type_at(v.t, p[1:i])[0][1]][1] == "linear" for i in range(1, len(p))):
                     raise Reject("linear-not-consumed", "partial move")
@@ -312,6 +350,21 @@ class Checker:
             b = self.held(p, m, t)
             self.access(p, m, borrow=True)
             x = self.temp(View(m, t), b); self.born(x); return x
+        if k == "span":
+            _, m, p = e; v = self.need(p[0]); t, _ = type_at(v.t, p[1:])
+            if t[0] not in ("arr", "seg"): raise Reject("type", "span")
+            if m == "w": self.writable(p)
+            b = self.held(p, m, t); self.access(p, m, borrow=True, span=True)
+            x = self.temp(Slice(m, t[1]), b); self.born(x); return x
+        if k == "array":
+            xs = [self.expr(a) for a in e[1]]; et = self.vars[xs[0]].t; self.types[id(e)] = et
+            if len(xs) != 3 or any(self.vars[x].t != et for x in xs) or et[0] in ("fun", "res", "arena", "cell"): raise Reject("type", "array")
+            self.together(xs)
+            t = self.temp(Arr(et), frozenset().union(*(self.vars[x].bound for x in xs)))
+            for i, x in enumerate(xs):
+                self.vars[t].nil |= {(t, f"#{i}") + n[1:] for n in self.vars[x].nil}
+                self.inherit(t, x); del self.vars[x]
+            return t
         if k == "make":
             xs = [self.expr(a) for a in e[2]]
             want = list(STRUCTS[e[1]][0].values())
@@ -328,7 +381,7 @@ class Checker:
             self.writable(p); self.access(p, "w")
             x = self.temp(t, v.bound if nonescaping(t) else ())
             if v.bound: self.inherit(x, p[0])
-            v.nil.add(p); return x
+            self.known_nil(p); return x
         if k == "unwrap":
             y = self.expr(e[1]); v = self.vars[y]
             if v.t[0] != "opt": raise Reject("type", "unwrap")
@@ -519,7 +572,9 @@ class Checker:
             for x, mode, t, by in contributions(f):
                 own, place = given[x]
                 bound |= own
-                if by and mode != "sink" and not (mode == "read" and t[:2] == ("view", "r")): bound |= place
+                if by and mode != "sink" and not (mode == "read" and t[:2] == ("view", "r")) and f.name not in PIECES: bound |= place
+            if "pieces" in self.rules.off and f.name[:6] in ("split_", "chunks"): bound = set()
+            if "next" in self.rules.off and f.name in PIECES: bound = set()
             if f.disjoint:
                 bound = {(k, q, m if self.rules.disjoint_as_held else "r", True) for k, q, m, _ in bound} | {("fresh", id(e), "w", False)}
         for y in temps: del self.vars[y]
@@ -570,20 +625,30 @@ class Checker:
             if s[1]: self.access(s[1][1], "r")
             if s[1] and type_at(self.vars[s[1][1][0]].t, s[1][1][1:])[0][0] != "opt": raise Reject("type")
             start = self.save()
-            if s[1]: self.vars[s[1][1][0]].nil.add(s[1][1])
+            if s[1]: self.known_nil(s[1][1])
             self.block(s[2]); a = self.save()
             self.load(start); self.block(s[3])
             self.join(a)
-        elif k == "while":
-            for _ in range(20):
-                before = self.save(); self.loops.append({"depth": len(self.scopes)})
-                self.block(s[1]); out = self.loops.pop()
-                if "continue" in out: self.join(out["continue"])
-                self.join(before)
-                if self.same(before): break
-            else: raise Reject("no-fixpoint")
-            if "break" in out: self.join(out["break"])
+        elif k == "while": self.repeat(lambda: self.block(s[1]))
+        elif k == "for":
+            _, m, x, p, body = s; v = self.need(p[0]); t, _ = type_at(v.t, p[1:])
+            if t[0] not in ("arr", "seg"): raise Reject("type", "for")
+            if m == "w": self.writable(p)
+            b = self.held(p, m, t); self.access(p, m, borrow=True, span=True)
+            it = self.temp(Slice(m, t[1]), b if "loop" not in self.rules.off else ()); self.scopes.append([it])      # held while the loop runs
+            def once(): self.used(it); y = self.temp(View(m, t[1]), b); self.block(body, (x, y))
+            self.repeat(once); self.scopes.pop()
+            if not self.dead: self.drop(it)
+        elif k == "forsink":
+            _, x, p, body = s; a = self.expr(("move", p)); v = self.vars[a]; t = v.t
+            if t[0] != "arr": raise Reject("type", "for sink")
+            v.nil = set(); self.types[id(s)] = t[1]; self.scopes.append([a]); hard = linear(t) and "leave" not in self.rules.off
+            if "leave" in self.rules.off: v.t = INT
+            def once(): self.used(a); y = self.temp(t[1], self.vars[a].bound if nonescaping(t) else ()); self.block(body, (x, y))
+            self.repeat(once, hard); self.scopes.pop()
+            if not self.dead: self.vars[a].t = INT; self.drop(a)          # by now its elements are gone
         elif k in ("break", "continue"):
+            if self.loops and k == "break" and self.loops[-1].get("hard"): raise Reject("linear-not-consumed", "a loop that consumes an array is left")
             if self.loops and k not in self.rules.off:
                 loop = self.loops[-1]
                 for sc in reversed(self.scopes[loop["depth"]:]):
@@ -626,6 +691,16 @@ class Checker:
             for w in ways[:-1]: self.join(w)
         else: raise ValueError(s)
 
+    def repeat(self, once, hard=False):
+        for _ in range(20):
+            before = self.save(); self.loops.append({"depth": len(self.scopes), "hard": hard})
+            once(); out = self.loops.pop()
+            if "continue" in out: self.join(out["continue"])
+            self.join(before)
+            if self.same(before): break
+        else: raise Reject("no-fixpoint")
+        if "break" in out: self.join(out["break"])
+
     def store(self, p, e, put):
         t = self.expr(e); v = self.need(p[0]); pt, _ = type_at(v.t, p[1:])
         if put:
@@ -655,7 +730,7 @@ class Checker:
         for s in (v.maybe, v.moved):
             for m in [m for m in s if m[:len(p)] == p]: s.discard(m)
         if not put:
-            for n in tnil: v.nil.add(p + n)
+            for n in tnil: self.known_nil(p + n)
         del self.vars[t]
 
     def together_with(self, x, t):
@@ -674,7 +749,8 @@ class Checker:
 
     def may_store(self, d, b):
         if "store" in self.rules.off: return
-        if isinstance(d, tuple): ok = {("own", d[1])} if self.rules.own_stores and (not self.rules.one_route or one_route(self.came[d[1]])) else set()
+        if isinstance(d, tuple): ok = {("own", d[1])} if self.rules.own_stores and (not self.rules.one_route or one_route(self.came[d[1]], "several" not in self.rules.off)) else set()
+        elif d not in self.vars: return                  # only with a rule broken: what it viewed is gone
         elif self.vars[d].cap:
             if "capture" in self.rules.off: return
             ok = {s[:2] for s in self.vars[d].bound if not (s[0] == "place" and s[1][0] == d)}
@@ -688,6 +764,7 @@ class Checker:
         if not linear(t): return True
         if any(p[:len(m)] == m for m in v.moved): return True
         if t[0] == "opt" and p in v.nil: return True
+        if t[0] == "arr": return all(self.consumed(v, p + (f"#{i}",), t[1]) for i in range(3))
         if t[0] == "st" and STRUCTS[t[1]][1] != "linear":
             return all(self.consumed(v, p + (f,), ft) for f, ft in STRUCTS[t[1]][0].items())
         return False
@@ -751,6 +828,7 @@ def moves(x):
     if not isinstance(x, (tuple, list)): return set()
     if x and x[0] == "move": return {x[1][0]}
     if x and x[0] == "destructure": return {x[2][0]}
+    if x and x[0] == "forsink": return {x[2][0]} | moves(x[3])
     if x and x[0] == "callv": return moves(x[2]) | {("called", x[1][0])}      # a move if it is linear
     return set().union(*(moves(y) for y in x)) if x else set()
 
@@ -815,13 +893,20 @@ class Tag:
 class Node:
     def __init__(self, t, up=None): self.t, self.up, self.alive, self.tags, self.v = t, up, True, [], None
     def kids(self):
-        if self.t[0] == "st" and self.v: return list(self.v.values())
+        if self.t[0] in ("st", "arr") and self.v: return list(self.v.values())
         if self.t[0] in ("opt", "res", "set") and self.v: return self.v
         return []
     def inner(self):
         if self.t[0] == "cell" and self.v: return self.v
         if self.t[0] == "arena" and self.v: return self.v["all"]
         return []
+
+class Part(Node):
+    """Some elements of an array, as a span views them. A borrow of it is a borrow of each."""
+    def __init__(self, t, arr, cells): self.t, self.up, self.cells = Seg(t), arr, cells
+    alive = property(lambda self: self.up.alive and all(c.alive for c in self.cells))
+    v = property(lambda self: self.up.v and self.cells)
+    def kids(self): return self.cells
 
 class Run:
     inside = None                                 # while a callee runs: use everything else it was given
@@ -838,17 +923,19 @@ class Run:
         """Put a value (a plain tree) into an empty node."""
         k = n.t[0]
         if k == "st": n.v = {f: self.new(t, v[f], n) for f, t in STRUCTS[n.t[1]][0].items()}
+        elif k == "arr": n.v = {f: self.new(n.t[1], c, n) for f, c in v.items()}
         elif k == "opt": n.v = [] if v is None else [self.new(n.t[1], v, n)]
         elif k == "cell": n.v = [self.new(n.t[1], v, n)]
         elif k in ("res", "set"): n.tag = v.tag; n.v = [self.new(v.t, v.v, n)]
         elif k == "arena": n.v = {"whole": Node(INT, n), "all": []}; n.v["whole"].v = 0; n.v["all"].append(n.v["whole"])
         else: n.v = v
     def new(self, t, v, up=None):
+        if t[0] == "seg": n = self.new(Arr(t[1]), v); return Part(t[1], n, n.kids())
         n = Node(t, up); self.write(n, v); return n
     def read(self, n):
         k = n.t[0]
         if n.v is None: raise Stuck("read of an uninitialized place")
-        if k == "st": return {f: self.read(c) for f, c in n.v.items()}
+        if k in ("st", "arr"): return {f: self.read(c) for f, c in n.v.items()}
         if k == "opt": return self.read(n.v[0]) if n.v else None
         if k == "cell": return self.read(n.v[0])
         if k in ("res", "set"): return Case(n.tag, n.v[0].t, self.read(n.v[0]))
@@ -863,6 +950,7 @@ class Run:
         return any(self.leaks(c) for c in n.kids() + (n.inner() if n.t[0] == "cell" else []))
 
     def region(self, n, k):
+        if isinstance(n, Part): return [m for c in n.cells for m in self.region(c, k)]
         out, up = [n], n.up
         while up: out.append(up); up = up.up
         def down(m):
@@ -896,12 +984,18 @@ class Run:
             if s == "*":
                 self.touch(n, tag, "r"); n, tag = n.v
                 if not tag.live: raise Stuck("use of a view after a conflicting access")
-            else: n = n.v[s]
+            elif s[0] == "@":
+                if s != "@?" and int(s[1]) >= len(n.cells) or not n.cells: raise Trap()          # out of bounds
+                n = self.rng.choice(n.cells) if s == "@?" else n.cells[int(s[1])]
+            else: n = n.v[self.rng.choice(sorted(n.v)) if s == "#?" else s]
         self.touch(n, tag, k)
         return n, tag
 
     def view(self, n, tag, m):
-        t = Tag(tag, m); n.tags.append(t); return (n, t)
+        t = Tag(tag, m)
+        for c in n.cells if isinstance(n, Part) else [n]: c.tags.append(t)
+        return (n, t)
+    def part(self, n): return n if isinstance(n, Part) else Part(n.t[1], n, n.kids())
 
     # -- evaluation
     def expr(self, env, e):
@@ -919,6 +1013,16 @@ class Run:
             n, tag = self.at(env, e[2], e[1])
             if n.v is None: raise Stuck("borrow of an uninitialized place")
             return self.view(n, tag, e[1])
+        if k == "span":
+            n, tag = self.at(env, e[2], e[1])
+            if n.v is None: raise Stuck("borrow of an uninitialized place")
+            return self.view(self.part(n), tag, e[1])
+        if k == "array":
+            vs = []
+            for a in e[1]:
+                try: vs.append(self.expr(env, a))
+                except Thrown: self.given_up([(self.types[id(e)], v) for v in vs]); raise
+            return {f"#{i}": v for i, v in enumerate(vs)}
         if k == "make":
             fs, vs = STRUCTS[e[1]][0], []
             for a in e[2]:
@@ -1020,6 +1124,20 @@ class Run:
         if f == "whole": return self.view(n.v["whole"], None, "w")
         if f == "mint": return self.view(n.v[0], None, "w")
         if f == "get_mut": return self.view(n.v[0], tag, "w")
+        if f[:6] == "split_":
+            self.touch(n, tag, "r"); s, st = n.v
+            self.touch(s, st, "w"); i = self.rng.randrange(len(s.cells) + 1)
+            return {"l": self.view(Part(s.t[1], s.up, s.cells[:i]), st, "w"), "r": self.view(Part(s.t[1], s.up, s.cells[i:]), st, "w")}
+        if f[:7] == "chunks_":
+            self.touch(n, tag, "r"); s, st = n.v
+            self.touch(s, st, "w"); return self.view(s, st, "w")
+        if f[:5] == "next_":
+            self.touch(n, tag, "w"); s, st = n.v
+            if not st.live: raise Stuck("use of a view after a conflicting access")
+            if not s.cells: return None
+            i = self.rng.randrange(1, 3); self.touch(Part(s.t[1], s.up, s.cells[:i]), st, "w")
+            n.v = (Part(s.t[1], s.up, s.cells[i:]), st)
+            return self.view(Part(s.t[1], s.up, s.cells[:i]), st, "w")
         if f == "split":
             self.touch(n, tag, "r"); s, st = n.v
             self.touch(s, st, "w")
@@ -1030,6 +1148,7 @@ class Run:
         if n.v is None: raise Stuck("read of an uninitialized place")
         if n.t[0] == "view":
             m, t = n.v; self.deep(m, t, "w" if k == "w" and n.t[1] == "w" else "r")
+        if n.t[0] == "chunks": self.deep(*n.v, k)
         if n.t[0] == "fun" and n.t[3] != "linear" and (k == "w" or n.t[3] == "shareable" or self.rules.fun_through_read): self.poke(n.v)
         for c in n.kids(): self.deep(c, tag, k)
     def poke(self, f):
@@ -1052,6 +1171,8 @@ class Run:
         if isinstance(v, Case): return self.has_linear(v.v)
         return isinstance(v, dict) and ("id" in v or any(self.has_linear(c) for c in v.values()))
     def some_view(self, t):
+        if t[0] in ("arr", "seg"): return {f"#{i}": self.some_view(t[1]) for i in range(3)}
+        if t[0] == "chunks": return self.some_view(Slice("w", t[1]))
         return self.view(self.new(t[2], self.some_view(t[2])), None, t[1]) if t[0] == "view" else default(t)
     def deep_value(self, v):
         if isinstance(v, Clo):
@@ -1129,6 +1250,24 @@ class Run:
                 try: self.block(env, s[1])
                 except Break: break
                 except Continue: pass
+        elif k == "for":
+            _, m, x, p, body = s; n, tag = self.at(env, p, m); n = self.part(n); t = View(m, n.t[1])
+            _, it = self.view(n, tag, m)
+            for c in list(n.cells):
+                if not it.live: raise Stuck("the array changed under a loop")
+                self.touch(c, it, m)
+                try: self.block(env, body, (x, t, self.view(c, it, m)))
+                except Break: break
+                except Continue: pass
+        elif k == "forsink":
+            _, x, p, body = s; t = self.types[id(s)]; vs = list(self.expr(env, ("move", p)).values())
+            while vs:
+                try: self.block(env, body, (x, t, vs.pop(0)))
+                except Continue: pass
+                except (Break, Ret, Thrown) as out:
+                    self.given_up([(t, v) for v in vs])
+                    if isinstance(out, Break): break
+                    raise
         elif k == "break": raise Break()
         elif k == "continue": raise Continue()
         elif k == "return": raise Ret(self.expr(env, s[1]))
@@ -1148,6 +1287,7 @@ class Run:
 
 def default(t):
     if t[0] == "st": return {f: default(ft) for f, ft in STRUCTS[t[1]][0].items()}
+    if t[0] in ("arr", "seg"): return {f"#{i}": default(t[1]) for i in range(3)}
     if t[0] == "res": return Case("ok", t[1], default(t[1]))
     if t[0] == "set": return Case("in", t[1][0], default(t[1][0]))
     if t[0] == "fun": return Clo(("fn", t, [f"q{i}" for i in range(len(t[1]))], []), [], [])
@@ -1188,13 +1328,15 @@ def show_t(t):
     if t[0] == "fun":
         how = {"": "nonescaping ", "linear": "nonescaping linear ", "shareable": "@shareable nonescaping "}[t[3]]
         return how + "(" + ", ".join(("" if m == "read" else m + " ") + show_t(u) for m, u in t[1]) + ") -> " + ("Unit" if t[2] == INT else show_t(t[2]))
+    if t[0] in ("arr", "chunks"): return ("[3]" if t[0] == "arr" else "MutChunks[") + show_t(t[1]) + "]" * (t[0] == "chunks")
+    if t[0] == "seg": return show_t(t[1]) + ", many"
     if t[0] == "view": return ("MutSpan[" if t[1] == "w" else "Span[") + show_t(t[2]) + "]"
     if t[0] == "res": return f"Result[{show_t(t[1])}, {show_t(t[2])}]"
     if t[0] == "set": return " | ".join(map(show_t, t[1]))
     return {"int": lambda: "Int", "arena": lambda: "Arena", "opt": lambda: show_t(t[1]) + "?",
             "cell": lambda: f"Cell[{show_t(t[1])}]", "st": lambda: t[1]}[t[0]]()
 def show_p(p):
-    return p[0] + "".join("[0]" if s == "*" else "." + s for s in p[1:])
+    return p[0] + "".join(("" if s == "*" and p[i + 2:] and p[i + 2][0] == "@" else "[0]") if s == "*" else "[i]" if s[1:] == "?" else f"[{s[1:]}]" if s[0] in "#@" else "." + s for i, s in enumerate(p[1:]))
 def show_e(e):
     k = e[0]
     if k == "int": return "1"
@@ -1203,6 +1345,8 @@ def show_e(e):
     if k == "move": return show_p(e[1])
     if k == "copy": return "copy " + show_p(e[1])
     if k == "borrow": return ("MutSpan.of(&" if e[1] == "w" else "Span.of(") + show_p(e[2]) + ")"
+    if k == "span": return show_p(e[2]) + (".mutSpan()" if e[1] == "w" else ".span()")
+    if k == "array": return "[" + ", ".join(map(show_e, e[1])) + "]"
     if k == "make": return e[1] + "(" + ", ".join(f"{f}: {show_e(a)}" for f, a in zip(STRUCTS[e[1]][0], e[2])) + ")"
     if k == "take": return show_p(e[1]) + ".take()"
     if k == "unwrap": return show_e(e[1]) + "!"
@@ -1224,9 +1368,12 @@ def show_s(s, d=1):
         for t, x, b in s[2]: out += " catch" + (f" {t[1]}({'let ' + x if x else '_'})" if t and t[0] == "st" else f" {show_t(t)}({'let ' + x if x else '_'})" if t else f" let {x}" if x else "") + " {\n" + "".join(show_s(y, d + 1) for y in b) + i + "}"
         return out + "\n"
     if k == "match": return f"{i}match sink {show_e(s[1])} {{\n{i}.ok({s[2]}):\n" + "".join(show_s(x, d + 1) for x in s[3]) + f"{i}.err({s[4]}):\n" + "".join(show_s(x, d + 1) for x in s[5]) + i + "}\n"
+    if k in ("for", "forsink"): return f"{i}for {'inout ' if s[1] == 'w' and k == 'for' else ''}{s[-3]} in {'sink ' if k == 'forsink' else ''}{show_p(s[-2])} {{\n" + "".join(show_s(x, d + 1) for x in s[-1]) + i + "}\n"
     if k == "while": return f"{i}while maybe() {{\n" + "".join(show_s(x, d + 1) for x in s[1]) + i + "}\n"
     c = f"{show_p(s[1][1])} == nil" if s[1] else "maybe()"
     return f"{i}if {c} {{\n" + "".join(show_s(x, d + 1) for x in s[2]) + (f"{i}}} else {{\n" + "".join(show_s(x, d + 1) for x in s[3]) if s[3] else "") + i + "}\n"
+array_builtins()
+
 def show(prog):
     out = ""
     for f in prog:

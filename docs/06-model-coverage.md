@@ -22,7 +22,7 @@ How to read it:
 | – | not there |
 
 "Lean" is the joined checker (`Stores.lean`, `Joined.lean`). Names such as A26, C8 and X5 are programs in
-[cases.py](../experiments/calculus/cases.py). M1 to M14 are the mismatches in §1.
+[cases.py](../experiments/calculus/cases.py). M1 to M17 are the mismatches in §1.
 
 ## 1. Mismatches
 
@@ -113,8 +113,8 @@ temporary, so no search could show it. *Corrected in `core.py`* the same day (do
 
 **M11. Known `nil` behind a view.** §5.7 tracks "a local, a parameter, or a field path of one". Both models also track `m[0]` for an
 `inout MutSpan[Loan?]`, so `if m[0] == nil { m[0] = nil }` is accepted. **Looser** than the text, and proved safe.
-*Corrected in SPEC.md* on 2026-12-26: §5.7 now includes places reached through a `MutSpan`. What it says of other indexes is from reading
-only, as neither model has arrays. A50 assigned `a[0] = nil` without knowing it to be `nil`, one line before its marked error; it now uses `take()`.
+*Corrected in SPEC.md* on 2026-12-26: §5.7 now includes places reached through a `MutSpan`. What it says of other indexes was from reading
+only at first; `core.py` now has arrays and does the same. A50 assigned `a[0] = nil` without knowing it to be `nil`, one line before its marked error; it now uses `take()`.
 
 **M12. Raw storage in Lean never ends.** So storing a raw view where the caller sees it is accepted; the text
 and `core.py` refuse it. **Looser.** (A `@disjoint` function without any source was accepted too, until M5 was corrected.) Lean refuses an allocation used after its arena is reset, but its machine would run
@@ -130,6 +130,17 @@ rule 3 now says that it is allowed.
 §5.7 lists how a place comes to be known, and a move is not in the list. **Looser** than the text, and proved safe. Found on
 2026-12-26, while M11 was corrected. *Corrected in SPEC.md* the same day: §5.7 now says so.
 
+**M15. Pieces of a temporary span.** §5.3 rule 5 lets `split` and `chunks` be called on a temporary such as `a.mutSpan()`. If the elements
+are `nonescaping`, §5.4 makes that temporary a source, so the pieces end with the statement. `core.py` follows §5.4. Pieces view the array and
+never the span itself; with that exception made in a copy of `core.py`, 0 of 2,790 accepted programs went wrong.
+*The text should say which it is.*
+
+**M16. Whether a loop holds its array.** §7.5 says that a `for` loop borrows each element. It does not say that the array stays borrowed between two
+rounds. `core.py` holds it until the loop ends. *The text should say so.*
+
+**M17. What a closure captures of `a[i]`.** §7.4 speaks of the captured place. If `i` is worked out in the body, no element is known outside.
+`core.py` captures the whole array. *The text should say so.* M15 to M17 were found on 2026-12-26, while arrays were added.
+
 **What the machines do not notice.** An error that `try?` drops is not checked for a linear value by `core.py`'s interpreter, so no
 search tests that line of the checker. In Lean, a `main` that returns a linear value is accepted and does not get stuck.
 Neither can form a view into the payload of an optional, so §5.6's rule on that is untested.
@@ -141,16 +152,16 @@ Neither can form a view into the payload of an optional, so §5.6's rule on that
 | 1, 2. Many `read` or one `inout` | yes | yes | `access` spoils what conflicts; use of a spoiled view is refused. No liveness is computed |
 | 3. Through a `read` path a `MutSpan` only reads | yes | yes | `type_at`, `Ty.at_` |
 | 4. Fields are independent, judged by path | yes | yes | Lean has pairs of pairs |
-| 4. Array elements, constant and dynamic indices | – | – | |
+| 4. Array elements, constant and dynamic indices | yes | – | |
 | 4. `@repr(union)` | – | – | |
-| 5. `split` | part | – | One built-in with that signature on a two-field struct |
-| 5. `chunks` | – | – | |
+| 5. `split` | yes | – | M15 |
+| 5. `chunks` | yes | – | M15 |
 | 6. A writable view holds its source exclusively | yes | yes | |
 | 6. A view made from a `MutSpan` holds it in turn | yes | yes | |
 | 6. The same, from a `Span` | yes | yes | M1, A57 |
 | 6. Pieces of one value are independent and keep its whole bound | yes | yes | A27 |
 | 7. Contents of `RawCell` and `Atomic` | part | – | `RawCell` only, through three built-ins |
-| Views of arrays (`span()`, `mutSpan()`) | – | – | Only one-element views |
+| Views of arrays (`span()`, `mutSpan()`) | yes | – | |
 | `Span.of`, `MutSpan.of` | yes | yes | |
 | The place may not be a temporary | follows | follows | Only a place can be written there |
 
@@ -249,7 +260,7 @@ Neither can form a view into the payload of an optional, so §5.6's rule on that
 | `if let` and `while let` | – | – | |
 | `try?` needs a `Discardable` error; so does a `catch` without a pattern | yes | follows | X7, X9. The interpreter does not notice for `try?` |
 | None held by an unfinished expression at a `try` | yes | follows | X5 |
-| Arrays and `sink` loops | – | – | |
+| Arrays and `sink` loops | yes | – | A table of slots all known `nil` may also be dropped |
 | Structs: by destructuring | yes | yes | |
 | `take`, `put` that traps | yes | yes | |
 | `replace` | – | – | |
@@ -278,8 +289,8 @@ Neither can form a view into the payload of an optional, so §5.6's rule on that
 | Known `nil`: on every path | yes | yes | |
 | Known `nil`: goes along with a move | yes | yes | M14 |
 | Known `nil`: when it ends | yes | yes | Aliases need no rule since H1 was closed |
-| Known `nil`: array elements | – | – | |
-| Known `nil`: behind a `MutSpan` | yes | yes | M11. Other indexes: – |
+| Known `nil`: array elements | yes | – | |
+| Known `nil`: behind a `MutSpan` | yes | yes | M11. Other indexes: `core.py` only |
 | Known `nil`: in a closure | stricter | stricter | M3 |
 
 ## 6. §7.4, `nonescaping` closures
@@ -310,6 +321,6 @@ Neither can form a view into the payload of an optional, so §5.6's rule on that
 1. **The corrections of M1, M8, M9, M11, M13 and M14**, in §5.3, §5.4, §5.7 and §7.4. Nobody but their author has read the new wording.
 2. **What "stuck" means.** The theorem is only as good as the machine. `Vestra/Stores.lean` (`touch`, `walk`, `step`) and
    `Run` in `core.py` say which programs go wrong.
-3. **Arrays.** Every real buffer is one, and rules 4 and 5 of §5.3 and known `nil` for elements are in neither model.
+3. **Arrays.** Every real buffer is one. `core.py` has them (docs/05 §18), and Lean does not.
 4. **Raw code.** Lean has one raw statement and `core.py` a few built-ins. What §12.1 asks of authors is tested nowhere.
 5. **The "follows" rows**, where a missing rule is easiest to overlook.

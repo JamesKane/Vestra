@@ -1,4 +1,4 @@
-"""python3 run.py cases | fuzz [programs] | closures [programs] | errors [programs] | temps [programs] | long [programs] | mutants [programs]"""
+"""python3 run.py cases | fuzz [programs] | closures [programs] | errors [programs] | temps [programs] | arrays [programs] | long [programs] | mutants [programs]"""
 import multiprocessing
 import os
 import random
@@ -12,7 +12,7 @@ def verdict(prog, rules):
 
 def cases():
     bad = 0
-    for name, want, prog in CONFORMANCE + CLOSURES + ERRORS:
+    for name, want, prog in CONFORMANCE + CLOSURES + ERRORS + ARRAYS:
         w, r = verdict(prog, AS_WRITTEN), verdict(prog, REPAIRED)
         stuck = [] if r else [execute(prog, REPAIRED, strict=s) for s in (False, True)]
         ok = (r is None) == want and not any(stuck)
@@ -52,16 +52,24 @@ FALLIBLE = [Fun([], Res(INT, INT)), Fun([], Res(INT, L)), Fun([], Res(INT, L), "
 TEMP_WORLDS = [[W, View("r", W)], [W, View("r", W), View("w", W), Opt(W)], [FS, View("r", FS)], [F0, St("K")], [F0, View("r", F0), St("K")], [St("S"), R, W],
                [St("P"), View("r", St("P")), W], [R, View("w", R), View("r", R)], [St("C"), R], [St("X"), R], [ARENA, W, View("r", W)]]
 
+MO, VO = Slice("w", Opt(L)), View("w", Opt(L))
+ARRAY_WORLDS = [[Arr(INT), Slice("w", INT), W], [Arr(INT), Slice("w", INT), Slice("r", INT), R], [Slice("w", INT), Two(INT), Arr(INT)], [Slice("w", INT), Chunks(INT), Arr(INT)],
+                [Arr(Opt(L)), Opt(L), L], [Arr(Opt(L)), Opt(L), L, MO, VO], [MO, Two(Opt(L)), Arr(Opt(L)), L], [MO, Chunks(Opt(L)), Arr(Opt(L)), L], [Arr(L), L],
+                [Arr(R), R, Slice("w", R)], [Arr(R), Slice("w", R), Two(R), R], [Arr(R), Slice("w", R), View("w", R), R], [Arr(View("w", R)), R, View("w", R)], [Arr(W), W, Slice("w", W)],
+                [Arr(W), Slice("w", W), Chunks(W), W], [Arr(Arr(INT)), Slice("w", Arr(INT)), Slice("w", INT), W], [Arr(St("S")), Slice("w", St("S")), W], [Arr(INT), Slice("w", INT), F0], [Arr(Opt(L)), F0, L, Opt(L)]]
+
 class Gen:
-    temps = False
+    temps = arrays = False
     def __init__(self, rng, rules, closures=False, errors=False): self.errors, self.throws = errors, (); self.rng, self.rules, self.n, self.prog, self.nest, self.closures, self.loops, self.ret, self.exits = rng, rules, 0, [], 0, closures, 0, INT, True
     def name(self): self.n += 1; return f"v{self.n}"
 
     def paths(self, want=None, steps=4):
         out = []
         def go(p, t):
-            if want is None or t == want: out.append(p)
+            if t == want or want is None and t[0] != "seg": out.append(p)
             if len(p) > steps: return
+            if t[0] == "arr": [go(p + (i,), t[1]) for i in ("#0", "#1", "#?")]
+            if t[0] == "seg": [go(p + (i,), t[1]) for i in ("@0", "@1", "@?")]
             if t[0] == "view": go(p + ("*",), t[2])
             if t[0] == "st":
                 for f, ft in STRUCTS[t[1]][0].items(): go(p + (f,), ft)
@@ -72,12 +80,18 @@ class Gen:
         r, opts = self.rng, []
         ps = self.paths(t)
         if ps: opts += [("move", p) for p in r.sample(ps, min(2, len(ps)))] + ([("copy", r.choice(ps))] if copyable(t) else [])
-        if t[0] == "view":
+        if t[0] == "view" and t[2][0] == "seg":
+            qs = self.paths(Arr(t[2][1])) + self.paths(t[2])
+            if qs: opts += [("span", t[1], q) for q in r.sample(qs, min(3, len(qs)))]
+        elif t[0] == "view":
             qs = self.paths(t[2])
             if qs: opts += [("borrow", t[1], q) for q in r.sample(qs, min(3, len(qs)))]
         if t == INT: opts += [("int",)]
         if ps and t[0] == "fun" and copyable(t, self.rules.fun_copy) and not copyable(t): opts += [("copy", r.choice(ps))]
         if t[0] in ("arena", "cell"): opts += [("new", t)]
+        if t[0] == "arr" and d < 3:
+            a = [("nil", t[1][1]) if t[1][0] == "opt" and r.random() < .7 else self.expr(t[1], d + 1) for _ in range(3)]
+            if all(a): opts += [("array", a)] * 2
         if t[0] == "opt":
             opts += [("nil", t[1])] + [("take", p) for p in ps[:3]]
         if d < 3:
@@ -178,6 +192,22 @@ class Gen:
                 e = ("try" if j < .9 else "try?", e); return (("eval", e), None) if f.ret == INT else (("let", self.name(), e), f.ret if j < .9 else Opt(f.ret))
             return a and ("eval", ("call", f.name, a)), None
         if self.errors and d < 2 and r.random() < (.12 if d or self.nest else .3): return self.handler(d)
+        if self.arrays and r.random() < .05:                        # a slot at some index, taken to be nil
+            ps = [p for p in self.paths() if indexed(p) and self.type(p)[0] == "opt"]
+            if ps: p = r.choice(ps); return ("if", ("isnil", p), [("assign", p, ("nil", self.type(p)[1]))], []), None
+        if self.arrays and r.random() < .3:                         # pieces: `split`, `chunks` and `next`
+            n = r.choice([n for n, t in ELEMENTS.items() if t in [u[1] for u in self.types if u[0] == "arr"]] or ["i"]); t = ELEMENTS[n]
+            cs, ss, qs = self.paths(Chunks(t)), self.paths(Slice("w", t)), self.paths(Arr(t))
+            if cs and r.random() < .7: return ("let", self.name(), ("unwrap", ("call", "next_" + n, [("inout", r.choice(cs))]))), Slice("w", t)
+            if ss or qs:
+                f = r.choice(["split_", "chunks_"]) + n; a = ("inout", r.choice(ss)) if ss and r.random() < .7 or not qs else ("itemp", ("span", "w", r.choice(qs)))
+                return ("let", self.name(), ("call", f, [a])), BUILTIN[f].ret
+        if self.arrays and d < 2 and r.random() < .12:
+            sink = r.random() < .4; ps = [p for p in self.paths() + self.paths(steps=2) if self.type(p)[0] == "arr"] if sink else [q for t in {t[1] for t in self.types if t[0] == "arr"} for w in (Arr(t), Seg(t)) for q in self.paths(w)]
+            if not ps: return None, None
+            p = r.choice(ps); t = self.type(p)[1]; m = r.choice("rww"); x = self.name(); self.loops += 1
+            head = (("forsink", x, p) if sink else ("for", m, x, p)); a = self.block(d + 1, 4, given=(x, t if sink else View(m, t)), at=lambda b: head + (b,))
+            self.loops -= 1; return head + (a,), None
         if self.errors and k < .1:                                  # several values in one call, some of them from a `try`
             a = [self.expr(r.choice(self.types)) for _ in range(r.choice([2, 2, 3]))]
             return all(a) and ("eval", ("call", "touch", [("sink", e) for e in a])), None
@@ -334,6 +364,11 @@ class Gen:
         self.loops, self.ret = 0, ret
         self.fn = Fn(name, params, ret, [], bounded, disjoint, throws); self.sink = self.fn.body
         if bad_attribute(self.fn): return None
+        for t in ([INT, INT] + [t for t in self.types if t[0] == "arr"]) * (self.arrays and name == "main"):
+            e = self.expr(t); n = self.name()
+            if e:
+                self.fn.body.append(("let", n, e)); self.env.append((n, t))
+                if not self.ok(): self.fn.body.pop(); self.env.pop()
         for _ in range(size): self.step(self.fn.body, 0)
         self.probe(4)
         if ret != INT:
@@ -354,6 +389,7 @@ class Gen:
         r = self.rng
         if self.errors: return self.errors_program()
         if self.temps: return self.temps_program()
+        if self.arrays: return self.arrays_program()
         self.types = r.choice(CLOSURE_WORLDS) + [INT] if self.closures else r.choice([r.sample(TYPES, r.choice([1, 2, 3, 6])) + [INT, W], [ARENA, W], [R, W, INT], [St("C"), INT, R], [St("G"), ARENA, W], [View("w", St("S")), St("S"), St("P"), St("P")], [Opt(St("L")), View("w", Opt(St("L"))), St("L"), W], [Opt(W), View("w", Opt(W)), W, INT], [R, View("w", R), INT], [St("X"), R, View("w", R), INT], [St("X"), St("X"), R, INT],
                                [W, St("P"), INT], [Cell(Opt(St("L"))), View("w", Opt(St("L"))), St("L")]])
         self.calls = r.choice([.3, .5, .7] if self.closures else [.1, .3, .5])
@@ -406,10 +442,76 @@ def temps_program(self):
     return self.prog + [m] if m else None
 Gen.temps_program = temps_program
 
+def slots_program(self):
+    """An array of slots that view different variables, a call, and then a change: H8 for arrays."""
+    r = self.rng; WR = View("w", R); t = r.choice([Arr(WR), Arr(WR), Slice("w", WR), Slice("w", R)]); self.types = [t, R, WR, INT]; self.calls = .4
+    for i in range(r.choice([1, 1, 2])):
+        f = self.function(f"f{i}", [(f"a{i}", r.choice(["inout", "sink"]), t)] + ([(f"b{i}", r.choice(["sink", "read"]), R)] if r.random() < .3 else []), INT, r.choice([1, 2, 4]))
+        if f: self.prog.append(f)
+    if not self.prog: return None
+    self.fn = Fn("main", [], INT, []); b = self.sink = self.fn.body; self.env = []
+    def let(x, u, e): b.append(("let", x, e)); self.env.append((x, u))
+    for x in "ijk": let(x, INT, ("int",))
+    for x, y in zip(("s", "t", "u"), "ijk"): let(x, R, ("borrow", "r", (y,)))
+    if t == Slice("w", R): let("a", Arr(R), ("array", [("move", (x,)) for x in "stu"]))
+    else: let("a", Arr(WR), ("array", [("borrow", "w", (x,)) for x in "stu"]))
+    if t[0] == "view": let("m", t, ("span", "w", ("a",)))
+    for _ in range(8):
+        f = r.choice(self.prog); a = self.args(f.params)
+        if not a: continue
+        b.append(("eval", ("call", f.name, a)))
+        if self.ok(): break
+        b.pop()
+    else: return None
+    for x in r.sample("ijk", r.choice([1, 1, 2])):
+        b.append(("assign", (x,), ("int",)))
+        if not self.ok(): b.pop()
+    for x, u in r.sample(self.env, len(self.env)):
+        if nonescaping(u):
+            b.append(("eval", ("call", "touch", [("read", (x,))])))
+            if not self.ok(): b.pop()
+    return self.prog + [self.fn] if self.ok(False) else None
+
+def pieces_program(self):
+    """An array of views and a sequence of chunks of it, or two pieces: then random steps."""
+    r = self.rng; k = r.choice("rrwo"); t = ELEMENTS[k]; SL = Slice("w", t)
+    self.types = [t, SL, Two(t), Chunks(t), INT] + ([View("w", t)] if r.random() < .5 else []); self.calls = .2
+    if r.random() < .5:
+        f = self.function("f0", [("a0", r.choice(["inout", "sink"]), r.choice([SL, SL, Chunks(t), Two(t)]))] + ([("b0", "sink", t)] if r.random() < .3 else []), r.choice([INT, SL, t]), r.choice([1, 2, 3]))
+        if f: self.prog.append(f)
+    self.fn = Fn("main", [], INT, []); b = self.sink = self.fn.body; self.env = []
+    def let(u, e): x = self.name(); b.append(("let", x, e)); self.env.append((x, u)); return x
+    ns = [let(INT, ("int",)) for _ in range(4)]
+    el = {"o": lambda x: ("nil", L)}.get(k, lambda x: ("borrow", k, (x,)))
+    a = let(Arr(t), ("array", [el(x) for x in ns[:3]])); s = let(SL, ("span", "w", (a,)))
+    c = let(*r.choice([(Chunks(t), ("call", "chunks_" + k, [("inout", (s,))]))] * 2 + [(Two(t), ("call", "split_" + k, [("inout", (s,))]))]))
+    if dict(self.env)[c][0] == "chunks":
+        for _ in range(r.choice([1, 2, 2])): let(SL, ("unwrap", ("call", "next_" + k, [("inout", (c,))])))
+    if not self.ok(): return None
+    for _ in range(r.randrange(2, 8)): self.step(b, 0)
+    self.probe(5); self.finish(b, [])
+    return self.prog + [self.fn] if self.ok(False) else None
+
+def arrays_program(self):
+    """An array to begin with, spans and pieces of it, and functions that are given those."""
+    how = self.rng.random()
+    if how < .4: return slots_program(self) if how < .15 else pieces_program(self)
+    r = self.rng; self.types = r.choice(ARRAY_WORLDS) + [INT]; self.calls = .25; self.closures = F0 in self.types
+    rets = [t for t in self.types if t[0] == "view" or t[0] == "st"]
+    for i in range(r.choice([0, 0, 1, 1, 2])):
+        ps = [(f"{'abc'[j]}{i}", r.choice(["read", "inout", "sink"]), r.choice(self.types)) for j in range(r.choice([1, 1, 2]))]
+        ps = [(x, "read" if t[0] == "fun" else m, t) for x, m, t in ps]; ret = r.choice(rets + [INT, INT])
+        f = self.function(f"f{i}", ps, ret, r.choice([1, 2, 4]), None, False)
+        if f: self.prog.append(f)
+    m = self.function("main", [], INT, r.choice([5, 8, 12]))
+    return self.prog + [m] if m else None
+Gen.arrays_program = arrays_program
+
 def leaves(b): return bool(b) and b[-1][0] in ("return", "break", "continue", "throw")
 def bodies(s):
     """The blocks in a statement, each with what puts another in its place."""
     if s[0] == "if": return [(s[2], lambda x: s[:2] + (x, s[3])), (s[3], lambda x: s[:3] + (x,))]
+    if s[0] in ("for", "forsink"): return [(s[-1], lambda x: s[:-1] + (x,))]
     if s[0] == "while": return [(s[1], lambda x: ("while", x))]
     if s[0] == "match": return [(s[3], lambda x: s[:3] + (x,) + s[4:]), (s[5], lambda x: s[:5] + (x,))]
     if s[0] == "do": return [(s[1], lambda x: ("do", x, s[2]))] + [(c[2], lambda x, i=i, c=c: ("do", s[1], s[2][:i] + [(c[0], c[1], x)] + s[2][i + 1:])) for i, c in enumerate(s[2])]
@@ -448,7 +550,7 @@ def shrink(prog, rules, strict):
 
 def one(job):
     seed, rules, strict, closures, errors = job
-    g = Gen(random.Random(seed), rules, closures == True, errors); g.temps = closures == "temps"; g.closures = bool(closures)
+    g = Gen(random.Random(seed), rules, closures == True, errors); g.temps, g.arrays = closures == "temps", closures == "arrays"; g.closures = bool(closures)
     prog = g.program()
     if not prog: return seed, 0, None
     return seed, sum(size(f.body) for f in prog), execute(prog, rules, range(4), strict) and prog
@@ -474,6 +576,10 @@ ERROR_MUTANTS = {"a linear value in an unfinished expression is lost at a `try`"
 
 TEMP_MUTANTS = {"a temporary `MutSpan` is never a source (M8)": Rules(temp_view=False), "a lent closure literal is not a source (M10)": Rules(closure_temp=False),
                 "a kept closure does not hold its captures (M9)": Rules(off={"captures"})}
+
+ARRAY_MUTANTS = {"a dynamic index is taken for another element (rule 4)": "index", "a dynamic index may be known nil": "nil_index", "an array of slots counts as one": "several",
+                 "pieces do not hold the span they are of (rule 5)": "pieces", "a chunk does not hold what the sequence does": "next", "a loop does not hold its array": "loop", "a loop that consumes a linear array may be left": "leave",
+                 "use of a disturbed view is allowed": "poison", "linear values may be dropped": "linear"}
 
 CLOSURE_MUTANTS = {"using a function value is only a read": "exclusive", "a view may be stored in a capture": "capture",
                    "a closure may return a view of a capture": "returned"}
@@ -510,6 +616,16 @@ if __name__ == "__main__":
         print(f"== temporaries: {n} accepted programs, {m} statements, {len(found)} went wrong")
         for seed, prog, why in found: print(f"-- seed {seed}: {why[0]}\n{show(prog)}")
         sys.exit(bool(found))
+    if what == "arrays":
+        found, n, m = fuzz(REPAIRED, count, True, start, 3, "arrays")
+        print(f"== arrays: {n} accepted programs, {m} statements, {len(found)} went wrong")
+        for seed, prog, why in found: print(f"-- seed {seed}: {why[0]}\n{show(prog)}")
+        sys.exit(bool(found))
+    if what == "array-mutants":
+        for name, off in ARRAY_MUTANTS.items():
+            found, n, m = fuzz(Rules(off={off}), count, True, start, 1, "arrays")
+            print(f"{'found' if found else 'MISSED'} after {n:5} programs: {name}", flush=True)
+            if "-v" in sys.argv and found: print(found[0][2], show(found[0][1]))
     if what == "long":                                        # the repaired rules, many programs
         found, n, m = fuzz(REPAIRED, count, True, start, 3)
         print(f"repaired: {n} accepted programs, {m} statements, {len(found)} went wrong")

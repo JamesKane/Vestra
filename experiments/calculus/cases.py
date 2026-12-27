@@ -181,6 +181,47 @@ ERRORS = [
     ("X24 a linear error that writes, thrown from a `read` parameter", False, [func("f", [("a", "read", INT)], ("if", None, [thr(make("M", br("w", "a")))], []), throws=[ML])]),
 ]
 
+# Arrays: SPEC.md §5.3 rules 4 and 5, §5.5, §5.7, §7.5. `a.#0` is a[0], `a.#?` is a[i], and `s.*.@0` is s[0] of a span.
+O, SI, MI = Opt(St("L")), Slice("r", INT), Slice("w", INT)
+ints, nils = ("array", [I, I, I]), ("array", [("nil", LL)] * 3)
+span, mspan = (lambda p: ("span", "r", v(p))), (lambda p: ("span", "w", v(p)))
+empty = lambda x: ("forsink", "z", v(x), [end("z")])
+def go(*b): return [main(let("a", ints), *b)]
+def slots(*b): return [main(let("a", nils), *b)]
+sliced = lambda *b: go(let("s", mspan("a")), *b)
+split_ = let("p", call("split_i", io("s")))
+ARRAYS = [
+    ("N1 two elements at different constants", True, go(let("x", br("w", "a.#0")), let("y", br("w", "a.#1")), use(io("x")), use(io("y")), use(io("x")))),
+    ("N2 one of them at a dynamic index", False, go(let("x", br("w", "a.#0")), let("y", br("w", "a.#?")), use(io("y")), use(io("x")))),
+    ("N3 an element is changed under a span of all", False, go(let("s", span("a")), add("a.#1"), use(rd("s")))),
+    ("N4 the array is usable after its span", True, sliced(add("s.*.@?"), add("a.#1"))),
+    ("N5 two elements of a span", False, sliced(let("x", br("w", "s.*.@0")), let("y", br("w", "s.*.@1")), use(io("x")))),
+    ("N6 split, both pieces used", True, sliced(split_, add("p.l.*.@0"), add("p.r.*.@?"), add("p.l.*.@0"), add("s.*.@0"))),
+    ("A27 the span is used while pieces live", False, sliced(split_, add("p.l.*.@0"), add("s.*.@1"), add("p.r.*.@0"))),
+    ("N7 split of a temporary", True, go(let("p", call("split_i", ("itemp", mspan("a")))), add("p.l.*.@0"), add("p.r.*.@0"), add("a.#0"))),
+    ("N8 chunks live side by side", True, sliced(let("c", call("chunks_i", io("s"))), let("x", call("next_i", io("c"))), let("y", call("next_i", io("c"))), use(io("x")), use(io("y")), use(io("x")))),
+    ("N9 the span is used while a chunk lives", False, sliced(let("c", call("chunks_i", io("s"))), let("x", call("next_i", io("c"))), add("s.*.@0"), use(io("x")))),
+    ("A16 a slot filled at a dynamic index", False, slots(("put", v("a.#?"), L1), ("assign", v("a.#0"), ("nil", LL)), empty("a"))),
+    ("N10 a slot filled at another constant", True, slots(("put", v("a.#0"), L1), ("assign", v("a.#1"), ("nil", LL)), empty("a"))),
+    ("N11 a dynamic index is never known nil", False, slots(("if", ("isnil", v("a.#?")), [("assign", v("a.#?"), ("nil", LL))], []), empty("a"))),
+    ("N12 a table that may be full is dropped", False, slots(("put", v("a.#0"), L1))),
+    ("N13 a table of nil is dropped", True, slots()),
+    ("N14 another index through a span", False, slots(let("s", mspan("a")), use(sk(("take", v("s.*.@0")))), ("put", v("s.*.@1"), L1), ("assign", v("s.*.@0"), ("nil", LL)), empty("a"))),
+    ("N15 the loop over a linear table is left", False, slots(("forsink", "z", v("a"), [end("z"), ("if", None, [("break",)], [])]))),
+    ("N16 the same by a try that the function passes on", False, [may, func("f", [], let("a", nils), ("forsink", "z", v("a"), [end("z"), do_(tr(call("may")))]), throws=[INT])]),
+    ("N17 the same, caught in the loop", True, [may, main(let("a", nils), ("forsink", "z", v("a"), [end("z"), ("do", [do_(tr(call("may")))], [catch(None, None)])]))]),
+    ("N18 an element is not consumed", False, slots(("forsink", "z", v("a"), [])))
+    , ("N19 the array is changed in a loop over it", False, go(("for", "w", "x", v("a"), [add("x.*"), add("a.#0")]))),
+    ("N20 the array is read in a loop that reads it", True, go(("for", "r", "x", v("a"), [use(rd("x")), use(rd("a.#?"))]))),
+    ("N21 the array is changed after leaving", True, go(("for", "w", "x", v("a"), [add("a.#0"), ("break",)]))),
+    ("A18 a span of a local array is returned", False, [func("f", [], let("a", ints), ("return", mspan("a")), ret=MI)]),
+    ("N22 an element is moved out", False, slots(use(sk(mv("a.#0"))), empty("a"))),
+    ("N23 one slot of an array planted in another", False, [func("f", [("p", "sink", Arr(View("w", R)))], ("assign", v("p.#0.*"), cp("p.#1.*"))), main()]),
+    ("N24 the spans in a MutSpan are sorted", True, [func("f", [("s", "sink", Slice("w", R))], let("t", cp("s.*.@0")), ("assign", v("s.*.@0"), cp("s.*.@?")), ("assign", v("s.*.@?"), mv("t"))), main()]),
+    ("N25 a view stored in an element, its source changed", False, [main(let("i", I), let("j", I), let("a", ("array", [br("r", "i")] * 3)), ("assign", v("a.#1"), br("r", "j")), add("j"), use(rd("a.#0")))]),
+    ("N26 a closure that picks an element", False, [once, main(let("a", ints), let("x", br("w", "a.#0")), do("once", fn(F0, "", add("a.#?"))), use(io("x")))]),
+]
+
 # Accepted by the rules as written, and wrong. Each must be rejected by the repaired rules.
 HOLES = [
     ("H1 a source passed beside a view minted from it", [

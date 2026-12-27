@@ -520,3 +520,40 @@ JOBS=8 python3 run.py temps 100000
 
 Also on 2026-12-26 (M2 and M5): the storage of a `sink` parameter is not assigned or lent `inout`, and `@disjoint` needs a result that
 can hold a view. Neither was a hole. The example of H1 in §4 assumed the first was allowed, and now has a `var`.
+
+## 18. Arrays
+
+Added on 2026-12-26, to `core.py` only. An array has three elements. An index is a constant or known only when the program runs. New are
+array literals, `span()` and `mutSpan()`, `split`, `chunks` and `next`, `for x in a`, `for inout x in a` and `for x in sink a`. At run
+time a span views a range of cells, and an index picked by chance stands for `a[i]`.
+
+- Elements of an array at different constants are independent (§5.3 rule 4); any other two indexes overlap, and so do all elements
+  reached through a span.
+- An element at a constant index can be known to be `nil`, one at a dynamic index never.
+- Pieces hold what the split span held, and the span. A chunk holds what its sequence did, but not the sequence.
+- A loop holds its array until it ends. One that consumes a linear array cannot be left.
+- A closure that uses `a[i]` captures all of `a`.
+
+All 29 hand-written programs do as expected. `run.py arrays` found 0 that went wrong among 37,359 accepted programs (776,000
+statements). Each rule was broken in turn:
+
+| Broken rule | Found after |
+|---|---|
+| A dynamic index is taken for another element | 46 programs |
+| A dynamic index may be known `nil` | 811 |
+| An array of slots counts as one (H8 for arrays) | 190 |
+| Pieces do not hold the span | 3 |
+| A chunk does not hold what the sequence does | 3 |
+| A loop does not hold its array | 1 |
+| A loop over a linear array may be left | 162 |
+
+The first generator missed the third of these and never called `next`; it now has setups aimed at both. Pieces of
+arrays of `MutSpan`s are the least exercised.
+
+Not modelled: a one-element span and a span of an array are two types here and one in the language; bounds checks matter only as traps; there
+are no sub-spans except by `split`. Views of a loop's element may be kept past its round, which is more than §7.5 promises.
+
+```sh
+JOBS=8 python3 run.py arrays 40000
+python3 run.py array-mutants 6000
+```
