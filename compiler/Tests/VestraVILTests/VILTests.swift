@@ -25,6 +25,46 @@ struct VILTests {
         return (fns, typed, diags)
     }
 
+    @Test("No @threadbound value is live across a suspending call")
+    func threadboundAcrossSuspension() {
+        let prelude = """
+        module tb
+        @threadbound unique struct Guard { private let seal: UInt8
+            deinit {} }
+        @threadbound struct Core { let n: Int
+            let bytes: [8]UInt8 }
+        func lock() -> Guard { Guard(seal: 0) }
+        func done(_ g: sink Guard) {}
+        func tick() using Suspend { Fiber.pause() }
+        func count(_ s: Span[UInt8]) -> Int { s.count }
+        func hold[T](_ v: sink T) using Suspend -> T { tick()
+            v }
+        func mid[U](_ v: sink U) using Suspend -> U { hold(v) }
+
+        """
+        let good = [
+            "func f() using Suspend { if true { let g = lock() }\n tick() }",
+            "func f() using Suspend { let g = lock()\n done(g)\n tick() }",
+            "func f(_ c: sink Core) using Suspend { let n = c.n\n tick()\n _ = n }",
+            "func take(_ g: sink Guard) using Suspend { done(g)\n tick() }\nfunc f() using Suspend { take(lock()) }",
+            "func f() using Suspend { _ = mid(1) }",
+        ]
+        let bad = [
+            "func f() using Suspend { let g = lock()\n tick() }",
+            "func f(_ c: sink Core) using Suspend -> Int { let s = c.bytes.span()\n tick()\n count(s) }",
+            "func f(_ g: Guard) using Suspend { tick() }",
+            "func f() using Suspend { done(mid(lock())) }",
+        ]
+        for body in good {
+            let (_, _, diags) = checkVIL(prelude + body)
+            #expect(!diags.hasErrors, "\(body): \(diags.diagnostics.map(\.message))")
+        }
+        for body in bad {
+            let (_, _, diags) = checkVIL(prelude + body)
+            #expect(diags.diagnostics.contains { $0.tag == .threadboundSuspend }, "\(body)")
+        }
+    }
+
     @Test("try yields the value, not the Result it took apart")
     func tryYieldsTheValue() {
         let (_, _, diags) = checkVIL("""

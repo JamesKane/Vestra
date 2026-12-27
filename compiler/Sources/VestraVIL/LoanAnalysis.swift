@@ -56,6 +56,8 @@ struct LoanAnalysis {
     private var state = LoanState()
     private var reporting = false
     private var reported: Set<LocalID> = []
+    /// The state before each call that suspends or may, for `SuspendCheck`.
+    private(set) var loansAtCall: [SourceSpan: LoanState] = [:]
 
     init(
         fn: VILFunction, program: TypedProgram, diagnostics: DiagnosticEngine,
@@ -155,6 +157,9 @@ struct LoanAnalysis {
         case .loanStore(let dest, let value, let span):
             store(dest, value, at: span)
         case .loanCall(let args, let dest, let resultType, let span):
+            if reporting && (program.suspendingCalls.contains(span) || program.maybeSuspendingCalls.contains(span)) {
+                loansAtCall[span, default: LoanState()].join(state)
+            }
             call(args, dest, resultType, at: span)
         case .call(_, _, _, _, let args, _, let span):
             for arg in args {

@@ -19,9 +19,58 @@ public final class VILVerifier {
         for fn in functions {
             verify(fn)
         }
+        checkInstantiations(functions)
+    }
+
+    /// The type parameters each function, its closures included, needs not to be
+    /// thread-bound.
+    private var obligations: [SymbolID: Set<SymbolID>] = [:]
+    private var verifying: SymbolID? = nil
+
+    /// §12.7: where a type is abstract, the check is made at each instantiation.
+    private func checkInstantiations(_ functions: [VILFunction]) {
+        var reported: Set<SourceSpan> = []
+        var changed = true
+        while changed {
+            changed = false
+            for call in program.genericCalls {
+                for param in obligations[call.callee] ?? [] {
+                    guard case .type(let argument) = call.arguments[param] else { continue }
+                    if program.rules.isThreadbound(argument) {
+                        if reported.insert(call.span).inserted {
+                            diagnostics.error(
+                                .threadboundSuspend,
+                                "`\(program.types.format(argument, symbols: program.symbols))` is `@threadbound`, and what is called holds it across a suspending call (§12.7)",
+                                at: call.span)
+                        }
+                        continue
+                    }
+                    // Still abstract: the caller owes the same.
+                    guard let caller = functions.first(where: {
+                        $0.span.fileID == call.span.fileID && $0.span.start <= call.span.start && call.span.end <= $0.span.end
+                    })?.symbol else { continue }
+                    for inner in typeParameters(of: argument) where obligations[caller, default: []].insert(inner).inserted {
+                        changed = true
+                    }
+                }
+            }
+        }
+    }
+
+    private func typeParameters(of type: TypeID, _ seen: Set<TypeID> = []) -> Set<SymbolID> {
+        if seen.contains(type) { return [] }
+        let next = seen.union([type])
+        var found: Set<SymbolID> = []
+        if case .typeParam(let param) = program.types[type] { found.insert(param) }
+        if case .nominal(_, let args) = program.types[type] {
+            for case .type(let argument) in args { found.formUnion(typeParameters(of: argument, next)) }
+        }
+        for held in program.rules.directHeldTypes(of: type) { found.formUnion(typeParameters(of: held, next)) }
+        return found
     }
 
     public func verify(_ fn: VILFunction) {
+        if !fn.isClosure { verifying = fn.symbol }
         fn.computePredecessors()
         let pass1 = runPass1InitAndMove(fn)
         runPass2Linearity(fn, stateAtInst: pass1)
@@ -31,6 +80,18 @@ public final class VILVerifier {
             isUnionPlace: { self.isUnionPlace($0, in: fn) },
             typeOfPlace: { self.resolvePlaceType($0, in: fn) })
         loans.run()
+        var suspend = SuspendCheck(
+            fn: fn, program: program, diagnostics: diagnostics, loansAtCall: loans.loansAtCall,
+            isHeld: { local, block, index in
+                guard let states = pass1.stateBefore[block], index < states.count else { return true }
+                switch states[index].initState(of: Place(root: local)) {
+                case .initialized, .maybeInit: return true
+                case .uninit, .moved: return false
+                }
+            }
+        )
+        suspend.run()
+        if let verifying { obligations[verifying, default: []].formUnion(suspend.mustNotBeThreadbound) }
         runPass5NoPanicAndDeinit(fn, stateAtInst: pass1)
 
         for closure in fn.nestedClosures {

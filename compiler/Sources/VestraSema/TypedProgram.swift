@@ -4,6 +4,14 @@ import VestraSyntax
 
 /// A concrete generic function or method instantiation recorded during type checking
 /// so `VestraComptime` can execute `comptime { assert(...) }` on every instantiation (§10).
+/// A call of something generic, with what its parameters stand for there, which
+/// may name the caller's own parameters.
+public struct GenericCall: Sendable {
+    public let callee: SymbolID
+    public let arguments: [SymbolID: TypeArg]
+    public let span: SourceSpan
+}
+
 public struct GenericInstantiation: Hashable, Sendable {
     public let symbol: SymbolID
     public let typeArgs: [TypeArg]
@@ -65,6 +73,11 @@ public final class TypedProgram {
     public let catchTypes: [FileID: [PatternID: TypeID]]
     public let calleeFuncSymbols: [FileID: [ExprID: SymbolID]]
     public let genericInstantiations: [GenericInstantiation]
+    /// Calls whose row holds `Suspend` (§12.7).
+    public let suspendingCalls: Set<SourceSpan>
+    /// Calls whose row has a row parameter, which may hold it.
+    public let maybeSuspendingCalls: Set<SourceSpan>
+    public let genericCalls: [GenericCall]
     public let deriveSites: [DeriveSite]
     public let protocolComptimeChecks: [ProtocolComptimeCheck]
 
@@ -83,6 +96,9 @@ public final class TypedProgram {
         catchTypes: [FileID: [PatternID: TypeID]] = [:],
         calleeFuncSymbols: [FileID: [ExprID: SymbolID]],
         genericInstantiations: [GenericInstantiation],
+        suspendingCalls: Set<SourceSpan> = [],
+        maybeSuspendingCalls: Set<SourceSpan> = [],
+        genericCalls: [GenericCall] = [],
         deriveSites: [DeriveSite],
         protocolComptimeChecks: [ProtocolComptimeCheck]
     ) {
@@ -100,6 +116,9 @@ public final class TypedProgram {
         self.catchTypes = catchTypes
         self.calleeFuncSymbols = calleeFuncSymbols
         self.genericInstantiations = genericInstantiations
+        self.suspendingCalls = suspendingCalls
+        self.maybeSuspendingCalls = maybeSuspendingCalls
+        self.genericCalls = genericCalls
         self.deriveSites = deriveSites
         self.protocolComptimeChecks = protocolComptimeChecks
     }

@@ -20,6 +20,10 @@ public final class TypeChecker {
     var exprTypes: [FileID: [ExprID: TypeID]] = [:]
     var allCalleeFuncSymbols: [FileID: [ExprID: SymbolID]] = [:]
     var genericInstantiations: [GenericInstantiation] = []
+    var suspendingCalls: Set<SourceSpan> = []
+    var maybeSuspendingCalls: Set<SourceSpan> = []
+    var genericCalls: [GenericCall] = []
+    var handledThreadbound: Set<SourceSpan> = []
     var deriveSites: [DeriveSite] = []
     var protocolComptimeChecks: [ProtocolComptimeCheck] = []
 
@@ -156,6 +160,7 @@ public final class TypeChecker {
 
         checkUnhandledWithout(libFiles + sourceFiles)
         checkStackPlacement(libFiles + sourceFiles)
+        checkThreadboundPlacement(libFiles + sourceFiles)
         checkWritableResults(libFiles + sourceFiles)
 
         return TypedProgram(
@@ -173,6 +178,9 @@ public final class TypeChecker {
             catchTypes: catchTypes,
             calleeFuncSymbols: allCalleeFuncSymbols,
             genericInstantiations: genericInstantiations,
+            suspendingCalls: suspendingCalls,
+            maybeSuspendingCalls: maybeSuspendingCalls,
+            genericCalls: genericCalls,
             deriveSites: deriveSites,
             protocolComptimeChecks: protocolComptimeChecks
         )

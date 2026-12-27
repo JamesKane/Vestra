@@ -526,9 +526,9 @@ private func checkSources(libs: [(String, String)] = [], files: [(String, String
 @Test func attributesAreNeverSilentlyIgnored() {
     let (_, diag, _) = checkSources(files: [("attr.vst", """
     module attr
-    @threadbound func f() {}
+    @nofp func f() {}
     """)])
-    #expect(diag.diagnostics.contains { $0.tag == .unimplemented && $0.message.contains("@threadbound") })
+    #expect(diag.diagnostics.contains { $0.tag == .unimplemented && $0.message.contains("@nofp") })
 }
 
 @Test func writableResultsNeedAWritableSource() {

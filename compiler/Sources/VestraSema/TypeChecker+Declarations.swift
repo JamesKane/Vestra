@@ -337,6 +337,7 @@ extension TypeChecker {
 
     func resolveStructDecl(_ s: StructDecl, symID: SymbolID) {
         guard case .struct(var sym) = symbols[symID] else { return }
+        for attribute in s.attributes where attribute.name == "threadbound" { handledThreadbound.insert(attribute.span) }
         resolveGenericParamTypes(s.generics, info: &sym.genericParams)
         let savedGen = pushGenericScope(sym.genericParams)
         let savedSelf = currentSelfType
@@ -406,6 +407,7 @@ extension TypeChecker {
 
     func resolveEnumDecl(_ e: EnumDecl, symID: SymbolID) {
         guard case .enum(var sym) = symbols[symID] else { return }
+        for attribute in e.attributes where attribute.name == "threadbound" { handledThreadbound.insert(attribute.span) }
         resolveGenericParamTypes(e.generics, info: &sym.genericParams)
         let savedGen = pushGenericScope(sym.genericParams)
         let savedSelf = currentSelfType
@@ -575,6 +577,9 @@ extension TypeChecker {
             }
             return nil
         })
+        if isAsserted && !assertedMarkers.isEmpty && rules.isThreadbound(targetTy) {
+            diagnostics.error(.typeMismatch, "a `@threadbound` type cannot be asserted `Sendable` or `Shareable` (§12.7)", at: ext.span)
+        }
         if isAsserted && !assertedMarkers.isEmpty, let targetSym = ownerSym {
             if let rawMemSym = symbols.builtinCapabilities["RawMemory"],
                isCapabilityForbidden(types.intern(.nominal(rawMemSym, []))) {
@@ -1127,8 +1132,28 @@ extension TypeChecker {
         }
     }
 
+    /// `through: p` must not take a view of a thread-bound value off its thread:
+    /// the result and error are then `@threadbound` too (§5.4).
+    private func checkThroughKeepsThread(_ sym: FuncSymbol, decl: FuncDecl, results: [TypeID]) {
+        for attribute in decl.attributes where attribute.name == "bounded" {
+            for argument in attribute.args where argument.label == "through" {
+                let type: TypeID?
+                switch allASTs[currentFile]?.arena[argument.expr].kind {
+                case .ident(let name): type = sym.params.first { $0.name == name }?.type
+                case .selfLower: type = sym.ownerType.map { types.intern(.nominal($0, [])) }
+                default: type = nil
+                }
+                guard let type, rules.isThreadbound(type) else { continue }
+                if results.contains(where: { $0 != types.unitType && !rules.isThreadbound($0) }) {
+                    diagnostics.error(.viewEscapes, "`through:` a `@threadbound` value needs a result and error that are `@threadbound` too (§5.4)", at: argument.span)
+                }
+            }
+        }
+    }
+
     private func checkWritableResult(_ sym: FuncSymbol, decl: FuncDecl) {
         let results = [sym.returnType] + (sym.throwsType.map { [$0] } ?? [])
+        checkThroughKeepsThread(sym, decl: decl, results: results)
         let isDisjoint = decl.attributes.contains { $0.name == "disjoint" }
         guard isDisjoint || results.contains(where: { holdsWritableView($0) }) else { return }
 
@@ -1228,6 +1253,18 @@ extension TypeChecker {
         attributes.filter { $0.name == "without" }.flatMap { attribute -> [TypeID] in
             handledWithout.insert(attribute.span)
             return attribute.args.map { resolveExprAsType($0.expr) }
+        }
+    }
+
+    /// `@threadbound` marks a type, and nothing else (§12.7).
+    func checkThreadboundPlacement(_ files: [SourceFileAST]) {
+        var seen: Set<SourceSpan> = []
+        for file in files {
+            for attribute in file.allAttributes where attribute.name == "threadbound" && seen.insert(attribute.span).inserted {
+                if !handledThreadbound.contains(attribute.span) {
+                    diagnostics.error(.typeMismatch, "`@threadbound` is written only on a `struct` or `enum` (§12.7)", at: attribute.span)
+                }
+            }
         }
     }
 

@@ -387,6 +387,26 @@ public struct SemaRules {
         }
     }
 
+    /// Its meaning depends on which thread holds it (§12.7). The property spreads
+    /// to whatever holds it, type arguments included (§5.8).
+    public func isThreadbound(_ typeID: TypeID, visited: Set<TypeID> = []) -> Bool {
+        if visited.contains(typeID) { return false }
+        let next = visited.union([typeID])
+        if case .nominal(let sym, let args) = types[typeID] {
+            let attributes: [Attribute]
+            switch symbols[sym] {
+            case .struct(let s): attributes = s.attributes
+            case .enum(let e): attributes = e.attributes
+            default: attributes = []
+            }
+            if attributes.contains(where: { $0.name == "threadbound" }) { return true }
+            if args.contains(where: { if case .type(let t) = $0 { return isThreadbound(t, visited: next) }; return false }) {
+                return true
+            }
+        }
+        return directHeldTypes(of: typeID).contains { isThreadbound($0, visited: next) }
+    }
+
     public func isDiscardable(
         _ typeID: TypeID, typeParamBounds: [SymbolID: [TypeID]] = [:], visited: Set<TypeID> = []
     ) -> Bool {
@@ -499,6 +519,7 @@ public struct SemaRules {
         let typeID = key.type
         // A function type says which markers it has, escaping or not (§7.3).
         if case .function = types[typeID] {} else if !isEscapable(typeID) && !isBuiltinView(typeID) { return false }
+        if isThreadbound(typeID) { return false }
         // A type that refers back to itself is judged by its other parts.
         if !seen.insert(key).inserted { return true }
         func holds(_ parts: [TypeID], _ asShared: Bool, _ seen: inout Set<ThreadSafetyKey>) -> Bool {

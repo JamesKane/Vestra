@@ -314,6 +314,7 @@ extension TypeChecker {
             if case .row(let row) = inferredSubst[v] { checkRowArgument(row, of: p, at: span) }
         }
         requireRow(calleeRow, at: span)
+        noteSuspension(calleeRow, at: span)
 
         // A call of a `throws(E)` function yields `Result[T, E]` (§9).
         let calleeThrows = fnThrowsTy.flatMap { types.errorSet([rules.substitute($0, with: inferredSubst)]) }
@@ -354,6 +355,8 @@ extension TypeChecker {
                 }
             }
         }
+
+        noteGenericCall(calleeExpr, inferredSubst, at: span)
 
         let value = rules.substitute(retTy, with: inferredSubst)
         guard let calleeThrows else { return value }
@@ -729,6 +732,42 @@ extension TypeChecker {
             if !admitted {
                 diagnostics.error(.rowBound, "`\(entry.isInout ? "inout " : "")\(types.format(entry.cap, symbols: symbols))` does not meet the bound on row parameter `\(param.name)`", at: span)
             }
+        }
+    }
+
+    /// What the parameters of the callee, and of the type it is a member of, stand for.
+    private func noteGenericCall(_ calleeExpr: ExprID, _ inferred: [SymbolID: TypeArg], at span: SourceSpan) {
+        guard let callee = calleeFuncSymbol[calleeExpr] else { return }
+        var arguments = inferred
+        var target = calleeExpr
+        if case .bracketApply(let inner, _) = currentAST.arena[target].kind { target = inner }
+        if case .member(let receiver, _) = currentAST.arena[target].kind, var type = exprTypes[currentFile]?[receiver] {
+            if case .metatype(let inner) = types[type] { type = inner }
+            if case .nominal(let owner, let args) = types[type] {
+                let params: [GenericParamInfo]
+                switch symbols[owner] {
+                case .struct(let s): params = s.genericParams
+                case .enum(let e): params = e.genericParams
+                default: params = []
+                }
+                arguments.merge(rules.buildSubstitution(params: params, args: args)) { own, _ in own }
+            }
+        }
+        if !arguments.isEmpty {
+            genericCalls.append(GenericCall(callee: callee, arguments: arguments, span: span))
+        }
+    }
+
+    /// Records a call that suspends, or may. A thread-bound capability is held
+    /// across any that does (§12.7).
+    private func noteSuspension(_ row: [CapEntry], at span: SourceSpan) {
+        if row.contains(where: { isSuspend($0.cap) }) {
+            suspendingCalls.insert(span)
+            for capability in activeCapabilities.keys where rules.isThreadbound(capability) {
+                diagnostics.error(.threadboundSuspend, "the `@threadbound` capability `\(types.format(capability, symbols: symbols))` is held across this suspending call (§12.7)", at: span)
+            }
+        } else if row.contains(where: { if case .typeParam = types[$0.cap] { return true }; return false }) {
+            maybeSuspendingCalls.insert(span)
         }
     }
 

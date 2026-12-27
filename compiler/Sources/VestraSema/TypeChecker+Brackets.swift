@@ -68,6 +68,7 @@ extension TypeChecker {
             verifyGenericBounds(params: f.genericParams, subst: fnSubst, at: span)
             subst.merge(fnSubst) { _, new in new }
             calleeFuncSymbol[exprID] = fnSym
+            genericCalls.append(GenericCall(callee: fnSym, arguments: subst, span: span))
             if isConcreteTypeArgs(fnArgs) && isConcreteTypeArgs(ownerArgs) {
                 genericInstantiations.append(GenericInstantiation(
                     symbol: fnSym,
