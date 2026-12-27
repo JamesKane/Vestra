@@ -160,4 +160,10 @@ struct OwnershipAuditTests {
         #expect(!accepted(log + "func each(_ g: nonescaping fn()) { g() }\nfunc f() { each({ _ = a() }) }"))
         #expect(!accepted("func r(_ x: Int = r()) -> Int { x }\nfunc f() { _ = r() }"))
     }
+
+    @Test("A protocol's default body gets the flow checks of any body")
+    func defaultBodyFlow() {
+        #expect(!accepted("comptime func eat[T: Discardable](_ x: sink T) {}\nunique struct T { let x: Int }\nprotocol W { comptime func b() { let t = T(x: 1)\n eat[T](t)\n eat[T](t) } }"))
+        #expect(!accepted("protocol W { comptime func b() -> Int { let x: Int\n x } }"))
+    }
 }

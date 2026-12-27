@@ -71,6 +71,22 @@ public final class VILBuilder {
                     out.append(buildFunction(fn, symID: mSymID, ownerType: selfTy, fileID: fileID, ast: ast, moduleID: moduleID))
                 }
             }
+        case .protocol(let p):
+            // A default body is checked like any other: `Self` has only what the protocol states.
+            guard let symID = program.declSymbols[fileID]?[declID], case .protocol(let pSym) = program.symbols[symID] else { break }
+            let selfTy = program.types.intern(.nominal(symID, pSym.genericParams.compactMap { gp in
+                if case .type = gp.kind { return .type(program.types.intern(.typeParam(gp.symbol))) }
+                return nil
+            }))
+            for m in p.members {
+                if case .decl(let mDeclID) = m,
+                   case .function(let fn) = ast.arena[mDeclID].kind,
+                   fn.body != nil,
+                   let mSymID = program.declSymbols[fileID]?[mDeclID]
+                {
+                    out.append(buildFunction(fn, symID: mSymID, ownerType: selfTy, fileID: fileID, ast: ast, moduleID: moduleID))
+                }
+            }
         case .extension(let ext):
             let selfTy = resolveExtSelfType(ext.targetType, fileID: fileID, ast: ast, moduleID: moduleID)
             for m in ext.members {
@@ -217,6 +233,7 @@ public final class VILBuilder {
             switch program.symbols[owner] {
             case .struct(let s): bind(s.genericParams)
             case .enum(let e): bind(e.genericParams)
+            case .protocol(let p): bind(p.genericParams)
             default: break
             }
         }
