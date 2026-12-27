@@ -455,7 +455,7 @@ private final class FnLowerCtx {
     var defers: [(depth: Int, localsAbove: Int, names: [[String: LocalID]], body: Block)] = []
     var loopStack: [LoopTargets] = []
     /// The enclosing `do` blocks: where an error goes and which scopes it leaves.
-    var handlerStack: [(dispatch: BlockID, depth: Int, pending: Int, error: LocalID)] = []
+    var handlerStack: [(dispatch: BlockID, depth: Int, pending: Int, error: LocalID, temps: Int)] = []
     /// The error type of the last `try` lowered toward each handler's slot.
     var errorTypes: [LocalID: TypeID] = [:]
     /// How many `linear` values have been moved into a call or aggregate not yet
@@ -1476,6 +1476,7 @@ private final class FnLowerCtx {
             }
             let ev = lowerExpr(errExpr, mode: .sink)
             rejectStranding("throw", keeping: 0, at: node.span)
+            endTemporaries(from: 0, keeping: keptTemps(of: ev), span: node.span)
             emitAllScopeExits(downTo: 0, span: node.span)
             terminate(.throwErr(ev.operand, span: node.span))
             return LoweredValue(operand: .unit, type: builder.program.types.neverType)
@@ -1579,6 +1580,11 @@ private final class FnLowerCtx {
     }
 
     /// After a `try`: an error leaves for the innermost `do`, or for the caller.
+    private func endTemporaries(from mark: Int, keeping kept: [LocalID] = [], span: SourceSpan) {
+        let ended = pendingTemps.dropFirst(mark).filter { !kept.contains($0) }
+        if !ended.isEmpty { emit(.tempEnd(Array(ended), span: span)) }
+    }
+
     private func lowerErrorEdge(from source: LoweredValue, thrown: TypeID?, span: SourceSpan) {
         guard !currentBlockTerminated, !handlerStack.isEmpty || fn.throwsType != nil else { return }
         let errBB = fn.addBlock(label: "try.error")
@@ -1593,6 +1599,8 @@ private final class FnLowerCtx {
                 errorTypes[handler.error] = thrown
                 if views { emit(.loanDerive(dest: handler.error, from: source.loanFrom, span: span)) }
             }
+            // The temporaries that exist by now go first, on the way out (§5.5).
+            endTemporaries(from: handler.temps, span: span)
             emitAllScopeExits(downTo: handler.depth, span: span)
             terminate(.br(handler.dispatch))
         } else {
@@ -1603,6 +1611,7 @@ private final class FnLowerCtx {
                 if views { emit(.loanDerive(dest: carried, from: source.loanFrom, span: span)) }
                 error = .local(carried)
             }
+            endTemporaries(from: 0, keeping: error.map { if case .local(let id) = $0 { return [id] } else { return [] } } ?? [], span: span)
             terminate(.throwErr(error, span: span))
         }
 
@@ -1617,7 +1626,7 @@ private final class FnLowerCtx {
 
         // What the errors that arrive here view, whatever their type turns out to be.
         let slot = anchor("$error", depth: scopeDepth, span: span)
-        handlerStack.append((dispatchBB, scopeLocals.count, pendingLinear, slot))
+        handlerStack.append((dispatchBB, scopeLocals.count, pendingLinear, slot, pendingTemps.count))
         if let value = lowerBlock(body, expectedResult: wantRes) { derive(dst, from: [value], span: span) }
         handlerStack.removeLast()
         if !currentBlockTerminated { terminate(.br(mergeBB)) }

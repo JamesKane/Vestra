@@ -432,4 +432,14 @@ struct OwnershipAuditTests {
         #expect(!accepted("func f(_ n: Int) { match n {\n case 1 | 1: {}\n default: {} } }"))
         #expect(accepted("func f(_ n: Int) { match n {\n case 1 | 2: {}\n default: {} } }"))
     }
+
+    @Test("A thrown error cannot view a temporary that the way out destroys")
+    func errorViewsTemporary() {
+        let base = "struct Table { let n: Int\n deinit {} }\nnonescaping struct Bad { let at: Span[Int] }\nfunc make() -> Table { Table(n: 1) }\nfunc parse(_ t: Table) throws(Bad) { throw Bad(at: Span.of(t.n)) }\nfunc log(_ x: Int) {}\n"
+        #expect(!accepted(base + "func f() { do { try parse(make()) } catch let e { log(e.at[0]) } }"))
+        #expect(!accepted(base + "func f() { do { try parse(make()) } catch Bad(let e) { log(e.at[0]) } }"))
+        #expect(!accepted(base + "func f() throws(Bad) { try parse(make()) }"))
+        #expect(!accepted(base + "func f() throws(Bad) { throw Bad(at: Span.of(make().n)) }"))
+        #expect(accepted(base + "func f() { let t = make()\n do { try parse(t) } catch let e { log(e.at[0]) } }"))
+    }
 }
