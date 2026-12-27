@@ -1325,3 +1325,28 @@ struct Guard { var n: Int
         #expect(bad.hasErrors, "\(use)")
     }
 }
+
+@Test func whereOnExtensionsAndSameType() {
+    let prelude = """
+    module m
+    protocol Show { func show() -> Int }
+    struct A {}
+    struct Box[T] { let v: T }
+    extension[T] Box[T]: Show where T: Show { func show() -> Int { self.v.show() } }
+    protocol It { type Element
+     func get() -> Element }
+    struct Ones {}
+    extension Ones: It { type Element = Int
+     func get() -> Int { 1 } }
+    func use(_ s: some Show) {}
+    func first[I: It](_ i: I) -> Int where I.Element == Int { i.get() }
+
+    """
+    let (_, ok, sm) = checkSources(files: [("ok.vst", prelude + "func f() -> Int { first(Ones()) }")])
+    #expect(!ok.hasErrors, "\(ok.renderAll(using: sm))")
+    for use in ["func f(_ b: Box[A]) { use(b) }",
+                "func g[I: It](_ i: I) -> Bool where I.Element == Bool { i.get() }\nfunc f() { _ = g(Ones()) }"] {
+        let (_, bad, _) = checkSources(files: [("bad.vst", prelude + use)])
+        #expect(bad.hasErrors, "\(use)")
+    }
+}
