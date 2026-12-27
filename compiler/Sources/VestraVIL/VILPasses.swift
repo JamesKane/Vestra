@@ -558,6 +558,11 @@ public final class VILVerifier {
                 state.setInitialized(Place(root: dest))
             }
 
+        case .arrayInitElement(let p, let isNil, _):
+            // An element written `nil` holds nothing, wherever the array goes (§5.7).
+            state.clearNilOverlapping(p)
+            if isNil { state.setKnownNil(p) }
+
         case .carryKnownNil(let value, let p, _):
             state.carryNil(from: value, to: p)
 

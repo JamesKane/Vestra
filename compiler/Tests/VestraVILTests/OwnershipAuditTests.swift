@@ -389,4 +389,10 @@ struct OwnershipAuditTests {
         #expect(accepted(base + "func f(_ s: sink MutSpan[S]) { var v = MutSpan.of(&s[0].a)\n s[1].b = 2\n v[0] = 1 }"))
         #expect(!accepted(base + "func f(_ s: sink MutSpan[S]) { var v = MutSpan.of(&s[0].a)\n s[1].a = 2\n v[0] = 1 }"))
     }
+
+    @Test("An array assigned a literal of `nil`s holds nothing")
+    func assignNilArray() {
+        #expect(accepted("func f() { var a: [3]L? = [nil, nil, nil]\n a = [nil, nil, nil] }"))
+        #expect(!accepted("func f() { var a: [2]L? = [nil, nil]\n a = [L(id: 1), nil] }"))
+    }
 }
