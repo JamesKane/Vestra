@@ -172,6 +172,26 @@ extension TypeChecker {
             if case .function(let sym) = node, case .func(let f) = symbols[sym] { return "`\(f.name)`" }
             return "a closure"
         }
+        // Whether some instantiation runs the cycle suspending: a suspending call
+        // leads into it, directly or through calls that pass their row on.
+        func isEnteredSuspending(_ cycle: Set<SuspendNode>) -> Bool {
+            var leadingIn = cycle
+            var changed = true
+            while changed {
+                changed = false
+                for event in flowEvents where maybeSuspendingCalls.contains(event.span) && !leadingIn.contains(event.from) {
+                    if case .body(let to) = target(event), leadingIn.contains(to) {
+                        leadingIn.insert(event.from)
+                        changed = true
+                    }
+                }
+            }
+            return flowEvents.contains { event in
+                guard suspendingCalls.contains(event.span), case .body(let to) = target(event) else { return false }
+                return leadingIn.contains(to)
+            }
+        }
+
         var done: Set<SuspendNode> = []
         var path: [(node: SuspendNode, span: SourceSpan?)] = []
         var reported: Set<SourceSpan> = []
@@ -184,8 +204,8 @@ extension TypeChecker {
                     let spans = path[(start + 1)...].compactMap(\.span) + [edge.span]
                     if spans.allSatisfy({ suspendingCalls.contains($0) }) {
                         diagnostics.error(.suspendingRecursion, "suspending functions may not recurse: \(chain) (§12.7)", at: edge.span)
-                    } else {
-                        diagnostics.error(.unimplemented, "recursion that may suspend, \(chain), is not yet checked at each instantiation by this compiler", at: edge.span)
+                    } else if isEnteredSuspending(Set(path[start...].map(\.node))) {
+                        diagnostics.error(.suspendingRecursion, "an instantiation that suspends recurses: \(chain) (§12.7)", at: edge.span)
                     }
                 } else if !done.contains(edge.to) {
                     visit(edge.to, via: edge.span)

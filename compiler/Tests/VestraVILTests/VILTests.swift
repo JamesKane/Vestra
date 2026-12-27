@@ -823,3 +823,19 @@ extension VILTests {
         #expect(checkVIL(prelude + "func bad() using Suspend { outer({ wait() }) }").2.hasErrors)
     }
 }
+
+extension VILTests {
+    @Test func recursionBehindARowIsCheckedByInstantiation() {
+        let prelude = """
+        module m
+        func rec[using C](_ n: Int, _ f: nonescaping () using C -> Unit) using C {
+          f()
+          if n > 0 { rec(n - 1, f) }
+        }
+        func wait() using Suspend {}
+
+        """
+        #expect(!checkVIL(prelude + "func plain() { rec(3, { }) }").2.hasErrors)
+        #expect(checkVIL(prelude + "func bad() using Suspend { rec(3, { wait() }) }").2.hasErrors)
+    }
+}
