@@ -250,10 +250,10 @@ extension TypeChecker {
                 if name == "get" {
                     return types.function(isNoPanic: true, params: [FnParamType(mode: .read, type: types.intType)], returnType: types.optional(elemTy))
                 }
-                if name == "split" {
+                if name == "split", sym == symbols.mutSpanSym {
                     return types.function(params: [FnParamType(mode: .read, type: types.intType)], returnType: types.intern(.tuple([baseTy, baseTy])))
                 }
-                if name == "chunks" {
+                if name == "chunks", sym == symbols.mutSpanSym {
                     return types.function(params: [FnParamType(mode: .read, type: types.intType)], returnType: types.intern(.nominal(symbols.mutChunksSym, [.type(elemTy)])))
                 }
             }

@@ -127,4 +127,10 @@ struct OwnershipAuditTests {
         #expect(!f("case (true, _): 1\ncase (false, _): 2\ncase (_, true): 3", "(Bool, Bool)"))
         #expect(f("case (true, _): 1\ncase (_, true): 2\ncase (false, false): 3", "(Bool, Bool)"))
     }
+
+    @Test("A `Span` has no `chunks` or `split`, which would hand out writable pieces")
+    func spanPartitions() {
+        #expect(!accepted("func w(_ a: [8]Int) { for c in a.span().chunks(2) { var d = c\n d[0] = 9 } }"))
+        #expect(!accepted("func w(_ a: [8]Int) { let p = a.span().split(at: 1)\n _ = p }"))
+    }
 }
