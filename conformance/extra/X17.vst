@@ -22,7 +22,9 @@ public func caseBody() {
     step(&s)
     var pairs: [2](Int, Int) = [(1, 2), (3, 4)]
     for inout (a, let b) in pairs { a += b }
+    let (p, _) = pairs[0]
+    let (q, _) = pairs[1]
     let least: Int
-    if pairs[0].0 < pairs[1].0 { least = pairs[0].0 } else { least = pairs[1].0 }
+    if p < q { least = p } else { least = q }
     let twice = least * 2
 }
