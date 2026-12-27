@@ -259,6 +259,9 @@ extension TypeChecker {
             // A result still to be inferred is taken from the body.
             let isResultOpen = expectedRet.map { !openResultParams.isEmpty && typeContainsAnySymbol($0, in: openResultParams) } ?? false
             if isResultOpen { expectedRet = nil }
+            // Likewise the errors: what is named, with what the body throws.
+            let namedErrors = types.errorMembers(expectedThrows).filter { !typeContainsAnySymbol($0, in: openResultParams) }
+            let isThrowsOpen = namedErrors.count != types.errorMembers(expectedThrows).count
             let savedOpenResults = openResultParams
             openResultParams = []
             defer { openResultParams = savedOpenResults }
@@ -402,11 +405,13 @@ extension TypeChecker {
                 diagnostics.error(.typeMismatch, "a closure that captures is not an `fn` (§7.3)", at: node.span)
             }
             var expected = expected
-            if isResultOpen, let exp = expected,
-               case .function(let t, let noPanic, let nonescaping, let brands, let ps, let row, let thrown, _) = types[exp] {
+            if isResultOpen || isThrowsOpen, let exp = expected,
+               case .function(let t, let noPanic, let nonescaping, let brands, let ps, let row, let thrown, let result) = types[exp] {
                 expected = types.intern(.function(
                     traits: t, isNoPanic: noPanic, isNonescaping: nonescaping, brands: brands,
-                    params: ps, capabilities: row, throwsType: thrown, returnType: retTy))
+                    params: ps, capabilities: row,
+                    throwsType: isThrowsOpen ? types.errorSet(namedErrors + bodyErrors) : thrown,
+                    returnType: isResultOpen ? retTy : result))
             }
             if !isEscaping || expectedTraits.contains(.pointer), let exp = expected, hasExpectedSignature {
                 return exp

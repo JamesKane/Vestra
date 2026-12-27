@@ -230,7 +230,7 @@ extension TypeChecker {
                 let known = inferredSubst.merging(hint) { fixed, _ in fixed }
                 if case .function = types[signatureTy] {
                     expectedForArg = rules.substitute(signatureTy, with: known)
-                    openHere = typeParams.filter { known[$0] == nil }
+                    openHere = typeParams.union(errorVars).filter { known[$0] == nil }
                 }
             }
             var bodyRow: [CapEntry] = []
