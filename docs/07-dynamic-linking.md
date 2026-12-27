@@ -1,6 +1,6 @@
 # 7. Dynamic linking: a design draft
 
-Fourth draft, 2026-12-27. Libraries with a C interface, and Vestra libraries that load with the program, are in SPEC.md §13 and §13.1. §6 to §8 here are **a proposal, and not part of the specification**: systems the compiler does not know, loading while the program runs, and replacing a library in a running program. SPEC.md §16 says that dynamic linking is required and lists what
+Fourth draft, 2026-12-27. Libraries with a C interface, and Vestra libraries that load with the program, are in SPEC.md §13 and §13.1. Systems the compiler does not know (§6 here) are in SPEC §13.3, and loading while the program runs (§7 here) is in SPEC §13.4. Where this document differs from them, they hold. §8 here, replacing a library in a running program, is **a proposal, and not part of the specification**. SPEC.md §16 says that dynamic linking is required and lists what
 a design must answer. Reviews broke the earlier drafts in several places (§11 below). Nothing here has been built or tested.
 
 ## 1. In short
@@ -39,6 +39,8 @@ These became SPEC.md §13.1, which is now the only statement of them. The reason
 **What it costs.** Almost all containers are generic, so they are source, and each image has its own instances. A fix to `Vec` changes the hash of everything that uses it. A shared standard library shares its opaque part: the scheduler, input and output, formatting, allocators. Each ordinary call from a fiber into another image switches to the worker's stack.
 
 ## 6. A system the compiler does not know (step 2)
+
+*Now SPEC §13.3, with records and the start function in §13.1. This is the design as it was before the wording was reviewed.*
 
 SPEC §13.2 forbids `main` and libraries on such a system, because the toolchain cannot tell how a program starts, ends and loads code there. A target can say who knows:
 
@@ -80,6 +82,8 @@ Threads, files, clocks and the heap are not part of this. They come from the sys
 **Runtime symbols** such as `memcpy` stay hidden in each image, as SPEC §13 says. VectraOS asks for one set in the root (V-19). But a call that the compiler inserts runs on the worker's stack unless the toolchain knows the implementation (§12.7), so every large copy in a fiber would switch stacks.
 
 ## 7. Loading while the program runs (step 3)
+
+*Now SPEC §13.4. This is the design as it was before the wording was reviewed.*
 
 ### 7.1 One kind of image
 
