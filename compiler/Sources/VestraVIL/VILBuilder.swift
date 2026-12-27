@@ -1120,6 +1120,10 @@ private final class FnLowerCtx {
                    case .struct(let s) = builder.program.symbols[sym], s.modifiers.contains(.capability) {
                     builder.diagnostics.error(.typeMismatch, "the capability `\(name)` cannot be moved: it is borrowed from the row (§8.1)", at: node.span)
                 }
+                if mode == .sink, builder.program.staticNames[fileID]?.contains(exprID) == true,
+                   !builder.isImplicitlyCopyable(ty) {
+                    builder.diagnostics.error(.moveOutOfBorrow, "cannot move out of the `static` `\(name)` (§5.7)", at: node.span)
+                }
                 return LoweredValue(operand: .constant(name), type: ty)
             }
             return lowerPlaceUse(Place(root: localID), type: ty, mode: mode, span: node.span)

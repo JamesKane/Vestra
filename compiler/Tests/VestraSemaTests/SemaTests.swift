@@ -1217,3 +1217,10 @@ struct Guard { var n: Int
         #expect(bad.hasErrors, "\(source)")
     }
 }
+
+@Test func staticsAreInitializedAtCompileTime() {
+    for source in ["func g() -> Int { 1 }\nstatic a: Int = g()", "static b: Int"] {
+        let (_, bad, _) = checkSources(files: [("bad.vst", "module bad\n" + source)])
+        #expect(bad.hasErrors, "\(source)")
+    }
+}

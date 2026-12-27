@@ -180,9 +180,19 @@ extension TypeChecker {
                     at: st.span
                 )
             }
+            let isExtern = st.attributes.contains { $0.name == "extern" }
             if let val = st.value {
+                if isNoInit || isExtern {
+                    diagnostics.error(.typeMismatch, "a `@\(isNoInit ? "noinit" : "extern") static` has no initializer (§4.3)", at: currentAST.arena[val].span)
+                }
+                // Initialized at compile time (§4.3).
+                let savedComptime = isInComptimeContext
+                isInComptimeContext = true
                 let got = checkExpr(val, expected: expected)
+                isInComptimeContext = savedComptime
                 checkAssignable(from: got, to: expected, at: currentAST.arena[val].span)
+            } else if !isNoInit && !isExtern {
+                diagnostics.error(.typeMismatch, "`static` `\(st.name)` needs an initializer (§4.3)", at: st.span)
             }
 
         case .protocol(let p):

@@ -47,6 +47,8 @@ public final class TypeChecker {
     var expandingAliases: Set<SymbolID> = []
     /// The atomic orderings that are constants, however written (§12.2).
     var constantOrderings: [FileID: Set<ExprID>] = [:]
+    /// The names that stand for a `static`, which nothing can be moved out of.
+    var staticNames: [FileID: Set<ExprID>] = [:]
     /// Names that are read as types: a callee, or the base of a static member.
     var typeNames: Set<ExprID> = []
     /// The literal about to be negated, and the place about to be assigned.
@@ -238,6 +240,7 @@ public final class TypeChecker {
             exprTypes: exprTypes,
             constantNames: constantNames,
             constantOrderings: constantOrderings,
+            staticNames: staticNames,
             declaredTypes: declaredTypes,
             catchTypes: catchTypes,
             calleeFuncSymbols: allCalleeFuncSymbols,
