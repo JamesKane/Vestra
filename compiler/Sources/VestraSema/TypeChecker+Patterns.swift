@@ -420,7 +420,8 @@ extension TypeChecker {
         switch currentAST.arena[patID].kind {
         case .ident(let name) where caseReferences[currentFile]?.contains(patID) == true:
             if let found = cases, found.contains(where: { $0.name == name }) { return constructor(name, []) }
-            return constantShape(symbols[currentModule].members[name], constructor) ?? unlike
+            // A named constant's value may change, so it covers nothing (§6.2).
+            return unlike
         case .wildcard:
             return .any
         case .ident, .letBinding:
@@ -443,11 +444,10 @@ extension TypeChecker {
             if member == type { return shape(of: sub, type: type) }
             return constructor(types.format(member, symbols: symbols), [sub])
         case .path(let path):
-            // An associated constant covers its value.
+            // An associated constant covers nothing either.
             if path.parts.count == 2, let owner = symbols[currentModule].members[path.parts[0]],
-               case .struct(let s) = symbols[owner], let sym = s.consts[path.parts[1]],
-               let shape = constantShape(sym, constructor) {
-                return shape
+               case .struct(let shape) = symbols[owner], shape.consts[path.parts[1]] != nil {
+                return unlike
             }
             return path.parts.last.map { constructor($0, []) } ?? unlike
         case .tuple(let subpatterns):
@@ -502,19 +502,6 @@ extension TypeChecker {
             }
         }
         return digits.reversed().map(String.init).joined()
-    }
-
-    /// A constant covers its value, however that is written elsewhere.
-    private func constantShape(
-        _ sym: SymbolID?, _ constructor: (String, [PatternID]) -> PatternShape
-    ) -> PatternShape? {
-        guard let sym, case .const(let c) = symbols[sym] else { return nil }
-        if let raw = stringConstants[sym] { return .literal("s\(literalBytes(raw))") }
-        switch c.value {
-        case .int(let value): return .literal("\(value)")
-        case .uint(let value): return .literal("\(value)")
-        default: return .literal("c\(sym.rawValue)")
-        }
     }
 
     /// The bytes a string or byte literal stands for.
@@ -591,7 +578,7 @@ extension TypeChecker {
             guard let found = cases?.first(where: { $0.name == name }) else { return true }
             return matchesMore(fields + tail, than: under(name, fields.count), found.fields + rest)
         case .literal(let key):
-            // A constant adds nothing where the rows cover every value.
+            // It adds nothing where the rows cover every value.
             if cases != nil, !matchesMore([.any] + tail, than: rows, column) { return false }
             let same = rows.compactMap { other -> [PatternShape]? in
                 switch other[0] {

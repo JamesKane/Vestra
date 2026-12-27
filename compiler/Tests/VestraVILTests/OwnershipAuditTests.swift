@@ -262,9 +262,7 @@ struct OwnershipAuditTests {
 
     @Test("Arms are compared by value, however written", arguments: [
         "func f(_ s: StrConst) { match s { case \"A\": () case \"\\x41\": () default: () } }",
-        "const one: Int = 1\nfunc f(_ n: Int) { match n {\n case one: ()\n case 1: ()\n default: () } }",
         "func f(_ n: UInt8) { match n {\n case b'A': ()\n case 65: ()\n default: () } }",
-        "struct S { const K: Int = 3 }\nfunc f(_ n: Int) { match n {\n case S.K: ()\n case 3: ()\n default: () } }",
         "func f(_ n: UInt128) { match n {\n case 0x1_0000_0000_0000_0000: ()\n case 18446744073709551616: ()\n default: () } }",
     ])
     func sameValue(_ program: String) {
@@ -319,11 +317,12 @@ struct OwnershipAuditTests {
         #expect(accepted("protocol W { comptime func look() { } }"))
     }
 
-    @Test("A string constant covers the literal of its value")
-    func stringConstantArm() {
-        let head = "const A: StrConst = \"a\"\nfunc f(_ s: StrConst) -> Int { match s {\n"
-        #expect(!accepted(head + "case A: 1\ncase \"a\": 2\ndefault: 0 } }"))
-        #expect(accepted(head + "case A: 1\ncase \"b\": 2\ndefault: 0 } }"))
+    @Test("A named constant covers nothing, of whatever type (§6.2)")
+    func constantArm() {
+        let head = "const A: StrConst = \"a\"\nconst one: Int = 1\nstruct S { const K: Int = 3 }\n"
+        #expect(accepted(head + "func f(_ s: StrConst) -> Int { match s {\ncase A: 1\ncase \"a\": 2\ndefault: 0 } }"))
+        #expect(accepted(head + "func f(_ n: Int) { match n {\n case one: ()\n case 1: ()\n default: () } }"))
+        #expect(accepted(head + "func f(_ n: Int) { match n {\n case S.K: ()\n case 3: ()\n default: () } }"))
     }
 
     @Test("Elements move between the pieces of a parameter, and nothing shorter goes in")
