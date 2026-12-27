@@ -197,11 +197,14 @@ public struct Parser {
             forbids: forbids,
             imports: imports,
             declarations: decls,
-            arena: arena
+            arena: arena,
+            allAttributes: allAttributes
         )
     }
 
     // MARK: - Attributes & Visibility
+
+    private var allAttributes: [Attribute] = []
 
     private mutating func parseAttributes(allowParenArgs: Bool = true) -> [Attribute] {
         var attrs: [Attribute] = []
@@ -223,7 +226,9 @@ public struct Parser {
             insideDelims -= 1
             endSpan = expect(.rParen, "expected `)` after attribute arguments").span
         }
-        return Attribute(name: name, args: args, span: start.merged(with: endSpan))
+        let attribute = Attribute(name: name, args: args, span: start.merged(with: endSpan))
+        allAttributes.append(attribute)
+        return attribute
     }
 
     private mutating func parseVisibility() -> Visibility {

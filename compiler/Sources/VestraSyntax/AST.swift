@@ -809,6 +809,8 @@ public struct SourceFileAST: Sendable {
     public let imports: [ImportDecl]
     public let declarations: [DeclID]
     public let arena: ASTArena
+    /// Every attribute written in the file, wherever it stands.
+    public let allAttributes: [Attribute]
 
     public init(
         fileID: FileID,
@@ -816,9 +818,11 @@ public struct SourceFileAST: Sendable {
         forbids: [ForbidDecl],
         imports: [ImportDecl],
         declarations: [DeclID],
-        arena: ASTArena
+        arena: ASTArena,
+        allAttributes: [Attribute] = []
     ) {
         self.fileID = fileID
+        self.allAttributes = allAttributes
         self.moduleName = moduleName
         self.forbids = forbids
         self.imports = imports

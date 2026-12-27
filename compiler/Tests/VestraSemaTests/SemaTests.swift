@@ -521,3 +521,11 @@ private func checkSources(libs: [(String, String)] = [], files: [(String, String
     """)])
     #expect(bad.diagnostics.contains { $0.tag == .invalidCast })
 }
+
+@Test func attributesAreNeverSilentlyIgnored() {
+    let (_, diag, _) = checkSources(files: [("attr.vst", """
+    module attr
+    @disjoint func f(_ a: inout Int, _ b: inout Int) {}
+    """)])
+    #expect(diag.diagnostics.contains { $0.tag == .unimplemented && $0.message.contains("@disjoint") })
+}

@@ -172,33 +172,32 @@ public enum Driver {
             return 1
         }
 
-        let checker = TypeChecker(diagnostics: diagnostics)
-        let typed = checker.check(libFiles: libASTs, sourceFiles: inputASTs)
+        let status = analyze(libASTs: libASTs, inputASTs: inputASTs, diagnostics: diagnostics)
+        Attributes.reportUnknown(in: libASTs + inputASTs, to: diagnostics)
 
         if diagnostics.hasErrors {
             fputs(diagnostics.renderAll(using: sources) + "\n", stderr)
             return 1
         }
+
+        return status
+    }
+
+    /// The passes after parsing. Each runs only if the ones before it found no error.
+    private static func analyze(libASTs: [SourceFileAST], inputASTs: [SourceFileAST], diagnostics: DiagnosticEngine) -> Int32 {
+        let checker = TypeChecker(diagnostics: diagnostics)
+        let typed = checker.check(libFiles: libASTs, sourceFiles: inputASTs)
+        if diagnostics.hasErrors { return 1 }
 
         let comptime = ComptimeEvaluator(program: typed, diagnostics: diagnostics)
         _ = comptime.runAll()
-
-        if diagnostics.hasErrors {
-            fputs(diagnostics.renderAll(using: sources) + "\n", stderr)
-            return 1
-        }
+        if diagnostics.hasErrors { return 1 }
 
         let vilBuilder = VILBuilder(program: typed, diagnostics: diagnostics)
         let vilFunctions = vilBuilder.buildAll()
         let verifier = VILVerifier(program: typed, diagnostics: diagnostics)
         verifier.verifyAll(vilFunctions)
-
-        if diagnostics.hasErrors {
-            fputs(diagnostics.renderAll(using: sources) + "\n", stderr)
-            return 1
-        }
-
-        return 0
+        return diagnostics.hasErrors ? 1 : 0
     }
 
     private static func runDumpVIL(options: DriverOptions) -> Int32 {

@@ -26,6 +26,13 @@ extension TypeChecker {
         declSymbols[ast.fileID] = [:]
         exprTypes[ast.fileID] = [:]
 
+        var seenAttributes: Set<SourceSpan> = []
+        for attribute in ast.allAttributes where seenAttributes.insert(attribute.span).inserted {
+            if Attributes.unchecked.contains(attribute.name) {
+                unimplemented("`@\(attribute.name)`", at: attribute.span)
+            }
+        }
+
         for declID in ast.declarations {
             collectTopLevelDecl(declID, in: ast, moduleID: modID)
         }
