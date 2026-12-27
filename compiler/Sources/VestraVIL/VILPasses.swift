@@ -30,7 +30,8 @@ public final class VILVerifier {
         var loans = LoanAnalysis(
             fn: fn, program: program, diagnostics: diagnostics,
             allowedReturn: computeAllowedReturnViewSources(for: fn),
-            isUnionPlace: { self.isUnionPlace($0, in: fn) })
+            isUnionPlace: { self.isUnionPlace($0, in: fn) },
+            typeOfPlace: { self.resolvePlaceType($0, in: fn) })
         loans.run()
         runPass5NoPanicAndDeinit(fn, stateAtInst: pass1)
 

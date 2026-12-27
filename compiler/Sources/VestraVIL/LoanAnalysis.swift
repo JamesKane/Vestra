@@ -51,6 +51,7 @@ struct LoanAnalysis {
     let diagnostics: DiagnosticEngine
     let allowedReturn: VILVerifier.AllowedReturnSources
     let isUnionPlace: (Place) -> Bool
+    let typeOfPlace: (Place) -> TypeID
 
     private var state = LoanState()
     private var reporting = false
@@ -58,13 +59,15 @@ struct LoanAnalysis {
 
     init(
         fn: VILFunction, program: TypedProgram, diagnostics: DiagnosticEngine,
-        allowedReturn: VILVerifier.AllowedReturnSources, isUnionPlace: @escaping (Place) -> Bool
+        allowedReturn: VILVerifier.AllowedReturnSources, isUnionPlace: @escaping (Place) -> Bool,
+        typeOfPlace: @escaping (Place) -> TypeID
     ) {
         self.fn = fn
         self.program = program
         self.diagnostics = diagnostics
         self.allowedReturn = allowedReturn
         self.isUnionPlace = isUnionPlace
+        self.typeOfPlace = typeOfPlace
     }
 
     mutating func run() {
@@ -187,10 +190,93 @@ struct LoanAnalysis {
             bound = state.locals[value]?.bound ?? []
         }
         if whole {
+            checkStore(bound, into: dest.root, at: span)
             state.locals[dest.root] = LocalLoans(bound: bound)
         } else if !bound.isEmpty {
-            state.locals[dest.root, default: LocalLoans()].bound.formUnion(bound)
+            // A store through a view is a store into what that view views.
+            var destinations: [LocalID] = [dest.root]
+            if goesThroughView(dest) {
+                for held in state.locals[dest.root]?.bound ?? [] {
+                    switch held.source {
+                    case .own(let param):
+                        // It may go back only where it must have come from.
+                        if hasOneRoute(fn.locals[param.rawValue].type) {
+                            refuse(bound.filter { $0.source != .own(param) }, at: span)
+                        } else {
+                            refuse(bound, at: span)
+                        }
+                    case .place(let q):
+                        if fn.locals[q.root.rawValue].isNonescaping && !destinations.contains(q.root) {
+                            destinations.append(q.root)
+                        }
+                    }
+                }
+            }
+            for id in destinations {
+                checkStore(bound, into: id, at: span)
+                state.locals[id, default: LocalLoans()].bound.formUnion(bound)
+            }
         }
+    }
+
+    /// §5.4 "Storing a view": what the caller sees may only be given what it already views.
+    private mutating func checkStore(_ bound: Set<Held>, into id: LocalID, at span: SourceSpan) {
+        if bound.contains(where: { if case .place(let p) = $0.source { return p.root == id }; return false }) {
+            refuse(bound, at: span)
+        }
+        switch fn.locals[id.rawValue].kind {
+        case .param(mode: .read), .param(mode: .inout):
+            refuse(bound.filter { $0.source != .own(id) }, at: span)
+        default:
+            break
+        }
+    }
+
+    private func refuse(_ bound: Set<Held>, at span: SourceSpan) {
+        guard !bound.isEmpty, reporting, !diagnostics.diagnostics.contains(where: { $0.primarySpan == span }) else { return }
+        diagnostics.error(.viewEscapes, "this view cannot be stored here: it may not live as long as where it would be put (§5.4)", at: span)
+    }
+
+    private func goesThroughView(_ place: Place) -> Bool {
+        var prefix = Place(root: place.root)
+        for projection in place.projections {
+            let type = typeOfPlace(prefix)
+            if projection == .deref || isSpan(type) || isMutSpan(type) { return true }
+            prefix = prefix.appending(projection)
+        }
+        return false
+    }
+
+    /// The views a value holds itself, not those behind one. An array holds several.
+    private func outerViews(_ type: TypeID, _ seen: Set<TypeID> = []) -> [TypeID] {
+        if isSpan(type) || isMutSpan(type) { return [type] }
+        switch program.types[type] {
+        case .function, .closure, .dynBound, .primitive(.str): return [type]
+        default: break
+        }
+        if seen.contains(type) { return [type, type] }
+        let inner = program.rules.directHeldTypes(of: type).flatMap { outerViews($0, seen.union([type])) }
+        if case .array = program.types[type] { return inner + inner }
+        return inner
+    }
+
+    /// Whether something that holds a view can be stored through a value of this type.
+    private func plants(_ type: TypeID, _ seen: Set<TypeID> = []) -> Bool {
+        if seen.contains(type) { return true }
+        return outerViews(type).contains { view in
+            guard case .nominal(_, let args) = program.types[view], case .type(let element) = args.first else { return false }
+            if isMutSpan(view) && !program.rules.isEscapable(element) { return true }
+            return (isSpan(view) || isMutSpan(view)) && plants(element, seen.union([type]))
+        }
+    }
+
+    /// Whether all that can be stored through it is one place, so that a view found
+    /// in there may go back in there.
+    private func hasOneRoute(_ type: TypeID) -> Bool {
+        let views = outerViews(type)
+        guard views.count == 1, let view = views.first else { return false }
+        guard case .nominal(_, let args) = program.types[view], case .type(let element) = args.first else { return true }
+        return !plants(element)
     }
 
     /// The arguments are used together, and the result views what its signature lets it view.
