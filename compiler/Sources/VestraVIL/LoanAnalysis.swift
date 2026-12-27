@@ -158,7 +158,8 @@ struct LoanAnalysis {
         case .loanStore(let dest, let value, let span):
             store(dest, value, at: span)
         case .loanCall(let args, let dest, let resultType, let span):
-            if reporting && (program.suspendingCalls.contains(span) || program.maybeSuspendingCalls.contains(span)) {
+            if reporting && (program.suspendingCalls.contains(span) || program.maybeSuspendingCalls.contains(span)
+                || program.suspendingDefaults[span] != nil) {
                 loansAtCall[span, default: LoanState()].join(state)
             }
             call(args, dest, resultType, at: span)

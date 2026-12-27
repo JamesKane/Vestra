@@ -176,4 +176,13 @@ struct DecisionAuditTests {
         #expect(diagnose(head + "func f(_ r: R) { g(r.a) }").count == 1)
         #expect(diagnose(head + "func f(_ r: R) -> Int { g(copy r.a)\n for x in copy r.a { _ = x }\n r.a.count &+ r.a[1].to[Int]() }").isEmpty)
     }
+
+    @Test("A default that suspends does so in the caller, with the earlier arguments held (§7.1, §12.7)")
+    func suspendingDefault() {
+        let head = "@threadbound unique struct G { let n: Int; deinit {} }\nfunc s() using Suspend -> Int { Fiber.pause()\n return 1 }\n"
+        let held = head + "func g(_ a: sink G, _ n: Int = s()) {}\nfunc f() using Suspend { g(G(n: 1)) }"
+        #expect(diagnose(held).count == 1)
+        let later = head + "func g(_ n: Int = s(), a: sink G) {}\nfunc f() using Suspend { g(a: G(n: 1)) }"
+        #expect(diagnose(later).isEmpty)
+    }
 }

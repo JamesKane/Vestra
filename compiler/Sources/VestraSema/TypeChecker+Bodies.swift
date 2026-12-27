@@ -301,6 +301,9 @@ extension TypeChecker {
             for callee in Set(call.parameters.flatMap { defaultCallees[call.function]?[$0] ?? [] }) {
                 requirePromises(call.promises, of: callee, "a default argument evaluated here calls", at: call.span)
             }
+            if let first = call.parameters.first(where: { defaultRows[call.function]?[$0]?.contains { isSuspend($0.cap) } ?? false }) {
+                suspendingDefaults[call.span] = call.written.filter { $0 > first }.count
+            }
             let needed = call.parameters.flatMap { defaultRows[call.function]?[$0] ?? [] }
             for entry in needed {
                 if let isInout = call.active[entry.cap], isInout || !entry.isInout { continue }

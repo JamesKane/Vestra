@@ -50,10 +50,16 @@ struct SuspendCheck {
                         across.formUnion([arg.value, arg.root].compactMap { $0 })
                     }
                     // What it takes is the callee's to answer for.
-                    for arg in args where arg.mode == .sink {
-                        if let value = arg.value, fn.locals[value.rawValue].kind == .temp { across.remove(value) }
+                    // A default that suspends does so while the earlier ones are held.
+                    let held = program.suspendingDefaults[span].map { args.dropLast($0).count } ?? 0
+                    for (position, arg) in args.enumerated() {
+                        if position < held {
+                            across.formUnion([arg.value, arg.root].compactMap { $0 })
+                        } else if arg.mode == .sink, let value = arg.value, fn.locals[value.rawValue].kind == .temp {
+                            across.remove(value)
+                        }
                     }
-                    if program.suspendingCalls.contains(span) {
+                    if program.suspendingCalls.contains(span) || program.suspendingDefaults[span] != nil {
                         keptAcross[span] = max(keptAcross[span] ?? 0, bytes(across, loans, block.id, index))
                     }
                     if !reported.contains(span), let name = threadbound(across, loans, block.id, index) {
@@ -126,7 +132,7 @@ struct SuspendCheck {
 
     private func report(_ name: String, at span: SourceSpan) {
         let what = name.isEmpty ? "a temporary" : "`\(name)`"
-        if program.suspendingCalls.contains(span) {
+        if program.suspendingCalls.contains(span) || program.suspendingDefaults[span] != nil {
             diagnostics.error(.threadboundSuspend, "\(what) is `@threadbound` and live across this suspending call (§12.7)", at: span)
         } else {
             diagnostics.error(.unimplemented, "\(what) is `@threadbound` and live across a call that may suspend, which this compiler does not check at each instantiation", at: span)
