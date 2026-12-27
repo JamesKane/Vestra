@@ -1,6 +1,6 @@
 # 7. Dynamic linking: a design draft
 
-Fourth draft, 2026-12-27. Libraries with a C interface, and Vestra libraries that load with the program, are in SPEC.md §13 and §13.1. Systems the compiler does not know (§6 here) are in SPEC §13.3, and loading while the program runs (§7 here) is in SPEC §13.4. Where this document differs from them, they hold. §8 here, replacing a library in a running program, is **a proposal, and not part of the specification**. SPEC.md §16 says that dynamic linking is required and lists what
+Fourth draft, 2026-12-27. Libraries with a C interface, and Vestra libraries that load with the program, are in SPEC.md §13 and §13.1. Systems the compiler does not know (§6 here) are in SPEC §13.3, and loading while the program runs (§7 here) is in SPEC §13.4. Where this document differs from them, they hold. Replacing a library in a running program (§8 here) is in SPEC §13.5. SPEC.md §16 says that dynamic linking is required and lists what
 a design must answer. Reviews broke the earlier drafts in several places (§11 below). Nothing here has been built or tested.
 
 ## 1. In short
@@ -156,6 +156,8 @@ The host opens the new build beside the old one, finds `update` again, and calls
 - An address, or a name that `Type.of` gives, does not identify a function or a type across builds.
 
 ## 8. Replacing a library in a running program (step 4)
+
+*Now SPEC §13.5. This is the design as it was before the wording was reviewed. One point changed: a new build may add a `static` that changes, but not remove or rename one.*
 
 VectraOS requires that an edit to a shared library reaches the programs that use it, without a restart (its decision 2). A library cannot follow the rules of §7.1: it has state, and declares the types that everybody uses. VectraOS's answer is a **generation**: a new build of a library is loaded beside the old one, and calls are led to it, if the two agree on everything but the bodies of opaque functions and the values of immutable `static`s. A changed layout, signature or generic body still needs a restart. The system does the replacing. Vestra has to supply four things.
 

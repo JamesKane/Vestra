@@ -1082,13 +1082,13 @@ Every fiber's stack also has a fixed **reserve**, a constant of the target beyon
 
 | Call | Its need |
 |---|---|
-| Direct, or through a generic bound | computed from the callee. If it is opaque in another image (§13.1), its budget, plus the largest need among the suspending closures passed to the call |
+| Direct, or through a generic bound | computed from the callee. If it is opaque in another image (§13.1), or in a replaceable library's own (§13.5), its budget, plus the largest need among the suspending closures passed to the call |
 | Through a `nonescaping` function parameter | carried in the value: its third word (§7.4), computed where the closure is formed. If it may be one of several, the largest |
 | Through `dyn P`, a protocol capability or an `fn` | the declared budget, `@stack(max: N)`, in bytes, plus the largest need among the suspending closures passed to the call |
 
 A function that takes suspending `nonescaping` closures therefore has a need of the form "a constant, or a constant plus the need of one of them, whichever is largest". A closure it only starts on another fiber, as `zipPar` does, is not among them. The constants are known when it is compiled, and its caller, who knows the closures, computes the sum. Through a budget, where the body is unknown, every closure passed is assumed to be called. For this to be exact, a closure must be able to appear only once on any path. So a suspending function type may not itself have a parameter of a suspending `nonescaping` function type; a named function or a protocol requirement may.
 
-- **Budgets** are written only where the body is unknown: on a protocol requirement, `@stack(max: 512) func user(_ id: Int) using Suspend throws(DbError | Cancelled) -> User`, before an `fn` type, or on a function whose body users in another image cannot see (§13.1). A conformance, function or closure whose constants exceed it is a compile error showing the chain responsible. A conforming method does not write one, except as §13.1 says, and a direct call to it within its image uses its computed need. The need of closures passed in is the caller's and is not counted, so `@stack(max: 256) func run(_ cb: nonescaping () using Suspend -> Unit) using Suspend` is checked without knowing `cb`. A budget is part of a function type: a smaller one fits where a larger one is expected.
+- **Budgets** are written only where the body is unknown: on a protocol requirement, `@stack(max: 512) func user(_ id: Int) using Suspend throws(DbError | Cancelled) -> User`, before an `fn` type, or on a function whose body users in another image cannot see (§13.1). A conformance, function or closure whose constants exceed it is a compile error showing the chain responsible. A conforming method does not write one, except as §13.1 says, and a direct call to it within its image uses its computed need, except in a replaceable library (§13.5). The need of closures passed in is the caller's and is not counted, so `@stack(max: 256) func run(_ cb: nonescaping () using Suspend -> Unit) using Suspend` is checked without knowing `cb`. A budget is part of a function type: a smaller one fits where a larger one is expected.
 - **Recursion** among suspending functions is an error, since the need would have no bound. That includes recursion through a closure: `rec` may not call `trampoline({ rec() })` if `trampoline` calls what it is given. Through a budget it is caught as well: a method that calls back into its own requirement needs the budget plus its own frame. A recursive algorithm starts a new fiber at each level, whose stack does not count toward its parent's: `walk` may call `zipPar(room, { walk(left) }, { walk(right) })`.
 - **When it is known.** Frame sizes exist only after code generation. Errors about budgets and recursion may therefore be reported at link time, and a need is never visible to `comptime`.
 - **Build profiles.** Frames are larger in an unoptimized build. The manifest may give a profile a whole-number factor by which every budget is multiplied, so that one written for the release build does not fail a debug one.
@@ -1157,7 +1157,7 @@ Such a body keeps the names and conformances it was resolved to in its own packa
 
 - its signature names only types that are in the interface of an exported package, in a copied package (below), or known to the compiler;
 - if it suspends, it declares a budget, `@stack(max: N)`, and a caller in another image counts that (§12.7). A conforming method may leave it to the requirement's budget, if there is one. `@stack` may also be written on such a function when no library exports its package, and is checked there too. An ordinary function in another image runs on the worker's stack when a fiber calls it;
-- a `some` result has its hidden type's layout in the interface, and whether that type is `@threadbound`. Otherwise the type checker still knows only the bounds that are written.
+- a `some` result has its hidden type in the interface: its name and complete definition with the layout, or for a closure the function it is written in, its place there and the types of its captures in order; and whether that type is `@threadbound`. Otherwise the type checker still knows only the bounds that are written.
 
 **The interface file.** The build writes one for each exported package, with a **hash** over it. A user's compiler reads this file and nothing else of the image. It holds each declaration as resolved, private fields included, the layouts and markers the compiler computed, the promises of every opaque body and destruction, the bodies that users compile, the package's configuration, and the values of `const`s. It also names the exact compiler, the target with its fiber reserve and baseline CPU features, the stack factor of the profile (§12.7), and settings for a whole build such as `@nofp`; a user that differs in one of these is refused. It names the image that is the package's home, and a program that reads it is loaded with that image. What the file lacks is a compile error in the user, never a silent difference:
 
@@ -1179,7 +1179,7 @@ An image records the hash of every interface its compiler read. All must be equa
 - A symbol carries the name of its package, and one of the same name elsewhere is never used instead. `@weak` has no effect between images, and the runtime symbols of §13 are hidden in each. Images may import from each other in a circle.
 - One image has the `@panic_handler`: the system's if the target names one (§13.3), else the executable. The others use it.
 - A `@thread_local` whose home is another image is reached through a function of that image, which the compiler calls.
-- A function of a copied package, or one whose body its users compile, may have a different address in each image. Every other function and every `static` has one, except in an image that was opened while the program runs (§13.4).
+- A function of a copied package, or one whose body its users compile, may have a different address in each image. Every other function and every `static` has one, except in an image that was opened while the program runs (§13.4) and in a library that was replaced (§13.5).
 - An image is never unloaded. `StrConst`, `fn` values and witness tables may point into it for ever.
 
 **Records.** Every image has a record, written by the compiler. Its first bytes are a mark and the identity of the compiler, in a form that never changes. It holds:
@@ -1228,7 +1228,7 @@ bits = { path = "../bits", features = ["wide"], options = { order = "msb" } }
 - An entry that is repeated in `targets`, `features` or the `values` of an option is an error.
 - **`forbid`** adds to what each module's header forbids (§8.4). **`comptime-steps`** is the budget of evaluations written in the package.
 - **`[dependencies]`** names the packages that its modules may import: `path` is the folder of one, `toolchain = true` takes one that comes with the compiler, and `interface` names the folder with the interface files, one for each target, of one that was built elsewhere (§13.1). The interfaces it refers to are in the same folder, and its library is loaded without being named in `uses`. Packages may not depend on each other in a circle. What a dependency depends on cannot be imported through it. There are no version numbers.
-- **`[[target]]`** defines a target: a `name`, a `base` that is known already, and optionally another `os`, `cpu` (the baseline processor), `guard-size` and `thread-local`, and a `system` (§13.3). The compiler knows some by name, such as `aarch64-macos`, `x86_64-linux` and `riscv64-freestanding`. A target fixes `arch`, `os`, `endian`, `pointerBits`, the baseline processor, the guard size (§9.1) and the fiber reserve (§12.7). The definition may be used by every package that depends on this one, directly or not. Two definitions of one name in a program, or of a name the compiler knows, are an error. An `os` that `cfg.os` is compared with is that of a target the compiler knows or the package lists. `targets` orders §10 and says what `vestra build` makes; a package may be built for others, so a `match` on `cfg.os` needs a `default`.
+- **`[[target]]`** defines a target: a `name`, a `base` that is known already, and optionally another `os`, `cpu` (the baseline processor), `guard-size` and `thread-local`, a `system` (§13.3), and `replaceable-libraries` (§13.5). The compiler knows some by name, such as `aarch64-macos`, `x86_64-linux` and `riscv64-freestanding`. A target fixes `arch`, `os`, `endian`, `pointerBits`, the baseline processor, the guard size (§9.1) and the fiber reserve (§12.7). The definition may be used by every package that depends on this one, directly or not. Two definitions of one name in a program, or of a name the compiler knows, are an error. An `os` that `cfg.os` is compared with is that of a target the compiler knows or the package lists. `targets` orders §10 and says what `vestra build` makes; a package may be built for others, so a `match` on `cfg.os` needs a `default`.
 
 **A program contains one build of each package.** Two packages of one name are an error. A package's features are those that any of its users asks for, so a feature should only add. Two users that ask for different values of an option are an error, unless the package being built lists that dependency itself and so decides. A package that comes from a library has the features and options it was built with, and a user that asks for others is an error.
 
@@ -1256,6 +1256,7 @@ stack-factor = 4
 | `exports` | for a `library`, the image of a system (§13.3) or a program that opens images (§13.4), the packages whose interface it offers |
 | `host`, `entries` | for a `loadable` image, the program that opens it, and the packages whose functions can be found (§13.4) |
 | `copies` | packages without a `static` that are copied into the image instead of having one home. An image that uses this one and links the same package gets a copy too |
+| `replaceable` | for a `library`, whether running programs can take a new build of it (§13.5) |
 | `uses` | for a `program` or `library`, the Vestra libraries it is loaded with: images of this manifest or of a dependency's. A package that one of them exports, or the system's image (§13.3), comes from there, and every other one is linked in |
 | `c-libraries` | the C libraries it is loaded with |
 | `objects`, `linker-script` | object files made by other tools, and a script for the target's linker |
@@ -1281,7 +1282,7 @@ system = { path = "../root", image = "root" }
 **What the system owes** is a condition of §15:
 
 1. It calls the program's `vestra_start` (§13.1) once, on a stack with a guard region of `guard-size` bytes, after every image is mapped, relocated and bound. It runs no code of the program or of a Vestra library before that, and never unmaps an image while the program runs.
-2. It loads ELF shared objects: the program, its libraries and `loadable` images are all of that form. It applies the relocations that `vestra build --relocations` lists for the target. Vestra images have no copy relocations, indirect functions, lazy binding or initializers. What one of them imports from another is defined by exactly one image, so the order of lookup does not matter, and references within an image are bound when it is linked. `vestra_start` and `vestra_start_error` are in the program's table of dynamic symbols. Initializers of a C library are the system's business.
+2. It loads ELF shared objects: the program, its libraries and `loadable` images are all of that form. It applies the relocations that `vestra build --relocations` lists for the target. Vestra images have no copy relocations, indirect functions, lazy binding or initializers. What one of them imports from another is defined by exactly one image, so the order of lookup does not matter, and references within an image are bound when it is linked. §13.5 has exceptions for replaceable libraries. `vestra_start` and `vestra_start_error` are in the program's table of dynamic symbols. Initializers of a C library are the system's business.
 3. Before Vestra code runs on a thread, that thread has the thread-local block of every image loaded with the program, at a fixed offset from the thread pointer. `thread-local` in the target is `true` if not given. If it is `false`, the system owes nothing, and `@thread_local` is an error (§4.3).
 4. Its image has the `@panic_handler`, its own or its manifest's. In a program or library that is loaded with it, a `@panic_handler` and the manifest key `panic` are errors. A `c-library` keeps its own (§13).
 5. It says what becomes of other threads when `vestra_start` has returned.
@@ -1363,6 +1364,70 @@ An `fn` found this way is like any other: it can be stored, sent to another thre
 **Identity.** A function or `static` of an own package has another address in each build, and two types in two builds may have one name. So neither an address nor `Type.of(T).name` identifies one across images.
 
 A package may be own in a `loadable` image and linked into another program as usual, so a release needs no loading: its program depends on `gamecode` directly.
+
+### 13.5 Replacing a library while programs run
+
+A system can let an edit to a library reach programs that are running. It loads a new build, a **generation**, beside the old one and leads calls to it. The new build may differ in the bodies of opaque functions, in the values of immutable `static`s, and by private items that are new. Any other change needs a restart. State stays where it is.
+
+**This is outside the guarantees of §15,** unless the author of the change can vouch for the following. No check can.
+
+> Every property of the `static`s of the libraries replaced, and of live values of their types, that any code relies on for §15 is kept by every generation, with old and new bodies running in any mixture, also of generations of different libraries. That includes safe code that makes a `capability struct`, a `unique` or a `linear` value.
+
+For example, `static taken: Atomic[UInt8]` guards the one token of a device, and an edit swaps the meaning of 0 and 1. The new build is correct by itself and has no unsafe code. In a running program it makes a second token.
+
+**Which libraries.** `replaceable = true` on a `library` image allows it, and `replaceable-libraries = true` on a target makes that the default for its libraries. Otherwise it is `false`. Both are errors on a target that names no `system` (§13.3). A replaceable library has no `objects` and no `linker-script`. Its interface files say that it is replaceable.
+
+**How it is compiled.** An image reaches items through its **import table**: a word for each, filled in by a relocation that names the item's symbol. For a replaceable library:
+
+- Its own code, too, calls the opaque functions of its interface through its table. Within the library such a function is as opaque as from outside: nothing is inferred from its body, its declared budget counts, and one that does not suspend runs on the worker's stack when a fiber calls it.
+- Its **lasting** `static`s are those that are or hold an `Atomic` or a `RawCell`, or are `@noinit`. All images, itself included, reach them through their tables, and a constant that holds the address of one is filled in by its symbol. The place of a `@thread_local` comes from the table of the library too. Other images reach its immutable `static`s and its witness tables so as well.
+- Nothing may lead to a lasting `static` past the table. It takes no `@section`, `@symbol`, `@visibility` or `@weak`, and no `sym:` operand names it. The library has no module-level `asm`. The linker leaves the words of the table alone, also where the item is in the same image.
+- An `fn` value, or an entry of a witness table, that the library makes is the address in its own generation.
+- Each call, and each use of a `static` as a place, reads the word once, as a relaxed atomic load. A borrow keeps that address until it ends. Two reads could mix the length of one generation with the pointer of another.
+- The compiler concludes nothing about a `static` or a field that is not `public` from the code that writes it, since another generation may write something else.
+
+**The description.** The record (§13.1) of a replaceable library also holds a digest of the file, and describes every package in it, `private` and local items included:
+
+- **each type and protocol,** by a hash of its definition as resolved: fields or cases, attributes, whether there is a `deinit` and what it promises, the requirements of a protocol, and the layout and markers the compiler computed. For a generic type, whose layout is not computed yet, the `comptime func`s that its definition calls belong to it, with all they use. No other body does. A local type is named by its function, its name, and its place among those of that name;
+- **each conformance,** by its type constructor and protocol, whichever package declares it, and a hash of the types, rows and error sets it binds, with what those use;
+- **each closure** whose type a `some` result hides, as in the interface (§13.1);
+- **each lasting or `@thread_local` `static`,** by its type, its attributes and a hash of its initial value, in which an address counts as the name of what it points at.
+
+Comments and positions in the source are in no hash, here or in §13.1.
+
+**The table in the record.** The record of every image of a program that uses a replaceable library, and of a `loadable` image, lists the words of its table that lead to one: the item, and whether the word **stays** with the first generation that has the item, as for lasting and `@thread_local` `static`s, or **follows** the newest, as for opaque functions, immutable `static`s and witness tables.
+
+**The comparison.** Three functions of the package `image` (§13.4) serve the system, the first two also tools:
+
+```vestra
+extension Image {
+    public static func describe(_ file: Span[UInt8]) throws(LoadError) -> Span[UInt8]
+    public static func compare(_ old: Span[UInt8], with new: Span[UInt8]) throws(LoadError)
+    public static func replaced(by base: Ptr[UInt8]) using Load, Extern throws(LoadError)
+}
+```
+
+`describe` gives the description in a file, after checking the file's digest. `replaced` tells the package that the image mapped at `base` is the newest generation of its library from now on. `compare` takes two descriptions. It throws, and names what differs, unless:
+
+1. both are of a replaceable library of one name, and compiler, target, settings, features, options, the packages contained, and the Vestra and C libraries used are equal;
+2. the hashes of all interfaces, those exported and those compiled against, and of all copied packages are equal;
+3. every type, protocol, conformance and closure that both have is equal. A conformance that only the new one has is for a type or protocol that is in no interface, or its package owns both;
+4. every lasting `static` of the old one is in the new one, with equal type, attributes and initial value. The new one may have more. The `@thread_local`s of both are the same.
+
+So a renamed flag, which would start again as free, is refused as a missing one. A lasting `static` that is no longer used stays in the source until programs restart.
+
+**What the system owes,** beside §13.3:
+
+1. A new generation is compared with **every** earlier one in the process, not only with the last, since values of all of them may be alive.
+2. It is mapped and relocated beside them. So several images define one symbol, which §13.3 otherwise excludes, and a library imports symbols of its own, `private` ones included; the compiler gives each a name that no other has, and the same in every generation. A name that stays is bound to the first generation that has it, any other to the newest. A new generation gets no thread-local block of its own.
+3. When the code and data of the new images are final, every processor that runs the program is made to see them, instructions included, before the first word is changed. Then the words that follow are changed in every image, older generations and `loadable` images included, each by one atomic store. They stay writable for that, or are made so. Nothing but the words of tables is changed: a constant that holds an `fn` or the address of an immutable `static` keeps it.
+4. Several libraries may be replaced as one set. No order among them is promised.
+5. `adopt` (§13.4) binds a `loadable` image as point 2 says, and does not run while words are being changed. The system calls `replaced` for each new generation after its words are changed.
+6. It takes a new generation only with the authority to load code, `Load` (§13.4), and only where it has reason to accept the author's word. How that is given is its policy. `vestra audit` lists what matters for it: the unsafe code in a library and its `capability struct`s.
+
+While words are being changed, and as long as a function of an older generation is running, one operation may use old and new bodies. With the author's word it stays within §15, but it may give a wrong answer or panic.
+
+**Addresses.** A function or an immutable `static` of a replaced library has an address in each generation. An `fn` that was stored goes on calling the generation it came from.
 
 ---
 
@@ -1589,7 +1654,7 @@ Binary operators are left-associative, except that comparisons and ranges do not
 
 These are the properties the rules are **designed** to give. None has been proved for the whole language. A model of the view and linearity rules is proved in part (§16), and reviews have found and closed holes in earlier drafts (§16).
 
-For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm`/`Extern` blocks, and assuming that the library types that contain such blocks uphold their own contracts, that every stack has its guard region, §9.1, that fiber runtimes meet the obligations of §12.7, that foreign code keeps what §12.3 asks of it, that the system does what §13.3 asks of it, and that the interface files and hashes of all images are what their compiler wrote and were checked as §13.1 and §13.4 say), a conforming implementation guarantees:
+For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm`/`Extern` blocks, and assuming that the library types that contain such blocks uphold their own contracts, that every stack has its guard region, §9.1, that fiber runtimes meet the obligations of §12.7, that foreign code keeps what §12.3 asks of it, that the system does what §13.3 asks of it, and that the interface files and hashes of all images are what their compiler wrote and were checked as §13.1 and §13.4 say, and that no library was replaced in the running program without what §13.5 asks), a conforming implementation guarantees:
 
 1. **Memory safety:** No use-after-free, no uninitialized reads, no out-of-bounds accesses, no null dereferences, no dangling `nonescaping` views, no invalid values produced by `as`.
 2. **No use-after-move:** Consumed affine bindings (including moved struct fields and `.take()`n slots) are rejected statically.
@@ -1612,7 +1677,7 @@ For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm
 - **† Heap containers of views.** `Vec[Str]` and `HashMap[Str, V]` are rejected, since no view may be written through a pointer. Offsets into the source are the present answer.
 - **† Forked fibers that borrow.** A closure given to `scope.fork` must own what it uses, because an ordinary borrow ends with the call. The candidate is a parameter tied to a scope's brand, whose closure may borrow places and capabilities declared outside the scope until the scope ends.
 - **Destroying a value of abstract type** in `@nopanic` and `@without` code (§8.5, §9.1). Only a type known `Trivial` qualifies, so generic code of that kind cannot drop a `unique` handle that has no `deinit`, or an `Atomic`. The candidates are a derived marker for "destroying it runs no code", or judging it at each instantiation, as `@threadbound` is. Related: a combinator needs one version for each promise.
-- **Dynamic linking: the last part.** Dynamic linking is required (decided 2026-12-27). Libraries with a C interface (§13), libraries with a Vestra interface that load with the program (§13.1), and images opened while it runs (§13.4) are specified. The replacement of a library in a running program is designed in `docs/07-dynamic-linking.md` and not in this text yet. It is off by default and outside the guarantees of §15 unless its author vouches for the change. Also decided: an image is never unloaded, and the state of a hot-reloaded program has its type in the host.
+- **Dynamic linking.** All of it is specified (§13 to §13.5) and none of it has been built. The reasons are in `docs/07-dynamic-linking.md`.
 - **Defining C variadic functions,** and checking a layout against C headers.
 - **Front-end definitions:** imports and name qualification, and inference of constant arguments.
 - **Packages:** fetching them, version numbers, and how a test is written.
@@ -1625,6 +1690,7 @@ For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm
   - Contradictions: `as` may give a `@bits(1)` `Bool` or an enum without gaps (§4.2), an `asm` `sym:` operand may name an `@interrupt` handler (§12.3), and `asm` is an expression (§14).
   - Gaps filled: conversions that cannot fail in `@nopanic` code (§9.1), the signatures of `Atomic` (§12.2), combinations of `@repr` (§6.3), `@naked` functions and pinned operands (§12.3), dotted constants in patterns (§6.2), shift amounts (§4.1), and unused type parameters (§7.2).
   - `addr` is a contextual word and no longer a keyword (§3), since it is a common name in kernel code.
+- *Accepted (2026-12-27):* replacing a library while programs run (§13.5), off by default and outside §15 unless the author vouches for the change. An independent review of the wording found two holes, a changed type behind a `some` result and ways past the import table, which are closed. The corrected wording has not been reviewed again, and no compiler has it.
 - *Corrected (2026-12-27) after an independent review of §13.3 and §13.4:* the checks find the program from any image, look at the kind of an image and always include the system's; the system unmaps nothing and runs nothing before the check; what a record holds; what the caller of `adopt` promises; programs that stand alone beside a system. The corrected wording has not been reviewed again.
 - *Accepted (2026-12-27):* loading images while the program runs (§13.4). The design and this wording were independently reviewed. No compiler has it.
 - *Accepted (2026-12-27):* systems the compiler does not know, the start function and the records of images (§13.1, §13.3). The design and this wording were independently reviewed. No compiler has it.
