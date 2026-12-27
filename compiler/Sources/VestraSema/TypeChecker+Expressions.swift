@@ -489,14 +489,18 @@ extension TypeChecker {
             ))
 
         case .comptimeBlock(let b):
-            let savedComptime = isInComptimeContext
+            let savedComptime = isInComptimeContext, savedFloor = comptimeFloor
+            if !savedComptime { comptimeFloor = scopes.count }
+            defer { comptimeFloor = savedFloor }
             isInComptimeContext = true
             let ty = checkBlock(b, expected: expected)
             isInComptimeContext = savedComptime
             return ty
 
         case .comptimeExpr(let e):
-            let savedComptime = isInComptimeContext
+            let savedComptime = isInComptimeContext, savedFloor = comptimeFloor
+            if !savedComptime { comptimeFloor = scopes.count }
+            defer { comptimeFloor = savedFloor }
             isInComptimeContext = true
             let ty = checkExpr(e, expected: expected)
             isInComptimeContext = savedComptime

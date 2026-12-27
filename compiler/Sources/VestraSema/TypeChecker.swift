@@ -135,6 +135,8 @@ public final class TypeChecker {
     var lateNames: [(scope: Int, name: String)] = []
     var genericScope: [String: SymbolID] = [:]
     var scopes: [[String: (type: TypeID, isMutable: Bool, isOwned: Bool)]] = []
+    /// Scopes below this one hold run-time values, which a `comptime` expression cannot read.
+    var comptimeFloor = 0
 
     /// Tracks special built-in method calls like `.to[T]()` / `.toWrapping[T]()` / `Type.of`.
     enum PendingBuiltinCall {

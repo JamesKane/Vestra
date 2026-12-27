@@ -263,6 +263,9 @@ extension TypeChecker {
     func lookupLocal(_ name: String, at span: SourceSpan? = nil) -> (type: TypeID, isMutable: Bool, isOwned: Bool)? {
         for idx in stride(from: scopes.count - 1, through: 0, by: -1) {
             if let entry = scopes[idx][name] {
+                if idx < comptimeFloor, let span {
+                    diagnostics.error(.typeMismatch, "`\(name)` is known only at run time, so a `comptime` expression cannot read it (§10)", at: span)
+                }
                 if let span, !captureStack.isEmpty {
                     for cIdx in 0..<captureStack.count {
                         if idx < scopeDepthAtClosure[cIdx] {

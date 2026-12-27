@@ -1383,3 +1383,8 @@ struct Guard { var n: Int
     let (_, bad, _) = checkSources(files: [("bad.vst", "module m\n@when(cfg.pointerBits == 32) func f() {}\nfunc g() { f() }")])
     #expect(bad.hasErrors)
 }
+
+@Test func comptimeExpressionsDoNotReadRunTimeValues() {
+    let (_, bad, _) = checkSources(files: [("bad.vst", "module bad\nfunc f(_ x: Int) -> Int { comptime (x + 1) }")])
+    #expect(bad.hasErrors)
+}
