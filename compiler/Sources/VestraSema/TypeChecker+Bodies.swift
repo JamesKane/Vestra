@@ -949,7 +949,7 @@ extension TypeChecker {
             }
             return types.neverType
 
-        case .for(let label, let pat, _, let iterExpr, let body):
+        case .for(let label, let pat, let isSink, let iterExpr, let body):
             let iterTy = checkExpr(iterExpr, expected: nil)
             let elemTy: TypeID
             switch types[iterTy] {
@@ -999,7 +999,11 @@ extension TypeChecker {
                     diagnostics.error(.typeMismatch, "`for inout` goes over a mutable array or `MutSpan` (§7.5)", at: span)
                 }
             }
+            // What an iterator yields, or a consuming loop moves out, is the variable's own (§7.5).
+            let savedOwned = bindsOwned
+            bindsOwned = isSink || iteratorLoops[currentFile]?[iterExpr] != nil
             bindPattern(pat, type: elemTy, isMutable: false)
+            bindsOwned = savedOwned
             inInoutPattern = savedInout
             joinNextBlock()
             _ = checkBlock(body, expected: types.unitType)

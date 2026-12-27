@@ -108,7 +108,7 @@ extension TypeChecker {
             boundByPattern[name] = type
             var mutable = isMutable
             if case .letBinding = node.kind, inInoutPattern { mutable = false }
-            bindLocal(name, type: type, isMutable: mutable)
+            bindLocal(name, type: type, isMutable: mutable, isOwned: bindsOwned)
             localFunctions[name] = nil
         case .tuple(let subpats):
             if case .tuple(let elemTys) = types[type] {

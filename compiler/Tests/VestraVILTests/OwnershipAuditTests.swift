@@ -441,4 +441,11 @@ struct OwnershipAuditTests {
         #expect(!accepted(base + "func f() throws(Bad) { throw Bad(at: Span.of(make().n)) }"))
         #expect(accepted(base + "func f() { let t = make()\n do { try parse(t) } catch let e { log(e.at[0]) } }"))
     }
+
+    @Test("A loop over chunks owns each, so it may write through it (§7.5)")
+    func ownedLoopVariable() {
+        #expect(accepted("func f(_ xs: inout MutSpan[Int]) { var parts = xs.chunks(4)\n for part in parts { part[0] = 0 }\n for part in xs.chunks(2) { part[0] = 1 } }"))
+        #expect(!accepted("func f(_ xs: inout MutSpan[Int]) { for part in xs.chunks(2) { part = xs } }"))
+        #expect(!accepted("func f(_ xs: sink MutChunks[Int]) { for part in xs { part[0] = 1 } }"))
+    }
 }
