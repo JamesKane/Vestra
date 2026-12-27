@@ -116,6 +116,8 @@ public final class TypedProgram {
     public let maybeSuspendingCalls: Set<SourceSpan>
     public let genericCalls: [GenericCall]
     public var opaqueArguments: [OpaqueArgument] = []
+    /// The suspending closures a suspending call is given to run (§12.7).
+    public var closureArguments: [SourceSpan: [SourceSpan]] = [:]
     /// Values stored into a `@bits` field that are checked when the program runs.
     public let trappingStores: Set<SourceSpan>
     public let coercions: [FileID: [ExprID: TypeID]]

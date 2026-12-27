@@ -80,6 +80,12 @@ extension TypeChecker {
         }
 
         guard suspendingCalls.contains(span) else { return }
+        // A closure that is lent to the call may be run by it, on this stack.
+        for (arg, parameter) in zip(args, parameters) {
+            guard case .closure = currentAST.arena[arg.expr].kind,
+                  case .function(_, _, let isNonescaping, _, _, _, _, _) = types[parameter.type], isNonescaping else { continue }
+            closureArguments[span, default: []].append(currentAST.arena[arg.expr].span)
+        }
         // Through a generic bound the need is the implementation's, not the budget.
         var isStatic = false
         if case .member(let receiver, _) = currentAST.arena[calleeExpr].kind, let type = exprTypes[currentFile]?[receiver] {

@@ -30,6 +30,7 @@ public final class VILVerifier {
     private var verifying: SymbolID? = nil
 
     private var keptAcross: [SymbolID: [SourceSpan: Int]] = [:]
+    private var closureKept: [SourceSpan: [SourceSpan: Int]] = [:]
 
     /// §12.7: a lower bound on what each budgeted function needs. A frame that
     /// makes a suspending call is at least a byte, and holds what lives across it.
@@ -37,22 +38,29 @@ public final class VILVerifier {
     private func checkBudgets(_ functions: [VILFunction]) {
         var known: [SymbolID: (bytes: UInt64, at: SourceSpan?)] = [:]
         var visiting: Set<SymbolID> = []
-        func need(_ function: SymbolID) -> (bytes: UInt64, at: SourceSpan?) {
-            if let found = known[function] { return found }
-            guard visiting.insert(function).inserted else { return (0, nil) }
+        /// The deepest of the suspending calls a frame makes, with what it holds there.
+        func deepest(_ calls: [SourceSpan: Int]) -> (bytes: UInt64, at: SourceSpan?) {
             var most: (bytes: UInt64, at: SourceSpan?) = (0, nil)
-            for (span, kept) in (keptAcross[function] ?? [:]).sorted(by: { $0.key.start < $1.key.start }) {
-                let callee: UInt64
+            for (span, kept) in calls.sorted(by: { $0.key.start < $1.key.start }) {
+                var callee: UInt64
                 switch program.suspendCallees[span] {
                 case .direct(let sym): callee = need(sym).bytes
                 case .budget(let bytes): callee = bytes
                 case .unknown, nil: callee = 0
                 }
+                // A closure lent to the call is run below it.
+                callee &+= (program.closureArguments[span] ?? []).reduce(0) { max($0, deepest(closureKept[$1] ?? [:]).bytes) }
                 // An omitted default is run here too.
-                let deepest = (program.defaultSuspendCalls[span] ?? []).reduce(callee) { max($0, need($1).bytes) }
-                let total = UInt64(max(kept, 1)) &+ deepest
+                let below = (program.defaultSuspendCalls[span] ?? []).reduce(callee) { max($0, need($1).bytes) }
+                let total = UInt64(max(kept, 1)) &+ below
                 if total > most.bytes { most = (total, span) }
             }
+            return most
+        }
+        func need(_ function: SymbolID) -> (bytes: UInt64, at: SourceSpan?) {
+            if let found = known[function] { return found }
+            guard visiting.insert(function).inserted else { return (0, nil) }
+            let most = deepest(keptAcross[function] ?? [:])
             visiting.remove(function)
             known[function] = most
             return most
@@ -148,6 +156,7 @@ public final class VILVerifier {
         if let verifying { obligations[verifying, default: []].formUnion(suspend.mustNotBeThreadbound) }
         if let verifying, suspend.holdsOpaque { opaqueHolders.insert(verifying) }
         if !fn.isClosure, let sym = fn.symbol { keptAcross[sym] = suspend.keptAcross }
+        if fn.isClosure { closureKept[fn.span] = suspend.keptAcross }
         runPass5NoPanicAndDeinit(fn, stateAtInst: pass1)
 
         for closure in fn.nestedClosures {

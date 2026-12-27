@@ -304,4 +304,11 @@ struct OwnershipAuditTests {
         #expect(!accepted(base + "func mid(_ a: sink some P & Discardable & Escapable) using Suspend { hold(a) }\nfunc f() using Suspend { mid(G(seal: 0)) }"))
         #expect(accepted(base + "func f() using Suspend { hold(A(v: 1)) }"))
     }
+
+    @Test("A suspending closure's frame counts where it is lent to a call")
+    func closureStack() {
+        let base = "func tick() using Suspend -> Int { Fiber.pause()\n 1 }\nfunc big() using Suspend -> Int { var a: [100000]UInt8 = [0; 100000]\n _ = tick()\n a.count }\nprotocol W { @stack(max: 64) func go() using Suspend -> Int }\nstruct Z {}\nfunc each(_ f: nonescaping () using Suspend -> Int) using Suspend -> Int { f() }\n"
+        #expect(!accepted(base + "extension Z: W { func go() using Suspend -> Int { each({ big() }) } }"))
+        #expect(accepted(base + "extension Z: W { func go() using Suspend -> Int { each({ tick() }) } }"))
+    }
 }

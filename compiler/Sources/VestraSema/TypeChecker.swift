@@ -28,6 +28,7 @@ public final class TypeChecker {
     var maybeSuspendingCalls: Set<SourceSpan> = []
     var genericCalls: [GenericCall] = []
     var opaqueArguments: [OpaqueArgument] = []
+    var closureArguments: [SourceSpan: [SourceSpan]] = [:]
     /// The labels of the case that a callee `E.name` builds.
     var caseLabels: [ExprID: [String?]] = [:]
     /// The type written on `volatileLoad[T]` or `volatileStore[T]`, by callee.
@@ -445,6 +446,7 @@ public final class TypeChecker {
         program.embedded = embedded
         program.boundCapabilities = boundCapabilities
         program.opaqueArguments = opaqueArguments
+        program.closureArguments = closureArguments
         return program
     }
 }
