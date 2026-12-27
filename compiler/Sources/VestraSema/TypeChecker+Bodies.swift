@@ -1,0 +1,443 @@
+import VestraCore
+import VestraDiagnostics
+import VestraSyntax
+
+// Declaration bodies, blocks and statements.
+extension TypeChecker {
+    // MARK: - Pass 3: Body Type Checking
+
+    func checkBodies(in ast: SourceFileAST) {
+        currentFile = ast.fileID
+        currentModule = fileModules[ast.fileID]!
+        currentAST = ast
+        pendingBuiltinCalls = [:]
+        pendingGenericFunc = [:]
+        calleeFuncSymbol = [:]
+
+        for declID in ast.declarations {
+            checkDeclBody(declID)
+        }
+        allCalleeFuncSymbols[ast.fileID] = calleeFuncSymbol
+    }
+
+    func checkDeclBody(_ declID: DeclID) {
+        switch currentAST.arena[declID].kind {
+        case .typeAlias, .moduleAsm:
+            break  // reported in pass 1
+
+        case .function(let fn):
+            validateWhenAttributes(fn.attributes)
+            guard let symID = declSymbols[currentFile]?[declID] else { return }
+            checkFuncBody(fn, symID: symID, ownerType: nil)
+
+        case .struct(let s):
+            validateWhenAttributes(s.attributes)
+            guard let symID = declSymbols[currentFile]?[declID], case .struct(let sSym) = symbols[symID] else { return }
+            let savedGen = pushGenericScope(sSym.genericParams)
+            let savedSelf = currentSelfType
+            currentSelfType = nominalSelfType(symID: symID, genericParams: sSym.genericParams)
+            for m in s.members {
+                switch m {
+                case .decl(let mDeclID):
+                    if case .function(let fn) = currentAST.arena[mDeclID].kind,
+                       let mSymID = declSymbols[currentFile]?[mDeclID] {
+                        validateWhenAttributes(fn.attributes)
+                        checkFuncBody(fn, symID: mSymID, ownerType: symID)
+                    }
+                case .deinit(_, _, let body, _):
+                    checkBlockInFreshScope(body, expected: types.unitType)
+                case .field:
+                    break
+                }
+            }
+            currentSelfType = savedSelf
+            genericScope = savedGen
+
+        case .enum(let e):
+            validateWhenAttributes(e.attributes)
+            guard let symID = declSymbols[currentFile]?[declID], case .enum(let eSym) = symbols[symID] else { return }
+            let savedGen = pushGenericScope(eSym.genericParams)
+            let savedSelf = currentSelfType
+            currentSelfType = nominalSelfType(symID: symID, genericParams: eSym.genericParams)
+            for m in e.members {
+                if case .decl(let mDeclID) = m,
+                   case .function(let fn) = currentAST.arena[mDeclID].kind,
+                   let mSymID = declSymbols[currentFile]?[mDeclID] {
+                    validateWhenAttributes(fn.attributes)
+                    checkFuncBody(fn, symID: mSymID, ownerType: symID)
+                }
+            }
+            currentSelfType = savedSelf
+            genericScope = savedGen
+
+        case .extension(let ext):
+            validateWhenAttributes(ext.attributes)
+            let savedGen = pushExtensionGenericScope(for: ext.targetType)
+            let targetTy = resolveType(ext.targetType)
+            let ownerSym: SymbolID?
+            if case .nominal(let s, _) = types[targetTy] { ownerSym = s } else { ownerSym = nil }
+            let savedSelf = currentSelfType
+            currentSelfType = targetTy
+            for m in ext.members {
+                if case .decl(let mDeclID) = m,
+                   case .function(let fn) = currentAST.arena[mDeclID].kind,
+                   let mSymID = declSymbols[currentFile]?[mDeclID] {
+                    validateWhenAttributes(fn.attributes)
+                    checkFuncBody(fn, symID: mSymID, ownerType: ownerSym)
+                }
+            }
+            currentSelfType = savedSelf
+            genericScope = savedGen
+
+        case .comptimeBlock(let block):
+            let savedComptime = isInComptimeContext
+            isInComptimeContext = true
+            checkBlockInFreshScope(block, expected: types.unitType)
+            isInComptimeContext = savedComptime
+
+        case .const(let c):
+            validateWhenAttributes(c.attributes)
+            let savedComptime = isInComptimeContext
+            isInComptimeContext = true
+            let expected = c.type.map { resolveType($0) }
+            let valTy = expected ?? types.defaultLiteralType(checkExpr(c.value, expected: expected))
+            if expected != nil {
+                _ = checkExpr(c.value, expected: expected)
+            }
+            isInComptimeContext = savedComptime
+            if let capName = rules.firstHeldStructCapability(in: valTy) {
+                diagnostics.error(
+                    .forbiddenCapability,
+                    "`const` `\(c.name)` cannot hold struct capability `\(capName)` (§8.3)",
+                    at: c.span
+                )
+            }
+
+        case .static(let st):
+            validateWhenAttributes(st.attributes)
+            checkLinkageForbids(attrs: st.attributes, at: st.span)
+            let expected = resolveType(st.type)
+            let isNoInit = st.attributes.contains { $0.name == "noinit" }
+            if isNoInit && !rules.isTrivial(expected) {
+                diagnostics.error(
+                    .typeMismatch,
+                    "`@noinit static` `\(st.name)` must have a `Trivial` type, found `\(types.format(expected, symbols: symbols))`",
+                    at: st.span
+                )
+            }
+            if !rules.isSendable(expected) {
+                diagnostics.error(
+                    .typeMismatch,
+                    "`static` `\(st.name)` must have a `Sendable` type, found `\(types.format(expected, symbols: symbols))`",
+                    at: st.span
+                )
+            }
+            if let capName = rules.firstHeldStructCapability(in: expected) {
+                diagnostics.error(
+                    .forbiddenCapability,
+                    "`static` `\(st.name)` cannot hold struct capability `\(capName)` at any depth (§8.3)",
+                    at: st.span
+                )
+            }
+            if let val = st.value {
+                let got = checkExpr(val, expected: expected)
+                checkAssignable(from: got, to: expected, at: currentAST.arena[val].span)
+            }
+
+        case .protocol(let p):
+            validateWhenAttributes(p.attributes)
+            guard let symID = declSymbols[currentFile]?[declID], case .protocol(let pSym) = symbols[symID] else { return }
+            let savedGen = pushGenericScope(pSym.genericParams)
+            let savedSelf = currentSelfType
+            currentSelfType = nominalSelfType(symID: symID, genericParams: pSym.genericParams)
+            for m in p.members {
+                switch m {
+                case .decl(let mDeclID):
+                    if case .function(let fn) = currentAST.arena[mDeclID].kind,
+                       fn.body != nil,
+                       let mSymID = declSymbols[currentFile]?[mDeclID] {
+                        let savedRefl = isInReflectiveDefault
+                        isInReflectiveDefault = fn.isComptime
+                        checkFuncBody(fn, symID: mSymID, ownerType: symID)
+                        isInReflectiveDefault = savedRefl
+                    }
+                case .assocRow, .assocSet:
+                    break
+                case .comptimeRequirement(let block, _):
+                    let savedComptime = isInComptimeContext
+                    isInComptimeContext = true
+                    checkBlockInFreshScope(block, expected: types.unitType)
+                    isInComptimeContext = savedComptime
+                case .assocType:
+                    break
+                }
+            }
+            currentSelfType = savedSelf
+            genericScope = savedGen
+
+        case .derive:
+            break
+        }
+    }
+
+    func checkFuncBody(_ fn: FuncDecl, symID: SymbolID, ownerType: SymbolID?) {
+        guard let body = fn.body, case .func(let fSym) = symbols[symID] else { return }
+        let savedGen = pushGenericScope(fSym.genericParams)
+        let savedRet = currentReturnType
+        let savedThrows = currentThrowsType
+        let savedStatic = isInStaticMethod
+        let savedInterrupt = isInInterruptHandler
+        let savedRecvMode = currentReceiverMode
+        let savedLoops = loopStack
+        let savedCaps = activeCapabilities
+        let savedComptime = isInComptimeContext
+        if fn.isComptime && !fSym.capabilities.isEmpty {
+            diagnostics.error(
+                .forbiddenCapability,
+                "`comptime func` `\(fn.name)` must have an empty capability row (§10)",
+                at: fn.span
+            )
+        }
+        currentReturnType = fSym.returnType
+        currentThrowsType = fSym.throwsType
+        isInStaticMethod = fn.isStatic
+        isInInterruptHandler = fn.attributes.contains { $0.name == "interrupt" }
+        isInComptimeContext = fn.isComptime || savedComptime
+        currentReceiverMode = fn.receiverMode
+        loopStack = []
+        activeCapabilities = Set(fSym.capabilities)
+
+        pushScope()
+        for p in fSym.params {
+            bindLocal(p.name, type: p.type, isMutable: p.mode == .inout)
+        }
+        let bodyTy = checkBlock(body, expected: fSym.returnType)
+        if fSym.returnType != types.unitType && bodyTy != types.neverType && bodyTy != types.errorType {
+            checkAssignable(from: bodyTy, to: fSym.returnType, at: body.span)
+        }
+        popScope()
+
+        currentReturnType = savedRet
+        currentThrowsType = savedThrows
+        isInStaticMethod = savedStatic
+        isInInterruptHandler = savedInterrupt
+        currentReceiverMode = savedRecvMode
+        loopStack = savedLoops
+        activeCapabilities = savedCaps
+        isInComptimeContext = savedComptime
+        genericScope = savedGen
+    }
+
+    func checkBlockInFreshScope(_ block: Block, expected: TypeID?) {
+        pushScope()
+        _ = checkBlock(block, expected: expected)
+        popScope()
+    }
+
+    @discardableResult
+    func checkBlock(_ block: Block, expected: TypeID?) -> TypeID {
+        pushScope()
+        var lastTy = types.unitType
+        for (idx, stmtID) in block.statements.enumerated() {
+            let isLast = (idx == block.statements.count - 1)
+            lastTy = checkStmt(stmtID, expectedExprType: isLast ? expected : nil)
+        }
+        popScope()
+        return lastTy
+    }
+
+    // MARK: - Statements
+
+    func checkStmt(_ stmtID: StmtID, expectedExprType: TypeID?) -> TypeID {
+        let node = currentAST.arena[stmtID]
+        switch node.kind {
+        case .binding(let isMut, let pat, let tyExpr, let valExpr):
+            let annotated = tyExpr.map { resolveType($0) }
+            let rawValTy = checkExpr(valExpr, expected: annotated)
+            let finalTy = annotated ?? types.defaultLiteralType(rawValTy)
+            if let annotated {
+                checkAssignable(from: rawValTy, to: annotated, at: currentAST.arena[valExpr].span)
+                checkFunctionValueViewBounds(exprID: valExpr, targetType: annotated, at: currentAST.arena[valExpr].span)
+            }
+            bindPattern(pat, type: finalTy, isMutable: isMut)
+            return types.unitType
+
+        case .discard(let expr):
+            _ = checkExpr(expr, expected: nil)
+            return types.unitType
+
+        case .assign(let target, let op, let value):
+            let targetTy = checkExpr(target, expected: nil)
+            checkMutableLValue(target, at: currentAST.arena[target].span)
+            let valTy = checkExpr(value, expected: targetTy)
+            if op != .assign && targetTy != types.errorType {
+                switch op {
+                case .addAssign, .subAssign, .mulAssign, .divAssign, .remAssign:
+                    if !types.isNumeric(targetTy) {
+                        diagnostics.error(.typeMismatch, "compound assignment `\(op.rawValue)` requires numeric type, found `\(types.format(targetTy, symbols: symbols))`", at: node.span)
+                    }
+                case .bitAndAssign, .bitOrAssign, .bitXorAssign, .shlAssign, .shrAssign:
+                    if !types.isInteger(targetTy) {
+                        diagnostics.error(.typeMismatch, "bitwise assignment `\(op.rawValue)` requires integer type, found `\(types.format(targetTy, symbols: symbols))`", at: node.span)
+                    }
+                case .assign:
+                    break
+                }
+            }
+            checkAssignable(from: valTy, to: targetTy, at: currentAST.arena[value].span)
+            // Brand escape check (§7.4): cannot write a branded value to a place declared outside the closure.
+            if !activeSkolems.isEmpty && typeContainsAnySymbol(valTy, in: activeSkolems),
+               let outerDepth = scopeDepthAtClosure.last,
+               let rootName = rootIdentName(of: target),
+               let declDepth = localScopeDepth(of: rootName),
+               declDepth < outerDepth {
+                diagnostics.error(
+                    .typeMismatch,
+                    "branded value cannot be assigned to `\(rootName)` declared outside its rank-2 closure scope",
+                    at: node.span
+                )
+            }
+            return types.unitType
+
+        case .expr(let expr):
+            return checkExpr(expr, expected: expectedExprType)
+
+        case .return(let expr):
+            if let expr {
+                let got = checkExpr(expr, expected: currentReturnType)
+                checkAssignable(from: got, to: currentReturnType, at: currentAST.arena[expr].span)
+            } else if currentReturnType != types.unitType && currentReturnType != types.errorType {
+                diagnostics.error(
+                    .typeMismatch,
+                    "missing return value of type `\(types.format(currentReturnType, symbols: symbols))`",
+                    at: node.span
+                )
+            }
+            return types.neverType
+
+        case .break(let label):
+            if loopStack.isEmpty {
+                diagnostics.error(.typeMismatch, "`break` is only valid inside a loop", at: node.span)
+            } else if let lbl = label, !loopStack.contains(lbl) {
+                diagnostics.error(.noMember, "cannot find loop label `\(lbl)`", at: node.span)
+            }
+            return types.neverType
+
+        case .continue(let label):
+            if loopStack.isEmpty {
+                diagnostics.error(.typeMismatch, "`continue` is only valid inside a loop", at: node.span)
+            } else if let lbl = label, !loopStack.contains(lbl) {
+                diagnostics.error(.noMember, "cannot find loop label `\(lbl)`", at: node.span)
+            }
+            return types.neverType
+
+        case .for(let label, let pat, _, let iterExpr, let body):
+            let iterTy = checkExpr(iterExpr, expected: nil)
+            let elemTy: TypeID
+            switch types[iterTy] {
+            case .array(let e, _): elemTy = e
+            case .nominal(let sym, let args) where (sym == symbols.spanSym || sym == symbols.mutSpanSym),
+                 .nominal(let sym, let args) where sym == symbols.optionalSym:
+                if case .type(let t) = args.first { elemTy = t } else { elemTy = types.errorType }
+            default:
+                elemTy = types.intType
+            }
+            pushScope()
+            loopStack.append(label)
+            bindPattern(pat, type: elemTy, isMutable: false)
+            _ = checkBlock(body, expected: types.unitType)
+            _ = loopStack.popLast()
+            popScope()
+            return types.unitType
+
+        case .while(let label, let cond, let body):
+            pushScope()
+            loopStack.append(label)
+            switch cond {
+            case .expr(let e):
+                let cTy = checkExpr(e, expected: types.boolType)
+                checkAssignable(from: cTy, to: types.boolType, at: currentAST.arena[e].span)
+            case .let(let pat, _, let scrut):
+                let sTy = checkExpr(scrut, expected: nil)
+                let unwrapped = unwrapOptionalOrKeep(sTy)
+                bindPattern(pat, type: unwrapped, isMutable: false)
+            }
+            _ = checkBlock(body, expected: types.unitType)
+            _ = loopStack.popLast()
+            popScope()
+            return types.unitType
+
+        case .defer(let body):
+            unimplemented("`defer`", at: node.span)
+            _ = checkBlock(body, expected: types.unitType)
+            return types.unitType
+
+        case .declare(let isMutable, let name, let typeExpr):
+            unimplemented("a binding without a value", at: node.span)
+            bindLocal(name, type: resolveType(typeExpr), isMutable: isMutable)
+            return types.unitType
+
+        case .with(let bindings, let body, let safetyComment):
+            let savedCaps = activeCapabilities
+            let unsafeMarkers: Set<SymbolID> = Set(["RawMemory", "Mmio", "Asm", "Extern"].compactMap { symbols.builtinCapabilities[$0] })
+            let irqAllowedMarkers: Set<SymbolID> = Set(["RawMemory", "Mmio", "Asm"].compactMap { symbols.builtinCapabilities[$0] })
+            var dischargesUnsafeMarker = false
+            for b in bindings {
+                let capTy = resolveType(b.capability)
+                if isCapabilityForbidden(capTy) {
+                    diagnostics.error(
+                        .forbiddenCapability,
+                        "capability `\(types.format(capTy, symbols: symbols))` is forbidden in this module",
+                        at: b.span
+                    )
+                }
+                if isInInterruptHandler {
+                    var allowed = false
+                    if b.value == nil, case .nominal(let capSym, _) = types[capTy], irqAllowedMarkers.contains(capSym) {
+                        allowed = true
+                    }
+                    if !allowed {
+                        diagnostics.error(
+                            .interruptRow,
+                            "`@interrupt` handler body may only discharge RawMemory, Mmio, or Asm (cannot bind `\(types.format(capTy, symbols: symbols))`)",
+                            at: b.span
+                        )
+                    }
+                }
+                if b.value == nil, case .nominal(let capSym, _) = types[capTy], unsafeMarkers.contains(capSym) {
+                    dischargesUnsafeMarker = true
+                }
+                if let val = b.value {
+                    let vTy = checkExpr(val, expected: capTy)
+                    checkAssignable(from: vTy, to: capTy, at: currentAST.arena[val].span)
+                }
+                activeCapabilities.insert(capTy)
+            }
+            if dischargesUnsafeMarker && safetyComment == nil {
+                diagnostics.error(
+                    .forbiddenCapability,
+                    "discharging unsafe capability via `with` requires a leading `// Safety:` comment",
+                    at: node.span
+                )
+            }
+            let res = checkBlock(body, expected: expectedExprType)
+            activeCapabilities = savedCaps
+            return res
+
+        case .asm(let args, _):
+            requireBuiltinCapability(["Asm"], operation: "inline `asm`", at: node.span)
+            for arg in args {
+                switch arg.kind {
+                case .input(let ops), .output(let ops), .inout(let ops):
+                    for op in ops { _ = checkExpr(op.expr, expected: nil) }
+                case .lateOutput(let ops), .constant(let ops), .symbol(let ops):
+                    unimplemented("`lateout`, `const` and `sym` `asm` operands", at: arg.span)
+                    for op in ops { _ = checkExpr(op.expr, expected: nil) }
+                case .volatile, .clobbers, .options:
+                    break
+                }
+            }
+            return types.unitType
+        }
+    }
+}

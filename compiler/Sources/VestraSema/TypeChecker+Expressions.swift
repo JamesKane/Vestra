@@ -1,0 +1,523 @@
+import VestraCore
+import VestraDiagnostics
+import VestraSyntax
+
+// Bidirectional expression checking.
+extension TypeChecker {
+    // MARK: - Bidirectional Expressions
+
+    @discardableResult
+    func checkExpr(_ exprID: ExprID, expected: TypeID?) -> TypeID {
+        let ty = checkExprInner(exprID, expected: expected)
+        exprTypes[currentFile]?[exprID] = ty
+        return ty
+    }
+
+    func checkExprInner(_ exprID: ExprID, expected: TypeID?) -> TypeID {
+        let node = currentAST.arena[exprID]
+        switch node.kind {
+        case .intLiteral:
+            if let exp = expected {
+                let target = unwrapOptionalIfNeeded(exp)
+                if case .primitive(let p) = types[target], p.isInteger {
+                    return target
+                }
+            }
+            return types.intLiteralType
+
+        case .floatLiteral:
+            if let exp = expected {
+                let target = unwrapOptionalIfNeeded(exp)
+                if case .primitive(let p) = types[target], p.isFloat {
+                    return target
+                }
+            }
+            return types.floatLiteralType
+
+        case .stringLiteral:
+            if expected == types.strType { return types.strType }
+            return types.strConstType
+
+        case .byteStringLiteral(let raw):
+            let byteCount = decodedByteStringLength(raw)
+            return types.array(element: types.uint8Type, count: .int(Int64(byteCount)))
+
+        case .byteCharLiteral:
+            return types.uint8Type
+
+        case .boolLiteral:
+            return types.boolType
+
+        case .nilLiteral:
+            if let exp = expected, case .optional = types[exp] {
+                return exp
+            }
+            return types.optional(types.errorType)
+
+        case .unitLiteral:
+            return types.unitType
+
+        case .selfLower:
+            if isInStaticMethod {
+                diagnostics.error(.typeMismatch, "cannot use `self` inside a `static` method", at: node.span)
+                return types.errorType
+            }
+            return currentSelfType ?? types.errorType
+
+        case .selfUpper:
+            return currentSelfType.map { types.metatype($0) } ?? types.errorType
+
+        case .ident(let name):
+            return resolveIdentExpr(name, exprID: exprID, at: node.span)
+
+        case .implicitMember(let name):
+            return resolveImplicitMember(name, expected: expected, at: node.span)
+
+        case .member(let baseExpr, let name):
+            return checkMemberAccess(exprID: exprID, baseExpr: baseExpr, name: name, isOptionalChain: false, at: node.span)
+
+        case .optionalMember(let baseExpr, let name):
+            return checkMemberAccess(exprID: exprID, baseExpr: baseExpr, name: name, isOptionalChain: true, at: node.span)
+
+        case .bracketApply(let baseExpr, let args):
+            return checkBracketApply(exprID: exprID, baseExpr: baseExpr, args: args, at: node.span)
+
+        case .call(let calleeExpr, let args):
+            return checkCall(calleeExpr: calleeExpr, args: args, expected: expected, at: node.span)
+
+        case .forceUnwrap(let inner):
+            let innerTy = checkExpr(inner, expected: nil)
+            if case .optional(let wrapped) = types[innerTy] {
+                return wrapped
+            }
+            if innerTy != types.errorType {
+                diagnostics.error(.typeMismatch, "cannot force-unwrap non-optional type `\(types.format(innerTy, symbols: symbols))`", at: node.span)
+            }
+            return types.errorType
+
+        case .unary(let op, let operand):
+            switch op {
+            case .logicalNot:
+                let opTy = checkExpr(operand, expected: types.boolType)
+                checkAssignable(from: opTy, to: types.boolType, at: currentAST.arena[operand].span)
+                return types.boolType
+            case .negate, .bitNot:
+                return checkExpr(operand, expected: expected)
+            }
+
+        case .binary(let op, let lhs, let rhs):
+            return checkBinaryExpr(op: op, lhs: lhs, rhs: rhs, expected: expected, at: node.span)
+
+        case .bitCast(let inner, let targetTypeExpr):
+            let targetTy = resolveType(targetTypeExpr)
+            let rawSrc = checkExpr(inner, expected: nil)
+            let srcTy = types.defaultLiteralType(rawSrc)
+            rules.checkBitCast(
+                source: srcTy,
+                target: targetTy,
+                fromFile: currentFile,
+                fromModule: currentModule,
+                at: node.span,
+                diagnostics: diagnostics
+            )
+            return targetTy
+
+        case .if(let cond, let thenBlock, let elseBranch):
+            pushScope()
+            switch cond {
+            case .expr(let c):
+                let cTy = checkExpr(c, expected: types.boolType)
+                checkAssignable(from: cTy, to: types.boolType, at: currentAST.arena[c].span)
+            case .let(let pat, _, let scrut):
+                let sTy = checkExpr(scrut, expected: nil)
+                let unwrapped = unwrapOptionalOrKeep(sTy)
+                bindPattern(pat, type: unwrapped, isMutable: false)
+            }
+            let thenTy = checkBlock(thenBlock, expected: expected)
+            popScope()
+            if let eb = elseBranch {
+                if let exp = expected, thenTy != types.neverType {
+                    checkAssignable(from: thenTy, to: exp, at: thenBlock.span)
+                }
+                let elseTy: TypeID
+                switch eb {
+                case .block(let b): elseTy = checkBlock(b, expected: expected ?? thenTy)
+                case .expr(let e): elseTy = checkExpr(e, expected: expected ?? thenTy)
+                }
+                if thenTy == types.neverType { return elseTy }
+                if elseTy == types.neverType { return thenTy }
+                checkAssignable(from: elseTy, to: expected ?? thenTy, at: node.span)
+                return expected ?? types.defaultLiteralType(thenTy)
+            }
+            return types.unitType
+
+        case .match(_, let scrut, let arms):
+            let scrutTy = types.defaultLiteralType(checkExpr(scrut, expected: nil))
+            var resultTy = expected
+            for arm in arms {
+                pushScope()
+                for pat in arm.patterns {
+                    bindPattern(pat, type: scrutTy, isMutable: false)
+                }
+                if let g = arm.guardExpr {
+                    let gTy = checkExpr(g, expected: types.boolType)
+                    checkAssignable(from: gTy, to: types.boolType, at: currentAST.arena[g].span)
+                }
+                let armTy: TypeID
+                switch arm.body {
+                case .stmt(let s): armTy = checkStmt(s, expectedExprType: resultTy)
+                case .block(let b): armTy = checkBlock(b, expected: resultTy)
+                }
+                popScope()
+                if resultTy == nil && armTy != types.neverType && armTy != types.errorType {
+                    resultTy = types.defaultLiteralType(armTy)
+                } else if let rt = resultTy, armTy != types.neverType {
+                    checkAssignable(from: armTy, to: rt, at: arm.span)
+                }
+            }
+            checkMatchExhaustiveness(scrutineeType: scrutTy, arms: arms, at: node.span)
+            return resultTy ?? types.unitType
+
+        case .statement(let stmt):
+            unimplemented("`with` or `asm` used as a value", at: node.span)
+            _ = checkStmt(stmt, expectedExprType: nil)
+            return types.errorType
+
+        case .closure(let closureBrands, let params, let body):
+            if currentAST.arena.closureHeads[exprID] != nil {
+                unimplemented("a parameter type or captured row in a closure head", at: node.span)
+            }
+            var expectedParamTypes: [TypeID] = []
+            var expectedRet: TypeID? = nil
+            var isExpectedSendable = false
+            var freshSkolems: [SymbolID] = []
+
+            if let exp = expected,
+               case .function(let expSendable, _, _, let expBrands, let fnParams, _, _, let ret) = types[exp] {
+                isExpectedSendable = expSendable
+                let brandNames = !closureBrands.isEmpty ? closureBrands : expBrands
+                if !expBrands.isEmpty {
+                    // Create fresh, unique skolem SymbolIDs for this rank-2 closure invocation (§7.4).
+                    let oldBrandSyms = collectBrandSymbols(in: fnParams.map(\.type) + [ret])
+                    var brandSubst: [SymbolID: TypeArg] = [:]
+                    for (idx, expName) in expBrands.enumerated() {
+                        let localName = idx < brandNames.count ? brandNames[idx] : expName
+                        let skolem = symbols.addSymbol(.genericTypeParam(name: localName, isBrand: true))
+                        freshSkolems.append(skolem)
+                        for oldSym in oldBrandSyms where symbols.name(of: oldSym) == expName {
+                            brandSubst[oldSym] = .type(types.intern(.typeParam(skolem)))
+                        }
+                    }
+                    expectedParamTypes = fnParams.map { rules.substitute($0.type, with: brandSubst) }
+                    expectedRet = rules.substitute(ret, with: brandSubst)
+                } else {
+                    expectedParamTypes = fnParams.map { $0.type }
+                    expectedRet = ret
+                }
+            }
+
+            let savedSkolems = activeSkolems
+            activeSkolems.formUnion(freshSkolems)
+            captureStack.append([:])
+            mutatedCaptureStack.append([:])
+            scopeDepthAtClosure.append(scopes.count)
+            pushScope()
+            var paramFnTypes: [FnParamType] = []
+            for (i, pName) in params.enumerated() {
+                let pTy = i < expectedParamTypes.count ? expectedParamTypes[i] : types.errorType
+                bindLocal(pName, type: pTy, isMutable: false)
+                paramFnTypes.append(FnParamType(mode: .read, type: pTy))
+            }
+            let bodyTy = checkBlock(body, expected: expectedRet)
+            popScope()
+            _ = scopeDepthAtClosure.popLast()
+            let captures = captureStack.popLast() ?? [:]
+            let mutatedCaptures = mutatedCaptureStack.popLast() ?? [:]
+            activeSkolems = savedSkolems
+
+            // Check brand escape: closure result type cannot mention its own skolem brands (§7.4).
+            if !freshSkolems.isEmpty {
+                let skolemSet = Set(freshSkolems)
+                if typeContainsAnySymbol(bodyTy, in: skolemSet) {
+                    diagnostics.error(
+                        .typeMismatch,
+                        "branded value cannot escape its rank-2 closure scope",
+                        at: body.span
+                    )
+                }
+            }
+
+            // Check `@sendable` closure captures (§7.3, §7.4).
+            if isExpectedSendable {
+                for (capName, capInfo) in captures {
+                    if !rules.isSendable(capInfo.type) {
+                        diagnostics.error(
+                            .typeMismatch,
+                            "`@sendable` closure cannot capture non-`Sendable` value `\(capName)` of type `\(types.format(capInfo.type, symbols: symbols))`",
+                            at: capInfo.span
+                        )
+                    }
+                }
+                for (capName, mutSpan) in mutatedCaptures {
+                    diagnostics.error(
+                        .typeMismatch,
+                        "`@sendable` closure cannot mutate captured variable `\(capName)` (§7.3)",
+                        at: mutSpan
+                    )
+                }
+            }
+
+            let retTy = expectedRet ?? types.defaultLiteralType(bodyTy)
+            if let exp = expected, case .function = types[exp] {
+                return exp
+            }
+            return types.function(
+                isSendable: isExpectedSendable,
+                brands: closureBrands,
+                params: paramFnTypes,
+                returnType: retTy
+            )
+
+        case .comptimeBlock(let b):
+            let savedComptime = isInComptimeContext
+            isInComptimeContext = true
+            let ty = checkBlock(b, expected: expected)
+            isInComptimeContext = savedComptime
+            return ty
+
+        case .comptimeExpr(let e):
+            let savedComptime = isInComptimeContext
+            isInComptimeContext = true
+            let ty = checkExpr(e, expected: expected)
+            isInComptimeContext = savedComptime
+            return ty
+
+        case .try(let kind, let operand):
+            let savedTry = inTryContext
+            let savedLastThrows = lastCallThrowsType
+            inTryContext = true
+            lastCallThrowsType = nil
+            let opTy = checkExpr(operand, expected: kind == .optional ? unwrapOptionalIfNeeded(expected ?? types.errorType) : expected)
+            let thrown = lastCallThrowsType
+            inTryContext = savedTry
+            lastCallThrowsType = savedLastThrows
+            switch kind {
+            case .propagate:
+                if let thrown {
+                    if inDoBlock {
+                        caughtErrorTypes.append(thrown)
+                    } else if let enclosingThrows = currentThrowsType {
+                        checkAssignable(from: thrown, to: enclosingThrows, at: node.span)
+                    } else {
+                        diagnostics.error(
+                            .typeMismatch,
+                            "`try` propagates error `\(types.format(thrown, symbols: symbols))` in a function that does not declare `throws(...)`",
+                            at: node.span
+                        )
+                    }
+                }
+                return opTy
+            case .optional:
+                return types.optional(types.defaultLiteralType(opTy))
+            case .force:
+                return opTy
+            }
+
+        case .do(let body, let catches):
+            let savedInDo = inDoBlock
+            let savedCaught = caughtErrorTypes
+            inDoBlock = true
+            caughtErrorTypes = []
+            let bodyTy = checkBlock(body, expected: expected)
+            let errTy = caughtErrorTypes.first ?? types.errorType
+            for otherErr in caughtErrorTypes.dropFirst() where otherErr != errTy && otherErr != types.errorType {
+                diagnostics.error(
+                    .typeMismatch,
+                    "all `try` expressions in one `do` block must have the same error type (found `\(types.format(otherErr, symbols: symbols))`, expected `\(types.format(errTy, symbols: symbols))`)",
+                    at: node.span
+                )
+            }
+            inDoBlock = savedInDo
+            caughtErrorTypes = savedCaught
+            for c in catches {
+                pushScope()
+                if let pat = c.pattern {
+                    bindPattern(pat, type: errTy, isMutable: false)
+                }
+                let catchTy = checkBlock(c.body, expected: expected ?? (bodyTy == types.neverType ? nil : bodyTy))
+                if let targetTy = expected ?? (bodyTy == types.neverType ? nil : bodyTy),
+                   catchTy != types.neverType && targetTy != types.unitType {
+                    checkAssignable(from: catchTy, to: targetTy, at: c.span)
+                }
+                popScope()
+            }
+            return bodyTy
+
+        case .copy(let inner):
+            return checkExpr(inner, expected: expected)
+
+        case .throw(let inner):
+            if let thTy = currentThrowsType {
+                let got = checkExpr(inner, expected: thTy)
+                checkAssignable(from: got, to: thTy, at: currentAST.arena[inner].span)
+            } else if inDoBlock {
+                let got = types.defaultLiteralType(checkExpr(inner, expected: nil))
+                caughtErrorTypes.append(got)
+            } else {
+                _ = checkExpr(inner, expected: nil)
+                diagnostics.error(.typeMismatch, "`throw` used in a function that does not declare `throws(...)`", at: node.span)
+            }
+            return types.neverType
+
+        case .typeOf(let tyExpr):
+            _ = resolveType(tyExpr)
+            return types.intern(.nominal(symbols.typeSym, []))
+
+        case .addr(let path, let indexExpr):
+            return checkAddrExpr(path: path, indexExpr: indexExpr, at: node.span)
+
+        case .arrayLiteral(let elems):
+            var elemExpected: TypeID? = nil
+            if let exp = expected, case .array(let e, _) = types[exp] {
+                elemExpected = e
+            }
+            var inferredElem = elemExpected
+            for elem in elems {
+                let t = checkExpr(elem, expected: inferredElem)
+                if inferredElem == nil {
+                    inferredElem = types.defaultLiteralType(t)
+                } else {
+                    checkAssignable(from: t, to: inferredElem!, at: currentAST.arena[elem].span)
+                }
+            }
+            return types.array(element: inferredElem ?? types.errorType, count: .int(Int64(elems.count)))
+
+        case .arrayRepeat(let valExpr, let countExpr):
+            var elemExpected: TypeID? = nil
+            if let exp = expected, case .array(let e, _) = types[exp] {
+                elemExpected = e
+            }
+            let vTy = types.defaultLiteralType(checkExpr(valExpr, expected: elemExpected))
+            _ = checkExpr(countExpr, expected: types.intType)
+            let count = evalConstExpr(countExpr) ?? .unevaluated("repeat")
+            return types.array(element: vTy, count: count)
+
+        case .tuple(let elems):
+            var expElems: [TypeID] = []
+            if let exp = expected, case .tuple(let es) = types[exp] {
+                expElems = es
+            }
+            let tys = elems.enumerated().map { (i, e) -> TypeID in
+                let exp = i < expElems.count ? expElems[i] : nil
+                return types.defaultLiteralType(checkExpr(e, expected: exp))
+            }
+            return types.intern(.tuple(tys))
+        }
+    }
+
+    func resolveIdentExpr(_ name: String, exprID: ExprID, at span: SourceSpan) -> TypeID {
+        if let local = lookupLocal(name, at: span) {
+            return local.type
+        }
+        if let gpSym = genericScope[name] {
+            switch symbols[gpSym] {
+            case .genericConstParam(_, let ty): return ty
+            case .genericTypeParam: return types.metatype(types.intern(.typeParam(gpSym)))
+            default: break
+            }
+        }
+        if let sym = symbols[currentModule].members[name] {
+            checkVisibility(of: sym, name: name, at: span)
+            if case .func(let f) = symbols[sym], f.attributes.contains(where: { $0.name == "interrupt" }) {
+                diagnostics.error(
+                    .interruptRow,
+                    "`@interrupt` function `\(f.name)` cannot be called or used as a value; only `addr(\(f.name))` may name it (§12.3)",
+                    at: span
+                )
+            }
+            return valueTypeOfSymbol(sym, exprID: exprID)
+        }
+        if let modID = fileImports[currentFile]?[name] {
+            return types.intern(.module(modID))
+        }
+        if let prim = PrimitiveKind(rawValue: name) {
+            return types.metatype(types.primitive(prim))
+        }
+        if let sym = symbols[symbols.coreModuleID].members[name] {
+            return valueTypeOfSymbol(sym, exprID: exprID)
+        }
+        diagnostics.error(.noMember, "cannot find `\(name)` in scope", at: span)
+        return types.errorType
+    }
+
+    func valueTypeOfSymbol(_ sym: SymbolID, exprID: ExprID) -> TypeID {
+        switch symbols[sym] {
+        case .protocol:
+            let protoTy = types.intern(.nominal(sym, []))
+            if activeCapabilities.contains(protoTy) {
+                return types.intern(.dynBound([protoTy]))
+            }
+            return types.metatype(protoTy)
+        case .struct, .enum:
+            return types.metatype(types.intern(.nominal(sym, [])))
+        case .func(let f):
+            calleeFuncSymbol[exprID] = sym
+            if sym == symbols.volatileLoadSym {
+                pendingBuiltinCalls[exprID] = .volatileLoad(explicitType: nil)
+            } else if sym == symbols.volatileStoreSym {
+                pendingBuiltinCalls[exprID] = .volatileStore(explicitType: nil)
+            } else if !f.genericParams.isEmpty {
+                pendingGenericFunc[exprID] = (sym, [])
+            }
+            return funcType(of: f, subst: [:])
+        case .const(let c):
+            return c.type
+        case .staticVar(let s):
+            return s.type
+        default:
+            return types.errorType
+        }
+    }
+
+    func resolveImplicitMember(_ name: String, expected: TypeID?, at span: SourceSpan) -> TypeID {
+        guard let exp = expected else {
+            diagnostics.error(.typeMismatch, "cannot infer enum type for `.\(name)` without context", at: span)
+            return types.errorType
+        }
+        let target = unwrapOptionalIfNeeded(exp)
+        if case .nominal(let sym, _) = types[target], case .enum(let e) = symbols[sym] {
+            if e.cases.contains(where: { $0.name == name }) {
+                return target
+            }
+            diagnostics.error(.noMember, "enum `\(e.name)` has no case `.\(name)`", at: span)
+            return types.errorType
+        }
+        return target
+    }
+
+    func checkMemberAccess(
+        exprID: ExprID,
+        baseExpr: ExprID,
+        name: String,
+        isOptionalChain: Bool,
+        at span: SourceSpan
+    ) -> TypeID {
+        let rawBase = checkExpr(baseExpr, expected: nil)
+        if rawBase == types.errorType { return types.errorType }
+
+        let baseTy: TypeID
+        if isOptionalChain {
+            if case .optional(let inner) = types[rawBase] {
+                baseTy = inner
+            } else {
+                diagnostics.error(.typeMismatch, "optional chaining `?.` requires an Optional receiver", at: span)
+                return types.errorType
+            }
+        } else {
+            baseTy = rawBase
+        }
+
+        let memberTy = lookupMember(on: baseTy, name: name, exprID: exprID, at: span)
+        return isOptionalChain ? types.optional(memberTy) : memberTy
+    }
+}

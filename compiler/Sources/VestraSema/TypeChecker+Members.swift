@@ -1,0 +1,398 @@
+import VestraCore
+import VestraDiagnostics
+import VestraSyntax
+
+// Member lookup, built-in members included.
+extension TypeChecker {
+    func lookupMember(on baseTy: TypeID, name: String, exprID: ExprID, at span: SourceSpan) -> TypeID {
+        switch types[baseTy] {
+        case .module(let modID):
+            let mod = symbols[modID]
+            guard let sym = mod.members[name] else {
+                diagnostics.error(.noMember, "module `\(mod.fullName)` has no member `\(name)`", at: span)
+                return types.errorType
+            }
+            checkVisibility(of: sym, name: name, at: span)
+            return valueTypeOfSymbol(sym, exprID: exprID)
+
+        case .metatype(let inner):
+            return lookupStaticMember(on: inner, name: name, exprID: exprID, at: span)
+
+        case .primitive(let p):
+            if p.isNumeric {
+                if name == "to" || name == "toWrapping" {
+                    pendingBuiltinCalls[exprID] = .numericConvert(targetType: nil)
+                    return types.function(returnType: types.errorType)
+                }
+            }
+            if p.isInteger {
+                if name == "addingChecked" || name == "subtractingChecked" || name == "multiplyingChecked" {
+                    return types.function(
+                        params: [FnParamType(mode: .read, type: baseTy)],
+                        returnType: types.intern(.tuple([baseTy, types.boolType]))
+                    )
+                }
+                if name == "shiftedWrapping" {
+                    return types.function(
+                        params: [FnParamType(mode: .read, type: types.intType)],
+                        returnType: baseTy
+                    )
+                }
+            }
+            if p == .strConst && name == "str" {
+                return types.function(returnType: types.strType)
+            }
+            if p == .str && name == "baseAddress" {
+                return types.uintType
+            }
+            if let mSym = symbols.primitiveMethods[p]?[name], case .func(let f) = symbols[mSym] {
+                checkVisibility(of: mSym, name: name, at: span)
+                calleeFuncSymbol[exprID] = mSym
+                return funcType(of: f, subst: [:])
+            }
+            diagnostics.error(.noMember, "type `\(p.rawValue)` has no member `\(name)`", at: span)
+            return types.errorType
+
+        case .array(let elem, _):
+            switch name {
+            case "count": return types.intType
+            case "span":
+                return types.function(returnType: types.intern(.nominal(symbols.spanSym, [.type(elem)])))
+            case "mutSpan":
+                return types.function(returnType: types.intern(.nominal(symbols.mutSpanSym, [.type(elem)])))
+            default:
+                diagnostics.error(.noMember, "array type has no member `\(name)`", at: span)
+                return types.errorType
+            }
+
+        case .optional(let inner):
+            switch name {
+            case "take":
+                return types.function(returnType: types.optional(inner))
+            case "put":
+                return types.function(params: [FnParamType(mode: .sink, type: inner)], returnType: types.unitType)
+            case "replace":
+                return types.function(params: [FnParamType(mode: .sink, type: inner)], returnType: types.optional(inner))
+            case "isNil":
+                return types.boolType
+            default:
+                diagnostics.error(.noMember, "optional type has no member `\(name)`", at: span)
+                return types.errorType
+            }
+
+        case .nominal(let sym, let args):
+            // Built-in reflection & memory types
+            if sym == symbols.typeSym {
+                switch name {
+                case "kind": return types.intern(.nominal(symbols.typeKindSym, []))
+                case "name": return types.strConstType
+                case "element": return types.intern(.nominal(symbols.typeSym, []))
+                case "fields": return types.intern(.nominal(symbols.spanSym, [.type(types.intern(.nominal(symbols.fieldSym, [])))]))
+                case "cases": return types.intern(.nominal(symbols.spanSym, [.type(types.intern(.nominal(symbols.caseSym, [])))]))
+                case "count", "size", "alignment": return types.intType
+                default: break
+                }
+            }
+            if sym == symbols.fieldSym {
+                switch name {
+                case "name": return types.strConstType
+                case "type": return types.intern(.nominal(symbols.typeSym, []))
+                case "offset", "size": return types.intType
+                default: break
+                }
+            }
+            if sym == symbols.caseSym {
+                switch name {
+                case "name": return types.strConstType
+                case "fields": return types.intern(.nominal(symbols.spanSym, [.type(types.intern(.nominal(symbols.fieldSym, [])))]))
+                default: break
+                }
+            }
+            if sym == symbols.cfgSym {
+                switch name {
+                case "arch": return types.intern(.nominal(symbols.cfgArchSym, []))
+                case "os": return types.intern(.nominal(symbols.cfgOsSym, []))
+                case "endian": return types.intern(.nominal(symbols.cfgEndianSym, []))
+                case "pointerBits": return types.intType
+                case "profile": return types.intern(.nominal(symbols.cfgProfileSym, []))
+                case "has":
+                    return types.function(params: [FnParamType(mode: .read, type: types.strConstType)], returnType: types.boolType)
+                case "option":
+                    return types.function(params: [FnParamType(mode: .read, type: types.strConstType)], returnType: types.optional(types.strConstType))
+                default: break
+                }
+            }
+            if sym == symbols.ptrSym || sym == symbols.mutPtrSym {
+                let elemTy = args.first.flatMap { if case .type(let t) = $0 { return t } else { return nil } } ?? types.errorType
+                if name == "address" {
+                    return types.uintType
+                }
+                if name == "offset" {
+                    return types.function(params: [FnParamType(mode: .read, type: types.intType)], returnType: baseTy)
+                }
+                if name == "load" {
+                    pendingBuiltinCalls[exprID] = .rawMemoryOp(params: [], returnType: elemTy, opName: "`load`")
+                    return types.function(returnType: elemTy)
+                }
+                if sym == symbols.mutPtrSym {
+                    if name == "store" {
+                        let ps = [FnParamType(mode: .sink, type: elemTy)]
+                        pendingBuiltinCalls[exprID] = .rawMemoryOp(params: ps, returnType: types.unitType, opName: "`store`")
+                        return types.function(params: ps, returnType: types.unitType)
+                    }
+                    if name == "initialize" {
+                        let ps = [FnParamType(mode: .sink, type: elemTy)]
+                        pendingBuiltinCalls[exprID] = .rawMemoryOp(params: ps, returnType: types.unitType, opName: "`initialize`")
+                        return types.function(params: ps, returnType: types.unitType)
+                    }
+                    if name == "take" {
+                        pendingBuiltinCalls[exprID] = .rawMemoryOp(params: [], returnType: elemTy, opName: "`take`")
+                        return types.function(returnType: elemTy)
+                    }
+                }
+            }
+            if sym == symbols.spanSym || sym == symbols.mutSpanSym {
+                let elemTy = args.first.flatMap { if case .type(let t) = $0 { return t } else { return nil } } ?? types.errorType
+                if name == "count" { return types.intType }
+                if name == "baseAddress" { return types.uintType }
+                if name == "get" {
+                    return types.function(params: [FnParamType(mode: .read, type: types.intType)], returnType: types.optional(elemTy))
+                }
+                if name == "split" {
+                    return types.function(params: [FnParamType(mode: .read, type: types.intType)], returnType: types.intern(.tuple([baseTy, baseTy])))
+                }
+                if name == "chunks" {
+                    return types.function(params: [FnParamType(mode: .read, type: types.intType)], returnType: types.intern(.nominal(symbols.spanSym, [.type(baseTy)])))
+                }
+            }
+            if sym == symbols.rawCellSym, case .type(let inner) = args.first {
+                if name == "unwrap" {
+                    return types.function(returnType: inner)
+                }
+                if name == "get" {
+                    return types.function(returnType: types.intern(.nominal(symbols.mutPtrSym, [.type(inner)])))
+                }
+            }
+
+            switch symbols[sym] {
+            case .struct(let s):
+                let subst = rules.buildSubstitution(params: s.genericParams, args: args)
+                if let field = s.fields.first(where: { $0.name == name }) {
+                    if !rules.isAccessible(
+                        visibility: field.visibility,
+                        declFileID: field.declFileID,
+                        declModuleID: field.declModuleID,
+                        fromFile: currentFile,
+                        fromModule: currentModule
+                    ) {
+                        diagnostics.error(.notVisible, "field `\(name)` of `\(s.name)` is \(field.visibility.rawValue) and not visible here", at: span)
+                    }
+                    return rules.substitute(field.type, with: subst)
+                }
+                if let mSym = s.methods[name], case .func(let f) = symbols[mSym] {
+                    checkVisibility(of: mSym, name: name, at: span)
+                    calleeFuncSymbol[exprID] = mSym
+                    if !f.genericParams.isEmpty {
+                        pendingGenericFunc[exprID] = (mSym, args)
+                    }
+                    return funcType(of: f, subst: subst)
+                }
+                diagnostics.error(.noMember, "type `\(s.name)` has no member `\(name)`", at: span)
+                return types.errorType
+
+            case .enum(let e):
+                let subst = rules.buildSubstitution(params: e.genericParams, args: args)
+                if let mSym = e.methods[name], case .func(let f) = symbols[mSym] {
+                    checkVisibility(of: mSym, name: name, at: span)
+                    calleeFuncSymbol[exprID] = mSym
+                    return funcType(of: f, subst: subst)
+                }
+                diagnostics.error(.noMember, "enum `\(e.name)` has no member `\(name)`", at: span)
+                return types.errorType
+
+            default:
+                diagnostics.error(.noMember, "type `\(types.format(baseTy, symbols: symbols))` has no member `\(name)`", at: span)
+                return types.errorType
+            }
+
+        case .typeParam(let tpSym):
+            if let bounds = typeParamBounds[tpSym],
+               let methodTy = lookupProtocolMethod(in: bounds, selfType: baseTy, name: name, exprID: exprID, at: span) {
+                return methodTy
+            }
+            diagnostics.error(.noMember, "type parameter `\(symbols.name(of: tpSym))` has no member `\(name)`", at: span)
+            return types.errorType
+
+        case .someBound(let bounds), .dynBound(let bounds):
+            if let methodTy = lookupProtocolMethod(in: bounds, selfType: baseTy, name: name, exprID: exprID, at: span) {
+                return methodTy
+            }
+            diagnostics.error(.noMember, "type `\(types.format(baseTy, symbols: symbols))` has no member `\(name)`", at: span)
+            return types.errorType
+
+        default:
+            diagnostics.error(.noMember, "type `\(types.format(baseTy, symbols: symbols))` has no member `\(name)`", at: span)
+            return types.errorType
+        }
+    }
+
+    func lookupProtocolMethod(
+        in bounds: [TypeID],
+        selfType: TypeID,
+        name: String,
+        exprID: ExprID,
+        at span: SourceSpan
+    ) -> TypeID? {
+        for b in bounds {
+            guard case .nominal(let protoSym, _) = types[b],
+                  case .protocol(let proto) = symbols[protoSym] else { continue }
+            if let mSym = proto.methods[name], case .func(let f) = symbols[mSym] {
+                calleeFuncSymbol[exprID] = mSym
+                let protoSelf = nominalSelfType(symID: protoSym, genericParams: proto.genericParams)
+                // Substitute protocol's Self with the concrete receiver type (e.g. `S` in `S.Item`).
+                let rawFnTy = funcType(of: f, subst: [:])
+                return replaceProtocolSelf(rawFnTy, protoSelf: protoSelf, with: selfType)
+            }
+            if let superTy = lookupProtocolMethod(in: proto.superProtocols, selfType: selfType, name: name, exprID: exprID, at: span) {
+                return superTy
+            }
+        }
+        return nil
+    }
+
+    func replaceProtocolSelf(_ ty: TypeID, protoSelf: TypeID, with replacement: TypeID) -> TypeID {
+        if ty == protoSelf { return replacement }
+        switch types[ty] {
+        case .assocType(let base, let pSym, let name):
+            let newBase = replaceProtocolSelf(base, protoSelf: protoSelf, with: replacement)
+            if let resolved = rules.resolveAssocType(on: newBase, protocolSym: pSym, name: name) {
+                return resolved
+            }
+            return types.intern(.assocType(base: newBase, protocolSym: pSym, name: name))
+        case .optional(let inner):
+            return types.optional(replaceProtocolSelf(inner, protoSelf: protoSelf, with: replacement))
+        case .array(let elem, let count):
+            return types.array(element: replaceProtocolSelf(elem, protoSelf: protoSelf, with: replacement), count: count)
+        case .tuple(let es):
+            return types.intern(.tuple(es.map { replaceProtocolSelf($0, protoSelf: protoSelf, with: replacement) }))
+        case .function(let s, let np, let ne, let br, let ps, let cs, let th, let r):
+            return types.function(
+                isSendable: s,
+                isNoPanic: np,
+                isNonescaping: ne,
+                brands: br,
+                params: ps.map { FnParamType(mode: $0.mode, type: replaceProtocolSelf($0.type, protoSelf: protoSelf, with: replacement)) },
+                capabilities: cs,
+                throwsType: th.map { replaceProtocolSelf($0, protoSelf: protoSelf, with: replacement) },
+                returnType: replaceProtocolSelf(r, protoSelf: protoSelf, with: replacement)
+            )
+        default:
+            return ty
+        }
+    }
+
+    func lookupStaticMember(on inner: TypeID, name: String, exprID: ExprID, at span: SourceSpan) -> TypeID {
+        switch types[inner] {
+        case .primitive(let p) where p.isInteger:
+            if name == "min" || name == "max" { return inner }
+            if name == "bitWidth" { return types.intType }
+            diagnostics.error(.noMember, "type `\(p.rawValue)` has no static member `\(name)`", at: span)
+            return types.errorType
+
+        case .nominal(let sym, let args):
+            if (sym == symbols.ptrSym || sym == symbols.mutPtrSym) && name == "fromAddress" {
+                let elemTy: TypeID = (args.first.flatMap { if case .type(let t) = $0 { return t } else { return nil } }) ?? types.uint8Type
+                pendingBuiltinCalls[exprID] = .ptrFromAddress(ptrSym: sym, elemType: elemTy)
+                return types.function(params: [FnParamType(mode: .read, type: types.uintType)], returnType: types.intern(.nominal(sym, [.type(elemTy)])))
+            }
+            if (sym == symbols.spanSym || sym == symbols.mutSpanSym) && name == "raw" {
+                let elemTy: TypeID = (args.first.flatMap { if case .type(let t) = $0 { return t } else { return nil } }) ?? types.errorType
+                let ptrSym = (sym == symbols.mutSpanSym) ? symbols.mutPtrSym : symbols.ptrSym
+                let ps = [
+                    FnParamType(mode: .read, type: types.intern(.nominal(ptrSym, [.type(elemTy)]))),
+                    FnParamType(mode: .read, type: types.intType),
+                ]
+                let ret = types.intern(.nominal(sym, [.type(elemTy)]))
+                pendingBuiltinCalls[exprID] = .rawMemoryOp(params: ps, returnType: ret, opName: "`\(sym == symbols.mutSpanSym ? "MutSpan" : "Span").raw`")
+                return types.function(params: ps, returnType: ret)
+            }
+            if sym == symbols.typeSym && name == "of" {
+                pendingBuiltinCalls[exprID] = .typeOf
+                return types.function(returnType: types.intern(.nominal(symbols.typeSym, [])))
+            }
+            if name == "make" && inner == currentSelfType {
+                if !isInReflectiveDefault {
+                    diagnostics.error(
+                        .typeMismatch,
+                        "`Self.make` is only allowed inside a `comptime` reflective default of a protocol (§10)",
+                        at: span
+                    )
+                }
+                let fieldTy = types.intern(.nominal(symbols.fieldSym, []))
+                let builderFn = types.function(
+                    isNonescaping: true, params: [FnParamType(mode: .read, type: fieldTy)],
+                    returnType: types.errorType
+                )
+                return types.function(
+                    params: [FnParamType(mode: .read, type: builderFn)],
+                    returnType: inner
+                )
+            }
+            switch symbols[sym] {
+            case .struct(let s):
+                let subst = rules.buildSubstitution(params: s.genericParams, args: args)
+                if let mSym = s.staticMethods[name], case .func(let f) = symbols[mSym] {
+                    checkVisibility(of: mSym, name: name, at: span)
+                    calleeFuncSymbol[exprID] = mSym
+                    return funcType(of: f, subst: subst)
+                }
+                if let cSym = s.consts[name], case .const(let c) = symbols[cSym] {
+                    checkVisibility(of: cSym, name: name, at: span)
+                    return c.type
+                }
+                // Struct capability-as-value inside `using Cap` bodies (§8.1)
+                if activeCapabilities.contains(inner) {
+                    if let mSym = s.methods[name], case .func(let f) = symbols[mSym] {
+                        checkVisibility(of: mSym, name: name, at: span)
+                        calleeFuncSymbol[exprID] = mSym
+                        return funcType(of: f, subst: subst)
+                    }
+                    if let field = s.fields.first(where: { $0.name == name }) {
+                        if !rules.isAccessible(
+                            visibility: field.visibility,
+                            declFileID: field.declFileID,
+                            declModuleID: field.declModuleID,
+                            fromFile: currentFile,
+                            fromModule: currentModule
+                        ) {
+                            diagnostics.error(.notVisible, "field `\(name)` of `\(s.name)` is \(field.visibility.rawValue) and not visible here", at: span)
+                        }
+                        return rules.substitute(field.type, with: subst)
+                    }
+                }
+                diagnostics.error(.noMember, "type `\(s.name)` has no static member `\(name)`", at: span)
+                return types.errorType
+            case .enum(let e):
+                if let c = e.cases.first(where: { $0.name == name }) {
+                    if c.payloads.isEmpty { return inner }
+                    let subst = rules.buildSubstitution(params: e.genericParams, args: args)
+                    let ps = c.payloads.map { FnParamType(mode: .sink, type: rules.substitute($0.type, with: subst)) }
+                    return types.function(params: ps, returnType: inner)
+                }
+                if let mSym = e.staticMethods[name], case .func(let f) = symbols[mSym] {
+                    checkVisibility(of: mSym, name: name, at: span)
+                    return funcType(of: f, subst: [:])
+                }
+                diagnostics.error(.noMember, "enum `\(e.name)` has no static member `\(name)`", at: span)
+                return types.errorType
+            default:
+                diagnostics.error(.noMember, "type `\(types.format(inner, symbols: symbols))` has no static member `\(name)`", at: span)
+                return types.errorType
+            }
+
+        default:
+            diagnostics.error(.noMember, "type `\(types.format(inner, symbols: symbols))` has no static member `\(name)`", at: span)
+            return types.errorType
+        }
+    }
+}

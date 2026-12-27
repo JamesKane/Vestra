@@ -1,0 +1,1107 @@
+import VestraCore
+import VestraDiagnostics
+import VestraSyntax
+
+// Module registration, imports, forbids, signatures, members and extensions.
+extension TypeChecker {
+    // MARK: - Pass 1: Module Registration & Declaration Collection
+
+    func registerFile(_ ast: SourceFileAST, isLibrary: Bool) {
+        let modName = ast.moduleName?.joined ?? "<anonymous>"
+        let modID: ModuleID
+        if !isLibrary, let existing = symbols.findModule(fullName: modName), symbols[existing].isLibrary {
+            diagnostics.error(
+                .closedModule,
+                "cannot declare code in closed module `\(modName)` outside its package manifest",
+                at: ast.moduleName?.span
+            )
+            // Create an isolated module so checking can continue cleanly without polluting the library module.
+            modID = symbols.getOrCreateModule(fullName: "\(modName)#rejected#\(ast.fileID.rawValue)", isLibrary: false)
+        } else {
+            modID = symbols.getOrCreateModule(fullName: modName, isLibrary: isLibrary)
+        }
+
+        fileModules[ast.fileID] = modID
+        symbols.addFile(ast.fileID, to: modID)
+        declSymbols[ast.fileID] = [:]
+        exprTypes[ast.fileID] = [:]
+
+        for declID in ast.declarations {
+            collectTopLevelDecl(declID, in: ast, moduleID: modID)
+        }
+    }
+
+    func registerTopLevel(
+        _ sym: SymbolID,
+        named name: String,
+        in moduleID: ModuleID,
+        attrs: [Attribute],
+        at span: SourceSpan
+    ) {
+        let isWhenGated = attrs.contains { $0.name == "when" }
+        if symbols[moduleID].members[name] != nil {
+            if !isWhenGated {
+                diagnostics.error(.typeMismatch, "duplicate declaration of `\(name)` in module `\(symbols[moduleID].fullName)`", at: span)
+            }
+            return
+        }
+        symbols.register(sym, named: name, in: moduleID)
+    }
+
+    /// For syntax the parser reads but the checker does not yet check. Every such
+    /// construct is rejected rather than silently accepted.
+    func unimplemented(_ what: String, at span: SourceSpan) {
+        diagnostics.error(.unimplemented, "\(what) is not yet checked by this compiler", at: span)
+    }
+
+    func collectTopLevelDecl(_ declID: DeclID, in ast: SourceFileAST, moduleID: ModuleID) {
+        let node = ast.arena[declID]
+        switch node.kind {
+        case .typeAlias:
+            unimplemented("`typealias`", at: node.span)
+
+        case .moduleAsm:
+            unimplemented("module-level `asm`", at: node.span)
+
+        case .struct(let s):
+            if s.modifiers.contains(.capability) {
+                unimplemented("`capability struct`", at: s.span)
+            }
+            var sym = StructSymbol(
+                name: s.name,
+                visibility: s.visibility,
+                modifiers: s.modifiers,
+                attributes: s.attributes,
+                declFileID: ast.fileID,
+                declModuleID: moduleID,
+                span: s.span
+            )
+            sym.genericParams = collectGenericParamSymbols(s.generics)
+            let id = symbols.addSymbol(.struct(sym))
+            registerTopLevel(id, named: s.name, in: moduleID, attrs: s.attributes, at: s.span)
+            declSymbols[ast.fileID]?[declID] = id
+
+        case .enum(let e):
+            var sym = EnumSymbol(
+                name: e.name,
+                visibility: e.visibility,
+                modifiers: e.modifiers,
+                attributes: e.attributes,
+                declFileID: ast.fileID,
+                declModuleID: moduleID,
+                span: e.span
+            )
+            sym.genericParams = collectGenericParamSymbols(e.generics)
+            let id = symbols.addSymbol(.enum(sym))
+            registerTopLevel(id, named: e.name, in: moduleID, attrs: e.attributes, at: e.span)
+            declSymbols[ast.fileID]?[declID] = id
+
+        case .protocol(let p):
+            var sym = ProtocolSymbol(
+                name: p.name,
+                visibility: p.visibility,
+                attributes: p.attributes,
+                declFileID: ast.fileID,
+                declModuleID: moduleID,
+                span: p.span
+            )
+            sym.genericParams = collectGenericParamSymbols(p.generics)
+            let id = symbols.addSymbol(.protocol(sym))
+            registerTopLevel(id, named: p.name, in: moduleID, attrs: p.attributes, at: p.span)
+            declSymbols[ast.fileID]?[declID] = id
+
+        case .function(let fn):
+            var sym = FuncSymbol(
+                name: fn.name,
+                visibility: fn.visibility,
+                attributes: fn.attributes,
+                isComptime: fn.isComptime,
+                isStatic: fn.isStatic,
+                receiverMode: fn.receiverMode,
+                declFileID: ast.fileID,
+                declModuleID: moduleID,
+                ownerType: nil,
+                span: fn.span,
+                returnType: types.unitType
+            )
+            sym.genericParams = collectGenericParamSymbols(fn.generics)
+            let id = symbols.addSymbol(.func(sym))
+            registerTopLevel(id, named: fn.name, in: moduleID, attrs: fn.attributes, at: fn.span)
+            declSymbols[ast.fileID]?[declID] = id
+
+        case .const(let c):
+            let sym = ConstSymbol(
+                name: c.name,
+                visibility: c.visibility,
+                declFileID: ast.fileID,
+                declModuleID: moduleID,
+                span: c.span,
+                type: types.intType
+            )
+            let id = symbols.addSymbol(.const(sym))
+            registerTopLevel(id, named: c.name, in: moduleID, attrs: c.attributes, at: c.span)
+            declSymbols[ast.fileID]?[declID] = id
+
+        case .static(let st):
+            let sym = StaticSymbol(
+                name: st.name,
+                visibility: st.visibility,
+                isNoInit: st.attributes.contains { $0.name == "noinit" },
+                declFileID: ast.fileID,
+                declModuleID: moduleID,
+                span: st.span,
+                type: types.errorType
+            )
+            let id = symbols.addSymbol(.staticVar(sym))
+            registerTopLevel(id, named: st.name, in: moduleID, attrs: st.attributes, at: st.span)
+            declSymbols[ast.fileID]?[declID] = id
+
+        case .extension, .derive, .comptimeBlock:
+            break
+        }
+    }
+
+    func collectGenericParamSymbols(_ params: [GenericParam]) -> [GenericParamInfo] {
+        params.map { p in
+            switch p.kind {
+            case .type(let name, _):
+                let sym = symbols.addSymbol(.genericTypeParam(name: name, isBrand: false))
+                return GenericParamInfo(symbol: sym, name: name, kind: .type(bounds: []))
+            case .constant(let name, _):
+                let sym = symbols.addSymbol(.genericConstParam(name: name, type: types.intType))
+                return GenericParamInfo(symbol: sym, name: name, kind: .constant(types.intType))
+            case .errorSet(let name, _):
+                unimplemented("an error-set parameter", at: p.span)
+                let sym = symbols.addSymbol(.genericTypeParam(name: name, isBrand: false))
+                return GenericParamInfo(symbol: sym, name: name, kind: .type(bounds: []))
+
+            case .capabilityRow(let name, let bound):
+                let sym = symbols.addSymbol(.capabilityRowParam(name: name))
+                if bound != nil { unimplemented("a bound on a capability row", at: p.span) }
+                return GenericParamInfo(symbol: sym, name: name, kind: .capabilityRow)
+            }
+        }
+    }
+
+    // MARK: - Pass 2: Imports, Forbids, Signatures, Members & Extensions
+
+    func resolveImports(for ast: SourceFileAST) {
+        currentFile = ast.fileID
+        currentModule = fileModules[ast.fileID]!
+        currentAST = ast
+        var map: [String: ModuleID] = [:]
+        for imp in ast.imports {
+            let full = imp.path.joined
+            if let modID = symbols.findModule(fullName: full) {
+                let short = imp.path.parts.last ?? full
+                map[short] = modID
+                map[full] = modID
+            } else {
+                diagnostics.error(.noMember, "cannot find module `\(full)`", at: imp.span)
+            }
+        }
+        fileImports[ast.fileID] = map
+
+        var forbidden: Set<TypeID> = []
+        for f in ast.forbids {
+            for capExpr in f.capabilities {
+                let capTy = resolveType(capExpr)
+                if capTy != types.errorType {
+                    forbidden.insert(capTy)
+                }
+            }
+        }
+        fileForbids[ast.fileID] = forbidden
+        moduleForbids[currentModule, default: []].formUnion(forbidden)
+    }
+
+    func resolveDeclarations(in ast: SourceFileAST) {
+        currentFile = ast.fileID
+        currentModule = fileModules[ast.fileID]!
+        currentAST = ast
+        genericScope = [:]
+
+        // Resolve consts first so their values are available in generic args like `RwReg[GPU_RCSU + 0x218]`.
+        for declID in ast.declarations {
+            if case .const(let c) = ast.arena[declID].kind,
+               let symID = declSymbols[ast.fileID]?[declID] {
+                let annotated = c.type.map { resolveType($0) }
+                let val = evalConstExpr(c.value)
+                let ty = annotated ?? types.defaultLiteralType(checkExpr(c.value, expected: nil))
+                symbols.updateSymbol(symID) { kind in
+                    if case .const(var cs) = kind {
+                        cs.type = ty
+                        cs.value = val
+                        kind = .const(cs)
+                    }
+                }
+            }
+        }
+
+        // Resolve structs, enums, protocols, functions, statics, extensions.
+        for declID in ast.declarations {
+            let node = ast.arena[declID]
+            switch node.kind {
+            case .struct(let s):
+                guard let symID = declSymbols[ast.fileID]?[declID] else { continue }
+                resolveStructDecl(s, symID: symID)
+
+            case .enum(let e):
+                guard let symID = declSymbols[ast.fileID]?[declID] else { continue }
+                resolveEnumDecl(e, symID: symID)
+
+            case .protocol(let p):
+                guard let symID = declSymbols[ast.fileID]?[declID] else { continue }
+                resolveProtocolDecl(p, symID: symID)
+
+            case .function(let fn):
+                guard let symID = declSymbols[ast.fileID]?[declID] else { continue }
+                resolveFuncSignature(fn, symID: symID, ownerType: nil)
+
+            case .static(let st):
+                guard let symID = declSymbols[ast.fileID]?[declID] else { continue }
+                let ty = resolveType(st.type)
+                symbols.updateSymbol(symID) { kind in
+                    if case .staticVar(var sv) = kind {
+                        sv.type = ty
+                        kind = .staticVar(sv)
+                    }
+                }
+
+            case .extension(let ext):
+                resolveExtensionDecl(ext)
+
+            case .derive(let d):
+                resolveDeriveDecl(d)
+
+            case .const, .comptimeBlock, .typeAlias, .moduleAsm:
+                break
+            }
+        }
+    }
+
+    func resolveGenericParamTypes(_ astParams: [GenericParam], info: inout [GenericParamInfo]) {
+        for i in 0..<min(astParams.count, info.count) {
+            switch astParams[i].kind {
+            case .constant(_, let tyExpr):
+                let ty = resolveType(tyExpr)
+                let sym = info[i].symbol
+                info[i] = GenericParamInfo(symbol: sym, name: info[i].name, kind: .constant(ty))
+                symbols.updateSymbol(sym) { kind in
+                    if case .genericConstParam(let n, _) = kind {
+                        kind = .genericConstParam(name: n, type: ty)
+                    }
+                }
+            case .type(_, let boundExpr):
+                var bounds: [TypeID] = []
+                if let bExpr = boundExpr {
+                    if case .composition(let parts) = currentAST.arena[bExpr].kind {
+                        bounds = parts.map { resolveType($0) }
+                    } else {
+                        bounds = [resolveType(bExpr)]
+                    }
+                }
+                let sym = info[i].symbol
+                info[i] = GenericParamInfo(symbol: sym, name: info[i].name, kind: .type(bounds: bounds))
+                typeParamBounds[sym] = bounds
+            case .capabilityRow, .errorSet:
+                break
+            }
+        }
+    }
+
+    func pushGenericScope(_ params: [GenericParamInfo]) -> [String: SymbolID] {
+        let saved = genericScope
+        for p in params {
+            genericScope[p.name] = p.symbol
+        }
+        return saved
+    }
+
+    func resolveStructDecl(_ s: StructDecl, symID: SymbolID) {
+        guard case .struct(var sym) = symbols[symID] else { return }
+        resolveGenericParamTypes(s.generics, info: &sym.genericParams)
+        let savedGen = pushGenericScope(sym.genericParams)
+        let savedSelf = currentSelfType
+        currentSelfType = nominalSelfType(symID: symID, genericParams: sym.genericParams)
+
+        var fields: [FieldInfo] = []
+        var methods: [String: SymbolID] = [:]
+        var staticMethods: [String: SymbolID] = [:]
+        var consts: [String: SymbolID] = [:]
+        var hasDeinit = false
+
+        for member in s.members {
+            switch member {
+            case .field(let f):
+                let ty = resolveType(f.type)
+                fields.append(FieldInfo(
+                    name: f.name,
+                    visibility: f.visibility,
+                    isMutable: f.isMutable,
+                    type: ty,
+                    attributes: f.attributes,
+                    declFileID: currentFile,
+                    declModuleID: currentModule,
+                    span: f.span
+                ))
+            case .deinit:
+                hasDeinit = true
+            case .decl(let mDeclID):
+                switch currentAST.arena[mDeclID].kind {
+                case .function(let fn):
+                    let mSymID = createAndResolveMethod(fn, ownerType: symID)
+                    declSymbols[currentFile]?[mDeclID] = mSymID
+                    if fn.isStatic {
+                        staticMethods[fn.name] = mSymID
+                    } else {
+                        methods[fn.name] = mSymID
+                    }
+                case .const(let c):
+                    let ty = c.type.map { resolveType($0) } ?? types.intType
+                    let val = evalConstExpr(c.value)
+                    let cSym = symbols.addSymbol(.const(ConstSymbol(
+                        name: c.name,
+                        visibility: c.visibility,
+                        declFileID: currentFile,
+                        declModuleID: currentModule,
+                        span: c.span,
+                        type: ty,
+                        value: val
+                    )))
+                    consts[c.name] = cSym
+                default:
+                    break
+                }
+            }
+        }
+
+        currentSelfType = savedSelf
+        genericScope = savedGen
+
+        sym.fields = fields
+        sym.methods = methods
+        sym.staticMethods = staticMethods
+        sym.consts = consts
+        sym.hasDeinit = hasDeinit
+        symbols.updateSymbol(symID) { $0 = .struct(sym) }
+    }
+
+    func resolveEnumDecl(_ e: EnumDecl, symID: SymbolID) {
+        guard case .enum(var sym) = symbols[symID] else { return }
+        resolveGenericParamTypes(e.generics, info: &sym.genericParams)
+        let savedGen = pushGenericScope(sym.genericParams)
+        let savedSelf = currentSelfType
+        currentSelfType = nominalSelfType(symID: symID, genericParams: sym.genericParams)
+
+        sym.rawType = e.rawType.map { resolveType($0) }
+        var cases: [EnumCaseInfo] = []
+        var methods: [String: SymbolID] = [:]
+        var staticMethods: [String: SymbolID] = [:]
+        var consts: [String: SymbolID] = [:]
+
+        for member in e.members {
+            switch member {
+            case .case(let c):
+                let payloads = c.payloads.map { ($0.label, resolveType($0.type)) }
+                let rv = c.rawValue.flatMap { evalConstExpr($0) }
+                cases.append(EnumCaseInfo(name: c.name, payloads: payloads, rawValue: rv, span: c.span))
+            case .decl(let mDeclID):
+                switch currentAST.arena[mDeclID].kind {
+                case .function(let fn):
+                    let mSymID = createAndResolveMethod(fn, ownerType: symID)
+                    declSymbols[currentFile]?[mDeclID] = mSymID
+                    if fn.isStatic {
+                        staticMethods[fn.name] = mSymID
+                    } else {
+                        methods[fn.name] = mSymID
+                    }
+                case .const(let c):
+                    let ty = c.type.map { resolveType($0) } ?? types.intType
+                    let cSym = symbols.addSymbol(.const(ConstSymbol(
+                        name: c.name,
+                        visibility: c.visibility,
+                        declFileID: currentFile,
+                        declModuleID: currentModule,
+                        span: c.span,
+                        type: ty,
+                        value: evalConstExpr(c.value)
+                    )))
+                    consts[c.name] = cSym
+                default:
+                    break
+                }
+            }
+        }
+
+        currentSelfType = savedSelf
+        genericScope = savedGen
+
+        sym.cases = cases
+        sym.methods = methods
+        sym.staticMethods = staticMethods
+        sym.consts = consts
+        symbols.updateSymbol(symID) { $0 = .enum(sym) }
+    }
+
+    func resolveProtocolDecl(_ p: ProtocolDecl, symID: SymbolID) {
+        guard case .protocol(var sym) = symbols[symID] else { return }
+        resolveGenericParamTypes(p.generics, info: &sym.genericParams)
+        let savedGen = pushGenericScope(sym.genericParams)
+        let savedSelf = currentSelfType
+        let savedAssoc = protocolAssocScope
+        let protoSelf = nominalSelfType(symID: symID, genericParams: sym.genericParams)
+        currentSelfType = protoSelf
+
+        sym.superProtocols = p.superProtocols.map { resolveType($0) }
+
+        // First collect associated type names so protocol method signatures can reference them.
+        for member in p.members {
+            if case .assocType(let name, let bound, _) = member {
+                let bounds: [TypeID]
+                if let b = bound {
+                    if case .composition(let parts) = currentAST.arena[b].kind {
+                        bounds = parts.map { resolveType($0) }
+                    } else {
+                        bounds = [resolveType(b)]
+                    }
+                } else {
+                    bounds = []
+                }
+                sym.assocTypes[name] = bounds
+                protocolAssocScope[name] = (symID, protoSelf)
+            }
+        }
+
+        for member in p.members {
+            switch member {
+            case .decl(let mDeclID):
+                if case .function(let fn) = currentAST.arena[mDeclID].kind {
+                    let mSymID = createAndResolveMethod(fn, ownerType: symID)
+                    declSymbols[currentFile]?[mDeclID] = mSymID
+                    sym.methods[fn.name] = mSymID
+                    if fn.isComptime && fn.body != nil {
+                        sym.reflectiveDefaults[fn.name] = (currentFile, mDeclID, mSymID)
+                    }
+                }
+            case .comptimeRequirement(let block, let span):
+                sym.comptimeRequirements.append((currentFile, block, span))
+            case .assocType:
+                break
+            case .assocRow(_, _, let span), .assocSet(_, _, let span):
+                unimplemented("an associated row or error set", at: span)
+            }
+        }
+
+        protocolAssocScope = savedAssoc
+        currentSelfType = savedSelf
+        genericScope = savedGen
+        symbols.updateSymbol(symID) { $0 = .protocol(sym) }
+    }
+
+    func resolveExtensionDecl(_ ext: ExtensionDecl) {
+        if !ext.generics.isEmpty {
+            unimplemented("a generic `extension`", at: ext.span)
+        }
+        let savedGen = pushExtensionGenericScope(for: ext.targetType)
+        let targetTy = resolveType(ext.targetType)
+        let conformanceTarget: ConformanceTarget?
+        let targetOriginModule: ModuleID?
+        let ownerSym: SymbolID?
+
+        switch types[targetTy] {
+        case .nominal(let sym, _):
+            conformanceTarget = .nominal(sym)
+            ownerSym = sym
+            targetOriginModule = symbols.visibilityAndOrigin(of: sym)?.2
+        case .primitive(let p):
+            conformanceTarget = .primitive(p)
+            ownerSym = nil
+            targetOriginModule = symbols.coreModuleID
+        default:
+            conformanceTarget = nil
+            ownerSym = nil
+            targetOriginModule = nil
+        }
+
+        let isAsserted = ext.attributes.contains { $0.name == "asserted" }
+        let isRetroactive = ext.attributes.contains { $0.name == "retroactive" }
+        let conformsSendable = ext.conformances.contains { confExpr in
+            if case .named(let path, _) = currentAST.arena[confExpr].kind {
+                return path.joined == "Sendable"
+            }
+            return false
+        }
+        if isAsserted && conformsSendable, let targetSym = ownerSym {
+            if let rawMemSym = symbols.builtinCapabilities["RawMemory"],
+               isCapabilityForbidden(types.intern(.nominal(rawMemSym, []))) {
+                diagnostics.error(
+                    .forbiddenCapability,
+                    "`@asserted extension ...: Sendable` is forbidden in this module (`forbid RawMemory`)",
+                    at: ext.span
+                )
+            }
+            symbols.updateSymbol(targetSym) { kind in
+                switch kind {
+                case .struct(var s): s.isAssertedSendable = true; kind = .struct(s)
+                case .enum(var e): e.isAssertedSendable = true; kind = .enum(e)
+                default: break
+                }
+            }
+        }
+
+        let savedSelf = currentSelfType
+        currentSelfType = targetTy
+        var assocBindings: [String: TypeID] = [:]
+        var extMethods: [String: SymbolID] = [:]
+
+        for member in ext.members {
+            switch member {
+            case .assocTypeBinding(let name, let tyExpr, _):
+                assocBindings[name] = resolveType(tyExpr)
+            case .assocRowBinding(_, _, let span), .assocSetBinding(_, _, let span):
+                unimplemented("an associated row or error set", at: span)
+            case .decl(let mDeclID):
+                if case .function(let fn) = currentAST.arena[mDeclID].kind {
+                    let mSymID = createAndResolveMethod(fn, ownerType: ownerSym ?? symbols.typeSym)
+                    declSymbols[currentFile]?[mDeclID] = mSymID
+                    extMethods[fn.name] = mSymID
+                    if let targetSym = ownerSym {
+                        symbols.updateSymbol(targetSym) { kind in
+                            switch kind {
+                            case .struct(var s):
+                                if fn.isStatic { s.staticMethods[fn.name] = mSymID } else { s.methods[fn.name] = mSymID }
+                                kind = .struct(s)
+                            case .enum(var e):
+                                if fn.isStatic { e.staticMethods[fn.name] = mSymID } else { e.methods[fn.name] = mSymID }
+                                kind = .enum(e)
+                            default:
+                                break
+                            }
+                        }
+                    } else if case .primitive(let prim) = types[targetTy] {
+                        symbols.registerPrimitiveMethod(prim, name: fn.name, sym: mSymID)
+                    }
+                }
+            }
+        }
+
+        // Register explicit protocol conformances with @sealed, @retroactive, coherence, and completeness checks (§7.3).
+        if let target = conformanceTarget {
+            for confExpr in ext.conformances {
+                let confTy = resolveType(confExpr)
+                guard case .nominal(let protoSym, _) = types[confTy],
+                      case .protocol(let proto) = symbols[protoSym] else { continue }
+
+                if proto.isSealed && proto.declModuleID != currentModule {
+                    diagnostics.error(
+                        .typeMismatch,
+                        "cannot conform `\(types.format(targetTy, symbols: symbols))` to `@sealed` protocol `\(proto.name)` outside its defining module",
+                        at: currentAST.arena[confExpr].span
+                    )
+                }
+
+                let isLocalTarget = (targetOriginModule == currentModule)
+                let isLocalProto = (proto.declModuleID == currentModule)
+                if !isLocalTarget && !isLocalProto && !isRetroactive && !isAsserted {
+                    diagnostics.error(
+                        .typeMismatch,
+                        "conformance of foreign type `\(types.format(targetTy, symbols: symbols))` to foreign protocol `\(proto.name)` requires `@retroactive`",
+                        at: currentAST.arena[confExpr].span
+                    )
+                }
+
+                if !proto.comptimeRequirements.isEmpty {
+                    protocolComptimeChecks.append(ProtocolComptimeCheck(
+                        protocolSym: protoSym,
+                        targetType: targetTy,
+                        span: ext.span
+                    ))
+                }
+
+                // Check super-protocol conformances BEFORE registering this conformance
+                // (otherwise `hasExplicitConformance` would see this sub-protocol and think the super-protocol is already satisfied).
+                if !proto.isBuiltin {
+                    for supTy in proto.superProtocols {
+                        if case .nominal(let supSym, _) = types[supTy],
+                           !rules.conforms(targetTy, to: supSym, typeParamBounds: typeParamBounds) {
+                            diagnostics.error(
+                                .typeMismatch,
+                                "conformance of `\(types.format(targetTy, symbols: symbols))` to `\(proto.name)` also requires conformance to super-protocol `\(symbols.name(of: supSym))`",
+                                at: ext.span
+                            )
+                        }
+                    }
+                }
+
+                let key = ConformanceKey(target: target, protocolSym: protoSym)
+                let info = ConformanceInfo(
+                    declFileID: currentFile,
+                    declModuleID: currentModule,
+                    isRetroactive: isRetroactive,
+                    assocBindings: assocBindings,
+                    methods: extMethods,
+                    span: ext.span
+                )
+                if !symbols.registerConformance(key: key, info: info) {
+                    diagnostics.error(
+                        .typeMismatch,
+                        "duplicate conformance of `\(types.format(targetTy, symbols: symbols))` to protocol `\(proto.name)`",
+                        at: currentAST.arena[confExpr].span
+                    )
+                }
+
+                // Verify required associated types, assoc-type bounds, and method signatures (§7.3).
+                if !proto.isBuiltin {
+                    for (reqAssoc, reqBounds) in proto.assocTypes {
+                        guard let boundTy = assocBindings[reqAssoc] else {
+                            diagnostics.error(
+                                .typeMismatch,
+                                "conformance of `\(types.format(targetTy, symbols: symbols))` to `\(proto.name)` is missing associated type `\(reqAssoc)`",
+                                at: ext.span
+                            )
+                            continue
+                        }
+                        for b in reqBounds {
+                            if case .nominal(let bProtoSym, _) = types[b],
+                               !rules.conforms(boundTy, to: bProtoSym, typeParamBounds: typeParamBounds) {
+                                diagnostics.error(
+                                    .typeMismatch,
+                                    "associated type `\(reqAssoc)` = `\(types.format(boundTy, symbols: symbols))` does not conform to `\(symbols.name(of: bProtoSym))`",
+                                    at: ext.span
+                                )
+                            }
+                        }
+                    }
+                    let protoSelf = nominalSelfType(symID: protoSym, genericParams: proto.genericParams)
+                    for (reqMethod, reqSymID) in proto.methods {
+                        let implSymID: SymbolID?
+                        if let m = extMethods[reqMethod] {
+                            implSymID = m
+                        } else if let targetSym = ownerSym {
+                            switch symbols[targetSym] {
+                            case .struct(let s): implSymID = s.methods[reqMethod] ?? s.staticMethods[reqMethod]
+                            case .enum(let e): implSymID = e.methods[reqMethod] ?? e.staticMethods[reqMethod]
+                            default: implSymID = nil
+                            }
+                        } else if case .primitive(let p) = types[targetTy] {
+                            implSymID = symbols.primitiveMethods[p]?[reqMethod]
+                        } else {
+                            implSymID = nil
+                        }
+                        guard let implID = implSymID,
+                              case .func(let reqFn) = symbols[reqSymID],
+                              case .func(let implFn) = symbols[implID] else {
+                            diagnostics.error(
+                                .typeMismatch,
+                                "conformance of `\(types.format(targetTy, symbols: symbols))` to `\(proto.name)` is missing required method `\(reqMethod)`",
+                                at: ext.span
+                            )
+                            continue
+                        }
+                        verifyProtocolMethodSignature(
+                            reqFn: reqFn,
+                            implFn: implFn,
+                            protoSelf: protoSelf,
+                            targetTy: targetTy,
+                            protoName: proto.name,
+                            at: implFn.span
+                        )
+                    }
+                }
+            }
+        }
+
+        currentSelfType = savedSelf
+        genericScope = savedGen
+    }
+
+    func resolveDeriveDecl(_ d: DeriveDecl) {
+        let targetTy = resolveType(d.targetType)
+        guard case .nominal(let targetSym, let targetArgs) = types[targetTy] else {
+            diagnostics.error(
+                .typeMismatch,
+                "`derive` target must be a struct or enum type, found `\(types.format(targetTy, symbols: symbols))`",
+                at: d.span
+            )
+            return
+        }
+
+        // Check if target is a @repr(union) (§10: never legal for a union)
+        var isUnion = false
+        var isUniqueOrLinear = false
+        var fieldTypes: [(name: String, type: TypeID, vis: Visibility, fileID: FileID, modID: ModuleID)] = []
+        var isEnumTarget = false
+
+        switch symbols[targetSym] {
+        case .struct(let s):
+            let subst = rules.buildSubstitution(params: s.genericParams, args: targetArgs)
+            if let declAST = allASTs[s.declFileID] {
+                for attr in s.attributes where attr.name == "repr" {
+                    for arg in attr.args {
+                        if case .ident("union") = declAST.arena[arg.expr].kind {
+                            isUnion = true
+                        }
+                    }
+                }
+            }
+            isUniqueOrLinear = s.modifiers.contains(.unique) || s.modifiers.contains(.linear)
+            for f in s.fields {
+                fieldTypes.append((f.name, rules.substitute(f.type, with: subst), f.visibility, f.declFileID, f.declModuleID))
+            }
+        case .enum(let e):
+            isEnumTarget = true
+            let subst = rules.buildSubstitution(params: e.genericParams, args: targetArgs)
+            isUniqueOrLinear = e.modifiers.contains(.unique) || e.modifiers.contains(.linear)
+            for c in e.cases {
+                for (idx, p) in c.payloads.enumerated() {
+                    fieldTypes.append(("\(c.name).\(p.label ?? "\(idx)")", rules.substitute(p.type, with: subst), e.visibility, e.declFileID, e.declModuleID))
+                }
+            }
+        default:
+            diagnostics.error(
+                .typeMismatch,
+                "`derive` target must be a struct or enum type, found `\(types.format(targetTy, symbols: symbols))`",
+                at: d.span
+            )
+            return
+        }
+
+        if isUnion {
+            diagnostics.error(
+                .typeMismatch,
+                "`derive` is not permitted for `@repr(union)` type `\(types.format(targetTy, symbols: symbols))` (§10)",
+                at: d.span
+            )
+            return
+        }
+
+        // §10: Every field of T must be visible at the `derive` declaration site.
+        for f in fieldTypes {
+            if !rules.isAccessible(
+                visibility: f.vis,
+                declFileID: f.fileID,
+                declModuleID: f.modID,
+                fromFile: currentFile,
+                fromModule: currentModule
+            ) {
+                diagnostics.error(
+                    .notVisible,
+                    "cannot `derive` for `\(types.format(targetTy, symbols: symbols))`: field `\(f.name)` is not visible here (§10)",
+                    at: d.span
+                )
+            }
+        }
+
+        var resolvedProtoSyms: [SymbolID] = []
+        for protoExpr in d.protocols {
+            let protoTy = resolveType(protoExpr)
+            guard case .nominal(let protoSym, _) = types[protoTy],
+                  case .protocol(let proto) = symbols[protoSym] else {
+                diagnostics.error(
+                    .typeMismatch,
+                    "`derive` argument must be a protocol, found `\(types.format(protoTy, symbols: symbols))`",
+                    at: currentAST.arena[protoExpr].span
+                )
+                continue
+            }
+
+            // §10: `derive(Clone)` for a `unique` or `linear` type is rejected everywhere.
+            if protoSym == symbols.cloneProtoSym && isUniqueOrLinear {
+                diagnostics.error(
+                    .copyOfMoveOnly,
+                    "cannot `derive(Clone)` for `unique` or `linear` type `\(types.format(targetTy, symbols: symbols))` (§10)",
+                    at: currentAST.arena[protoExpr].span
+                )
+                continue
+            }
+
+            // §10: Reflective defaults are defined for records other than unions; not sum types.
+            if isEnumTarget && !proto.reflectiveDefaults.isEmpty {
+                diagnostics.error(
+                    .typeMismatch,
+                    "reflective `derive(\(proto.name))` is not supported for sum type `\(types.format(targetTy, symbols: symbols))` (§10)",
+                    at: currentAST.arena[protoExpr].span
+                )
+                continue
+            }
+
+            // §10: Every field and payload type must conform to P for standard derivable protocols
+            // (and user protocols without reflective defaults). For user protocols with reflective
+            // defaults, field requirements are checked when expanding the reflective default on T.
+            var allFieldsConform = true
+            if proto.reflectiveDefaults.isEmpty {
+                for f in fieldTypes {
+                    if !rules.conforms(f.type, to: protoSym, typeParamBounds: typeParamBounds) {
+                        allFieldsConform = false
+                        diagnostics.error(
+                            .typeMismatch,
+                            "cannot `derive(\(proto.name))` for `\(types.format(targetTy, symbols: symbols))`: field `\(f.name)` of type `\(types.format(f.type, symbols: symbols))` does not conform to `\(proto.name)`",
+                            at: currentAST.arena[protoExpr].span
+                        )
+                    }
+                }
+            }
+
+            if allFieldsConform {
+                let key = ConformanceKey(target: .nominal(targetSym), protocolSym: protoSym)
+                let info = ConformanceInfo(
+                    declFileID: currentFile,
+                    declModuleID: currentModule,
+                    isRetroactive: false,
+                    assocBindings: [:],
+                    methods: [:],
+                    span: d.span
+                )
+                if !symbols.registerConformance(key: key, info: info) {
+                    diagnostics.error(
+                        .typeMismatch,
+                        "duplicate conformance of `\(types.format(targetTy, symbols: symbols))` to protocol `\(proto.name)`",
+                        at: currentAST.arena[protoExpr].span
+                    )
+                } else {
+                    resolvedProtoSyms.append(protoSym)
+                    if !proto.comptimeRequirements.isEmpty {
+                        protocolComptimeChecks.append(ProtocolComptimeCheck(
+                            protocolSym: protoSym,
+                            targetType: targetTy,
+                            span: d.span
+                        ))
+                    }
+                }
+            }
+        }
+
+        if !resolvedProtoSyms.isEmpty {
+            deriveSites.append(DeriveSite(
+                fileID: currentFile,
+                moduleID: currentModule,
+                protocolSyms: resolvedProtoSyms,
+                targetType: targetTy,
+                span: d.span
+            ))
+        }
+    }
+
+    func pushExtensionGenericScope(for targetTypeExpr: TypeExprID) -> [String: SymbolID] {
+        let saved = genericScope
+        if case .named(let path, let gargs) = currentAST.arena[targetTypeExpr].kind, !gargs.isEmpty {
+            // Look up the target struct/enum's own generic parameter symbols so Pass 2 and Pass 3
+            // share the exact same SymbolIDs for `extension Box[T]`.
+            var ownerGenericParams: [GenericParamInfo] = []
+            if let sym = resolveTypeSymbol(path: path, span: path.span) {
+                switch symbols[sym] {
+                case .struct(let s): ownerGenericParams = s.genericParams
+                case .enum(let e): ownerGenericParams = e.genericParams
+                default: break
+                }
+            }
+            for (idx, garg) in gargs.enumerated() {
+                if case .type(let tExpr) = garg.kind,
+                   case .named(let p, let subArgs) = currentAST.arena[tExpr].kind,
+                   p.parts.count == 1, subArgs.isEmpty {
+                    let name = p.parts[0]
+                    if PrimitiveKind(rawValue: name) == nil,
+                       genericScope[name] == nil,
+                       symbols[currentModule].members[name] == nil,
+                       symbols[symbols.coreModuleID].members[name] == nil {
+                        if idx < ownerGenericParams.count {
+                            genericScope[name] = ownerGenericParams[idx].symbol
+                        } else {
+                            let tpSym = symbols.addSymbol(.genericTypeParam(name: name, isBrand: false))
+                            genericScope[name] = tpSym
+                        }
+                    }
+                }
+            }
+        }
+        return saved
+    }
+
+    func verifyProtocolMethodSignature(
+        reqFn: FuncSymbol,
+        implFn: FuncSymbol,
+        protoSelf: TypeID,
+        targetTy: TypeID,
+        protoName: String,
+        at span: SourceSpan
+    ) {
+        if reqFn.isStatic != implFn.isStatic {
+            diagnostics.error(.typeMismatch, "method `\(implFn.name)` static modifier does not match protocol `\(protoName)`", at: span)
+        }
+        if reqFn.receiverMode != implFn.receiverMode {
+            diagnostics.error(.typeMismatch, "method `\(implFn.name)` receiver mode does not match protocol `\(protoName)`", at: span)
+        }
+        if reqFn.params.count != implFn.params.count {
+            diagnostics.error(.typeMismatch, "method `\(implFn.name)` has \(implFn.params.count) parameter(s), but protocol `\(protoName)` requires \(reqFn.params.count)", at: span)
+            return
+        }
+        for (rp, ip) in zip(reqFn.params, implFn.params) {
+            let expectedParamTy = replaceProtocolSelf(rp.type, protoSelf: protoSelf, with: targetTy)
+            if rp.mode != ip.mode || !isAssignable(from: expectedParamTy, to: ip.type) || !isAssignable(from: ip.type, to: expectedParamTy) {
+                diagnostics.error(
+                    .typeMismatch,
+                    "parameter `\(ip.name)` of `\(implFn.name)` has type `\(types.format(ip.type, symbols: symbols))`, expected `\(types.format(expectedParamTy, symbols: symbols))` from protocol `\(protoName)`",
+                    at: span
+                )
+            }
+        }
+        let expectedRet = replaceProtocolSelf(reqFn.returnType, protoSelf: protoSelf, with: targetTy)
+        if !isAssignable(from: implFn.returnType, to: expectedRet) {
+            diagnostics.error(
+                .typeMismatch,
+                "return type of `\(implFn.name)` is `\(types.format(implFn.returnType, symbols: symbols))`, expected `\(types.format(expectedRet, symbols: symbols))` from protocol `\(protoName)`",
+                at: span
+            )
+        }
+        if reqFn.throwsType != implFn.throwsType {
+            diagnostics.error(.typeMismatch, "`throws` clause of `\(implFn.name)` does not match protocol `\(protoName)`", at: span)
+        }
+    }
+
+    func validateWhenAttributes(_ attrs: [Attribute]) {
+        for attr in attrs where attr.name == "when" {
+            if attr.args.count != 1 {
+                diagnostics.error(.typeMismatch, "`@when(...)` expects exactly 1 compile-time configuration predicate", at: attr.span)
+            } else {
+                let predTy = checkExpr(attr.args[0].expr, expected: types.boolType)
+                checkAssignable(from: predTy, to: types.boolType, at: attr.args[0].span)
+            }
+        }
+    }
+
+    func createAndResolveMethod(_ fn: FuncDecl, ownerType: SymbolID) -> SymbolID {
+        var sym = FuncSymbol(
+            name: fn.name,
+            visibility: fn.visibility,
+            attributes: fn.attributes,
+            isComptime: fn.isComptime,
+            isStatic: fn.isStatic,
+            receiverMode: fn.receiverMode,
+            declFileID: currentFile,
+            declModuleID: currentModule,
+            ownerType: ownerType,
+            span: fn.span,
+            returnType: types.unitType
+        )
+        sym.genericParams = collectGenericParamSymbols(fn.generics)
+        let id = symbols.addSymbol(.func(sym))
+        resolveFuncSignature(fn, symID: id, ownerType: ownerType)
+        return id
+    }
+
+    func resolveFuncSignature(_ fn: FuncDecl, symID: SymbolID, ownerType: SymbolID?) {
+        guard case .func(var sym) = symbols[symID] else { return }
+        resolveGenericParamTypes(fn.generics, info: &sym.genericParams)
+        let savedGen = pushGenericScope(sym.genericParams)
+
+        sym.params = fn.params.map { p in
+            FuncParamInfo(
+                label: p.label,
+                name: p.name,
+                mode: p.mode,
+                type: resolveType(p.type),
+                hasDefault: p.defaultValue != nil
+            )
+        }
+        if fn.effects.inoutCapabilities.contains(true) {
+            unimplemented("an `inout` capability", at: fn.span)
+        }
+        sym.capabilities = fn.effects.capabilities.map { resolveType($0) }
+        sym.throwsType = fn.effects.throwsType.map { resolveType($0) }
+        sym.returnType = fn.returnType.map { resolveType($0) } ?? types.unitType
+
+        // Record any struct capabilities named in `using` rows (§8.3) and check `forbid` (§8.4).
+        for (capExpr, capTy) in zip(fn.effects.capabilities, sym.capabilities) {
+            if case .nominal(let capSym, _) = types[capTy], case .struct = symbols[capSym] {
+                symbols.markStructCapability(capSym)
+            }
+            if isCapabilityForbidden(capTy) {
+                diagnostics.error(
+                    .forbiddenCapability,
+                    "function `\(fn.name)` cannot request forbidden capability `\(types.format(capTy, symbols: symbols))`",
+                    at: currentAST.arena[capExpr].span
+                )
+            }
+        }
+        checkLinkageForbids(attrs: fn.attributes, at: fn.span)
+
+        // Check `@interrupt` capability row restrictions (§8.2, §12.3):
+        // empty `using` row, `Unit` return type, and no `throws(...)`.
+        if fn.attributes.contains(where: { $0.name == "interrupt" }) {
+            for (capExpr, capTy) in zip(fn.effects.capabilities, sym.capabilities) {
+                diagnostics.error(
+                    .interruptRow,
+                    "`@interrupt` handler `\(fn.name)` must have an empty `using` row (found `\(types.format(capTy, symbols: symbols))`); discharge RawMemory/Mmio/Asm with `with` inside the body",
+                    at: currentAST.arena[capExpr].span
+                )
+            }
+            if sym.throwsType != nil {
+                diagnostics.error(.interruptRow, "`@interrupt` handler `\(fn.name)` cannot declare `throws(...)`", at: fn.span)
+            }
+            if sym.returnType != types.unitType && sym.returnType != types.errorType {
+                diagnostics.error(.interruptRow, "`@interrupt` handler `\(fn.name)` must return `Unit`", at: fn.span)
+            }
+        }
+
+        genericScope = savedGen
+        symbols.updateSymbol(symID) { $0 = .func(sym) }
+    }
+
+    func checkLinkageForbids(attrs: [Attribute], at span: SourceSpan) {
+        let linkageAttrNames: Set<String> = ["extern", "section", "symbol", "weak", "visibility", "naked", "panic_handler"]
+        if let externSym = symbols.builtinCapabilities["Extern"],
+           isCapabilityForbidden(types.intern(.nominal(externSym, []))) {
+            for attr in attrs where linkageAttrNames.contains(attr.name) {
+                diagnostics.error(
+                    .forbiddenCapability,
+                    "`@\(attr.name)` is forbidden in this module (`forbid Extern`)",
+                    at: attr.span
+                )
+            }
+        }
+        if let asmSym = symbols.builtinCapabilities["Asm"],
+           isCapabilityForbidden(types.intern(.nominal(asmSym, []))) {
+            for attr in attrs where attr.name == "naked" {
+                diagnostics.error(
+                    .forbiddenCapability,
+                    "`@naked` is forbidden in this module (`forbid Asm`)",
+                    at: attr.span
+                )
+            }
+        }
+    }
+
+    func isCapabilityForbidden(_ capTy: TypeID) -> Bool {
+        (fileForbids[currentFile]?.contains(capTy) ?? false)
+            || (moduleForbids[currentModule]?.contains(capTy) ?? false)
+    }
+
+    func hasActiveCapability(_ reqCap: TypeID) -> Bool {
+        activeCapabilities.contains(reqCap)
+    }
+
+    func requireBuiltinCapability(_ names: [String], operation: String, at span: SourceSpan) {
+        let capTypes = names.compactMap { symbols.builtinCapabilities[$0] }.map { types.intern(.nominal($0, [])) }
+        for ct in capTypes where hasActiveCapability(ct) {
+            return
+        }
+        let label = names.joined(separator: " or ")
+        diagnostics.error(
+            .forbiddenCapability,
+            "\(operation) requires capability `\(label)`",
+            at: span
+        )
+    }
+
+    func nominalSelfType(symID: SymbolID, genericParams: [GenericParamInfo]) -> TypeID {
+        let args: [TypeArg] = genericParams.map { gp in
+            switch gp.kind {
+            case .type: return .type(types.intern(.typeParam(gp.symbol)))
+            case .constant: return .const(.param(gp.symbol))
+            case .capabilityRow: return .type(types.intern(.typeParam(gp.symbol)))
+            }
+        }
+        return types.intern(.nominal(symID, args))
+    }
+}

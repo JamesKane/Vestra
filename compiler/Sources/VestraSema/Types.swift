@@ -208,6 +208,30 @@ public final class TypeTable {
         self.table = t
     }
 
+    /// The one place a function type is built, so that its shape can grow without
+    /// touching every caller.
+    public func function(
+        isSendable: Bool = false,
+        isNoPanic: Bool = false,
+        isNonescaping: Bool = false,
+        brands: [String] = [],
+        params: [FnParamType] = [],
+        capabilities: [TypeID] = [],
+        throwsType: TypeID? = nil,
+        returnType: TypeID
+    ) -> TypeID {
+        intern(.function(
+            isSendable: isSendable,
+            isNoPanic: isNoPanic,
+            isNonescaping: isNonescaping,
+            brands: brands,
+            params: params,
+            capabilities: capabilities,
+            throwsType: throwsType,
+            returnType: returnType
+        ))
+    }
+
     public func intern(_ kind: TypeKind) -> TypeID {
         if let existing = table[kind] {
             return existing

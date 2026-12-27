@@ -1,0 +1,316 @@
+import VestraCore
+import VestraDiagnostics
+import VestraSyntax
+
+// Lvalues, scopes, generic unification and brands.
+extension TypeChecker {
+    // MARK: - LValue, Addr & Literal Helpers
+
+    func checkMutableLValue(_ exprID: ExprID, at span: SourceSpan) {
+        switch currentAST.arena[exprID].kind {
+        case .ident(let name):
+            if let local = lookupLocal(name) {
+                if !local.isMutable {
+                    diagnostics.error(.typeMismatch, "cannot mutate immutable binding `\(name)`", at: span)
+                }
+                if !mutatedCaptureStack.isEmpty {
+                    // Check if `name` is declared outside any active closure
+                    for idx in stride(from: scopes.count - 1, through: 0, by: -1) {
+                        if scopes[idx][name] != nil {
+                            for cIdx in 0..<mutatedCaptureStack.count {
+                                if idx < scopeDepthAtClosure[cIdx] {
+                                    mutatedCaptureStack[cIdx][name] = span
+                                }
+                            }
+                            break
+                        }
+                    }
+                }
+                return
+            }
+            diagnostics.error(.typeMismatch, "cannot assign to non-mutable identifier `\(name)`", at: span)
+
+        case .selfLower:
+            if currentReceiverMode != .inout {
+                diagnostics.error(.typeMismatch, "cannot mutate `self` in a non-`inout` method", at: span)
+            }
+
+        case .member(let base, let name):
+            if let baseTy = exprTypes[currentFile]?[base],
+               case .nominal(let sym, _) = types[baseTy],
+               case .struct(let s) = symbols[sym],
+               let field = s.fields.first(where: { $0.name == name }) {
+                if !field.isMutable {
+                    diagnostics.error(.typeMismatch, "cannot mutate `let` field `\(name)` of `\(s.name)`", at: span)
+                    return
+                }
+            }
+            checkMutableLValue(base, at: currentAST.arena[base].span)
+
+        case .bracketApply(let base, _):
+            if let baseTy = exprTypes[currentFile]?[base] {
+                switch types[baseTy] {
+                case .nominal(let sym, _) where sym == symbols.mutSpanSym:
+                    return // MutSpan elements are always mutable
+                case .nominal(let sym, _) where sym == symbols.spanSym:
+                    diagnostics.error(.typeMismatch, "cannot mutate element through immutable `Span`", at: span)
+                    return
+                default:
+                    break
+                }
+            }
+            checkMutableLValue(base, at: currentAST.arena[base].span)
+
+        default:
+            diagnostics.error(.typeMismatch, "expression is not a mutable lvalue", at: span)
+        }
+    }
+
+    func checkAddrExpr(path: DottedName, indexExpr: ExprID?, at span: SourceSpan) -> TypeID {
+        let targetSym: SymbolID?
+        if path.parts.count == 1 {
+            targetSym = symbols[currentModule].members[path.parts[0]]
+        } else {
+            let modKey = path.parts.dropLast().joined(separator: ".")
+            let member = path.parts.last!
+            targetSym = (fileImports[currentFile]?[modKey] ?? symbols.findModule(fullName: modKey))
+                .flatMap { symbols[$0].members[member] }
+        }
+        guard let sym = targetSym else {
+            diagnostics.error(.noMember, "cannot find `static` declaration `\(path.joined)` for `addr(...)`", at: path.span)
+            return types.errorType
+        }
+        checkVisibility(of: sym, name: path.joined, at: path.span)
+        var targetTy: TypeID
+        var isMutPtr = false
+        switch symbols[sym] {
+        case .staticVar(let sv):
+            targetTy = sv.type
+            isMutPtr = sv.isNoInit
+        case .const(let cs):
+            targetTy = cs.type
+        default:
+            diagnostics.error(.typeMismatch, "`addr(...)` requires a `static` declaration, found `\(path.joined)`", at: path.span)
+            return types.errorType
+        }
+        if let idx = indexExpr {
+            let idxTy = checkExpr(idx, expected: types.intType)
+            if idxTy != types.errorType && !types.isInteger(idxTy) {
+                diagnostics.error(.typeMismatch, "`addr` index must be an integer", at: currentAST.arena[idx].span)
+            }
+            if case .array(let elem, _) = types[targetTy] {
+                targetTy = elem
+            } else {
+                diagnostics.error(.typeMismatch, "cannot index non-array static `\(path.joined)` in `addr(...)`", at: span)
+            }
+        }
+        let ptrSym = isMutPtr ? symbols.mutPtrSym : symbols.ptrSym
+        return types.intern(.nominal(ptrSym, [.type(targetTy)]))
+    }
+
+    /// Decodes the exact byte length of a `b"..."` literal, handling escapes (`\n`, `\xHH`, `\u{...}`).
+    func decodedByteStringLength(_ raw: String) -> Int {
+        let bytes = Array(raw.utf8)
+        guard bytes.count >= 3, bytes[0] == 0x62, bytes[1] == 0x22, bytes[bytes.count - 1] == 0x22 else {
+            return 0
+        }
+        var count = 0
+        var i = 2
+        let end = bytes.count - 1
+        while i < end {
+            if bytes[i] == 0x5C && i + 1 < end { // '\'
+                let code = bytes[i + 1]
+                if code == 0x78 && i + 3 < end { // \xHH
+                    i += 4
+                } else if code == 0x75 && i + 2 < end && bytes[i + 2] == 0x7B { // \u{...}
+                    i += 3
+                    while i < end && bytes[i] != 0x7D { i += 1 }
+                    if i < end { i += 1 }
+                } else {
+                    i += 2
+                }
+                count += 1
+            } else {
+                i += 1
+                count += 1
+            }
+        }
+        return count
+    }
+
+    // MARK: - Helpers
+
+    func funcType(of f: FuncSymbol, subst: [SymbolID: TypeArg]) -> TypeID {
+        types.function(
+            params: f.params.map { FnParamType(mode: $0.mode, type: rules.substitute($0.type, with: subst)) },
+            capabilities: f.capabilities.map { rules.substitute($0, with: subst) },
+            throwsType: f.throwsType.map { rules.substitute($0, with: subst) },
+            returnType: rules.substitute(f.returnType, with: subst)
+        )
+    }
+
+    func unwrapOptionalIfNeeded(_ ty: TypeID) -> TypeID {
+        if case .optional(let inner) = types[ty] { return inner }
+        return ty
+    }
+
+    func unwrapOptionalOrKeep(_ ty: TypeID) -> TypeID {
+        if case .optional(let inner) = types[ty] { return inner }
+        return ty
+    }
+
+    func pushScope() {
+        scopes.append([:])
+    }
+
+    func popScope() {
+        _ = scopes.popLast()
+    }
+
+    func bindLocal(_ name: String, type: TypeID, isMutable: Bool) {
+        if name == "_" { return }
+        if scopes.isEmpty { scopes.append([:]) }
+        scopes[scopes.count - 1][name] = (type, isMutable)
+    }
+
+    func localScopeDepth(of name: String) -> Int? {
+        for idx in stride(from: scopes.count - 1, through: 0, by: -1) {
+            if scopes[idx][name] != nil { return idx }
+        }
+        return nil
+    }
+
+    func rootIdentName(of exprID: ExprID) -> String? {
+        switch currentAST.arena[exprID].kind {
+        case .ident(let name): return name
+        case .member(let base, _), .bracketApply(let base, _): return rootIdentName(of: base)
+        default: return nil
+        }
+    }
+
+    func lookupLocal(_ name: String, at span: SourceSpan? = nil) -> (type: TypeID, isMutable: Bool)? {
+        for idx in stride(from: scopes.count - 1, through: 0, by: -1) {
+            if let entry = scopes[idx][name] {
+                if let span, !captureStack.isEmpty {
+                    for cIdx in 0..<captureStack.count {
+                        if idx < scopeDepthAtClosure[cIdx] {
+                            captureStack[cIdx][name] = (entry.type, span)
+                        }
+                    }
+                }
+                return entry
+            }
+        }
+        return nil
+    }
+
+    // MARK: - Generic Unification, Bounds & Rank-2 Brand Helpers
+
+    func unifyGeneric(
+        pattern: TypeID,
+        concrete: TypeID,
+        genericParams: Set<SymbolID>,
+        subst: inout [SymbolID: TypeArg]
+    ) {
+        if concrete == types.errorType { return }
+        switch (types[pattern], types[concrete]) {
+        case (.typeParam(let sym), _) where genericParams.contains(sym):
+            if subst[sym] == nil {
+                subst[sym] = .type(concrete)
+            }
+        case (.optional(let pInner), .optional(let cInner)):
+            unifyGeneric(pattern: pInner, concrete: cInner, genericParams: genericParams, subst: &subst)
+        case (.array(let pElem, let pCount), .array(let cElem, let cCount)):
+            unifyGeneric(pattern: pElem, concrete: cElem, genericParams: genericParams, subst: &subst)
+            if case .param(let cSym) = pCount, genericParams.contains(cSym), subst[cSym] == nil {
+                subst[cSym] = .const(cCount)
+            }
+        case (.tuple(let ps), .tuple(let cs)) where ps.count == cs.count:
+            for (p, c) in zip(ps, cs) {
+                unifyGeneric(pattern: p, concrete: c, genericParams: genericParams, subst: &subst)
+            }
+        case (.nominal(let s1, let a1), .nominal(let s2, let a2)) where s1 == s2 && a1.count == a2.count:
+            for (x, y) in zip(a1, a2) {
+                switch (x, y) {
+                case (.type(let t1), .type(let t2)):
+                    unifyGeneric(pattern: t1, concrete: t2, genericParams: genericParams, subst: &subst)
+                case (.const(.param(let cSym)), .const(let cv)) where genericParams.contains(cSym):
+                    if subst[cSym] == nil { subst[cSym] = .const(cv) }
+                default:
+                    break
+                }
+            }
+        default:
+            break
+        }
+    }
+
+    func verifyGenericBounds(params: [GenericParamInfo], subst: [SymbolID: TypeArg], at span: SourceSpan) {
+        for p in params {
+            guard case .type(let bounds) = p.kind, !bounds.isEmpty else { continue }
+            guard case .type(let argTy) = subst[p.symbol] else { continue }
+            for b in bounds {
+                if case .nominal(let protoSym, _) = types[b] {
+                    if !rules.conforms(argTy, to: protoSym, typeParamBounds: typeParamBounds) {
+                        diagnostics.error(
+                            .typeMismatch,
+                            "type `\(types.format(argTy, symbols: symbols))` does not conform to protocol `\(symbols.name(of: protoSym))`",
+                            at: span
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    func collectBrandSymbols(in typeIDs: [TypeID]) -> [SymbolID] {
+        var result: [SymbolID] = []
+        func walk(_ ty: TypeID) {
+            switch types[ty] {
+            case .typeParam(let sym):
+                if case .genericTypeParam(_, let isBrand) = symbols[sym], isBrand {
+                    result.append(sym)
+                }
+            case .nominal(_, let args):
+                for a in args { if case .type(let t) = a { walk(t) } }
+            case .array(let e, _): walk(e)
+            case .optional(let i): walk(i)
+            case .tuple(let es): es.forEach(walk)
+            case .function(_, _, _, _, let ps, let cs, let th, let r):
+                ps.forEach { walk($0.type) }
+                cs.forEach(walk)
+                if let th { walk(th) }
+                walk(r)
+            default: break
+            }
+        }
+        typeIDs.forEach(walk)
+        return result
+    }
+
+    func typeContainsAnySymbol(_ ty: TypeID, in set: Set<SymbolID>) -> Bool {
+        switch types[ty] {
+        case .typeParam(let sym): return set.contains(sym)
+        case .assocType(let base, _, _): return typeContainsAnySymbol(base, in: set)
+        case .nominal(_, let args):
+            return args.contains { arg in
+                switch arg {
+                case .type(let t): return typeContainsAnySymbol(t, in: set)
+                case .const(.param(let s)): return set.contains(s)
+                case .const: return false
+                }
+            }
+        case .array(let e, let c):
+            if case .param(let s) = c, set.contains(s) { return true }
+            return typeContainsAnySymbol(e, in: set)
+        case .optional(let i): return typeContainsAnySymbol(i, in: set)
+        case .tuple(let es): return es.contains { typeContainsAnySymbol($0, in: set) }
+        case .function(_, _, _, _, let ps, let cs, let th, let r):
+            return ps.contains { typeContainsAnySymbol($0.type, in: set) }
+                || cs.contains { typeContainsAnySymbol($0, in: set) }
+                || (th.map { typeContainsAnySymbol($0, in: set) } ?? false)
+                || typeContainsAnySymbol(r, in: set)
+        default: return false
+        }
+    }
+}

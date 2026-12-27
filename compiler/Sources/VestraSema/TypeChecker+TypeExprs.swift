@@ -1,0 +1,331 @@
+import VestraCore
+import VestraDiagnostics
+import VestraSyntax
+
+// Type expressions and constant folding.
+extension TypeChecker {
+    // MARK: - Type Expression Resolution
+
+    func resolveType(_ id: TypeExprID) -> TypeID {
+        let node = currentAST.arena[id]
+        switch node.kind {
+        case .named(let path, let gargs):
+            if path.parts.count == 1 && path.parts[0] == "Self" {
+                return currentSelfType ?? types.errorType
+            }
+            if path.parts.count == 1, let prim = PrimitiveKind(rawValue: path.parts[0]) {
+                return types.primitive(prim)
+            }
+            if path.parts.count == 1, let gpSym = genericScope[path.parts[0]] {
+                return types.intern(.typeParam(gpSym))
+            }
+            if path.parts.count == 1, let (protoSym, protoSelf) = protocolAssocScope[path.parts[0]] {
+                return types.intern(.assocType(base: protoSelf, protocolSym: protoSym, name: path.parts[0]))
+            }
+            // Associated type projection `S.Item` on bounded generic type parameter `S: P` (§7.3)
+            if path.parts.count == 2, let gpSym = genericScope[path.parts[0]] {
+                let assocName = path.parts[1]
+                let baseTy = types.intern(.typeParam(gpSym))
+                if let bounds = typeParamBounds[gpSym] {
+                    for b in bounds {
+                        if case .nominal(let protoSym, _) = types[b],
+                           case .protocol(let proto) = symbols[protoSym],
+                           proto.assocTypes[assocName] != nil {
+                            return types.intern(.assocType(base: baseTy, protocolSym: protoSym, name: assocName))
+                        }
+                    }
+                }
+                diagnostics.error(.noMember, "type parameter `\(path.parts[0])` has no associated type `\(assocName)`", at: node.span)
+                return types.errorType
+            }
+            guard let symID = resolveTypeSymbol(path: path, span: node.span) else {
+                return types.errorType
+            }
+            if symID == symbols.optionalSym, gargs.count == 1, case .type(let inner) = gargs[0].kind {
+                return types.optional(resolveType(inner))
+            }
+            let resolvedArgs: [TypeArg] = gargs.compactMap { garg in
+                switch garg.kind {
+                case .type(let t):
+                    // If a generic arg is an identifier naming a const generic parameter or const decl,
+                    // represent it as `.const(...)` so `Regs[N]` in type position matches `Regs[N]` in expr position.
+                    if case .named(let p, let subArgs) = currentAST.arena[t].kind,
+                       p.parts.count == 1, subArgs.isEmpty {
+                        let name = p.parts[0]
+                        if let gpSym = genericScope[name], case .genericConstParam = symbols[gpSym] {
+                            return .const(.param(gpSym))
+                        }
+                        if let sym = symbols[currentModule].members[name], case .const(let c) = symbols[sym], let cv = c.value {
+                            return .const(cv)
+                        }
+                    }
+                    return .type(resolveType(t))
+                case .expr(let e): return .const(evalConstExpr(e) ?? .unevaluated("expr"))
+                case .assocBinding: return nil
+                case .row, .errorSet, .assocRow, .assocSet:
+                    unimplemented("a row or error-set argument", at: garg.span)
+                    return nil
+                }
+            }
+            if !resolvedArgs.isEmpty {
+                let expectedParams: [GenericParamInfo]
+                switch symbols[symID] {
+                case .struct(let s): expectedParams = s.genericParams
+                case .enum(let e): expectedParams = e.genericParams
+                case .protocol(let p): expectedParams = p.genericParams
+                default: expectedParams = []
+                }
+                if !expectedParams.isEmpty {
+                    if resolvedArgs.count != expectedParams.count {
+                        diagnostics.error(
+                            .typeMismatch,
+                            "`\(symbols.name(of: symID))` expects \(expectedParams.count) generic argument(s), found \(resolvedArgs.count)",
+                            at: node.span
+                        )
+                    } else {
+                        let subst = rules.buildSubstitution(params: expectedParams, args: resolvedArgs)
+                        verifyGenericBounds(params: expectedParams, subst: subst, at: node.span)
+                    }
+                }
+            }
+            return types.intern(.nominal(symID, resolvedArgs))
+
+        case .array(let countExpr, let elemExpr):
+            let elem = resolveType(elemExpr)
+            let count = evalConstExpr(countExpr) ?? .unevaluated("len")
+            return types.array(element: elem, count: count)
+
+        case .optional(let inner):
+            return types.optional(resolveType(inner))
+
+        case .tuple(let elems):
+            if elems.isEmpty { return types.unitType }
+            return types.intern(.tuple(elems.map { resolveType($0) }))
+
+        case .errorSet(let members):
+            for m in members { _ = resolveType(m) }
+            unimplemented("an error set", at: node.span)
+            return types.errorType
+
+        case .handlerPointer:
+            unimplemented("a handler pointer type", at: node.span)
+            return types.errorType
+
+        case .function(let attrs, let isNonEsc, let isLinear, let isFnPointer, let brands, let params, let effects, let ret):
+            if isLinear { unimplemented("a `linear` function type", at: node.span) }
+            if isFnPointer { unimplemented("an `fn` pointer type", at: node.span) }
+            if effects.inoutCapabilities.contains(true) {
+                unimplemented("an `inout` capability", at: node.span)
+            }
+            let savedGen = genericScope
+            for b in brands {
+                let bSym = symbols.addSymbol(.genericTypeParam(name: b, isBrand: true))
+                genericScope[b] = bSym
+            }
+            let fnParams = params.map { FnParamType(mode: $0.mode, type: resolveType($0.type)) }
+            let caps = effects.capabilities.map { resolveType($0) }
+            for (capExpr, capTy) in zip(effects.capabilities, caps) {
+                if case .nominal(let capSym, _) = types[capTy], case .struct = symbols[capSym] {
+                    symbols.markStructCapability(capSym)
+                }
+                if isCapabilityForbidden(capTy) {
+                    diagnostics.error(
+                        .forbiddenCapability,
+                        "function type cannot request forbidden capability `\(types.format(capTy, symbols: symbols))`",
+                        at: currentAST.arena[capExpr].span
+                    )
+                }
+            }
+            let th = effects.throwsType.map { resolveType($0) }
+            let retTy = resolveType(ret)
+            genericScope = savedGen
+            return types.function(
+                isSendable: attrs.contains { $0.name == "sendable" },
+                isNoPanic: attrs.contains { $0.name == "nopanic" },
+                isNonescaping: isNonEsc,
+                brands: brands,
+                params: fnParams,
+                capabilities: caps,
+                throwsType: th,
+                returnType: retTy
+            )
+
+        case .someBound(let bs):
+            return types.intern(.someBound(bs.map { resolveType($0) }))
+
+        case .dynBound(let bs):
+            return types.intern(.dynBound(bs.map { resolveType($0) }))
+
+        case .composition(let bs):
+            return types.intern(.someBound(bs.map { resolveType($0) }))
+        }
+    }
+
+    func resolveTypeSymbol(path: DottedName, span: SourceSpan) -> SymbolID? {
+        let sym: SymbolID
+        let displayName: String
+        if path.parts.count == 1 {
+            let name = path.parts[0]
+            displayName = name
+            if let found = symbols[currentModule].members[name] {
+                checkVisibility(of: found, name: name, at: span)
+                sym = found
+            } else if let found = symbols[symbols.coreModuleID].members[name] {
+                sym = found
+            } else {
+                diagnostics.error(.noMember, "cannot find type `\(name)` in scope", at: span)
+                return nil
+            }
+        } else {
+            // Qualified lookup: `model.Grants` or `probe.model.Grants`
+            let modKey = path.parts.dropLast().joined(separator: ".")
+            let memberName = path.parts.last!
+            displayName = path.joined
+            guard let modID = fileImports[currentFile]?[modKey] ?? symbols.findModule(fullName: modKey) else {
+                diagnostics.error(.noMember, "cannot find module `\(modKey)`", at: span)
+                return nil
+            }
+            guard let found = symbols[modID].members[memberName] else {
+                diagnostics.error(.noMember, "module `\(modKey)` has no member `\(memberName)`", at: span)
+                return nil
+            }
+            checkVisibility(of: found, name: memberName, at: span)
+            sym = found
+        }
+
+        switch symbols[sym] {
+        case .struct, .enum, .protocol, .builtinCapability, .genericTypeParam, .capabilityRowParam:
+            return sym
+        default:
+            diagnostics.error(.typeMismatch, "`\(displayName)` is not a type", at: span)
+            return nil
+        }
+    }
+
+    @discardableResult
+    func checkVisibility(of sym: SymbolID, name: String, at span: SourceSpan) -> Bool {
+        guard let (vis, declFile, declMod) = symbols.visibilityAndOrigin(of: sym) else {
+            return true
+        }
+        if !rules.isAccessible(
+            visibility: vis,
+            declFileID: declFile,
+            declModuleID: declMod,
+            fromFile: currentFile,
+            fromModule: currentModule
+        ) {
+            diagnostics.error(.notVisible, "`\(name)` is \(vis.rawValue) and not visible here", at: span)
+            return false
+        }
+        return true
+    }
+
+    // MARK: - Simple Constant Expression Folding (for array sizes & const generic args)
+
+    func evalConstExpr(_ exprID: ExprID) -> ConstArgValue? {
+        switch currentAST.arena[exprID].kind {
+        case .intLiteral(let raw):
+            return parseIntConstValue(raw)
+        case .boolLiteral(let b):
+            return .bool(b)
+        case .ident(let name):
+            if let gpSym = genericScope[name] {
+                return .param(gpSym)
+            }
+            if let sym = symbols[currentModule].members[name], case .const(let c) = symbols[sym] {
+                return c.value
+            }
+            return nil
+        case .member(let base, let name):
+            if case .typeOf(let tyExpr) = currentAST.arena[base].kind {
+                let ty = resolveType(tyExpr)
+                switch name {
+                case "size":
+                    if let l = rules.layout(of: ty) { return .int(Int64(l.size)) }
+                case "alignment":
+                    if let l = rules.layout(of: ty) { return .int(Int64(l.align)) }
+                case "count":
+                    if case .array(_, let count) = types[ty], let n = count.asInt { return .int(Int64(n)) }
+                default:
+                    break
+                }
+                return nil
+            }
+            if case .ident(let modName) = currentAST.arena[base].kind,
+               let modID = fileImports[currentFile]?[modName],
+               let sym = symbols[modID].members[name],
+               case .const(let c) = symbols[sym] {
+                return c.value
+            }
+            return nil
+        case .unary(.negate, let inner):
+            if case .int(let v) = evalConstExpr(inner) {
+                return .int(-v)
+            }
+            return nil
+        case .binary(let op, let lhs, let rhs):
+            let lv = evalConstExpr(lhs)
+            let rv = evalConstExpr(rhs)
+            if case .int(let l) = lv, case .int(let r) = rv {
+                switch op {
+                case .add, .wrapAdd: return .int(l &+ r)
+                case .sub, .wrapSub: return .int(l &- r)
+                case .mul, .wrapMul: return .int(l &* r)
+                case .div where r != 0: return .int(l / r)
+                case .rem where r != 0: return .int(l % r)
+                case .shl: return .int(l << r)
+                case .shr: return .int(l >> r)
+                case .bitOr: return .int(l | r)
+                case .bitAnd: return .int(l & r)
+                case .bitXor: return .int(l ^ r)
+                default: return nil
+                }
+            }
+            if let lu = asUInt64(lv), let ru = asUInt64(rv) {
+                switch op {
+                case .add, .wrapAdd: return .uint(lu &+ ru)
+                case .sub, .wrapSub: return .uint(lu &- ru)
+                case .mul, .wrapMul: return .uint(lu &* ru)
+                case .div where ru != 0: return .uint(lu / ru)
+                case .rem where ru != 0: return .uint(lu % ru)
+                case .shl: return .uint(lu << ru)
+                case .shr: return .uint(lu >> ru)
+                case .bitOr: return .uint(lu | ru)
+                case .bitAnd: return .uint(lu & ru)
+                case .bitXor: return .uint(lu ^ ru)
+                default: return nil
+                }
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    func asUInt64(_ v: ConstArgValue?) -> UInt64? {
+        switch v {
+        case .uint(let u): return u
+        case .int(let i) where i >= 0: return UInt64(i)
+        default: return nil
+        }
+    }
+
+    func parseIntConstValue(_ raw: String) -> ConstArgValue? {
+        let cleaned = raw.replacingOccurrences(of: "_", with: "")
+        let u: UInt64?
+        if cleaned.hasPrefix("0x") || cleaned.hasPrefix("0X") {
+            u = UInt64(cleaned.dropFirst(2), radix: 16)
+        } else if cleaned.hasPrefix("0o") || cleaned.hasPrefix("0O") {
+            u = UInt64(cleaned.dropFirst(2), radix: 8)
+        } else if cleaned.hasPrefix("0b") || cleaned.hasPrefix("0B") {
+            u = UInt64(cleaned.dropFirst(2), radix: 2)
+        } else {
+            u = UInt64(cleaned)
+        }
+        guard let val = u else { return nil }
+        if val <= UInt64(Int64.max) {
+            return .int(Int64(val))
+        }
+        return .uint(val)
+    }
+}

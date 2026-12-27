@@ -1,0 +1,160 @@
+import VestraCore
+import VestraDiagnostics
+import VestraSyntax
+
+// `e[...]`: instantiation or index.
+extension TypeChecker {
+    // MARK: - Bracket Application `e[...]` Disambiguation (§3)
+
+    func checkBracketApply(exprID: ExprID, baseExpr: ExprID, args: [BracketArg], at span: SourceSpan) -> TypeID {
+        let baseTy = checkExpr(baseExpr, expected: nil)
+        if baseTy == types.errorType { return types.errorType }
+
+        // 1. Built-in `.to[T]()` / `.toWrapping[T]()`
+        if case .numericConvert = pendingBuiltinCalls[baseExpr] {
+            let targetTy = args.first.map { resolveBracketArgAsType($0) } ?? types.errorType
+            pendingBuiltinCalls[exprID] = .numericConvert(targetType: targetTy)
+            return types.function(returnType: targetTy)
+        }
+
+        // 2. Generic nominal type instantiation: `Ptr[UInt32]`, `RwReg[GPU_RCSU + 0x218]`
+        if case .metatype(let inner) = types[baseTy], case .nominal(let sym, _) = types[inner] {
+            let resolvedArgs = args.map { resolveBracketArgAsTypeArg($0) }
+            let expectedParams: [GenericParamInfo]
+            switch symbols[sym] {
+            case .struct(let s): expectedParams = s.genericParams
+            case .enum(let e): expectedParams = e.genericParams
+            case .protocol(let p): expectedParams = p.genericParams
+            default: expectedParams = []
+            }
+            if !expectedParams.isEmpty {
+                if resolvedArgs.count != expectedParams.count {
+                    diagnostics.error(
+                        .typeMismatch,
+                        "`\(symbols.name(of: sym))` expects \(expectedParams.count) generic argument(s), found \(resolvedArgs.count)",
+                        at: span
+                    )
+                } else {
+                    let subst = rules.buildSubstitution(params: expectedParams, args: resolvedArgs)
+                    verifyGenericBounds(params: expectedParams, subst: subst, at: span)
+                }
+            }
+            return types.metatype(types.intern(.nominal(sym, resolvedArgs)))
+        }
+
+        // 3. Generic function/method instantiation: `mbox.setWatermark[32]()`
+        if let (fnSym, ownerArgs) = pendingGenericFunc[baseExpr], case .func(let f) = symbols[fnSym] {
+            let fnArgs = args.map { resolveBracketArgAsTypeArg($0) }
+            if fnArgs.count != f.genericParams.count {
+                diagnostics.error(
+                    .typeMismatch,
+                    "`\(f.name)` expects \(f.genericParams.count) generic argument(s), found \(fnArgs.count)",
+                    at: span
+                )
+            }
+            var subst: [SymbolID: TypeArg] = [:]
+            if let owner = f.ownerType, case .struct(let s) = symbols[owner] {
+                subst.merge(rules.buildSubstitution(params: s.genericParams, args: ownerArgs)) { _, new in new }
+            }
+            let fnSubst = rules.buildSubstitution(params: f.genericParams, args: fnArgs)
+            verifyGenericBounds(params: f.genericParams, subst: fnSubst, at: span)
+            subst.merge(fnSubst) { _, new in new }
+            calleeFuncSymbol[exprID] = fnSym
+            if isConcreteTypeArgs(fnArgs) && isConcreteTypeArgs(ownerArgs) {
+                genericInstantiations.append(GenericInstantiation(
+                    symbol: fnSym,
+                    typeArgs: fnArgs,
+                    ownerArgs: ownerArgs,
+                    span: span
+                ))
+            }
+            return funcType(of: f, subst: subst)
+        }
+
+        // 4. Indexing on array / Span / MutSpan or reflective `self[f]` (§10)
+        if let firstArg = args.first, case .arg(let callArg) = firstArg.kind {
+            let idxTy = checkExpr(callArg.expr, expected: nil)
+            if case .nominal(let idxSym, _) = types[idxTy], idxSym == symbols.fieldSym {
+                if !isInReflectiveDefault {
+                    diagnostics.error(
+                        .typeMismatch,
+                        "reflective field indexing `value[field]` is only allowed inside a `comptime` reflective default of a protocol (§10)",
+                        at: span
+                    )
+                }
+                return types.errorType
+            }
+            if !types.isInteger(idxTy) && idxTy != types.errorType {
+                diagnostics.error(.typeMismatch, "index must be an integer, found `\(types.format(idxTy, symbols: symbols))`", at: firstArg.span)
+            }
+        }
+        switch types[baseTy] {
+        case .array(let elem, _):
+            return elem
+        case .nominal(let sym, let typeArgs) where sym == symbols.spanSym || sym == symbols.mutSpanSym:
+            if case .type(let elem) = typeArgs.first { return elem }
+            return types.errorType
+        default:
+            diagnostics.error(.typeMismatch, "cannot index or instantiate type `\(types.format(baseTy, symbols: symbols))`", at: span)
+            return types.errorType
+        }
+    }
+
+    func resolveBracketArgAsType(_ arg: BracketArg) -> TypeID {
+        switch arg.kind {
+        case .type(let tyExpr):
+            return resolveType(tyExpr)
+        case .arg(let callArg):
+            return resolveExprAsType(callArg.expr)
+        case .assocBinding(_, let tyExpr):
+            return resolveType(tyExpr)
+        case .row, .errorSet, .assocRow, .assocSet:
+            unimplemented("a row or error-set argument", at: arg.span)
+            return types.errorType
+        }
+    }
+
+    func resolveBracketArgAsTypeArg(_ arg: BracketArg) -> TypeArg {
+        switch arg.kind {
+        case .type(let tyExpr):
+            return .type(resolveType(tyExpr))
+        case .assocBinding(_, let tyExpr):
+            return .type(resolveType(tyExpr))
+        case .row, .errorSet, .assocRow, .assocSet:
+            unimplemented("a row or error-set argument", at: arg.span)
+            return .type(types.errorType)
+        case .arg(let callArg):
+            if let cv = evalConstExpr(callArg.expr) {
+                return .const(cv)
+            }
+            let ty = resolveExprAsType(callArg.expr)
+            if ty != types.errorType {
+                return .type(ty)
+            }
+            return .const(.unevaluated("expr"))
+        }
+    }
+
+    func resolveExprAsType(_ exprID: ExprID) -> TypeID {
+        let node = currentAST.arena[exprID]
+        switch node.kind {
+        case .ident(let name):
+            if let prim = PrimitiveKind(rawValue: name) { return types.primitive(prim) }
+            if let gpSym = genericScope[name] { return types.intern(.typeParam(gpSym)) }
+            if let sym = symbols[currentModule].members[name] ?? symbols[symbols.coreModuleID].members[name] {
+                return types.intern(.nominal(sym, []))
+            }
+            return types.errorType
+        case .member(let base, let name):
+            if case .ident(let modName) = currentAST.arena[base].kind,
+               let modID = fileImports[currentFile]?[modName],
+               let sym = symbols[modID].members[name] {
+                checkVisibility(of: sym, name: name, at: node.span)
+                return types.intern(.nominal(sym, []))
+            }
+            return types.errorType
+        default:
+            return types.errorType
+        }
+    }
+}

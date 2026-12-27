@@ -1,0 +1,222 @@
+import VestraCore
+import VestraDiagnostics
+import VestraSyntax
+
+// Binary operators and assignability.
+extension TypeChecker {
+    // MARK: - Binary Operators & Assignability
+
+    func checkBinaryExpr(op: BinaryOp, lhs: ExprID, rhs: ExprID, expected: TypeID?, at span: SourceSpan) -> TypeID {
+        switch op {
+        case .logicalAnd, .logicalOr:
+            let l = checkExpr(lhs, expected: types.boolType)
+            let r = checkExpr(rhs, expected: types.boolType)
+            checkAssignable(from: l, to: types.boolType, at: currentAST.arena[lhs].span)
+            checkAssignable(from: r, to: types.boolType, at: currentAST.arena[rhs].span)
+            return types.boolType
+
+        case .eq, .neq, .lt, .lte, .gt, .gte:
+            let l = checkExpr(lhs, expected: nil)
+            let rExpected = (l == types.intLiteralType || l == types.floatLiteralType) ? nil : l
+            let r = checkExpr(rhs, expected: rExpected)
+            if l == types.intLiteralType || l == types.floatLiteralType {
+                if r != types.intLiteralType && r != types.floatLiteralType {
+                    checkAssignable(from: l, to: r, at: currentAST.arena[lhs].span)
+                }
+            } else {
+                checkAssignable(from: r, to: l, at: currentAST.arena[rhs].span)
+            }
+            return types.boolType
+
+        case .nilCoalesce:
+            let l = checkExpr(lhs, expected: expected.map { types.optional($0) })
+            let inner: TypeID
+            if case .optional(let w) = types[l] { inner = w } else { inner = l }
+            let r = checkExpr(rhs, expected: inner)
+            checkAssignable(from: r, to: inner, at: currentAST.arena[rhs].span)
+            return inner
+
+        case .shl, .shr:
+            let l = checkExpr(lhs, expected: expected)
+            if l != types.errorType && !types.isInteger(l) {
+                diagnostics.error(.typeMismatch, "shift operator `\(op.rawValue)` requires integer operand, found `\(types.format(l, symbols: symbols))`", at: currentAST.arena[lhs].span)
+            }
+            let r = checkExpr(rhs, expected: l == types.intLiteralType ? types.intType : l)
+            if r != types.errorType && !types.isInteger(r) {
+                diagnostics.error(.typeMismatch, "shift amount must be an integer, found `\(types.format(r, symbols: symbols))`", at: currentAST.arena[rhs].span)
+            }
+            return l
+
+        case .rangeClosed, .rangeHalfOpen:
+            let l = checkExpr(lhs, expected: nil)
+            let r = checkExpr(rhs, expected: l == types.intLiteralType ? nil : l)
+            if l != types.errorType && !types.isInteger(l) {
+                diagnostics.error(.typeMismatch, "range endpoint must be an integer, found `\(types.format(l, symbols: symbols))`", at: currentAST.arena[lhs].span)
+            }
+            if r != types.errorType && !types.isInteger(r) {
+                diagnostics.error(.typeMismatch, "range endpoint must be an integer, found `\(types.format(r, symbols: symbols))`", at: currentAST.arena[rhs].span)
+            }
+            return types.defaultLiteralType(l == types.intLiteralType ? r : l)
+
+        case .wrapAdd, .wrapSub, .wrapMul, .bitAnd, .bitOr, .bitXor:
+            let l = checkExpr(lhs, expected: expected)
+            let rExp = (l == types.intLiteralType) ? expected : l
+            let r = checkExpr(rhs, expected: rExp)
+            let result = (l == types.intLiteralType && types.isInteger(r)) ? r : l
+            if result != types.errorType && !types.isInteger(result) {
+                diagnostics.error(.typeMismatch, "operator `\(op.rawValue)` requires integer operands, found `\(types.format(result, symbols: symbols))`", at: span)
+            } else if l != types.intLiteralType {
+                checkAssignable(from: r, to: l, at: currentAST.arena[rhs].span)
+            }
+            return result
+
+        case .add, .sub, .mul, .div, .rem:
+            let l = checkExpr(lhs, expected: expected)
+            let rExp = (l == types.intLiteralType || l == types.floatLiteralType) ? expected : l
+            let r = checkExpr(rhs, expected: rExp)
+            let result: TypeID
+            if l == types.intLiteralType && types.isInteger(r) { result = r }
+            else if l == types.floatLiteralType && types.isFloat(r) { result = r }
+            else { result = l }
+            if result != types.errorType && !types.isNumeric(result) {
+                diagnostics.error(.typeMismatch, "arithmetic operator `\(op.rawValue)` requires numeric operands, found `\(types.format(result, symbols: symbols))`", at: span)
+            } else if l != types.intLiteralType && l != types.floatLiteralType {
+                checkAssignable(from: r, to: l, at: currentAST.arena[rhs].span)
+            }
+            return result
+        }
+    }
+
+    func isAssignable(from src: TypeID, to dst: TypeID) -> Bool {
+        if src == dst || src == types.errorType || dst == types.errorType || src == types.neverType {
+            return true
+        }
+        // `dyn P` / `some P` existential & opaque coercion (§7.3)
+        if case .dynBound(let bounds) = types[dst] {
+            // Branded values cannot be erased into `dyn P` (§7.4).
+            if !activeSkolems.isEmpty && typeContainsAnySymbol(src, in: activeSkolems) {
+                return false
+            }
+            return bounds.allSatisfy { b in
+                if case .nominal(let pSym, _) = types[b] {
+                    return rules.conforms(src, to: pSym, typeParamBounds: typeParamBounds)
+                }
+                return false
+            }
+        }
+        if case .someBound(let bounds) = types[dst] {
+            return bounds.allSatisfy { b in
+                if case .nominal(let pSym, _) = types[b] {
+                    return rules.conforms(src, to: pSym, typeParamBounds: typeParamBounds)
+                }
+                return false
+            }
+        }
+        // Distinct type parameters and rank-2 brands NEVER unify unless identical (`src == dst` above).
+        if case .typeParam = types[src] { return false }
+        if case .typeParam = types[dst] { return false }
+        // `T` -> `T?` implicit optional wrapping (§9)
+        if case .optional(let inner) = types[dst] {
+            if case .optional(let srcInner) = types[src], srcInner == types.errorType {
+                return true // `nil` literal
+            }
+            if isAssignable(from: src, to: inner) {
+                return true
+            }
+        }
+        // Typed numeric literals (§4.1)
+        if src == types.intLiteralType && types.isInteger(dst) { return true }
+        if src == types.floatLiteralType && types.isFloat(dst) { return true }
+        // StrConst -> Str (§4.4)
+        if src == types.strConstType && dst == types.strType { return true }
+        // MutSpan[T] -> Span[T] implicit read-downgrade (§9)
+        if case .nominal(let s1, let a1) = types[src],
+           case .nominal(let s2, let a2) = types[dst],
+           s1 == symbols.mutSpanSym && s2 == symbols.spanSym,
+           a1.count == 1 && a2.count == 1,
+           case .type(let t1) = a1[0], case .type(let t2) = a2[0] {
+            return isAssignable(from: t1, to: t2)
+        }
+        // Nominal with same symbol & compatible args
+        if case .nominal(let s1, let a1) = types[src], case .nominal(let s2, let a2) = types[dst], s1 == s2 {
+            if a1.count != a2.count { return false }
+            return zip(a1, a2).allSatisfy { x, y in
+                switch (x, y) {
+                case (.type(let t1), .type(let t2)): return isAssignable(from: t1, to: t2)
+                case (.const(let c1), .const(let c2)):
+                    if case .param = c1 { return true }
+                    if case .param = c2 { return true }
+                    return c1 == c2
+                default: return false
+                }
+            }
+        }
+        // Array compatibility
+        if case .array(let e1, let c1) = types[src], case .array(let e2, let c2) = types[dst] {
+            let countOk: Bool
+            switch (c1, c2) {
+            case (.param, _), (_, .param): countOk = true
+            default: countOk = (c1 == c2)
+            }
+            return countOk && isAssignable(from: e1, to: e2)
+        }
+        // Tuple compatibility
+        if case .tuple(let e1) = types[src], case .tuple(let e2) = types[dst], e1.count == e2.count {
+            return zip(e1, e2).allSatisfy { isAssignable(from: $0, to: $1) }
+        }
+        // Function compatibility (allow non-sendable closure literal in Phase 2; full Sendable capture check in Phase 3)
+        if case .function(_, _, _, _, let p1, _, _, let r1) = types[src],
+           case .function(_, _, _, _, let p2, _, _, let r2) = types[dst],
+           p1.count == p2.count {
+            return zip(p1, p2).allSatisfy { isAssignable(from: $0.type, to: $1.type) }
+                && isAssignable(from: r1, to: r2)
+        }
+        return false
+    }
+
+    /// §5.4: Using a function as a value of a function type is legal only if every source
+    /// its own signature gives its result or error is also a source under the function type.
+    func checkFunctionValueViewBounds(exprID: ExprID, targetType: TypeID, at span: SourceSpan) {
+        guard case .function(_, _, _, _, let targetParams, _, let targetThrows, let targetRet) = types[targetType] else {
+            return
+        }
+        let resultOrErrorMayBeNonescaping = !rules.isEscapable(targetRet)
+            || (targetThrows.map { !rules.isEscapable($0) } ?? false)
+        guard resultOrErrorMayBeNonescaping else { return }
+
+        guard let fnSym = calleeFuncSymbol[exprID], case .func(let f) = symbols[fnSym] else { return }
+        for (i, origParam) in f.params.enumerated() where i < targetParams.count {
+            guard origParam.mode == .read && targetParams[i].mode == .read else { continue }
+            let origExempt = isDeclaredTypeExemptFromViewBound(origParam.type)
+            let targetExempt = isDeclaredTypeExemptFromViewBound(targetParams[i].type)
+            if !origExempt && targetExempt {
+                diagnostics.error(
+                    .typeMismatch,
+                    "cannot use `\(f.name)` as `\(types.format(targetType, symbols: symbols))`: parameter `\(origParam.name)` bounds the result under `\(f.name)`'s signature but is exempt under the target function type (§5.4)",
+                    at: span
+                )
+            }
+        }
+    }
+
+    func isDeclaredTypeExemptFromViewBound(_ ty: TypeID) -> Bool {
+        switch types[ty] {
+        case .primitive(let p):
+            return p != .str
+        case .nominal(let sym, _):
+            return sym == symbols.ptrSym || sym == symbols.mutPtrSym
+        default:
+            return false
+        }
+    }
+
+    func checkAssignable(from src: TypeID, to dst: TypeID, at span: SourceSpan) {
+        if !isAssignable(from: src, to: dst) {
+            diagnostics.error(
+                .typeMismatch,
+                "cannot assign value of type `\(types.format(src, symbols: symbols))` to expected type `\(types.format(dst, symbols: symbols))`",
+                at: span
+            )
+        }
+    }
+}

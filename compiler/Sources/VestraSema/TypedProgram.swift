@@ -1,0 +1,102 @@
+import VestraCore
+import VestraDiagnostics
+import VestraSyntax
+
+/// A concrete generic function or method instantiation recorded during type checking
+/// so `VestraComptime` can execute `comptime { assert(...) }` on every instantiation (§10).
+public struct GenericInstantiation: Hashable, Sendable {
+    public let symbol: SymbolID
+    public let typeArgs: [TypeArg]
+    public let ownerArgs: [TypeArg]
+    public let span: SourceSpan
+
+    public init(symbol: SymbolID, typeArgs: [TypeArg], ownerArgs: [TypeArg] = [], span: SourceSpan) {
+        self.symbol = symbol
+        self.typeArgs = typeArgs
+        self.ownerArgs = ownerArgs
+        self.span = span
+    }
+}
+
+/// A `derive(P1, P2) for T` site validated by Sema and expanded by `VestraComptime` (§10).
+public struct DeriveSite: Sendable {
+    public let fileID: FileID
+    public let moduleID: ModuleID
+    public let protocolSyms: [SymbolID]
+    public let targetType: TypeID
+    public let span: SourceSpan
+
+    public init(fileID: FileID, moduleID: ModuleID, protocolSyms: [SymbolID], targetType: TypeID, span: SourceSpan) {
+        self.fileID = fileID
+        self.moduleID = moduleID
+        self.protocolSyms = protocolSyms
+        self.targetType = targetType
+        self.span = span
+    }
+}
+
+/// A conformance to a protocol that declares `comptime { ... }` requirements (§7.3, §10).
+public struct ProtocolComptimeCheck: Sendable {
+    public let protocolSym: SymbolID
+    public let targetType: TypeID
+    public let span: SourceSpan
+
+    public init(protocolSym: SymbolID, targetType: TypeID, span: SourceSpan) {
+        self.protocolSym = protocolSym
+        self.targetType = targetType
+        self.span = span
+    }
+}
+
+/// Side-table output of semantic analysis (Phase 2+), consumed by Comptime (Phase 4) and VIL (Phase 5).
+public final class TypedProgram {
+    public let target: TargetConfig
+    public let types: TypeTable
+    public let symbols: SymbolTable
+    public let rules: SemaRules
+    public let asts: [FileID: SourceFileAST]
+    public let fileOrder: [FileID]
+    public let fileModules: [FileID: ModuleID]
+    public let fileImports: [FileID: [String: ModuleID]]
+    public let declSymbols: [FileID: [DeclID: SymbolID]]
+    public let symbolDecls: [SymbolID: (fileID: FileID, declID: DeclID)]
+    public let exprTypes: [FileID: [ExprID: TypeID]]
+    public let calleeFuncSymbols: [FileID: [ExprID: SymbolID]]
+    public let genericInstantiations: [GenericInstantiation]
+    public let deriveSites: [DeriveSite]
+    public let protocolComptimeChecks: [ProtocolComptimeCheck]
+
+    public init(
+        target: TargetConfig,
+        types: TypeTable,
+        symbols: SymbolTable,
+        rules: SemaRules,
+        asts: [FileID: SourceFileAST],
+        fileOrder: [FileID],
+        fileModules: [FileID: ModuleID],
+        fileImports: [FileID: [String: ModuleID]],
+        declSymbols: [FileID: [DeclID: SymbolID]],
+        symbolDecls: [SymbolID: (fileID: FileID, declID: DeclID)],
+        exprTypes: [FileID: [ExprID: TypeID]],
+        calleeFuncSymbols: [FileID: [ExprID: SymbolID]],
+        genericInstantiations: [GenericInstantiation],
+        deriveSites: [DeriveSite],
+        protocolComptimeChecks: [ProtocolComptimeCheck]
+    ) {
+        self.target = target
+        self.types = types
+        self.symbols = symbols
+        self.rules = rules
+        self.asts = asts
+        self.fileOrder = fileOrder
+        self.fileModules = fileModules
+        self.fileImports = fileImports
+        self.declSymbols = declSymbols
+        self.symbolDecls = symbolDecls
+        self.exprTypes = exprTypes
+        self.calleeFuncSymbols = calleeFuncSymbols
+        self.genericInstantiations = genericInstantiations
+        self.deriveSites = deriveSites
+        self.protocolComptimeChecks = protocolComptimeChecks
+    }
+}

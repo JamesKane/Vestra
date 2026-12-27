@@ -146,7 +146,7 @@ public struct SemaRules {
         case .tuple(let elems):
             return types.intern(.tuple(elems.map { substitute($0, with: subst) }))
         case .function(let s, let np, let ne, let br, let ps, let caps, let th, let ret):
-            return types.intern(.function(
+            return types.function(
                 isSendable: s,
                 isNoPanic: np,
                 isNonescaping: ne,
@@ -155,7 +155,7 @@ public struct SemaRules {
                 capabilities: caps.map { substitute($0, with: subst) },
                 throwsType: th.map { substitute($0, with: subst) },
                 returnType: substitute(ret, with: subst)
-            ))
+            )
         default:
             return typeID
         }
