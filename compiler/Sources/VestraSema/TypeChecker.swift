@@ -41,6 +41,10 @@ public final class TypeChecker {
     var isInComptimeContext: Bool = false
     var isInReflectiveDefault: Bool = false
     var currentReturnType: TypeID
+    /// Inside a closure whose result is still to be inferred: whether it is, and what
+    /// its first `return` gave.
+    var isReturnOpen = false
+    var returnedType: TypeID?
     var currentThrowsType: TypeID? = nil
     /// The capabilities in scope, each with whether it is bound `inout`.
     var activeCapabilities: [TypeID: Bool] = [:]

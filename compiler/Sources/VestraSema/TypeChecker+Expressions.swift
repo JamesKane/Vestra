@@ -350,7 +350,29 @@ extension TypeChecker {
             }
             let savedAsm = asmHere, suspendingBefore = suspendingCalls.count
             asmHere = []
-            let bodyTy = checkBlock(body, expected: expectedRet)
+            // `return` leaves the closure, not the function around it.
+            let savedReturn = currentReturnType, savedOpenReturn = isReturnOpen, savedReturned = returnedType
+            isReturnOpen = expectedRet == nil
+            returnedType = nil
+            currentReturnType = expectedRet ?? types.errorType
+            var bodyTy = checkBlock(body, expected: expectedRet)
+            let bodyEnd = body.statements.last.map { currentAST.arena[$0].span } ?? body.span
+            if let ret = expectedRet {
+                // An empty body, or one that ends in a statement, gives `Unit`.
+                if body.statements.allSatisfy({ completes($0) }) { checkAssignable(from: bodyTy, to: ret, at: bodyEnd) }
+            } else if let returned = returnedType {
+                if bodyTy == types.neverType {
+                    bodyTy = returned
+                } else {
+                    checkAssignable(from: bodyTy, to: returned, at: bodyEnd)
+                }
+            }
+            currentReturnType = savedReturn
+            isReturnOpen = savedOpenReturn
+            returnedType = savedReturned
+            if hasExpectedSignature && params.count != expectedParamTypes.count {
+                diagnostics.error(.typeMismatch, "the closure takes \(params.count) parameter(s) where \(expectedParamTypes.count) are expected", at: node.span)
+            }
             checkAsm(row: expectedRow + (inferredRow ?? []), suspends: suspendingCalls.count > suspendingBefore)
             asmHere = savedAsm
             let bodyRow = inferredRow ?? [], bodyErrors = inferredErrors ?? []

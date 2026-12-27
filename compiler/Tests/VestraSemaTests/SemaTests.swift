@@ -669,7 +669,7 @@ func shared[using C: Shareable](_ body: nonescaping () using C -> Unit) using C 
     }
     func g() -> Int { retry({ 1 }) }
     func h() using Db throws(DbError) -> Int { try retry(query) }
-    func i(_ d: sink Db) { with Db = d { retry({ using (Db) => 1 }) } }
+    func i(_ d: sink Db) { with Db = d { _ = retry({ using (Db) => 1 }) } }
     """)])
     #expect(!ok.hasErrors, "\(ok.renderAll(using: okSm))")
 
@@ -982,5 +982,26 @@ struct Guard { var n: Int
     for body in bad {
         let (_, diags, _) = checkSources(files: [("s5.vst", prelude + body)])
         #expect(diags.diagnostics.contains { $0.tag == .suspendingRecursion }, "\(body)")
+    }
+}
+
+@Test func closureResultsAndDroppedResultsAreChecked() {
+    let head = "module m\nfunc run(_ f: nonescaping () -> Int) -> Int { f() }\nfunc two() -> Int { 2 }\n"
+    let (_, ok, sm) = checkSources(files: [("ok.vst", head + """
+    func f() -> StrConst { _ = run({ return 1 }); "" }
+    @discardable func quiet() -> Int { 1 }
+    func g() { quiet()
+     _ = two() }
+    """)])
+    #expect(!ok.hasErrors, "\(ok.renderAll(using: sm))")
+    for bad in [
+        "func f() { _ = run({ \"a\" }) }",
+        "func f() -> StrConst { _ = run({ return \"s\" }); \"\" }",
+        "func f() { _ = run({ a => 1 }) }",
+        "func f() { two() }",
+        "func f() { two()\n let x = 1 }",
+    ] {
+        let (_, diag, _) = checkSources(files: [("bad.vst", head + bad)])
+        #expect(diag.hasErrors, "\(bad)")
     }
 }

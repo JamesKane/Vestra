@@ -305,16 +305,31 @@ extension TypeChecker {
                 reported = true
             }
             lastTy = checkStmt(stmtID, expectedExprType: isLast ? expected : nil)
+            if !isLast || expected == types.unitType { checkDropped(stmtID, lastTy) }
             if reachable { reachable = completes(stmtID) }
         }
         popScope()
         return lastTy
     }
 
+    /// §7.1: a result that is not `Unit` is not silently dropped.
+    private func checkDropped(_ stmtID: StmtID, _ type: TypeID) {
+        guard case .expr(let expr) = currentAST.arena[stmtID].kind,
+              type != types.unitType, type != types.neverType, type != types.errorType else { return }
+        var callee = expr
+        while case .try(_, let inner) = currentAST.arena[callee].kind { callee = inner }
+        if case .call(let called, _) = currentAST.arena[callee].kind, let sym = calleeFuncSymbol[called],
+           case .func(let f) = symbols[sym], f.attributes.contains(where: { $0.name == "discardable" }) {
+            // A `Result` or a `linear` value is never dropped this way.
+            if rules.conforms(type, to: symbols.discardableProtoSym, typeParamBounds: typeParamBounds), resultParts(type) == nil { return }
+        }
+        diagnostics.error(.typeMismatch, "a `\(types.format(type, symbols: symbols))` is dropped: write `_ = ...`, or mark the function `@discardable` (§7.1)", at: currentAST.arena[expr].span)
+    }
+
     // MARK: - Completion (§7.1)
 
     /// Whether control can pass the statement, which has just been checked.
-    private func completes(_ stmtID: StmtID) -> Bool {
+    func completes(_ stmtID: StmtID) -> Bool {
         switch currentAST.arena[stmtID].kind {
         case .return, .break, .continue: return false
         case .binding(_, _, _, let value), .discard(let value), .expr(let value): return completes(expr: value)
@@ -432,7 +447,14 @@ extension TypeChecker {
             if deferLoopBase != nil {
                 diagnostics.error(.typeMismatch, "`return` cannot leave a `defer` block", at: node.span)
             }
-            if let expr {
+            if isReturnOpen {
+                let got = expr.map { checkExpr($0, expected: returnedType) } ?? types.unitType
+                if let first = returnedType {
+                    checkAssignable(from: got, to: first, at: node.span)
+                } else {
+                    returnedType = types.defaultLiteralType(got)
+                }
+            } else if let expr {
                 let got = checkExpr(expr, expected: currentReturnType)
                 checkAssignable(from: got, to: currentReturnType, at: currentAST.arena[expr].span)
             } else if currentReturnType != types.unitType && currentReturnType != types.errorType {
