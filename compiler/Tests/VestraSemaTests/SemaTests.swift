@@ -578,7 +578,7 @@ private func checkSources(libs: [(String, String)] = [], files: [(String, String
     }
     """)])
     #expect(bad.diagnostics.contains { $0.tag == .typeMismatch })
-    #expect(bad.diagnostics.contains { $0.tag == .forbiddenCapability })
+    #expect(bad.diagnostics.contains { $0.tag == .missingCapability })
 }
 
 private let errorTypes = """

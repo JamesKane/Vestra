@@ -1142,11 +1142,11 @@ extension TypeChecker {
                     inferredRow?.append(entry)
                     continue
                 }
-                diagnostics.error(.forbiddenCapability, "call requires capability `\(name)` which is not in scope", at: span)
+                diagnostics.error(isCapabilityForbidden(entry.cap) ? .forbiddenCapability : .missingCapability, "call requires capability `\(name)` which is not in scope", at: span)
                 continue
             }
             if entry.isInout && !isInout {
-                diagnostics.error(.forbiddenCapability, "call requires `inout \(name)`, but it is bound `read`", at: span)
+                diagnostics.error(.missingCapability, "call requires `inout \(name)`, but it is bound `read`", at: span)
             }
         }
     }
@@ -1158,7 +1158,7 @@ extension TypeChecker {
         }
         let label = names.joined(separator: " or ")
         diagnostics.error(
-            .forbiddenCapability,
+            capTypes.allSatisfy { isCapabilityForbidden($0) } ? .forbiddenCapability : .missingCapability,
             "\(operation) requires capability `\(label)`",
             at: span
         )
