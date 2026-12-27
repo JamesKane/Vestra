@@ -514,4 +514,10 @@ struct VILTests {
         #expect(checkVIL(head + "func h(_ x: inout Int) -> nonescaping () -> Unit { { x = 1 } }").2.hasErrors)
         #expect(!checkVIL(head + "func g() { let v = V(a: 0)\n use_(v) }").2.hasErrors)
     }
+
+    @Test func deinitBodiesAreCheckedLikeAnyOther() {
+        let head = "module m\nunique struct U {}\nfunc eat(_ u: sink U) {}\n"
+        #expect(checkVIL(head + "struct D { deinit { let u = U()\n eat(u)\n eat(u) } }").2.hasErrors)
+        #expect(checkVIL(head + "struct P { @nopanic deinit { panic(\"x\") } }").2.hasErrors)
+    }
 }

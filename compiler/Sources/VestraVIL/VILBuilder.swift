@@ -45,6 +45,9 @@ public final class VILBuilder {
             let sSym = program.declSymbols[fileID]?[declID]
             let selfTy = sSym.map { nominalSelfType($0) }
             for m in s.members {
+                if case .deinit(let attributes, _, let body, let span) = m, let owner = sSym, let selfTy {
+                    out.append(buildDeinit(body, attributes: attributes, owner: owner, selfType: selfTy, span: span, fileID: fileID, ast: ast, moduleID: moduleID))
+                }
                 if case .decl(let mDeclID) = m,
                    case .function(let fn) = ast.arena[mDeclID].kind,
                    fn.body != nil,
@@ -57,6 +60,9 @@ public final class VILBuilder {
             let eSym = program.declSymbols[fileID]?[declID]
             let selfTy = eSym.map { nominalSelfType($0) }
             for m in e.members {
+                if case .deinit(let attributes, _, let body, let span) = m, let owner = eSym, let selfTy {
+                    out.append(buildDeinit(body, attributes: attributes, owner: owner, selfType: selfTy, span: span, fileID: fileID, ast: ast, moduleID: moduleID))
+                }
                 if case .decl(let mDeclID) = m,
                    case .function(let fn) = ast.arena[mDeclID].kind,
                    fn.body != nil,
@@ -118,6 +124,51 @@ public final class VILBuilder {
             return nominalSelfType(sym)
         }
         return nil
+    }
+
+    /// A `deinit` body, checked like a method that reads `self`.
+    private func buildDeinit(
+        _ body: Block, attributes: [Attribute], owner: SymbolID, selfType: TypeID, span: SourceSpan,
+        fileID: FileID, ast: SourceFileAST, moduleID: ModuleID
+    ) -> VILFunction {
+        let vilFn = VILFunction(
+            name: "\(program.symbols.name(of: owner)).deinit",
+            symbol: owner,
+            fileID: fileID,
+            moduleID: moduleID,
+            isNoPanic: attributes.contains { $0.name == "nopanic" },
+            isPanicHandler: false,
+            isInterrupt: false,
+            returnType: program.types.unitType,
+            throwsType: nil,
+            boundedEntries: [],
+            span: span
+        )
+        var typeParamBounds: [SymbolID: [TypeID]] = [:]
+        let generics: [GenericParamInfo]
+        switch program.symbols[owner] {
+        case .struct(let s): generics = s.genericParams
+        case .enum(let e): generics = e.genericParams
+        default: generics = []
+        }
+        for gp in generics {
+            switch gp.kind {
+            case .type(let bounds), .errorSet(let bounds): typeParamBounds[gp.symbol] = bounds
+            case .constant, .capabilityRow: break
+            }
+        }
+        let ctx = FnLowerCtx(
+            builder: self, fn: vilFn, ast: ast, fileID: fileID, moduleID: moduleID,
+            typeParamBounds: typeParamBounds, outerScopes: nil)
+        let selfLocal = ctx.declareLocal(name: "self", type: selfType, isMutable: false, kind: .param(mode: .read), span: span)
+        ctx.emit(.initPlace(Place(root: selfLocal), value: .constant("param"), isNilInit: false, span: span))
+        _ = ctx.lowerBlock(body, expectedResult: false, resultIsDynBorrow: false)
+        if !ctx.currentBlockTerminated {
+            ctx.emitAllScopeExits(downTo: 0, span: body.span)
+            ctx.terminate(.returnValue(nil, span: body.span))
+        }
+        vilFn.computePredecessors()
+        return vilFn
     }
 
     private func buildFunction(
