@@ -13,6 +13,8 @@ public final class TypeChecker {
     var allASTs: [FileID: SourceFileAST] = [:]
     var fileModules: [FileID: ModuleID] = [:]
     var fileImports: [FileID: [String: ModuleID]] = [:]
+    /// Short names that two imports of a file share, with the modules they could mean.
+    var ambiguousImports: [FileID: [String: [String]]] = [:]
     var fileForbids: [FileID: Set<TypeID>] = [:]
     var moduleForbids: [ModuleID: Set<TypeID>] = [:]
     var declSymbols: [FileID: [DeclID: SymbolID]] = [:]

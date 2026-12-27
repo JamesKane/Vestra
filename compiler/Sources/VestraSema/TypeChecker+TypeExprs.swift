@@ -344,7 +344,7 @@ extension TypeChecker {
             let modKey = path.parts.dropLast().joined(separator: ".")
             let memberName = path.parts.last!
             displayName = path.joined
-            guard let modID = fileImports[currentFile]?[modKey] ?? symbols.findModule(fullName: modKey) else {
+            guard let modID = importedModule(modKey, at: span) ?? symbols.findModule(fullName: modKey) else {
                 diagnostics.error(.noMember, "cannot find module `\(modKey)`", at: span)
                 return nil
             }
@@ -420,7 +420,7 @@ extension TypeChecker {
                 return .int(Int64(target.pointerBits))
             }
             if case .ident(let modName) = currentAST.arena[base].kind,
-               let modID = fileImports[currentFile]?[modName],
+               let modID = importedModule(modName, at: currentAST.arena[base].span),
                let sym = symbols[modID].members[name],
                case .const(let c) = symbols[sym] {
                 return c.value

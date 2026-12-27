@@ -93,14 +93,14 @@ extension TypeChecker {
         } else {
             let modKey = path.parts.dropLast().joined(separator: ".")
             let member = path.parts.last!
-            targetSym = (fileImports[currentFile]?[modKey] ?? symbols.findModule(fullName: modKey))
+            targetSym = (importedModule(modKey, at: path.span) ?? symbols.findModule(fullName: modKey))
                 .flatMap { symbols[$0].members[member] }
         }
         // `Type.method` (§12.3).
         if targetSym == nil && path.parts.count >= 2 {
             let prefix = Array(path.parts.dropLast(2))
             let module = prefix.isEmpty ? currentModule
-                : fileImports[currentFile]?[prefix.joined(separator: ".")] ?? symbols.findModule(fullName: prefix.joined(separator: "."))
+                : importedModule(prefix.joined(separator: "."), at: path.span) ?? symbols.findModule(fullName: prefix.joined(separator: "."))
             if let module, let owner = symbols[module].members[path.parts[path.parts.count - 2]]
                 ?? (prefix.isEmpty ? symbols[symbols.coreModuleID].members[path.parts[0]] : nil) {
                 switch symbols[owner] {

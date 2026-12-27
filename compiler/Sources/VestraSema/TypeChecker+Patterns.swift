@@ -200,7 +200,7 @@ extension TypeChecker {
         guard let name = path.parts.last else { return }
         let owner = DottedName(parts: Array(path.parts.dropLast()), span: path.span)
         var constant: SymbolID? = nil
-        if let module = fileImports[currentFile]?[owner.parts.joined(separator: ".")] {
+        if let module = importedModule(owner.parts.joined(separator: "."), at: span) {
             constant = symbols[module].members[name]
         } else if let sym = resolveTypeSymbol(path: owner, span: span) {
             switch symbols[sym] {

@@ -145,7 +145,10 @@ extension TypeChecker {
             }
         }
         switch types[baseTy] {
-        case .array(let elem, _):
+        case .array(let elem, let count):
+            if let n = count.asInt, args.count == 1, case .arg(let index) = args[0].kind {
+                checkConstantIndex(index.expr, of: n)
+            }
             return elem
         case .nominal(let sym, let typeArgs) where sym == symbols.spanSym || sym == symbols.mutSpanSym:
             if case .type(let elem) = typeArgs.first { return elem }
@@ -231,7 +234,7 @@ extension TypeChecker {
             return types.errorType
         case .member(let base, let name):
             if case .ident(let modName) = currentAST.arena[base].kind,
-               let modID = fileImports[currentFile]?[modName],
+               let modID = importedModule(modName, at: node.span),
                let sym = symbols[modID].members[name] {
                 checkVisibility(of: sym, name: name, at: node.span)
                 return types.intern(.nominal(sym, []))

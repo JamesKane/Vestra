@@ -18,7 +18,7 @@ extension TypeChecker {
     }
 
     /// The exact value of an expression made of literals and `const` names.
-    private func exactValue(_ expr: ExprID) -> Decimal? {
+    func exactValue(_ expr: ExprID) -> Decimal? {
         switch currentAST.arena[expr].kind {
         case .intLiteral(let raw):
             switch parseIntConstValue(raw) {
@@ -69,6 +69,12 @@ extension TypeChecker {
         guard !isInComptimeContext, let range = bounds(of: type), let value = exactValue(expr),
               value < range.low || value > range.high else { return }
         diagnostics.error(.typeMismatch, "this constant is \(value), which does not fit `\(range.name)` (§4.1)", at: currentAST.arena[expr].span)
+    }
+
+    /// A constant index names an element the array has.
+    func checkConstantIndex(_ index: ExprID, of count: Int) {
+        guard !isInComptimeContext, let value = exactValue(index), value < 0 || value >= Decimal(count) else { return }
+        diagnostics.error(.typeMismatch, "index \(value) is out of bounds for an array of \(count) (§4.1)", at: currentAST.arena[index].span)
     }
 
     /// The amount of a shift, where it is constant.

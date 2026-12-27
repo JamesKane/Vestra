@@ -146,6 +146,7 @@ extension TypeChecker {
                 diagnostics.error(.typeMismatch, "a `@thread_local static` is reached only by `\(local.info.name).access(f)` (§4.3)", at: node.span)
                 return types.errorType
             }
+            if let module = fullModuleName(baseExpr, name) { return types.intern(.module(module)) }
             let found = checkMemberAccess(exprID: exprID, baseExpr: baseExpr, name: name, isOptionalChain: false, at: node.span)
             return caseWithoutPayload(found, exprID: exprID, expected: expected, at: node.span)
 
@@ -751,7 +752,7 @@ extension TypeChecker {
             }
             return valueTypeOfSymbol(sym, exprID: exprID)
         }
-        if let modID = fileImports[currentFile]?[name] {
+        if let modID = importedModule(name, at: span) {
             return types.intern(.module(modID))
         }
         if let prim = PrimitiveKind(rawValue: name) {
@@ -1052,5 +1053,25 @@ extension TypeChecker {
             at: span
         )
         return nil
+    }
+}
+
+extension TypeChecker {
+    /// `base.name` as the full name of an imported module, such as `a.log`.
+    private func fullModuleName(_ base: ExprID, _ name: String) -> ModuleID? {
+        var parts = [name], expr = base
+        while true {
+            switch currentAST.arena[expr].kind {
+            case .member(let inner, let part):
+                parts.append(part)
+                expr = inner
+            case .ident(let first):
+                guard lookupLocal(first) == nil, genericScope[first] == nil, symbols[currentModule].members[first] == nil else { return nil }
+                parts.append(first)
+                return fileImports[currentFile]?[parts.reversed().joined(separator: ".")]
+            default:
+                return nil
+            }
+        }
     }
 }

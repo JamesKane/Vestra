@@ -302,6 +302,17 @@ extension TypeChecker {
             }
         }
         // A numeric literal waits for the other arguments that are not closures.
+        func isArray(_ type: TypeID) -> Bool {
+            if case .array = types[type] { return true }
+            return false
+        }
+        func takesShiftAmount(_ found: TypeID, as wanted: TypeID) -> Bool {
+            if case .array(_, let lanes) = types[wanted] {
+                guard case .array(let elem, let count) = types[found] else { return false }
+                return count == lanes && types.isInteger(elem)
+            }
+            return types.isInteger(found) && found != types.intLiteralType
+        }
         func rank(_ i: Int) -> Int {
             inferenceRank(args[i].expr)
         }
@@ -340,9 +351,11 @@ extension TypeChecker {
             }
             var paramTy = rules.substitute(param.type, with: inferredSubst)
             // §4.1: the amount of `shiftedWrapping` may be of any integer type.
-            if paramTy == types.intType, case .member(_, "shiftedWrapping") = currentAST.arena[calleeExpr].kind {
+            // On a vector it is one amount for each lane (§11).
+            if case .member(_, "shiftedWrapping") = currentAST.arena[calleeExpr].kind,
+               paramTy == types.intType || isArray(paramTy) && !needsContext(arg.expr) {
                 let found = checkExpr(arg.expr, expected: nil)
-                if types.isInteger(found) && found != types.intLiteralType {
+                if takesShiftAmount(found, as: paramTy) {
                     paramTy = found
                     fnParams[slot] = FnParamType(mode: fnParams[slot].mode, type: found)
                 }

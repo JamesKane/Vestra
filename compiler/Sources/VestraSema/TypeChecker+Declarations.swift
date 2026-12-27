@@ -203,6 +203,8 @@ extension TypeChecker {
         currentModule = fileModules[ast.fileID]!
         currentAST = ast
         var map: [String: ModuleID] = [:]
+        var shortNames: [String: [String]] = [:]
+        var fullNames: Set<String> = []
         for imp in ast.imports {
             validateWhenAttributes(imp.attributes)
             // An import gated out by `@when` is not looked for (§10).
@@ -217,9 +219,16 @@ extension TypeChecker {
                 let short = imp.path.parts.last ?? full
                 map[short] = modID
                 map[full] = modID
+                fullNames.insert(full)
+                if shortNames[short]?.contains(full) != true { shortNames[short, default: []].append(full) }
             } else {
                 diagnostics.error(.noMember, "cannot find module `\(full)`", at: imp.span)
             }
+        }
+        // A full name is never ambiguous.
+        ambiguousImports[ast.fileID] = shortNames.filter { $0.value.count > 1 && !fullNames.contains($0.key) }
+        for (short, modules) in shortNames where fullNames.contains(short) && modules.count > 1 {
+            map[short] = symbols.findModule(fullName: short)
         }
         fileImports[ast.fileID] = map
 
@@ -245,6 +254,14 @@ extension TypeChecker {
         }
         fileForbids[ast.fileID] = forbidden
         moduleForbids[currentModule, default: []].formUnion(forbidden)
+    }
+
+    /// The module an import of this file gives `name`.
+    func importedModule(_ name: String, at span: SourceSpan) -> ModuleID? {
+        if let modules = ambiguousImports[currentFile]?[name] {
+            diagnostics.error(.noMember, "`\(name)` could be \(modules.map { "`\($0)`" }.joined(separator: " or ")): use the full name (§10)", at: span)
+        }
+        return fileImports[currentFile]?[name]
     }
 
     /// Runs `check` now, or once the declarations have all been resolved, with

@@ -89,7 +89,7 @@ extension TypeChecker {
                     return types.function(returnType: elem)
                 }
                 if name == "shiftedWrapping" && types.isInteger(elem) {
-                    return types.function(isNoPanic: true, params: [FnParamType(mode: .read, type: types.intType)], returnType: baseTy)
+                    return types.function(isNoPanic: true, params: [FnParamType(mode: .read, type: baseTy)], returnType: baseTy)
                 }
                 if name == "mulAdd" && types.isFloat(elem) {
                     return types.function(isNoPanic: true, params: [FnParamType(mode: .read, type: baseTy), FnParamType(mode: .read, type: baseTy)], returnType: baseTy)

@@ -1,0 +1,74 @@
+import Testing
+import VestraComptime
+import VestraCore
+import VestraDiagnostics
+import VestraSema
+import VestraSyntax
+import VestraVIL
+
+/// Every error of a program, each string of `files` being one file of it.
+private func diagnose(files: [String]) -> [String] {
+    let sm = SourceManager()
+    let diags = DiagnosticEngine()
+    let asts = files.enumerated().map { index, content in
+        Parser.parse(file: sm.file(for: sm.addFile(path: "test\(index).vst", content: content)), diagnostics: diags)
+    }
+    let typed = TypeChecker(diagnostics: diags, target: .macOSArm64).check(libFiles: [], sourceFiles: asts)
+    if !diags.hasErrors { _ = ComptimeEvaluator(program: typed, diagnostics: diags).runAll() }
+    if !diags.hasErrors {
+        VILVerifier(program: typed, diagnostics: diags).verifyAll(VILBuilder(program: typed, diagnostics: diags).buildAll())
+    }
+    return diags.diagnostics.filter { $0.severity == .error }.map(\.message)
+}
+
+private func diagnose(_ body: String) -> [String] { diagnose(files: ["module t\n\(body)\n"]) }
+
+private let linearL = "linear struct L { let v: Int }\nfunc use(_ x: sink L) { let L(v: _) = x }\n"
+
+@Suite("Decisions on open audit questions")
+struct DecisionAuditTests {
+    @Test("A `case nil:` arm finds its place nil (§5.7)")
+    func nilArm() {
+        #expect(diagnose(linearL + "func f(x: sink L?) { var y = x\n match y { case nil: ()\n case _: use(y.take()!) } }") == [])
+        #expect(diagnose(linearL + "func f(x: sink L?) { var y = x\n match y { case _: () } }").count == 1)
+    }
+
+    @Test("A struct linear by what it holds is consumed once each part is moved or nil (§5.5)")
+    func emptied() {
+        let holder = linearL + "struct H { var a: L?\n var b: L }\n"
+        #expect(diagnose(holder + "func f(h: sink H) { var k = h\n if k.a == nil { use(k.b) } else { use(k.a.take()!)\n use(k.b) } }") == [])
+        #expect(diagnose(linearL + "linear struct N { var a: L? }\nfunc f(h: sink N) { var k = h\n let x = k.a.take()\n use(x!) }").count == 1)
+    }
+
+    @Test("A short name that two imports share is ambiguous (§10)")
+    func ambiguousImport() {
+        let libs = ["module a.log\npublic func f() {}\n", "module b.log\npublic func f() {}\n"]
+        let both = "module t\nimport a.log\nimport b.log\n"
+        #expect(diagnose(files: libs + [both + "func g() { a.log.f()\n b.log.f() }\n"]) == [])
+        let found = diagnose(files: libs + [both + "func g() { log.f() }\n"])
+        #expect(found.count == 1 && found[0].contains("`a.log` or `b.log`"))
+    }
+
+    @Test("A constant index is inside the array (§4.1)")
+    func constantIndex() {
+        #expect(diagnose("func f(_ a: [4]Int) -> Int { a[3] }") == [])
+        #expect(diagnose("const A: Int = 4\nfunc f(_ a: [4]Int) -> Int { a[A] }").count == 1)
+        #expect(diagnose("func f(_ a: [4]Int) -> Int { a[-1] }").count == 1)
+        #expect(diagnose("func f() -> Float32 { 1e100 }").count == 1)
+    }
+
+    @Test("A vector is shifted by one amount for each lane (§11)")
+    func vectorShift() {
+        #expect(diagnose("func f(_ a: [4]UInt32, _ n: [4]UInt8) -> [4]UInt32 { a.shiftedWrapping(left: n).shiftedWrapping(right: [1, 2, 3, 4]) }") == [])
+        #expect(diagnose("func f(_ a: [4]UInt32, _ n: UInt32) -> [4]UInt32 { a.shiftedWrapping(left: n) }").count == 1)
+        #expect(diagnose("func f(_ a: [4]UInt32, _ n: [2]UInt32) -> [4]UInt32 { a.shiftedWrapping(left: n) }").count == 1)
+    }
+
+    @Test("An enum with a raw type has `==` only by deriving it (§6.2)")
+    func rawEnumEquality() {
+        let e = "enum E: UInt8 { case a = 1, b = 2 }\n"
+        #expect(diagnose(e + "func f(_ x: E) -> Bool { x == E.a }").count == 1)
+        #expect(diagnose(e + "derive(Eq) for E\nfunc f(_ x: E) -> Bool { x == E.a }") == [])
+        #expect(diagnose(e + "func f(_ x: E) -> Int { match x { case E.a: 1\n case .b: 2 } }") == [])
+    }
+}

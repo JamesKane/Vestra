@@ -681,6 +681,7 @@ public final class VILVerifier {
             if program.rules.conforms(partType, to: program.symbols.discardableProtoSym, typeParamBounds: fn.typeParamBounds) { return true }
             let part = place.appending(.field(name: name, index: index))
             if case .moved = state.initState(of: part) { return true }
+            if case .optional = program.types[partType], state.nilMap[part] == .knownNil { return true }
             return isEmptied(part, type: partType, state: state, fn: fn)
         }
     }

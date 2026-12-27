@@ -2250,6 +2250,10 @@ private final class FnLowerCtx {
                         && defaultMayDiscard(scrutVal.type, after: Array(arms[..<i])) {
                 builder.diagnostics.error(.linearNotConsumed, "`default` cannot discard a `linear` scrutinee (§5.5)", at: arm.span)
             }
+            // §5.7: a `case nil:` arm finds its place `nil`, as `if x == nil` does.
+            if let place = scrutVal.place, !arm.patterns.isEmpty, arm.patterns.allSatisfy({ ast.arena[$0].kind == .nilLiteral }) {
+                emit(.assumeKnownNil(place, span: arm.span))
+            }
             switch arm.body {
             case .block(let b):
                 if let av = lowerBlock(b, expectedResult: wantRes) { derive(dst, from: [av], span: arm.span) }
