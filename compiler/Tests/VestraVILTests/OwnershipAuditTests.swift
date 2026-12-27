@@ -249,4 +249,14 @@ struct OwnershipAuditTests {
     func extensionFirst() {
         #expect(accepted("extension A { func p() -> Int { 1 } }\nstruct A {}\nfunc g() -> Int { A().p() }"))
     }
+
+    @Test("Arguments are inferred from all of a constructor", arguments: [
+        "enum Opt[T] { case has(T), empty }\nstruct Two[T] { var x: T; var y: T }\nfunc g(_ n: UInt8) { let o = Two(x: Opt.empty, y: Opt.has(n)) }",
+        "protocol Log { func log() }\nstruct Job[using C] { let run: fn() using C -> Unit }\nfunc hello() using Log { Log.log() }\nfunc g() using Log { let j = Job(run: hello)\n j.run() }",
+        "struct Job[using C] { let run: fn() using C -> Unit }\nfunc make[using C](_ r: fn() using C -> Unit) -> Job[using (C)] { Job(run: r) }",
+        "protocol P[T] where T: Eq { func a() -> T }\nfunc g[T: Discardable, S: P[T]](_ s: S) -> Bool { s.a() == s.a() }",
+    ])
+    func constructorInference(_ program: String) {
+        #expect(accepted(program))
+    }
 }

@@ -630,9 +630,24 @@ extension TypeChecker {
     func needsContext(_ expr: ExprID) -> Bool {
         switch currentAST.arena[expr].kind {
         case .implicitMember, .nilLiteral: return true
+        // `Opt.empty` of a generic enum has nothing of its own to say what it is of.
+        case .member(let base, let name):
+            guard case .ident(let owner) = currentAST.arena[base].kind, lookupLocal(owner) == nil,
+                  let sym = symbols[currentModule].members[owner], case .enum(let e) = symbols[sym],
+                  !e.genericParams.isEmpty else { return false }
+            return e.cases.contains { $0.name == name && $0.payloads.isEmpty }
         case .arrayLiteral(let elements): return elements.isEmpty
         case .call(let callee, _): if case .implicitMember = currentAST.arena[callee].kind { return true } else { return false }
         default: return false
+        }
+    }
+
+    private func inferFieldRow(_ pattern: TypeID, from concrete: TypeID, unknown: Set<SymbolID>, into subst: inout [SymbolID: TypeArg]) {
+        guard case .function(_, _, _, _, _, let wanted, _, _) = types[pattern],
+              case .function(_, _, _, _, _, let given, _, _) = types[concrete] else { return }
+        for entry in wanted {
+            guard case .typeParam(let param) = types[entry.cap], unknown.contains(param), subst[param] == nil else { continue }
+            subst[param] = .row(given.filter { one in !wanted.contains { $0.cap == one.cap } })
         }
     }
 
@@ -832,7 +847,11 @@ extension TypeChecker {
                 }
                 let argTy = checkExpr(arg.expr, expected: wanted)
                 if let bound { checkAssignable(from: argTy, to: rules.substitute(bound, with: inferred), at: arg.span) }
-                if isOpen { unifyGeneric(pattern: fieldTy, concrete: types.defaultLiteralType(argTy), genericParams: unknown, subst: &inferred) }
+                if isOpen {
+                    unifyGeneric(pattern: fieldTy, concrete: types.defaultLiteralType(argTy), genericParams: unknown, subst: &inferred)
+                    // A field's row parameter is what the function given needs beyond the rest (§8.2).
+                    inferFieldRow(fieldTy, from: argTy, unknown: unknown, into: &inferred)
+                }
                 checked.append((arg, field, argTy))
             }
             for (v, known) in hint where inferred[v] == nil { inferred[v] = known }

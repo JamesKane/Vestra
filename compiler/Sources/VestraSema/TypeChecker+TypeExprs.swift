@@ -128,7 +128,16 @@ extension TypeChecker {
                         )
                     } else {
                         let subst = rules.buildSubstitution(params: expectedParams, args: positional)
-                        verifyGenericBounds(params: expectedParams, subst: subst, at: node.span)
+                        // A bound `P[T]` names only what some conformance, itself
+                        // checked, gives `P` (§7.3).
+                        var checked = expectedParams
+                        if case .protocol = symbols[symID] {
+                            checked = expectedParams.filter { param in
+                                if case .type(let argument) = subst[param.symbol], case .typeParam = types[argument] { return false }
+                                return true
+                            }
+                        }
+                        verifyGenericBounds(params: checked, subst: subst, at: node.span)
                     }
                 }
             }

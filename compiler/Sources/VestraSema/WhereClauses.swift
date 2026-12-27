@@ -127,9 +127,17 @@ extension TypeChecker {
         var seen: Set<SymbolID> = []
         var work = typeParamBounds[parameter] ?? []
         while !work.isEmpty {
-            guard case .nominal(let sym, _) = types[work.removeFirst()], seen.insert(sym).inserted,
+            guard case .nominal(let sym, let args) = types[work.removeFirst()], seen.insert(sym).inserted,
                   case .protocol(let p) = symbols[sym] else { continue }
             work += p.superProtocols
+            // What the protocol asks of its own parameters holds of the arguments.
+            for (param, argument) in zip(p.genericParams, args) {
+                guard case .type(let type) = argument, case .typeParam(let given) = types[type],
+                      case .type(let bounds) = param.kind else { continue }
+                for bound in bounds where !(typeParamBounds[given]?.contains(bound) ?? false) {
+                    typeParamBounds[given, default: []].append(bound)
+                }
+            }
             for requirement in p.whereRequirements {
                 var type = types.intern(.typeParam(parameter))
                 for step in requirement.steps {
