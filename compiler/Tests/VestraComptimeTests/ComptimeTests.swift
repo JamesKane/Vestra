@@ -43,6 +43,18 @@ struct ComptimeTests {
         return nil
     }
 
+    @Test("assertions run for instantiations reached through other generics")
+    func transitiveInstantiations() {
+        let src = """
+        module m
+        func inner[const N: Int]() { comptime { assert(N > 0) } }
+        func outer[const N: Int]() { inner[N]() }
+        func f() { outer[0]() }
+        """
+        let (_, _, diags) = checkAndRun(sources: [("m.vst", src)])
+        #expect(diags.hasErrors)
+    }
+
     // MARK: - TargetLayout Tests (§6.3, §9, §12.1)
 
     @Test("C ABI layout vs default reordering on aarch64 and x86_64")

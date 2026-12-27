@@ -977,6 +977,30 @@ public struct SemaRules {
         }
     }
 
+    /// Whether an argument of an instantiation is fixed: it names no parameter.
+    public func isFixed(_ argument: TypeArg) -> Bool {
+        switch argument {
+        case .type(let t): return !mentionsTypeParamOrBrand(t)
+        case .const(let c): if case .param = c { return false }; return true
+        case .row(let r): return !r.contains { mentionsTypeParamOrBrand($0.cap) }
+        case .errors(let es): return !es.contains { mentionsTypeParamOrBrand($0) }
+        case .pin(_, let value): return isFixed(value)
+        }
+    }
+
+    /// `argument` as it reads in an instantiation that fixes `subst`.
+    public func substitute(argument: TypeArg, with subst: [SymbolID: TypeArg]) -> TypeArg {
+        switch argument {
+        case .type(let t): return .type(substitute(t, with: subst))
+        case .const(let c):
+            if case .param(let p) = c, case .const(let value) = subst[p] { return .const(value) }
+            return argument
+        case .row(let r): return .row(substituteRow(r, with: subst))
+        case .errors(let es): return .errors(types.errorMembers(types.errorSet(es.map { substitute($0, with: subst) })))
+        case .pin(let name, let value): return .pin(name, substitute(argument: value, with: subst))
+        }
+    }
+
     private func mentionsTypeParamOrBrand(_ typeID: TypeID) -> Bool {
         switch types[typeID] {
         case .typeParam:

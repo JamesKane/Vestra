@@ -170,7 +170,12 @@ public final class ComptimeEvaluator {
 
         // 5. Evaluate `comptime { ... }` blocks inside every concrete generic instantiation (e.g., E11, E14).
         var seenInstantiations: Set<String> = []
-        for inst in program.genericInstantiations {
+        // A generic body instantiates what it calls with its own arguments, so those follow.
+        var pending = program.genericInstantiations.map { (inst: $0, depth: 0) }
+        var next = 0
+        while next < pending.count {
+            let (inst, depth) = pending[next]
+            next += 1
             guard case .func(let fSym) = program.symbols[inst.symbol],
                   let (declFileID, declID) = program.symbolDecls[inst.symbol],
                   let ast = program.asts[declFileID],
@@ -195,6 +200,25 @@ public final class ComptimeEvaluator {
                 }
             }
             subst.merge(program.rules.buildSubstitution(params: fSym.genericParams, args: inst.typeArgs)) { _, n in n }
+
+            // The bound stops a function that instantiates itself at ever larger types.
+            if depth < 32 {
+                for call in program.genericCalls
+                where call.span.fileID == fnDecl.span.fileID && fnDecl.span.start <= call.span.start && call.span.end <= fnDecl.span.end {
+                    let arguments = call.arguments.mapValues { program.rules.substitute(argument: $0, with: subst) }
+                    guard arguments.values.allSatisfy({ program.rules.isFixed($0) }),
+                          case .func(let callee) = program.symbols[call.callee] else { continue }
+                    var ownerParams: [GenericParamInfo] = []
+                    if let owner = callee.ownerType {
+                        if case .struct(let s) = program.symbols[owner] { ownerParams = s.genericParams }
+                        if case .enum(let e) = program.symbols[owner] { ownerParams = e.genericParams }
+                    }
+                    let typeArgs = callee.genericParams.compactMap { arguments[$0.symbol] }
+                    let ownerArgs = ownerParams.compactMap { arguments[$0.symbol] }
+                    guard typeArgs.count == callee.genericParams.count, ownerArgs.count == ownerParams.count else { continue }
+                    pending.append((GenericInstantiation(symbol: call.callee, typeArgs: typeArgs, ownerArgs: ownerArgs, span: inst.span), depth + 1))
+                }
+            }
 
             let argDesc = inst.typeArgs.map { formatTypeArg($0) }.joined(separator: ", ")
             let label = "\(fSym.name)[\(argDesc)]"
