@@ -59,7 +59,7 @@ system = { path = "../root", image = "root" }
 @extern("C") func vestra_start() -> Int32
 ```
 
-It makes all checks of SPEC §13.1. If they pass it runs `main` and returns its status. If not, it reports the package that does not fit and returns a negative number, and `main` has not run. Until the checks are made it calls no other image and uses no thread-local. So a stale library, the system's own included, is found before any of its code is called through a Vestra interface by the program.
+It makes all checks of SPEC §13.1. If they pass it runs `main` and returns its status. If not, `main` has not run, and the symbol `vestra_start_error` points to a text that names the package that does not fit. Until the checks are made it calls no other image and uses no thread-local. So a stale library, the system's own included, is found before any of its code is called through a Vestra interface by the program.
 
 It needs no list of images. Every image has a **record**, written by the compiler, which points to the records of the images it was built against; the start function follows them from its own. A library without a record cannot be bound. The first bytes of a record, a mark and the identity of the compiler, never change, so that any version can refuse any other.
 
@@ -261,7 +261,6 @@ The user agreed to all of these, the last five after the fourth draft.
 2. Images are never unloaded.
 3. A package with a `static` is confined to one image, not copied.
 4. The three rules for hot reload hold, above all that the state's type belongs to the host.
-
 5. Libraries can be replaced in running programs, off by default (agreed in principle on the same day, after VectraOS's requirement).
 6. Replacing a library is outside the guarantees of §15 unless its author vouches for what §8.4 says.
 7. Vestra supplies the comparison and the code generation; the system has the policy and does the replacing.

@@ -718,7 +718,7 @@ So an audio callback marked `@without(Alloc)` neither allocates nor frees throug
   - An ordinary type parameter used as `throws(E)` still stands for one error type.
 - **Optionals:** `T?` (`Optional[T]`) is the only form of absence. Its cases have no names: `nil` is the pattern and the value for the empty one. `if let` opens the other, and so does a pattern followed by `?` in a `match`: `case let v?:` binds what is inside, and `case 0?:` compares it. `case let v:` binds the `Optional` itself. A `T` converts to `T?` where `T?` is expected. There are no implicit numeric or user-defined conversions; the other implicit adjustments are a literal adopting its context type, forming a `dyn P` view, reading a `MutSpan` as a `Span`, converting a named function or non-capturing closure to `fn(...)` (§7.3), and using a function where a larger row (§8.2), a larger error set or a `linear` function type (§7.4) is expected. Supports `??` (short-circuiting), `?.`, `if let`, `if inout`, `while let`, `while inout`, postfix `!`, `.take()`, `.put(...)` and `.replace(...)`.
 - **Niche optimization:** `Ptr[T]?` and `MutPtr[T]?` are guaranteed one machine word (null = `nil`), ABI-compatible with C `T*`.
-- **`panic`:** Terminal, no unwinding, no `deinit`s. A program has exactly one `@panic_handler` function, its own or the one that the manifest's `panic` chooses (§13.2); zero or two is a link error, and a dynamic library with a Vestra interface has none (§13.1). The handler receives the file and line, and must be `@nopanic` (§9.1) so that a panic cannot recurse: `@panic_handler @nopanic func onPanic(_ file: StrConst, _ line: UInt32) -> Never`, under any name.
+- **`panic`:** Terminal, no unwinding, no `deinit`s. A program has exactly one `@panic_handler` function, its own, the one that the manifest's `panic` chooses (§13.2), or that of the target's system (§13.3); zero or two is a link error, and a dynamic library with a Vestra interface has none (§13.1). The handler receives the file and line, and must be `@nopanic` (§9.1) so that a panic cannot recurse: `@panic_handler @nopanic func onPanic(_ file: StrConst, _ line: UInt32) -> Never`, under any name.
 
 ### 9.1 Traps
 
@@ -1128,7 +1128,7 @@ Whoever starts and resumes fibers owes, beside the obligations of §12.1:
 ## 13. Modules, packages, ABI, and tooling
 
 - **Modules & packages:** A module (`module kernel.ipc`) is the namespace and compilation unit. A package is a set of modules with one manifest (§13.2), which lists each module's files (§6.1), the package's dependencies, targets, `cfg` features and options, and its capability bans, and says what is built from it. The name of a module begins with that of its package. Declarations in a module may appear in any order.
-- **What a freestanding program must supply:** a `@panic_handler`, its own or the manifest's (§9); and `memcpy`, `memmove`, `memset` and `memcmp`, with their C meaning and C ABI, because the compiler calls them for copies and comparisons it does not expand. A target may add a short list of arithmetic helpers, such as 128-bit division. The toolchain offers an implementation of them all, linked weakly, and `vestra build --runtime-symbols` prints the exact list for a target. The compiler inserts no other call to a symbol the program does not name, except to reach a `@thread_local` of another image (§13.1).
+- **What a freestanding program must supply:** a `@panic_handler`, its own or the manifest's (§9); and `memcpy`, `memmove`, `memset` and `memcmp`, with their C meaning and C ABI, because the compiler calls them for copies and comparisons it does not expand. A target may add a short list of arithmetic helpers, such as 128-bit division. The toolchain offers an implementation of them all, linked weakly, and `vestra build --runtime-symbols` prints the exact list for a target. The compiler inserts no other call to a symbol the program does not name, except in the start function (§13.3) and to reach a `@thread_local` of another image (§13.1).
 - **C libraries.** A program may use dynamic libraries through their C interface, and may be built as one.
   - **Used by a program.** The manifest names each library a program needs. All of them are found, and every symbol is bound, before the program's first instruction; there are no lazy stubs, so a first call costs what every other does. If a library or a symbol is missing, the program does not start, except that a `@weak` `static` may be missing (§4.3); `@weak` on a foreign function is an error. A symbol is looked for only in the libraries the manifest names, in that order, and never replaces one that the program defines, where the target's loader can be told so. A C library may run code of its own when it is loaded.
   - **Opened while the program runs.** This is an ordinary library over the system's loader. It opens a file, looks a name up as a `Ptr[UInt8]?`, and the caller uses `asFunction` (§12.3). It offers no way to close one again: an `fn` is taken to last for ever, and none says where it came from.
@@ -1174,10 +1174,10 @@ An image records the hash of every interface its compiler read. All must be equa
 
 **Loading.**
 
-- All images are found, checked and bound before `main` runs. If anything is missing or does not fit, the program does not start, and the message names the package. Where the target's own loader binds first, that check runs in the entry code that the toolchain puts before `main`.
-- There are no lazy stubs, and no code of a Vestra image runs while it loads. A pointer into another image, in a `static` or a witness table, is filled in by the loader or by that entry code.
+- All images are found, checked and bound before `main` runs. If anything is missing or does not fit, the program does not start, and the message names the package. The check is made by the start function in the program (§13.3), after the target's loader has bound the images and before `main`.
+- There are no lazy stubs, and no code of a Vestra image runs while it loads. A pointer into another image, in a `static` or a witness table, is filled in by the loader or by the start function.
 - A symbol carries the name of its package, and one of the same name elsewhere is never used instead. `@weak` has no effect between images, and the runtime symbols of §13 are hidden in each. Images may import from each other in a circle.
-- The executable has the only `@panic_handler`, and libraries use it.
+- The executable has the only `@panic_handler`, or the system's image if the target names one (§13.3), and the others use it.
 - A `@thread_local` whose home is another image is reached through a function of that image, which the compiler calls.
 - A function of a copied package, or one whose body its users compile, may have a different address in each image. Every other function and every `static` has one.
 - An image is never unloaded. `StrConst`, `fn` values and witness tables may point into it for ever.
@@ -1218,7 +1218,7 @@ bits = { path = "../bits", features = ["wide"], options = { order = "msb" } }
 - An entry that is repeated in `targets`, `features` or the `values` of an option is an error.
 - **`forbid`** adds to what each module's header forbids (§8.4). **`comptime-steps`** is the budget of evaluations written in the package.
 - **`[dependencies]`** names the packages that its modules may import: `path` is the folder of one, `toolchain = true` takes one that comes with the compiler, and `interface` names the folder with the interface files, one for each target, of one that was built elsewhere (§13.1). The interfaces it refers to are in the same folder, and its library is loaded without being named in `uses`. Packages may not depend on each other in a circle. What a dependency depends on cannot be imported through it. There are no version numbers.
-- **`[[target]]`** defines a target: a `name`, a `base` that is known already, and optionally another `os` and `cpu`, the baseline processor. The compiler knows some by name, such as `aarch64-macos`, `x86_64-linux` and `riscv64-freestanding`. A target fixes `arch`, `os`, `endian`, `pointerBits`, the baseline processor, the guard size (§9.1) and the fiber reserve (§12.7). The definition may be used by every package that depends on this one, directly or not. Two definitions of one name in a program, or of a name the compiler knows, are an error. An `os` that `cfg.os` is compared with is that of a target the compiler knows or the package lists. `targets` orders §10 and says what `vestra build` makes; a package may be built for others, so a `match` on `cfg.os` needs a `default`.
+- **`[[target]]`** defines a target: a `name`, a `base` that is known already, and optionally another `os`, `cpu` (the baseline processor), `guard-size` and `thread-local`, and a `system` (§13.3). The compiler knows some by name, such as `aarch64-macos`, `x86_64-linux` and `riscv64-freestanding`. A target fixes `arch`, `os`, `endian`, `pointerBits`, the baseline processor, the guard size (§9.1) and the fiber reserve (§12.7). The definition may be used by every package that depends on this one, directly or not. Two definitions of one name in a program, or of a name the compiler knows, are an error. An `os` that `cfg.os` is compared with is that of a target the compiler knows or the package lists. `targets` orders §10 and says what `vestra build` makes; a package may be built for others, so a `match` on `cfg.os` needs a `default`.
 
 **A program contains one build of each package.** Two packages of one name are an error. A package's features are those that any of its users asks for, so a feature should only add. Two users that ask for different values of an option are an error, unless the package being built lists that dependency itself and so decides. A package that comes from a library has the features and options it was built with, and a user that asks for others is an error.
 
@@ -1242,17 +1242,44 @@ stack-factor = 4
 | `name`, `targets` | the name, and the targets it is built for if not all of the package's. Two images may share a name if they share no target |
 | `kind` | `"program"`, `"library"` with a Vestra interface (§13.1), or `"c-library"` (§13) |
 | `main` | for a program under an operating system, the function it starts with, in the package being built. It has no parameters, no row and no `throws`, and returns `Unit` or `Int32`, the exit status |
-| `entry` | for a freestanding program, instead of `main`: the symbol where it starts |
-| `exports` | for a `library`, the packages whose interface it offers |
+| `entry` | for a freestanding program or the image of a system, instead of `main`: the symbol where it starts |
+| `exports` | for a `library`, or the image of a system (§13.3), the packages whose interface it offers |
 | `copies` | packages without a `static` that are copied into the image instead of having one home. An image that uses this one and links the same package gets a copy too |
 | `uses` | for a `program` or `library`, the Vestra libraries it is loaded with: images of this manifest or of a dependency's. A package that one of them exports comes from there, and every other one is linked in |
 | `c-libraries` | the C libraries it is loaded with |
 | `objects`, `linker-script` | object files made by other tools, and a script for the target's linker |
 | `panic` | `"abort"`, `"hang"` or `"reset"`: a `@panic_handler` from the toolchain (§9), for a `program` or `c-library` |
 
-- **A system the compiler does not know.** Where a target's `os` is none that the compiler knows, or it is freestanding, the toolchain cannot tell how a program starts, ends or loads a library. There `main`, `uses`, `c-libraries`, `panic = "abort"`, the kinds `library` and `c-library`, and `interface` dependencies are errors. Such a program has an `entry`, and everything is linked in. What a system has to supply to lift this is open (§16).
+- **A system the compiler does not know.** Where a target's `os` is none that the compiler knows, or it is freestanding, the toolchain cannot tell how a program starts, ends or loads a library. Unless the target names a `system`, `main`, `uses`, `c-libraries`, `panic = "abort"`, the kinds `library` and `c-library`, and `interface` dependencies are errors there: a program has an `entry`, and everything is linked in. §13.3 says what a `system` is.
 - `[profile.debug]` and `[profile.release]` are the two values of `cfg.profile`. Each may set `optimize` (`"none"`, `"size"` or `"speed"`), `debug-info` and `stack-factor` (§12.7, 1 if not given).
 - `[build]` holds what is equal for everything linked together: `nofp = true` (§12.3).
+
+### 13.3 Systems the compiler does not know
+
+```toml
+[[target]]
+name = "vectraos-aarch64"
+base = "aarch64-freestanding"
+os = "vectraos"
+guard-size = 16384
+system = { path = "../root", image = "root" }
+```
+
+**`system`** names an image, in the manifest of the package at `path`. Every other image for the target is loaded with it. It is a `program` that has an `entry`, and may have `exports`, as a library has. The package is no dependency of the one that defines the target, and other packages list it to import from it. Which threads, files, clocks and heap there are is for its packages to say.
+
+**The start function.** In every `program` with a `main`, on any target, the compiler puts a function `vestra_start`, with the C convention, no parameters and an `Int32` result. It makes the checks of §13.1. If they pass, it runs `main` and returns its status, 0 for `Unit`. If not, `main` has not run, and the symbol `vestra_start_error`, otherwise a null pointer, points to the reason, a text that ends in a zero byte. Until the checks have passed it calls nothing in another image and uses no thread-local.
+
+**Records.** Every image has a record, written by the compiler, with what §13.1 says an image lists and records, and the address of the record of each image it was built against. The start function follows these from its own, so nobody has to tell it which images there are. The first bytes of a record are a mark and the identity of the compiler, in a form that never changes.
+
+**What the system owes** is a condition of §15:
+
+1. It calls `vestra_start` once, on a stack with a guard region of `guard-size` bytes, after every image is mapped, relocated and bound.
+2. It loads libraries that are ELF shared objects, and applies the relocations that `vestra build --relocations` lists for the target. Vestra images have no copy relocations, indirect functions, lazy binding or initializers. Initializers of a C library are the system's business.
+3. Before Vestra code runs on a thread, that thread has the thread-local block of every image loaded, at a fixed offset from the thread pointer. With `thread-local = false` in the target it owes nothing, and `@thread_local` is an error (§4.3).
+4. Its image has the only `@panic_handler`. The program and its libraries have none and may not say `panic`.
+5. It says what becomes of other threads when `vestra_start` has returned.
+
+For systems it knows, the toolchain supplies all this.
 
 ---
 
@@ -1479,7 +1506,7 @@ Binary operators are left-associative, except that comparisons and ranges do not
 
 These are the properties the rules are **designed** to give. None has been proved for the whole language. A model of the view and linearity rules is proved in part (§16), and reviews have found and closed holes in earlier drafts (§16).
 
-For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm`/`Extern` blocks, and assuming that the library types that contain such blocks uphold their own contracts, that every stack has its guard region, §9.1, that fiber runtimes meet the obligations of §12.7, that foreign code keeps what §12.3 asks of it, and that the interface files and hashes of all images are what their compiler wrote and were checked as §13.1 says), a conforming implementation guarantees:
+For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm`/`Extern` blocks, and assuming that the library types that contain such blocks uphold their own contracts, that every stack has its guard region, §9.1, that fiber runtimes meet the obligations of §12.7, that foreign code keeps what §12.3 asks of it, that the system keeps what §13.3 does, and that the interface files and hashes of all images are what their compiler wrote and were checked as §13.1 says), a conforming implementation guarantees:
 
 1. **Memory safety:** No use-after-free, no uninitialized reads, no out-of-bounds accesses, no null dereferences, no dangling `nonescaping` views, no invalid values produced by `as`.
 2. **No use-after-move:** Consumed affine bindings (including moved struct fields and `.take()`n slots) are rejected statically.
@@ -1502,7 +1529,7 @@ For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm
 - **† Heap containers of views.** `Vec[Str]` and `HashMap[Str, V]` are rejected, since no view may be written through a pointer. Offsets into the source are the present answer.
 - **† Forked fibers that borrow.** A closure given to `scope.fork` must own what it uses, because an ordinary borrow ends with the call. The candidate is a parameter tied to a scope's brand, whose closure may borrow places and capabilities declared outside the scope until the scope ends.
 - **Destroying a value of abstract type** in `@nopanic` and `@without` code (§8.5, §9.1). Only a type known `Trivial` qualifies, so generic code of that kind cannot drop a `unique` handle that has no `deinit`, or an `Atomic`. The candidates are a derived marker for "destroying it runs no code", or judging it at each instantiation, as `@threadbound` is. Related: a combinator needs one version for each promise.
-- **Dynamic linking: the last part.** Dynamic linking is required (decided 2026-12-27). Libraries with a C interface (§13) and libraries with a Vestra interface that load with the program (§13.1) are specified. Loading one while the program runs, and hot reload, are designed in `docs/07-dynamic-linking.md` and not in this text yet. What a system that the compiler does not know has to supply, so that programs can start and libraries load there (§13.2), belongs to the same design. Decided: an image is never unloaded, and the state of a hot-reloaded program has its type in the host.
+- **Dynamic linking: the last part.** Dynamic linking is required (decided 2026-12-27). Libraries with a C interface (§13) and libraries with a Vestra interface that load with the program (§13.1) are specified. Loading one while the program runs, and hot reload, are designed in `docs/07-dynamic-linking.md` and not in this text yet. So is the replacement of a library in a running program, which is off by default and outside the guarantees of §15 unless its author vouches for the change. Also decided: an image is never unloaded, and the state of a hot-reloaded program has its type in the host.
 - **Defining C variadic functions,** and checking a layout against C headers.
 - **Front-end definitions:** imports and name qualification, and inference of constant arguments.
 - **Packages:** fetching them, version numbers, and how a test is written.
@@ -1515,8 +1542,9 @@ For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm
   - Contradictions: `as` may give a `@bits(1)` `Bool` or an enum without gaps (§4.2), an `asm` `sym:` operand may name an `@interrupt` handler (§12.3), and `asm` is an expression (§14).
   - Gaps filled: conversions that cannot fail in `@nopanic` code (§9.1), the signatures of `Atomic` (§12.2), combinations of `@repr` (§6.3), `@naked` functions and pinned operands (§12.3), dotted constants in patterns (§6.2), shift amounts (§4.1), and unused type parameters (§7.2).
   - `addr` is a contextual word and no longer a keyword (§3), since it is a common name in kernel code.
+- *Accepted (2026-12-27):* systems the compiler does not know, the start function and the records of images (§13.3). The design was independently reviewed, this wording was not, and no compiler has it.
 - *Accepted (2026-12-27), from implementing the manifest, not independently reviewed:* which checks an inactive branch gets (§10); `cfg.option` gives a `StrConst`; repeated entries and unknown option values are errors (§13.2).
-- *Corrected (2026-12-27) after an independent review of §12.3, §13, §13.1 and §13.2:* a budget in another image leaves out no closure (§12.7); every conformance that could clash is listed (§13.1); a function pointer that comes from C has `Extern` in its row (§12.3); one stack factor for a program (§13.1); no `main` or dynamic library on a system the compiler does not know (§13.2). The corrected wording has not been reviewed again.
+- *Corrected (2026-12-27) after an independent review of §12.3, §13, §13.1 and §13.2:* a budget in another image leaves out no closure (§12.7); every conformance that could clash is listed (§13.1); a function pointer that comes from C has `Extern` in its row (§12.3); one stack factor for a program (§13.1); no `main` or dynamic library on a system the compiler does not know, unless the target names one (§13.2, §13.3). The corrected wording has not been reviewed again.
 - *Accepted (2026-12-27), not yet independently reviewed:* the format of the package manifest (§13.2), with where a program under an operating system starts, and a panic handler chosen in the manifest (§9). No compiler has it.
 - *Accepted (2026-12-27):* dynamic libraries with a Vestra interface that load with the program (§13.1). An independent review attacked the design twice, but has not seen this wording. No compiler has it.
 - *Accepted (2026-12-27), not yet independently reviewed:* dynamic libraries with a C interface (§13). The types an `@extern` signature may hold are listed, nothing unwinds through Vestra, and `asFunction` turns an address into a foreign function (§12.3).
