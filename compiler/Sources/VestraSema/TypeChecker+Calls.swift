@@ -542,6 +542,9 @@ extension TypeChecker {
         // Verify generic protocol bounds on inferred arguments (§7.2, §7.3)
         if isUninstantiatedGeneric {
             let name = funcInfo?.name ?? owner.map { symbols.name(of: $0) } ?? ""
+            for param in openParams where isEmptyOfNothing(inferredSubst[param.symbol]) && !diagnostics.hasErrors {
+                diagnostics.error(.typeMismatch, "nothing says what `nil` is empty of here, so `\(param.name)` is not determined (§9)", at: span)
+            }
             for param in openParams where inferredSubst[param.symbol] == nil && !diagnostics.hasErrors {
                 switch param.kind {
                 case .type, .constant:
@@ -846,6 +849,10 @@ extension TypeChecker {
                 )
             }
             guard isOpen else { return types.intern(.nominal(sym, typeArgs)) }
+            for param in s.genericParams where isEmptyOfNothing(inferred[param.symbol]) && !diagnostics.hasErrors {
+                diagnostics.error(.typeMismatch, "nothing says what `nil` is empty of here, so `\(param.name)` is not determined (§9)", at: span)
+                return types.errorType
+            }
             for param in s.genericParams where inferred[param.symbol] == nil {
                 if !diagnostics.hasErrors {
                     diagnostics.error(.typeMismatch, "nothing determines `\(param.name)`: write it, as `\(s.name)[...]` (§7.2)", at: span)
@@ -1135,6 +1142,13 @@ extension TypeChecker {
         } else if row.contains(where: { if isAbstractMember($0.cap) { return true }; return false }) {
             maybeSuspendingCalls.insert(span)
         }
+    }
+
+    /// An argument inferred from `nil` alone (§9).
+    private func isEmptyOfNothing(_ argument: TypeArg?) -> Bool {
+        guard case .type(var type) = argument, case .optional = types[type] else { return false }
+        while case .optional(let inner) = types[type] { type = inner }
+        return type == types.errorType
     }
 
     private func noteOmittedDefaults(of symbol: SymbolID, _ omitted: [Int], written: [Int], at span: SourceSpan) {

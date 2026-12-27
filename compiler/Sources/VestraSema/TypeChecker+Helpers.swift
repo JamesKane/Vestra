@@ -525,6 +525,46 @@ extension TypeChecker {
         return e.genericParams.contains { $0.symbol == param }
     }
 
+    /// A `const` parameter takes a value its type holds, and a type parameter a
+    /// type (§7.2).
+    private func checkArgumentKind(_ param: GenericParamInfo, _ argument: TypeArg, at span: SourceSpan) {
+        switch (param.kind, argument) {
+        case (.type, .const(let value)):
+            if case .unevaluated = value { return }
+            diagnostics.error(.typeMismatch, "`\(param.name)` takes a type, not a constant (§7.2)", at: span)
+        case (.constant, .type(let type)):
+            if type != types.errorType {
+                diagnostics.error(.typeMismatch, "`\(param.name)` takes a constant, not the type `\(types.format(type, symbols: symbols))` (§7.2)", at: span)
+            }
+        case (.constant, .row), (.type, .row):
+            diagnostics.error(.typeMismatch, "`\(param.name)` does not take a capability row (§7.2)", at: span)
+        case (.constant, .const(let value)):
+            guard case .genericConstParam(_, let wanted) = symbols[param.symbol],
+                  case .primitive(let primitive) = types[wanted] else { return }
+            let fits: Bool
+            switch value {
+            case .bool: fits = primitive == .bool
+            case .int(let n): fits = primitive != .bool && holds(primitive, negative: n < 0, magnitude: n.magnitude)
+            case .uint(let n): fits = primitive != .bool && holds(primitive, negative: false, magnitude: n)
+            default: return
+            }
+            if !fits {
+                diagnostics.error(.typeMismatch, "`\(param.name)` has type `\(types.format(wanted, symbols: symbols))`, which does not hold this value (§7.2)", at: span)
+            }
+        default:
+            break
+        }
+    }
+
+    private func holds(_ primitive: PrimitiveKind, negative: Bool, magnitude: UInt64) -> Bool {
+        let type = types.primitive(primitive)
+        guard types.isInteger(type) else { return true }
+        let bits = primitive.byteSize(pointerBytes: rules.target.pointerBytes) * 8
+        let signed = "\(primitive)".lowercased().hasPrefix("int")
+        if signed { return magnitude <= (UInt64(1) << (bits - 1)) - (negative ? 0 : 1) }
+        return !negative && (bits >= 64 || magnitude < UInt64(1) << bits)
+    }
+
     func verifyGenericBounds(params: [GenericParamInfo], subst: [SymbolID: TypeArg], at span: SourceSpan) {
         // A type written among the declarations may name a conformance not yet read.
         if isResolvingDeclarations {
@@ -536,6 +576,7 @@ extension TypeChecker {
                 for width in shuffleWidths[p.symbol] ?? [] { for position in positions { checkLane(position, within: width, at: span) } }
             }
             checkWhereRequirements(of: p.symbol, subst: subst, at: span)
+            if let argument = subst[p.symbol] { checkArgumentKind(p, argument, at: span) }
             if case .errorSet(let bounds) = p.kind, case .errors(let members) = subst[p.symbol] {
                 for b in bounds {
                     guard case .nominal(let protoSym, _) = types[b] else { continue }

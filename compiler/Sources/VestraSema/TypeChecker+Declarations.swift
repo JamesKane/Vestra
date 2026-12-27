@@ -1117,7 +1117,7 @@ extension TypeChecker {
                 let written: [TypeArg] = { if case .nominal(_, let args) = types[confTy] { return args } else { return [] } }()
                 afterDeclarations { [unowned self] in
                     guard case .protocol(let proto) = symbols[protoSym], !proto.isBuiltin else { return }
-                    checkSuperConformances(of: proto, targetTy, at: conformanceSpan)
+                    checkSuperConformances(of: proto, written, targetTy, at: conformanceSpan)
                                     for (reqAssoc, reqBounds) in proto.assocTypes {
                         guard let boundTy = bindings[reqAssoc] else {
                             diagnostics.error(
@@ -1192,9 +1192,24 @@ extension TypeChecker {
     }
 
     /// A conformance to `proto` also needs one to each protocol it refines.
-    private func checkSuperConformances(of proto: ProtocolSymbol, _ targetTy: TypeID, at span: SourceSpan) {
+    private func checkSuperConformances(of proto: ProtocolSymbol, _ written: [TypeArg], _ targetTy: TypeID, at span: SourceSpan) {
+        let own = rules.buildSubstitution(params: proto.genericParams, args: written)
         for supTy in proto.superProtocols {
             guard case .nominal(let supSym, _) = types[supTy] else { continue }
+            // The refined protocol's arguments must be those conformed to (§7.3).
+            if case .nominal(let sym, let targetArgs) = types[targetTy],
+               let info = symbols.conformances[ConformanceKey(target: .nominal(sym), protocolSym: supSym)],
+               !info.protocolArgs.isEmpty, case .nominal(_, let wanted) = types[rules.substitute(supTy, with: own)],
+               !wanted.isEmpty {
+                let subst = rules.buildSubstitution(params: info.genericParams, args: targetArgs)
+                let found = rules.substitute(types.intern(.nominal(supSym, info.protocolArgs)), with: subst)
+                if found != types.intern(.nominal(supSym, wanted)) {
+                    diagnostics.error(
+                        .typeMismatch,
+                        "`\(proto.name)` refines `\(types.format(types.intern(.nominal(supSym, wanted)), symbols: symbols))`, and `\(types.format(targetTy, symbols: symbols))` conforms to `\(types.format(found, symbols: symbols))` (§7.3)",
+                        at: span)
+                }
+            }
             var holds = rules.conforms(targetTy, to: supSym, typeParamBounds: typeParamBounds)
             // For a type that is conformed by hand, a conformance to another
             // refinement of the protocol is not one to it.
