@@ -1299,9 +1299,40 @@ extension TypeChecker {
         return false
     }
 
+    func noteDynamicUse(_ type: TypeID, at span: SourceSpan) {
+        if case .nominal(let sym, _) = types[type], case .protocol = symbols[sym] {
+            dynamicUses.append((sym, span))
+        }
+    }
+
+    /// §7.3 rule 3: what is called through a witness table has no body to measure,
+    /// so a requirement that may suspend says how much stack it needs.
+    func checkSuspendingRequirementsHaveBudgets() {
+        var reported: Set<SourceSpan> = []
+        for use in dynamicUses {
+            var seen: Set<SymbolID> = []
+            var work = [use.protocolSym]
+            while let sym = work.popLast() {
+                guard seen.insert(sym).inserted, case .protocol(let p) = symbols[sym] else { continue }
+                for parent in p.superProtocols {
+                    if case .nominal(let parentSym, _) = types[parent] { work.append(parentSym) }
+                }
+                for (name, method) in p.methods.sorted(by: { $0.key < $1.key }) {
+                    guard case .func(let f) = symbols[method], f.receiverMode != .sink, !f.isStatic,
+                          f.capabilities.contains(where: { isSuspend($0.cap) }),
+                          !f.attributes.contains(where: { $0.name == "stack" }),
+                          reported.insert(use.span).inserted
+                    else { continue }
+                    diagnostics.error(.typeMismatch, "`\(p.name)` cannot be used here: its suspending requirement `\(name)` declares no `@stack(max: N)` (§7.3, §12.7)", at: use.span)
+                }
+            }
+        }
+    }
+
     func resolveRow(_ effects: EffectClause) -> [CapEntry] {
         CapEntry.row(zip(effects.capabilities, effects.inoutCapabilities).map {
             let cap = resolveType($0)
+            noteDynamicUse(cap, at: currentAST.arena[$0].span)
             if $1 && isSuspend(cap) {
                 diagnostics.error(.typeMismatch, "`Suspend` is always `read` (§12.7)", at: currentAST.arena[$0].span)
             }

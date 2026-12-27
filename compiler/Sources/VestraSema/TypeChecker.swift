@@ -60,6 +60,10 @@ public final class TypeChecker {
     var currentWithout: [TypeID] = []
     var handledWithout: Set<SourceSpan> = []
     var handledStack: Set<SourceSpan> = []
+    /// The `asm` blocks of the closure being checked (§12.7).
+    var asmHere: [SourceSpan] = []
+    /// Where a protocol is used as `dyn P` or as a capability (§7.3).
+    var dynamicUses: [(protocolSym: SymbolID, span: SourceSpan)] = []
     var handledDisjoint: Set<SourceSpan> = []
     /// Signatures to hold to the rule for results that can write, once types are known.
     var pendingWritableResults: [(SymbolID, FuncDecl, FileID)] = []
@@ -162,6 +166,7 @@ public final class TypeChecker {
         checkStackPlacement(libFiles + sourceFiles)
         checkThreadboundPlacement(libFiles + sourceFiles)
         checkWritableResults(libFiles + sourceFiles)
+        checkSuspendingRequirementsHaveBudgets()
 
         return TypedProgram(
             target: target,

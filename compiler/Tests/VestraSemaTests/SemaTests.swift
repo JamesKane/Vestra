@@ -922,3 +922,34 @@ struct Guard { var n: Int
         #expect(errors.hasErrors, "\(body)")
     }
 }
+
+@Test func suspensionLimitsAsmProtocolsAndBudgets() {
+    let prelude = """
+    module s4
+    public protocol Db: Shareable { @stack(max: 512) func user() using Suspend -> Int }
+    public protocol Bad: Shareable { func user() using Suspend -> Int }
+    func take(_ g: @stack(max: 512) fn() using Suspend -> Unit) {}
+
+    """
+    let asm = "// Safety: a no-op.\n with Asm { asm(options: [nomem]) { \"nop\" } }"
+    let good = [
+        "func f() {\n \(asm) }",
+        "func f(_ d: dyn Db) {}",
+        "func f[T: Bad](_ v: T) {}",
+        "func f(_ g: @stack(max: 256) fn() using Suspend -> Unit) { take(g) }",
+    ]
+    let bad: [(String, DiagnosticTag)] = [
+        ("func f() using Suspend {\n \(asm) }", .asmInSuspending),
+        ("func f(_ d: dyn Bad) {}", .typeMismatch),
+        ("func f() using Bad {}", .typeMismatch),
+        ("func f(_ g: @stack(max: 1024) fn() using Suspend -> Unit) { take(g) }", .typeMismatch),
+    ]
+    for body in good {
+        let (_, diags, sm) = checkSources(files: [("s4.vst", prelude + body)])
+        #expect(!diags.hasErrors, "\(body): \(diags.renderAll(using: sm))")
+    }
+    for (body, tag) in bad {
+        let (_, diags, _) = checkSources(files: [("s4.vst", prelude + body)])
+        #expect(diags.diagnostics.contains { $0.tag == tag }, "\(body)")
+    }
+}

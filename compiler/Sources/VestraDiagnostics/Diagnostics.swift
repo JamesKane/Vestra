@@ -36,6 +36,7 @@ public enum DiagnosticTag: String, Sendable, CaseIterable {
     case unusedResult = "unused-result"
     case deferredToCodegen = "deferred"
     case threadboundSuspend = "threadbound-suspend"
+    case asmInSuspending = "asm-in-suspending"
     case rowCapture = "row-capture"
     case notShareable = "not-shareable"
     case nonExhaustive = "non-exhaustive"

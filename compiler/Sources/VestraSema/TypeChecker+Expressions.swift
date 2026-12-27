@@ -336,7 +336,11 @@ extension TypeChecker {
                 inferredRow = nil
                 inferredErrors = nil
             }
+            let savedAsm = asmHere, suspendingBefore = suspendingCalls.count
+            asmHere = []
             let bodyTy = checkBlock(body, expected: expectedRet)
+            checkAsm(row: expectedRow + (inferredRow ?? []), suspends: suspendingCalls.count > suspendingBefore)
+            asmHere = savedAsm
             let bodyRow = inferredRow ?? [], bodyErrors = inferredErrors ?? []
             if openClosure != exprID || !hasExpectedSignature {
                 inferredRow = savedRow

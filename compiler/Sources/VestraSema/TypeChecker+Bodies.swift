@@ -216,7 +216,9 @@ extension TypeChecker {
         for p in fSym.params {
             bindLocal(p.name, type: p.type, isMutable: p.mode == .inout)
         }
+        asmHere = []
         let bodyTy = checkBlock(body, expected: fSym.returnType)
+        checkAsm(row: fSym.capabilities)
         if fSym.returnType != types.unitType && bodyTy != types.neverType && bodyTy != types.errorType && completes(block: body) {
             checkAssignable(from: bodyTy, to: fSym.returnType, at: body.span)
         }
@@ -232,6 +234,20 @@ extension TypeChecker {
         activeCapabilities = savedCaps
         isInComptimeContext = savedComptime
         genericScope = savedGen
+    }
+
+    /// An `asm` block's use of the stack is unknown, so it may not be in a function
+    /// that suspends (§12.7).
+    func checkAsm(row: [CapEntry], suspends: Bool = false) {
+        let isSuspending = suspends || row.contains { isSuspend($0.cap) }
+        for span in asmHere {
+            if isSuspending {
+                diagnostics.error(.asmInSuspending, "an `asm` block may not be in a suspending function: put it in an ordinary one (§12.7)", at: span)
+            } else if row.contains(where: { if case .typeParam = types[$0.cap] { return true }; return false }) {
+                unimplemented("`asm` in a function that may suspend, checked at each instantiation", at: span)
+            }
+        }
+        asmHere = []
     }
 
     func checkBlockInFreshScope(_ block: Block, expected: TypeID?) {
@@ -533,6 +549,7 @@ extension TypeChecker {
 
         case .asm(let args, _):
             requireBuiltinCapability(["Asm"], operation: "inline `asm`", at: node.span)
+            asmHere.append(node.span)
             for arg in args {
                 switch arg.kind {
                 case .input(let ops), .output(let ops), .inout(let ops):

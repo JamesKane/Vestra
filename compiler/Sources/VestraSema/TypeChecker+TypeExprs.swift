@@ -179,6 +179,7 @@ extension TypeChecker {
             let fnParams = params.map { FnParamType(mode: $0.mode, type: resolveType($0.type)) }
             let caps = effects.capabilities.map { resolveType($0) }
             for (capExpr, capTy) in zip(effects.capabilities, caps) {
+                noteDynamicUse(capTy, at: currentAST.arena[capExpr].span)
                 if case .nominal(let capSym, _) = types[capTy], case .struct = symbols[capSym] {
                     symbols.markStructCapability(capSym)
                 }
@@ -194,11 +195,11 @@ extension TypeChecker {
             let retTy = resolveType(ret)
             genericScope = savedGen
             return types.function(
-                traits: FnTraits([
+                traits: ([
                     attrs.contains { $0.name == "sendable" } ? .sendable : [],
                     isLinear ? .linear : [],
                     isFnPointer ? .pointer : [],
-                ] as [FnTraits]),
+                ] as FnTraits).union(stackBudget(attrs, isFnPointer: isFnPointer)),
                 isNoPanic: attrs.contains { $0.name == "nopanic" },
                 isNonescaping: isNonEsc,
                 brands: brands,
@@ -212,11 +213,25 @@ extension TypeChecker {
             return types.intern(.someBound(bs.map { resolveBound($0) }))
 
         case .dynBound(let bs):
-            return types.intern(.dynBound(bs.map { resolveType($0) }))
+            let bounds = bs.map { resolveType($0) }
+            for bound in bounds { noteDynamicUse(bound, at: node.span) }
+            return types.intern(.dynBound(bounds))
 
         case .composition(let bs):
             return types.intern(.someBound(bs.map { resolveBound($0) }))
         }
+    }
+
+    private func stackBudget(_ attrs: [Attribute], isFnPointer: Bool) -> FnTraits {
+        guard isFnPointer, let attribute = attrs.first(where: { $0.name == "stack" }) else { return [] }
+        if let argument = attribute.args.first, argument.label == "max",
+           case .intLiteral(let text) = currentAST.arena[argument.expr].kind,
+           let bytes = UInt64(text.replacingOccurrences(of: "_", with: ""))
+        {
+            return .budgeted(bytes)
+        }
+        unimplemented("a stack budget that is not written as `max:` and a decimal number", at: attribute.span)
+        return []
     }
 
     /// The type written in `throws(...)`: `nil` for none (or `Never`), and an error

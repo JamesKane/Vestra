@@ -146,8 +146,11 @@ public struct CapEntry: Hashable, Sendable {
 
 /// What a function type says beyond its signature.
 public struct FnTraits: OptionSet, Hashable, Sendable {
-    public let rawValue: UInt8
-    public init(rawValue: UInt8) { self.rawValue = rawValue }
+    public let rawValue: UInt64
+    public init(rawValue: UInt64) { self.rawValue = rawValue }
+    /// An `@stack(max:)` budget (§12.7), kept above the flags, as one more than it is.
+    public var budget: UInt64? { rawValue >> 8 == 0 ? nil : (rawValue >> 8) - 1 }
+    public static func budgeted(_ bytes: UInt64) -> FnTraits { FnTraits(rawValue: (min(bytes, 1 << 48) + 1) << 8) }
     public static let sendable = FnTraits(rawValue: 1)
     public static let linear = FnTraits(rawValue: 2)
     /// `fn(...)`: a code address with no captures.
@@ -390,6 +393,7 @@ public final class TypeTable {
             return "closure \(format(closures[index].signature, symbols: symbols))"
         case .function(let traits, let nopanic, let nonesc, let brands, let params, let row, let throwsTy, let ret):
             var prefix = ""
+            if let budget = traits.budget { prefix += "@stack(max: \(budget)) " }
             if traits.contains(.sendable) { prefix += "@sendable " }
             if nopanic { prefix += "@nopanic " }
             if nonesc { prefix += "nonescaping " }
