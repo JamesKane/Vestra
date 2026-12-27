@@ -466,4 +466,17 @@ struct VILTests {
             #expect(!diagnostics.hasErrors, "rejected: \(ok) \(diagnostics.diagnostics)")
         }
     }
+
+    @Test func aWithBindingBorrowsItsPlaceForTheBlock() {
+        let head = """
+        module m
+        capability struct S { var n: Int }
+        func both(_ x: inout S) using inout S {}
+        func need() using S {}
+
+        """
+        #expect(!checkVIL(head + "func f() { var v = S(n: 1)\n with S = v { need() }\n v.n = 2 }").2.hasErrors)
+        #expect(checkVIL(head + "func f() { var v = S(n: 1)\n with S = &v { both(&v) } }").2.hasErrors)
+        #expect(checkVIL(head + "func f() { var v = S(n: 1)\n with S = v { v.n = 2\n need() } }").2.hasErrors)
+    }
 }

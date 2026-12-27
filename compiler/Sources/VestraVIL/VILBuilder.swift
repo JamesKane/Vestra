@@ -808,13 +808,19 @@ private final class FnLowerCtx {
 
         case .with(let bindings, let body, _):
             var borrows: [BorrowID] = []
+            // A place bound as a capability stays borrowed for the whole block (§8.2),
+            // and the holder of that loan lives as long as the block's scope.
+            pushScope()
             for wb in bindings {
                 if let valExpr = wb.value {
                     let val = lowerExpr(valExpr, mode: .read)
                     if let p = val.place {
                         let b = freshBorrow()
-                        emit(.beginBorrow(b, p, mode: .read, span: wb.span))
+                        let mode: BorrowMode = wb.isInout ? .inoutMut : .read
+                        emit(.beginBorrow(b, p, mode: mode, span: wb.span))
                         borrows.append(b)
+                        let holder = anchor("$cap", depth: scopeDepth, span: wb.span)
+                        emit(.loanBorrow(dest: holder, place: p, mode: mode, span: wb.span))
                     } else if builder.isLinearType(val.type, typeParamBounds: typeParamBounds) {
                         builder.diagnostics.error(.linearNotConsumed, "`with` binding cannot own a `linear` temporary (§8.2)", at: wb.span)
                     }
@@ -827,6 +833,7 @@ private final class FnLowerCtx {
             for b in borrows.reversed() {
                 emit(.endBorrow(b, span: node.span))
             }
+            popScope(span: node.span)
             return wantResult ? value : nil
 
         case .asm:

@@ -182,6 +182,13 @@ struct LoanAnalysis {
                 guard case .place(let q) = held.source else { return false }
                 return (mode == .inoutMut || held.access == .inoutMut) && p.overlaps(q, isUnionAt: isUnionPlace)
             }
+            if conflicts, fn.locals[id.rawValue].name.hasPrefix("$cap") {
+                // No later use is needed: the block itself is the use.
+                if reporting && !diagnostics.diagnostics.contains(where: { $0.primarySpan == span }) {
+                    diagnostics.error(.exclusivity, "`\(fn.locals[p.root.rawValue].name)` is bound as a capability for this `with` block (§8.2)", at: span)
+                }
+                continue
+            }
             if conflicts {
                 let why = cause ?? (mode == .inoutMut ? .written : .read)
                 state.locals[id]?.spoiled = Spoil(cause: why, place: p, at: span)
