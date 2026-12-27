@@ -673,3 +673,11 @@ extension VILTests {
         #expect(checkVIL("module m\nfunc f() { atomicFence(.relaxed) }").2.hasErrors)
     }
 }
+
+extension VILTests {
+    @Test func arraysAreLaneWise() {
+        let prelude = "module m\nfunc f(_ a: [4]Int32, _ x: [4]Float32) "
+        #expect(!checkVIL(prelude + "{ let _ = a &+ a\n let _ = a / a\n let _ = x + x\n let _ = x.mulAdd(x, x) }").2.hasErrors)
+        #expect(checkVIL(prelude + "{ let _ = a + a }").2.hasErrors)
+    }
+}

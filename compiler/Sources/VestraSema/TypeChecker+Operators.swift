@@ -100,7 +100,8 @@ extension TypeChecker {
             let rExp = (l == types.intLiteralType) ? expected : l
             let r = checkExpr(rhs, expected: rExp)
             let result = (l == types.intLiteralType && types.isInteger(r)) ? r : l
-            if result != types.errorType && !types.isInteger(result) {
+            // `[N]T` is lane-wise (§11).
+            if result != types.errorType && !types.isInteger(laneType(result)) {
                 diagnostics.error(.typeMismatch, "operator `\(op.rawValue)` requires integer operands, found `\(types.format(result, symbols: symbols))`", at: span)
             } else if l != types.intLiteralType {
                 checkAssignable(from: r, to: l, at: currentAST.arena[rhs].span)
@@ -117,13 +118,21 @@ extension TypeChecker {
             else if l == types.intLiteralType && types.isFloat(r) { result = checkExpr(lhs, expected: r) }
             else { result = l }
             checkConstantOperand(op, result, rhs)
-            if result != types.errorType && !types.isNumeric(result) {
+            // Integer lanes wrap: only `/` and `%` of these apply to them (§11).
+            let lanes = laneType(result)
+            let isLaneWise = lanes != result && (types.isFloat(lanes) ? op != .rem : (op == .div || op == .rem))
+            if result != types.errorType && !(lanes == result ? types.isNumeric(result) : isLaneWise) {
                 diagnostics.error(.typeMismatch, "arithmetic operator `\(op.rawValue)` requires numeric operands, found `\(types.format(result, symbols: symbols))`", at: span)
             } else if l != types.intLiteralType && l != types.floatLiteralType {
                 checkAssignable(from: r, to: l, at: currentAST.arena[rhs].span)
             }
             return result
         }
+    }
+
+    private func laneType(_ type: TypeID) -> TypeID {
+        if case .array(let element, _) = types[type] { return element }
+        return type
     }
 
     func isAssignable(from src: TypeID, to dst: TypeID) -> Bool {

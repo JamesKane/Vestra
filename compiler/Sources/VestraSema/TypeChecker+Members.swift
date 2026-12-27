@@ -25,6 +25,9 @@ extension TypeChecker {
                     return types.function(returnType: types.errorType)
                 }
             }
+            if (p == .float32 || p == .float64) && name == "mulAdd" {
+                return types.function(isNoPanic: true, params: [FnParamType(mode: .read, type: baseTy), FnParamType(mode: .read, type: baseTy)], returnType: baseTy)
+            }
             if p.isInteger {
                 if name == "addingChecked" || name == "subtractingChecked" || name == "multiplyingChecked" {
                     return types.function(
@@ -78,6 +81,12 @@ extension TypeChecker {
                 }
                 if ["sum", "min", "max"].contains(name) {
                     return types.function(returnType: elem)
+                }
+                if name == "shiftedWrapping" && types.isInteger(elem) {
+                    return types.function(isNoPanic: true, params: [FnParamType(mode: .read, type: types.intType)], returnType: baseTy)
+                }
+                if name == "mulAdd" && types.isFloat(elem) {
+                    return types.function(isNoPanic: true, params: [FnParamType(mode: .read, type: baseTy), FnParamType(mode: .read, type: baseTy)], returnType: baseTy)
                 }
             }
             switch name {
