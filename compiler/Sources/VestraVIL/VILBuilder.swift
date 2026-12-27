@@ -351,6 +351,9 @@ private final class FnLowerCtx {
     var currentBlockTerminated: Bool = false
     var scopes: [[String: LocalID]] = [[:]]
     var scopeLocals: [[LocalID]] = [[]]
+    /// The `defer` blocks in force: the scope each is in, how many of its locals
+    /// were declared above it, and the names visible where it is written.
+    var defers: [(depth: Int, localsAbove: Int, names: [[String: LocalID]], body: Block)] = []
     var loopStack: [LoopTargets] = []
     /// The enclosing `do` blocks: where an error goes and which scopes it leaves.
     var handlerStack: [(dispatch: BlockID, depth: Int)] = []
@@ -408,26 +411,56 @@ private final class FnLowerCtx {
     }
 
     func pushScope() {
+        defers.removeAll { $0.depth >= scopes.count }
         scopes.append([:])
         scopeLocals.append([])
     }
 
     func popScope(span: SourceSpan) {
         guard scopes.count > 1 else { return }
-        let locals = scopeLocals.removeLast()
+        emitScopeExit(depth: scopeDepth, span: span)
+        defers.removeAll { $0.depth >= scopeDepth }
+        scopeLocals.removeLast()
         scopes.removeLast()
-        if !locals.isEmpty {
-            emit(.scopeExit(locals: locals, span: span))
-        }
     }
 
     func emitAllScopeExits(downTo targetDepth: Int, span: SourceSpan) {
         guard targetDepth < scopeLocals.count else { return }
         for d in stride(from: scopeLocals.count - 1, through: targetDepth, by: -1) {
-            if !scopeLocals[d].isEmpty {
-                emit(.scopeExit(locals: scopeLocals[d], span: span))
-            }
+            emitScopeExit(depth: d, span: span)
         }
+    }
+
+    /// Leaves one scope: ends its locals, running each `defer` block after the
+    /// locals declared below it and before those declared above it (§5.5).
+    private func emitScopeExit(depth: Int, span: SourceSpan) {
+        let locals = scopeLocals[depth]
+        var end = locals.count
+        for (index, entry) in defers.enumerated().reversed() where entry.depth == depth {
+            if currentBlockTerminated { return }
+            if end > entry.localsAbove {
+                emit(.scopeExit(locals: Array(locals[entry.localsAbove..<end]), span: span))
+                end = entry.localsAbove
+            }
+            replayDefer(at: index)
+        }
+        if end > 0 && !currentBlockTerminated {
+            emit(.scopeExit(locals: Array(locals[..<end]), span: span))
+        }
+    }
+
+    /// Lowers a `defer` block as if it were written here, with the names it saw.
+    private func replayDefer(at index: Int) {
+        let entry = defers[index]
+        let savedScopes = scopes, savedLocals = scopeLocals, savedDefers = defers
+        scopes = entry.names
+        scopeLocals = Array(savedLocals.prefix(entry.depth + 1))
+        scopeLocals[entry.depth] = Array(scopeLocals[entry.depth].prefix(entry.localsAbove))
+        defers = Array(savedDefers.prefix(index))
+        _ = lowerBlock(entry.body, expectedResult: false)
+        scopes = savedScopes
+        scopeLocals = savedLocals
+        defers = savedDefers
     }
 
     @discardableResult
@@ -794,7 +827,11 @@ private final class FnLowerCtx {
         case .asm:
             return nil
 
-        case .defer, .declare:
+        case .defer(let body):
+            defers.append((scopeDepth, scopeLocals[scopeDepth].count, scopes, body))
+            return nil
+
+        case .declare:
             // Rejected by the type checker as unimplemented; never lowered.
             return nil
         }

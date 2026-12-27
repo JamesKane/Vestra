@@ -365,6 +365,9 @@ extension TypeChecker {
             return checkExpr(expr, expected: expectedExprType)
 
         case .return(let expr):
+            if deferLoopBase != nil {
+                diagnostics.error(.typeMismatch, "`return` cannot leave a `defer` block", at: node.span)
+            }
             if let expr {
                 let got = checkExpr(expr, expected: currentReturnType)
                 checkAssignable(from: got, to: currentReturnType, at: currentAST.arena[expr].span)
@@ -381,7 +384,9 @@ extension TypeChecker {
             if let target = label.map({ loopStack.lastIndex(of: $0) }) ?? loopStack.indices.last {
                 brokenLoops.insert(target)
             }
-            if loopStack.isEmpty {
+            if let base = deferLoopBase, (label.map({ loopStack.lastIndex(of: $0) }) ?? loopStack.indices.last).map({ $0 < base }) ?? false {
+                diagnostics.error(.typeMismatch, "`break` cannot leave a `defer` block", at: node.span)
+            } else if loopStack.isEmpty {
                 diagnostics.error(.typeMismatch, "`break` is only valid inside a loop", at: node.span)
             } else if let lbl = label, !loopStack.contains(lbl) {
                 diagnostics.error(.noMember, "cannot find loop label `\(lbl)`", at: node.span)
@@ -389,7 +394,9 @@ extension TypeChecker {
             return types.neverType
 
         case .continue(let label):
-            if loopStack.isEmpty {
+            if let base = deferLoopBase, (label.map({ loopStack.lastIndex(of: $0) }) ?? loopStack.indices.last).map({ $0 < base }) ?? false {
+                diagnostics.error(.typeMismatch, "`continue` cannot leave a `defer` block", at: node.span)
+            } else if loopStack.isEmpty {
                 diagnostics.error(.typeMismatch, "`continue` is only valid inside a loop", at: node.span)
             } else if let lbl = label, !loopStack.contains(lbl) {
                 diagnostics.error(.noMember, "cannot find loop label `\(lbl)`", at: node.span)
@@ -438,8 +445,15 @@ extension TypeChecker {
             return types.unitType
 
         case .defer(let body):
-            unimplemented("`defer`", at: node.span)
+            // The block runs at each exit, so nothing in it may leave it (§5.5).
+            let savedBase = deferLoopBase, savedDo = doErrors, savedThrows = currentThrowsType
+            deferLoopBase = loopStack.count
+            doErrors = nil
+            currentThrowsType = nil
             _ = checkBlock(body, expected: types.unitType)
+            deferLoopBase = savedBase
+            doErrors = savedDo
+            currentThrowsType = savedThrows
             return types.unitType
 
         case .declare(let isMutable, let name, let typeExpr):

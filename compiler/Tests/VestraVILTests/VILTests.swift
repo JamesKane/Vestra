@@ -25,6 +25,35 @@ struct VILTests {
         return (fns, typed, diags)
     }
 
+    @Test("A defer block runs at every exit after it")
+    func deferRunsAtEveryExit() {
+        let prelude = """
+        module d
+        linear struct Token { let n: Int }
+        struct Bad { let n: Int }
+        func spend(_ t: sink Token) { let Token(n: _) = t }
+        func may() throws(Bad) -> Int { 1 }
+
+        """
+        let good = [
+            "func f() throws(Bad) { let t = Token(n: 1)\n defer { spend(t) }\n let k = try may()\n _ = k }",
+            "func f(c: Bool) { let t = Token(n: 1)\n defer { spend(t) }\n if c { return } }",
+        ]
+        let bad = [
+            "func f() { let t = Token(n: 1)\n defer { spend(t) }\n spend(t) }",
+            "func f() { defer { return } }",
+            "func f() throws(Bad) { let t = Token(n: 1)\n let k = try may()\n _ = k\n defer { spend(t) } }",
+        ]
+        for body in good {
+            let (_, _, diags) = checkVIL(prelude + body)
+            #expect(!diags.hasErrors, "\(body)")
+        }
+        for body in bad {
+            let (_, _, diags) = checkVIL(prelude + body)
+            #expect(diags.hasErrors, "\(body)")
+        }
+    }
+
     @Test("A nonescaping linear closure owns what it moves out of")
     func onceClosureMoves() {
         let prelude = """

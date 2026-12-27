@@ -315,8 +315,9 @@ extension TypeChecker {
             }
             // Errors likewise stop at the closure.
             let savedThrows = currentThrowsType, savedDo = doErrors
-            let savedShown = shownInErrorSet
+            let savedShown = shownInErrorSet, savedDeferBase = deferLoopBase
             shownInErrorSet = []
+            deferLoopBase = nil
             currentThrowsType = expectedThrows
             doErrors = nil
             // Passed to a `nonescaping` parameter it borrows its captures and takes that
@@ -341,6 +342,7 @@ extension TypeChecker {
             currentThrowsType = savedThrows
             doErrors = savedDo
             shownInErrorSet = savedShown
+            deferLoopBase = savedDeferBase
             activeCapabilities = savedCaps
             popScope()
             _ = scopeDepthAtClosure.popLast()
