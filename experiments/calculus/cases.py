@@ -77,6 +77,11 @@ CONFORMANCE = [
     ("two readers beside a paused writer", True, [main(let("n", I), let("w", br("w", "n")), let("r", br("r", "w.*")), use(rd("w"), rd("r")), use(io("w")))]),
     ("A55 ok: rearrange what is behind a MutSpan", True, [func("turn", [("s", "inout", View("w", R))], let("t", cp("s.*")), ("assign", v("s.*"), mv("t"))), main(let("i", I), let("a", br("r", "i")), let("m", br("w", "a")), do("turn", io("m")), use(rd("a")))]),
     ("A55 ok: a part of an argument takes what is behind another", True, [func("f", [("p", "inout", St("X"))], let("t", cp("p.m.*")), ("assign", v("p.r"), mv("t"))), main()]),
+    ("M2 a field of a `sink` parameter is assigned", False, [func("f", [("x", "sink", St("S"))], add("x.a")), main()]),
+    ("M2 a `sink` parameter is borrowed `inout`", False, [func("f", [("x", "sink", St("S"))], use(io("x"))), main()]),
+    ("M2 ok: it is moved to a `var` first", True, [func("f", [("x", "sink", St("S"))], let("y", mv("x")), add("y.a"), use(io("y"))), main()]),
+    ("M2 ok: written through, not assigned", True, [func("f", [("x", "sink", W)], add("x.*")), main()]),
+    ("M5 `@disjoint`, and the result holds no view", False, [Fn("f", [("a", "read", ARENA)], St("S"), [("return", S1)], [("by", "a")], True), main()]),
     ("A57 bad: change what a Span views, under a view made through it", False, [main(let("x", I), let("s", br("r", "x")), let("t", br("r", "s.*")), add("x"), use(rd("t")))]),
     ("A57 ok: the Span itself is replaced", True, [main(let("x", I), let("y", I), let("s", br("r", "x")), let("t", br("r", "s.*")), ("assign", v("s"), br("r", "y")), use(rd("t")))]),
     ("A58 ok: a named MutSpan", True, [peek, main(let("x", I), let("w", br("w", "x")), let("p", call("peek", rd("w"))), use(rd("p")))]),
@@ -179,10 +184,10 @@ ERRORS = [
 # Accepted by the rules as written, and wrong. Each must be rejected by the repaired rules.
 HOLES = [
     ("H1 a source passed beside a view minted from it", [
-        Fn("f", [("k", "read", ARENA), ("b", "sink", W)], INT, [let("m", call("whole", rd("k"))), use(io("b")), use(io("m"))]),
+        Fn("f", [("k", "read", ARENA), ("b", "sink", W)], INT, [let("c", mv("b")), let("m", call("whole", rd("k"))), use(io("c")), use(io("m"))]),
         main(arena, let("b", call("alloc", rd("k"))), ("eval", call("f", rd("k"), sk(mv("b")))))]),
     ("H1b the same, with nothing but one kind of view", [
-        Fn("f", [("k", "read", ARENA), ("b", "sink", W)], INT, [let("m", call("whole", rd("k"))), use(io("b")), use(io("m"))]),
+        Fn("f", [("k", "read", ARENA), ("b", "sink", W)], INT, [let("c", mv("b")), let("m", call("whole", rd("k"))), use(io("c")), use(io("m"))]),
         main(arena, ("eval", call("f", rd("k"), sk(call("whole", rd("k"))))))]),
     ("H2 two views that take turns, gathered into one value", [
         main(arena, let("n", I), let("m", I), let("p", make("P", call("whole", rd("k")), br("w", "n"))), let("b", call("whole", rd("k"))),

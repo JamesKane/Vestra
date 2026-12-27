@@ -369,7 +369,33 @@ def Fn.core (P : Prog) (F : Fn) : Bool :=
     F.names.all fun y => y == F.result || (c (1, y)).all fun e => consumed e.nils [] e.ty
   | _ => false
 
-def Fn.ok (P : Prog) (F : Fn) : Bool := F.writable && F.core P
+/-- §5.4: what `@disjoint` lists is lent `read`, there is something in the list, and the result can hold a view. -/
+def Fn.disjointOk (F : Fn) : Bool :=
+  !F.disjoint || F.ret.views && !F.by_.isEmpty && F.by_.all fun i => (F.params[i]?).any fun p =>
+    p.lent && match p.ty with | .view .r _ => true | _ => false
+
+/-- A function value that is called by a writable view of its captures. -/
+def isFun : Option (Ty × Mode) → Bool
+  | some (.view _ (.obj ..), _) => true
+  | _ => false
+
+/-- §5.7: a `sink` parameter may be moved from, but never assigned. Its storage is not lent to write either.
+What it views is another matter, and so is a function value: a closure that calls one captures it by a
+writable borrow, and assigns nothing. `own` has the types of the `sink` parameters. -/
+def assigns (own : Nat → Option Ty) : Stmt → Bool
+  | .base (.store y p _) | .base (.put y p _) | .base (.use .w y p) => (own y).isSome && !p.contains .star
+  | .base (.take x y p) => (own x).isSome || (own y).isSome && !p.contains .star
+  | .base (.borrow x .w y p) => (own x).isSome || (own y).any fun t => !p.contains .star && !isFun (t.at_ p)
+  | .seq a b | .ite a b | .ifNil _ _ a b => assigns own a || assigns own b
+  | .loop a | .scope a => assigns own a
+  | q => (sets q).any fun x => (own x).isSome
+
+def Fn.sinks (F : Fn) (y : Nat) : Option Ty := (F.params[y]?).bind fun p => if p.lent then none else some p.ty
+
+/-- The rules that the theorem does not need. -/
+def Fn.declared (F : Fn) : Bool := F.writable && F.disjointOk && !assigns F.sinks F.body
+
+def Fn.ok (P : Prog) (F : Fn) : Bool := F.declared && F.core P
 
 /-! ## The machine -/
 

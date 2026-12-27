@@ -29,9 +29,14 @@ example : (main planted).ok (prog [plant, main planted]) := by decide
 /-- The other way round is legal: `p.r` takes what is behind `p.m`, and is returned. -/
 def advance : Fn := {
   params := [⟨Route, false, false⟩], ret := .view .r .int, by_ := [0], result := 2,
-  body := block [.base (.copy 1 0 [.snd, .star]), .base (.store 0 [.fst] 1), .base (.copy 2 0 [.fst])] }
+  body := block [.base (.move 3 0), .base (.copy 1 3 [.snd, .star]), .base (.store 3 [.fst] 1), .base (.copy 2 3 [.fst])] }
 def advanced : List Stmt := planted.take 6 ++ [.call 6 0 [5], .base (.use .r 6 [.star])]
 example : accepted [advance, main advanced] && runs [advance, main advanced] := by decide
+/-- Without the `move` it assigns a `sink` parameter: harmless here, but §5.7 refuses it. -/
+example : let f := { advance with body := block [.base (.copy 1 0 [.snd, .star]), .base (.store 0 [.fst] 1), .base (.copy 2 0 [.fst])] }
+    !f.declared && f.core (prog []) && runs [f, main advanced] := by decide
+/-- `@disjoint` on a result that holds no view, and with nothing listed. -/
+example : !{ main [] with disjoint := true }.disjointOk && !{ advance with disjoint := true, by_ := [] }.disjointOk := by decide
 
 /-- H9: a `@disjoint` result that reaches a `MutSpan`. The caller reads what the `MutSpan` views. -/
 def peek : Fn := {

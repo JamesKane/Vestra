@@ -309,6 +309,12 @@ rules above, and does not generate programs for the second. It found three fault
 could not be returned, a struct built from a part known to be `nil` forgot it, and some correct
 loops were refused, because the list of which view is older kept views that were gone.
 
+Two rules of the text were added to the joined checker on 2026-12-26 (M2 and M5 of [docs/06](../docs/06-model-coverage.md)): a `sink`
+parameter is never assigned, and what `@disjoint` may be written on. The proof did not change, and `sound` needs neither;
+with the rule for results that can write, they are `Fn.declared`. The generator now writes a wrong `@disjoint` now and then. On
+6,000 new programs, 18,122 functions, the checkers differ on 0, and with the `@disjoint` rule taken out of Lean on 589. Without the
+`sink` rule they differ on 32 of 9,045.
+
 `compare_stores.py` found no difference on 130,000 programs, about two thirds of them refused. It
 also runs the accepted ones on the Lean machine, and none got stuck. An early run found two
 faults: the Lean rules lacked assignment to a variable that was moved out (added), and

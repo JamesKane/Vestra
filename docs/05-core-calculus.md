@@ -138,8 +138,9 @@ several forms by the search:
 
 ```vestra
 func f(_ k: Arena, _ b: sink MutSpan[Int]) {
+    var c = b
     var m = whole(k)
-    use(&b)                    // b and m reach the same storage
+    use(&c)                    // c and m reach the same storage
     use(&m)
 }
 f(arena, alloc(arena))         // the most ordinary call there is
@@ -514,3 +515,8 @@ With `@bounded(by: xs)` it is accepted, and so is using the result within the st
 ```sh
 JOBS=8 python3 run.py temps 100000
 ```
+
+## 17. Two rules about declarations
+
+Also on 2026-12-26 (M2 and M5): the storage of a `sink` parameter is not assigned or lent `inout`, and `@disjoint` needs a result that
+can hold a view. Neither was a hole. The example of H1 in §4 assumed the first was allowed, and now has a `var`.

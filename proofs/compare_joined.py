@@ -331,6 +331,7 @@ def attempt(r, i, earlier, pool):
     if nonescaping(ret) and can and r.random() < .3: by = r.sample(can, r.randrange(1, len(can) + 1))
     use = can if by is None else by
     if nonescaping(ret) and use and all(ps[j][1] == "read" for j in use): dis = r.random() < .6
+    elif i is not None and r.random() < .05: dis = True                 # a wrong one: M5 of docs/06
     fn = Fn("main" if main else f"f{i}", ps, ret, py, None if by is None else [("by", f"v{j}") for j in by], dis)
     b = lambda x: "true" if x else "false"; mv = needs_moves(fn, {**BUILTIN, **FNS}) or any(h.get("moves") and goes_to(lean, h) for h in earlier)
     params = ", ".join(f"⟨{lty(t if m == 'sink' else View('r' if m == 'read' else 'w', t))}, {b(m != 'sink')}, {b(mv and may_move(m, t))}⟩" for _, m, t in ps)
@@ -362,10 +363,10 @@ def refused_at(fns, f):
 HEAD = """import Vestra
 namespace Vestra.Stores.Joined
 open Vestra (Mode)
-def at_ (P : Prog) (ns : List Nat) (c : Env) (i : Nat) : List Stmt → Nat
+def at_ (P : Prog) (own : Nat → Option Ty) (ns : List Nat) (c : Env) (i : Nat) : List Stmt → Nat
   | [] => 0
-  | q :: p => match check P ns c q with | some (some d :: _) => at_ P ns d (i + 1) p | some _ => 0 | none => i
-def one (P : Prog) (F : Fn × List Stmt) : String := s!"{F.1.ok P} {F.1.writable} {at_ P F.1.names F.1.start 1 F.2}"
+  | q :: p => if assigns own q then i else match check P ns c q with | some (some d :: _) => at_ P own ns d (i + 1) p | some _ => 0 | none => i
+def one (P : Prog) (F : Fn × List Stmt) : String := s!"{F.1.ok P} {F.1.disjointOk} {F.1.writable} {at_ P F.1.sinks F.1.names F.1.start 1 F.2}"
 def outcome (P : Prog) (f : Nat) (picks : List Bool) : String :=
   match run P 9 picks f with | .stuck => "stuck" | .trap => "trap" | .ok _ => "ok"
 def all_ (l : List (Fn × List Stmt)) (picks : List (List Bool)) :=
@@ -393,8 +394,8 @@ def main():
     for p, line in zip(progs, out):
         line, ran = line.rsplit(" # ", 1); fns = {**BUILTIN, **{g["name"]: g["fn"] for g in p}}; every = True
         for g, got in zip(p, line.split(" ; ")):
-            ok, sig, at = got.split(); n = len(g["fn"].body)
-            a = 0 if ok == "true" else -2 if sig == "false" else g["where"][int(at) - 1] + 1 if int(at) else n
+            ok, dis, sig, at = got.split(); n = len(g["fn"].body)
+            a = 0 if ok == "true" else -1 if dis == "false" else -2 if sig == "false" else g["where"][int(at) - 1] + 1 if int(at) else n
             b, why = refused_at(fns, g["fn"])
             functions += 1; accepted += a == 0; every &= a == 0
             calls += a == 0 and ".call" in g["lean"]; flow += a == 0 and "(block [" in g["lean"]

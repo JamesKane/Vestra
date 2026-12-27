@@ -460,7 +460,7 @@ class Checker:
 
     def writable(self, p):
         v = self.need(p[0]); _, w = type_at(v.t, p[1:])
-        if not w or v.mode == "read": raise Reject("not-writable", ".".join(p))
+        if not w or v.mode == "read" or v.mode == "sink" and "*" not in p: raise Reject("not-writable", ".".join(p))
 
     def call(self, e, temps=()):
         _, name, args = e
@@ -770,7 +770,7 @@ def bad_attribute(f):
     if f.bounded == []: return True
     if f.disjoint:
         cs = list(contributions(f))
-        return not cs or any(m != "read" for _, m, _, _ in cs)
+        return not cs or any(m != "read" for _, m, _, _ in cs) or not nonescaping(f.out)
     return False
 
 def check_program(prog, rules=REPAIRED):

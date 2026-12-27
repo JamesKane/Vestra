@@ -28,7 +28,7 @@ How to read it:
 
 None is a program that the models accept and that goes wrong. M1 to M6 were checked by running them on
 `core.py`, and M1, M2, M5 and the moved-in half of M3 on Lean as well. The rest of what is said of Lean, and M7's loop and stores, is from reading. M8 was from reading alone at first; `core.py` can now express it, and gets stuck with the former rule. M1, M8 and M9 were corrected in SPEC.md the same day, with A57 to A59 in
-`conformance/`; they are described here as they stood. The rest is open.
+`conformance/`; they are described here as they stood. M2, M5 and M10 were corrected in the models. The rest is open.
 
 **M1. The text does not say what a borrow through a `Span` holds.** §5.4's table gives `Span.of(a)` "the place `a`, and,
 if `a` is `nonescaping`, `a`'s own bound". Take `a` to be `s[0]`:
@@ -47,9 +47,11 @@ strict in one way: `s` may be assigned while `t` lives, as a `Span` is copied, a
 through a view, that view's bound too; and if the first view on the way is a `Span`, not the place.
 
 **M2. A `sink` parameter can be changed in the models.** §5.7: it "may be moved from but never assigned", and a field is
-"reassigned if the root is a `var`". `core.py` refuses to assign it whole, but lets a field of it be assigned, and lets it be borrowed
-`inout`. Lean allows all three. This is about mutability; no view goes wrong by it. *The models should be corrected.*
-They have no `let` either: every local is a `var`.
+"reassigned if the root is a `var`". `core.py` refused to assign it whole, but let a field of it be assigned, and let it be borrowed
+`inout`. Lean allowed all three. This is about mutability; no view goes wrong by it, and Lean's theorem does not need the rule.
+*Corrected in both models* on 2026-12-26: `core.py` refuses all three, and so does Lean (`assigns`). One exception is left in Lean,
+which writes the capture of a function value as a writable borrow and cannot tell it from `MutSpan.of(&f)`. The example of H1
+broke this rule itself, and now moves its parameter into a `var` first. They have no `let` either: every local is a `var`.
 
 **M3. Known `nil` in a `linear` closure.** §5.7 says that no captured place is known to be `nil` "in the body of a closure that is
 not `linear`", so in a `linear` one it is. Both models forget it for a place captured by borrow. For one that is moved in,
@@ -61,8 +63,8 @@ looks through the `Span` too, and refuses. Nothing can be written through that i
 right and the model too strict. Lean is stricter than both (step 10).
 
 **M5. The conditions on declaring `@disjoint`.** The text asks that every source come from a `read` argument, and that
-the result type can hold a view. `core.py` checks the first and not the second. Lean's joined checker checks neither, and its
-theorem holds without them. **Looser**, without harm in the model. Its raw code only ever hands out new storage, so Lean does not test the
+the result type can hold a view. `core.py` checked the first and not the second. Lean's joined checker checked neither, and its
+theorem holds without them. *Corrected in both models* on 2026-12-26 (`disjointOk` in Lean), which also want something listed. Its raw code only ever hands out new storage, so Lean does not test the
 author's promise.
 
 **M6. A closure that is not `linear` for a `linear` parameter.** §7.4 allows it, and consumes the value. Neither
@@ -113,9 +115,14 @@ temporary, so no search could show it. *Corrected in `core.py`* the same day (do
 `inout MutSpan[Loan?]`, so `if m[0] == nil { m[0] = nil }` is accepted. **Looser** than the text, and proved safe.
 *Possible correction:* the text could include places reached through `MutSpan`s.
 
-**M12. Raw storage in Lean never ends.** So a `@disjoint` function without any source is accepted, and so is storing a raw view where the caller sees it; the text
-and `core.py` refuse both. **Looser.** Lean refuses an allocation used after its arena is reset, but its machine would run
+**M12. Raw storage in Lean never ends.** So storing a raw view where the caller sees it is accepted; the text
+and `core.py` refuse it. **Looser.** (A `@disjoint` function without any source was accepted too, until M5 was corrected.) Lean refuses an allocation used after its arena is reset, but its machine would run
 that, so the theorem says nothing about that rule, nor about unattached views.
+
+**M13. Writing through a view held in a `sink` parameter.** For `_ w: sink MutSpan[Int]`, may the function write `w[0] = 1`? §5.3
+rule 3 lists what makes a `MutSpan` read-only: a `read` parameter, a `let`, and so on. It does not name `sink`, and §5.7 speaks only of
+assigning the parameter itself. Both models allow it. A20 moves such a parameter into a `var` before it writes,
+which suggests that it was thought to be read-only. *The text should say which it is.* Found on 2026-12-26, while M2 was corrected.
 
 **What the machines do not notice.** An error that `try?` drops is not checked for a linear value by `core.py`'s interpreter, so no
 search tests that line of the checker. In Lean, a `main` that returns a linear value is accepted and does not get stuck.
@@ -187,7 +194,7 @@ Neither can form a view into the payload of an optional, so §5.6's rule on that
 |---|---|---|---|
 | Sources held as the arguments held them | yes | yes | H9, A33, A35 |
 | Nothing special in the body | yes | yes | |
-| Sources only from `read`; result can hold a view | part | – | M5, M12 |
+| Sources only from `read`; result can hold a view | yes | yes | M5, M12. In Lean the theorem does not need it |
 | Requirements, locks | – | – | |
 
 **The body, and stores**
@@ -251,7 +258,7 @@ Neither can form a view into the payload of an optional, so §5.6's rule on that
 |---|---|---|---|
 | Used only if set on every path | yes | yes | |
 | Moving empties the place | yes | yes | |
-| `let` and `sink` are never assigned | **looser** | **looser** | M2 |
+| `let` and `sink` are never assigned | yes | yes | M2. There is no `let`. In Lean the theorem does not need it |
 | Assigning a moved `var` sets it again | yes | yes | |
 | A loop leaves what it found | yes | yes | M7 |
 | Assigning over a live value destroys it | yes | yes | Without a `deinit` |
