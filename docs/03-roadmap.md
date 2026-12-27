@@ -148,7 +148,7 @@ Because [SPEC.md](../SPEC.md) and [conformance/](../conformance/README.md) are b
 
 ## 3.5 Spikes
 
-Ideas to try, taken from a review of the Blood language (2026-12-27). None is committed work, and none needs a change to [SPEC.md](../SPEC.md). They are not tied to a phase.
+Ideas to try. S1–S6 come from a review of the Blood language (2026-12-27). None is committed work, and none needs a change to [SPEC.md](../SPEC.md). They are not tied to a phase.
 
 | Spike | What to try | What it should answer |
 |---|---|---|
@@ -158,3 +158,4 @@ Ideas to try, taken from a review of the Blood language (2026-12-27). None is co
 | **S4. Library naming guide** | A short non-normative page: what `as`, `to` and `into` promise, how absence differs from failure, one word for one meaning. | Do the names already in the specification fit one set of rules? To be done before the standard library is written. |
 | **S5. Defaults and their costs** | A page listing what the standard library picks when the program does not say. First case: maps hash with a random seed unless a fixed hash is asked for. | Which defaults put safety first, and what does each cost? |
 | **S6. Property tests and model checking** | A library that shrinks failing inputs, prints a replay token and explores the states of a model, with fakes bound by `with`. A `test` declaration is not part of it (SPEC §16). | Is this possible as ordinary library code? Needs code generation (Phase 6). |
+| **S7. Unattended compiler fixing** | After S2: a loop in which the fuzzer finds and shrinks a disagreement, an agent fixes the compiler, and the fix is kept only if conformance, the unit tests and freshly generated programs pass. The loop may not edit the specification, the model or the expected results; a disagreement that points at one of those goes to a person. | Does the compiler improve on unseen programs without a person steering each fix, or only on the programs it is scored against? |
