@@ -135,7 +135,9 @@ class Printer:
         name, args = e[1], e[2]
         if name in ("whole", "mint", "split"): raise Skip(name)
         if name[:6] in ("split_", "chunks") or name[:5] == "next_":
-            a = args[0]; it = self.p(a[1]) if a[0] == "inout" else self.e(a[1], d)
+            a = args[0]
+            if a[0] != "inout" and a[1][0] == "move": raise Skip("a move into a temporary")
+            it = self.p(a[1]) if a[0] == "inout" else self.e(a[1], d)
             return it + {"s": ".split(at: 1)", "c": ".chunks(1)", "n": ".next()"}[name[0]]
         if name == "touch":                                 # any callee at all: generic, except in function values
             sig = []

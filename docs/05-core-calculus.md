@@ -213,7 +213,7 @@ skipped and counted, most of them about arrays. On 2026-12-27, with the compiler
 | Plain | 6,792 | 342 | 0 | 2 | 1,273 |
 | Closures | 6,992 | 310 | 23 | 1 | 1,203 |
 | Errors | 3,914 | 279 | 434 | 0 | 749 |
-| Arrays | 5,420 | 433 | 360 | 0 | 2,346 |
+| Arrays | 5,375 | 426 | 349 | 0 | 2,409 |
 
 The three that only the compiler accepts were read one by one, and none reads storage that is gone or leaks a `linear` value:
 
