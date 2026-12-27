@@ -458,8 +458,9 @@ public struct SemaRules {
         case .optional(let inner):
             return conforms(inner, to: protoSym, typeParamBounds: typeParamBounds)
         case .nominal(let sym, _):
+            // Pointers compare with `==` and `!=` alone (§12.1).
             if sym == symbols.ptrSym || sym == symbols.mutPtrSym {
-                return true
+                return protoSym != symbols.ordProtoSym
             }
             if sym == symbols.spanSym {
                 return protoSym == symbols.cloneProtoSym

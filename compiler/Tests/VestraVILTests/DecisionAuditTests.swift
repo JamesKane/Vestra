@@ -156,4 +156,16 @@ struct DecisionAuditTests {
     func misplacedAttribute(_ program: String) {
         #expect(diagnose(program).count == 1)
     }
+
+    @Test("Handlers, pointer order and `if let` (§12.1, §12.3)", arguments: [
+        "struct S { @interrupt func h() {} }",
+        "struct F { var a: UInt }\n@interrupt func h(_ f: inout F) {}",
+        "func f(_ p: MutPtr[Int], _ q: MutPtr[Int]) -> Bool { p < q }",
+        "func f(_ a: Int) { if let b = a { _ = b } }",
+        "func f(_ a: Int) { while let b = a { _ = b } }",
+        "struct S { let f: @extern(\"pascal\") fn() -> Unit }",
+    ])
+    func rejectedLowLevel(_ program: String) {
+        #expect(diagnose(program).count == 1)
+    }
 }

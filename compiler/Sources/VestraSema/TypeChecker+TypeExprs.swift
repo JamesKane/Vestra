@@ -171,6 +171,7 @@ extension TypeChecker {
         case .function(let attrs, let isNonEsc, let isLinear, let isFnPointer, let brands, let params, let effects, let ret):
             // §12.7: an `fn` that can suspend states a budget.
             let suspends = effects.capabilities.contains { isSuspend(resolveCapability($0)) }
+            for attribute in attrs where attribute.name == "extern" { checkConvention(attribute) }
             for attribute in attrs where attribute.name == "stack" && isFnPointer {
                 handledStack.insert(attribute.span)
             }

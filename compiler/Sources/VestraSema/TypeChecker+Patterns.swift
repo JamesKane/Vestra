@@ -246,6 +246,20 @@ extension TypeChecker {
     }
 
     /// The pattern of `if let` and `while let`, or of their `inout` forms.
+    /// `if let` opens an Optional; a lone name has nothing to open in anything else (§9).
+    func checkOpens(_ pattern: PatternID, _ scrutineeType: TypeID, at span: SourceSpan) {
+        var pattern = pattern
+        while case .inoutBinding(let inner) = currentAST.arena[pattern].kind { pattern = inner }
+        switch currentAST.arena[pattern].kind {
+        case .ident, .letBinding, .wildcard:
+            if case .optional = types[scrutineeType] { return }
+            if scrutineeType == types.errorType || scrutineeType == types.neverType { return }
+            diagnostics.error(.typeMismatch, "`if let` opens an Optional, not `\(types.format(scrutineeType, symbols: symbols))`", at: span)
+        default:
+            break
+        }
+    }
+
     func bindConditionPattern(_ pattern: PatternID, type: TypeID, scrutinee: ExprID) {
         let saved = inInoutPattern
         inInoutPattern = isInoutPattern(pattern)

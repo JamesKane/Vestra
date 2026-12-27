@@ -219,6 +219,7 @@ extension TypeChecker {
             case .let(let pat, _, let scrut):
                 let sTy = checkExpr(scrut, expected: nil)
                 let unwrapped = unwrapOptionalOrKeep(sTy)
+                checkOpens(pat, sTy, at: currentAST.arena[scrut].span)
                 bindConditionPattern(pat, type: unwrapped, scrutinee: scrut)
             }
             let thenTy = checkBlock(thenBlock, expected: expected)

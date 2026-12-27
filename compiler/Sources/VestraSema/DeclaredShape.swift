@@ -34,12 +34,14 @@ extension TypeChecker {
         if isNaked && !isInterrupt && !named.contains("extern") && (!fn.params.isEmpty || sym.returnType != types.unitType) {
             diagnostics.error(.typeMismatch, "a `@naked` function with parameters or a result names its convention, as `@extern(\"C\")` does (§12.3)", at: fn.span)
         }
+        if isInterrupt && sym.ownerType != nil && !sym.isStatic {
+            diagnostics.error(.interruptRow, "an `@interrupt` handler has no receiver: it is a function or a `static` method (§12.3)", at: fn.span)
+        }
         if isInterrupt && !sym.params.isEmpty {
-            // §12.3 also asks `F` to be `@repr(C)`; `conformance/model` writes it without.
             var isFrame = sym.params.count == 1 && sym.params[0].mode == .inout
-            if isFrame, case .nominal(let id, _) = types[sym.params[0].type], case .struct = symbols[id] {} else { isFrame = false }
+            if isFrame, case .nominal(let id, _) = types[sym.params[0].type], case .struct(let frame) = symbols[id], frame.isC {} else { isFrame = false }
             if !isFrame {
-                diagnostics.error(.interruptRow, "an `@interrupt` handler has no parameters, or one `inout` frame of a struct (§12.3)", at: fn.span)
+                diagnostics.error(.interruptRow, "an `@interrupt` handler has no parameters, or one `inout` frame of a `@repr(C)` struct (§12.3)", at: fn.span)
             }
         }
     }
@@ -81,7 +83,7 @@ extension TypeChecker {
         return false
     }
 
-    private func checkConvention(_ attribute: Attribute) {
+    func checkConvention(_ attribute: Attribute) {
         guard let argument = attribute.args.first, attribute.args.count == 1,
               case .stringLiteral(let text) = currentAST.arena[argument.expr].kind else {
             diagnostics.error(.typeMismatch, "`@extern` names one convention, as in `@extern(\"C\")`", at: attribute.span)
