@@ -4,7 +4,7 @@ import VestraDiagnostics
 import VestraSema
 import VestraSyntax
 
-/// Orchestrates all five VIL safety verification & lowering passes (§5, §9.1).
+/// Orchestrates the VIL safety verification & lowering passes (§5, §9.1).
 public final class VILVerifier {
     public let program: TypedProgram
     public let diagnostics: DiagnosticEngine
@@ -14,7 +14,7 @@ public final class VILVerifier {
         self.diagnostics = diagnostics
     }
 
-    /// Runs Passes 1–5 on every function (and recursively on every nested closure).
+    /// Runs the passes on every function (and recursively on every nested closure).
     public func verifyAll(_ functions: [VILFunction]) {
         for fn in functions {
             verify(fn)
@@ -25,8 +25,6 @@ public final class VILVerifier {
         fn.computePredecessors()
         let pass1 = runPass1InitAndMove(fn)
         runPass2Linearity(fn, stateAtInst: pass1)
-        runPass3Exclusivity(fn)
-        runPass4ViewLifetimes(fn, stateAtInst: pass1)
         var loans = LoanAnalysis(
             fn: fn, program: program, diagnostics: diagnostics,
             allowedReturn: computeAllowedReturnViewSources(for: fn),
@@ -497,106 +495,6 @@ public final class VILVerifier {
         }
     }
 
-    // MARK: - Pass 3: Transitive Law of Exclusivity (§5.3, §5.6)
-
-    private func runPass3Exclusivity(_ fn: VILFunction) {
-        let liveness = computeBackwardLiveness(fn)
-
-        typealias Borrows = [(id: BorrowID, place: Place, mode: BorrowMode, span: SourceSpan)]
-        typealias Views = [LocalID: (sources: Set<Place>, splitGroupID: Int?, span: SourceSpan)]
-        var atEnd: [BlockID: (Borrows, Views)] = [:]
-
-        for bb in fn.blocks {
-            var activeBorrows: Borrows = []
-            // Track writable views created in this block: (localID, sources, splitGroupID, span)
-            var writableViews: Views = [:]
-            if let previous = bb.continues, let carried = atEnd[previous] {
-                (activeBorrows, writableViews) = carried
-            }
-            defer { atEnd[bb.id] = (activeBorrows, writableViews) }
-
-            for (idx, inst) in bb.instructions.enumerated() {
-                let liveAfter = liveness[bb.id]?[idx] ?? []
-
-                switch inst {
-                case .beginBorrow(let bid, let place, let mode, let span):
-                    if isInteriorMutablePlace(place, in: fn) {
-                        activeBorrows.append((bid, place, mode, span))
-                        continue
-                    }
-                    for other in activeBorrows {
-                        if place.overlaps(other.place, isUnionAt: { self.isUnionPlace($0, in: fn) }) && (mode == .inoutMut || other.mode == .inoutMut) {
-                            diagnostics.error(
-                                .exclusivity,
-                                "conflicting `\(mode.rawValue)` access to `\(formatPlace(place, in: fn))` while `\(other.mode.rawValue)` borrow is active (§5.3, §5.6)",
-                                at: span,
-                                labels: [DiagnosticLabel(span: other.span, message: "previous `\(other.mode.rawValue)` borrow started here")]
-                            )
-                            break
-                        }
-                    }
-                    activeBorrows.append((bid, place, mode, span))
-
-                    // §5.3 rule 6 (A27): Check if accessing a writable view that shares a source with another live writable view!
-                    if let myInfo = writableViews[place.root] {
-                        for (otherLocal, otherInfo) in writableViews where otherLocal != place.root && liveAfter.contains(otherLocal) {
-                            if let g1 = myInfo.splitGroupID, let g2 = otherInfo.splitGroupID, g1 == g2 {
-                                continue // Disjoint pieces from compiler-known `split` / `chunks` (§5.3 rule 5)
-                            }
-                            let sharesSource = myInfo.sources.contains { s1 in otherInfo.sources.contains { s2 in s1.overlaps(s2) } }
-                            if sharesSource {
-                                diagnostics.error(
-                                    .exclusivity,
-                                    "cannot use writable view `\(fn.locals[place.root.rawValue].name)` while overlapping writable view `\(fn.locals[otherLocal.rawValue].name)` is still live (§5.3 rule 6)",
-                                    at: span,
-                                    labels: [DiagnosticLabel(span: otherInfo.span, message: "overlapping writable view created here")]
-                                )
-                                break
-                            }
-                        }
-                    }
-
-                case .endBorrow(let bid, _):
-                    activeBorrows.removeAll { $0.id == bid }
-
-                case .movePlace(let place, _, let span):
-                    if isInteriorMutablePlace(place, in: fn) { continue }
-                    for other in activeBorrows {
-                        if place.overlaps(other.place, isUnionAt: { self.isUnionPlace($0, in: fn) }) {
-                            diagnostics.error(
-                                .exclusivity,
-                                "cannot move `\(formatPlace(place, in: fn))` while `\(other.mode.rawValue)` borrow is active (§5.3, §5.6)",
-                                at: span,
-                                labels: [DiagnosticLabel(span: other.span, message: "active `\(other.mode.rawValue)` borrow started here")]
-                            )
-                            break
-                        }
-                    }
-
-                case .mintView(let dest, let srcs, let isWritable, _, let splitGroupID, let span):
-                    if isWritable {
-                        let placeSet = Set(srcs.compactMap { src -> Place? in
-                            if case .place(let p, _) = src { return p }
-                            return nil
-                        })
-                        writableViews[dest] = (sources: placeSet, splitGroupID: splitGroupID, span: span)
-                    }
-
-                default:
-                    break
-                }
-            }
-        }
-    }
-
-    private func isInteriorMutablePlace(_ place: Place, in fn: VILFunction) -> Bool {
-        let ty = resolvePlaceType(place, in: fn)
-        if case .nominal(let sym, _) = program.types[ty] {
-            return sym == program.symbols.rawCellSym || sym == program.symbols.atomicSym
-        }
-        return false
-    }
-
     private func isUnionPlace(_ place: Place, in fn: VILFunction) -> Bool {
         let ty = resolvePlaceType(place, in: fn)
         if case .nominal(let sym, _) = program.types[ty],
@@ -612,178 +510,7 @@ public final class VILVerifier {
         return false
     }
 
-    // MARK: - Pass 4: Non-Escaping View Bounds & Clean Release (§5.4)
-
-    private func runPass4ViewLifetimes(_ fn: VILFunction, stateAtInst: Pass1Result) {
-        let liveness = computeBackwardLiveness(fn)
-
-        // Collect all view sources for every local across the function
-        var viewSources: [LocalID: Set<ViewSource>] = [:]
-        var viewMintSpan: [LocalID: SourceSpan] = [:]
-        for local in fn.locals {
-            if case .param = local.kind, local.isNonescaping {
-                viewSources[local.id] = [.paramBound(local.id)]
-                viewMintSpan[local.id] = local.declSpan
-            }
-        }
-        for bb in fn.blocks {
-            for inst in bb.instructions {
-                if case .mintView(let dest, let srcs, _, _, _, let span) = inst {
-                    viewSources[dest, default: []].formUnion(srcs)
-                    if viewMintSpan[dest] == nil { viewMintSpan[dest] = span }
-                }
-            }
-        }
-
-        // Compute allowed return view sources from function signature & `@bounded` (§5.4)
-        let allowedReturnSources = computeAllowedReturnViewSources(for: fn)
-
-        for bb in fn.blocks {
-            let instStates = stateAtInst.stateBefore[bb.id]
-            for (idx, inst) in bb.instructions.enumerated() {
-                let liveAfter = liveness[bb.id]?[idx] ?? []
-
-                // Track named linear nonescaping views that are currently initialized/unconsumed (they stay live until consumed, A26!)
-                var liveViews = liveAfter
-                if let st = instStates?[idx] {
-                    for local in fn.locals where local.isLinear && local.isNonescaping && local.kind != .temp {
-                        let initSt = st.initState(of: Place(root: local.id))
-                        if (initSt == .initialized || initSt == .maybeInit) && viewSources[local.id] != nil {
-                            liveViews.insert(local.id)
-                        }
-                    }
-                }
-
-                switch inst {
-                case .movePlace(let p, _, let span):
-                    checkSourceNotBorrowedByLiveViews(
-                        mutatedPlace: p,
-                        liveViews: liveViews,
-                        viewSources: viewSources,
-                        viewMintSpan: viewMintSpan,
-                        fn: fn,
-                        action: "move",
-                        at: span
-                    )
-
-                case .assignPlace(let p, _, _, let span):
-                    checkSourceNotBorrowedByLiveViews(
-                        mutatedPlace: p,
-                        liveViews: liveViews,
-                        viewSources: viewSources,
-                        viewMintSpan: viewMintSpan,
-                        fn: fn,
-                        action: "assign to",
-                        at: span
-                    )
-
-                case .optTake(let p, _, let span):
-                    checkSourceNotBorrowedByLiveViews(
-                        mutatedPlace: p,
-                        liveViews: liveViews,
-                        viewSources: viewSources,
-                        viewMintSpan: viewMintSpan,
-                        fn: fn,
-                        action: "take from",
-                        at: span
-                    )
-
-                case .storeView(let destPlace, let valLocal, let isThroughView, let span):
-                    // §5.4 "Storing a view" (A20):
-                    // If destination is caller-visible (a parameter, reached through a view from a parameter, or a capture),
-                    // the stored view must be static data or derived from the destination's own bound!
-                    let destRoot = fn.locals[destPlace.root.rawValue]
-                    let destSources = viewSources[destPlace.root] ?? []
-                    let isCallerVisible: Bool
-                    switch destRoot.kind {
-                    case .param(mode: .read), .param(mode: .inout), .closureCapture:
-                        isCallerVisible = true
-                    case .param(mode: .sink):
-                        isCallerVisible = isThroughView || destRoot.isNonescaping
-                    default:
-                        isCallerVisible = isThroughView && destSources.contains { src in
-                            if case .paramBound = src { return true }
-                            if case .place(let sp, _) = src, case .param = fn.locals[sp.root.rawValue].kind { return true }
-                            return false
-                        }
-                    }
-
-                    if isCallerVisible {
-                        let valSources = viewSources[valLocal] ?? []
-                        for vs in valSources {
-                            if vs == .staticData { continue }
-                            if destSources.contains(vs) { continue }
-                            diagnostics.error(
-                                .viewEscapes,
-                                "cannot store `nonescaping` view into caller-visible destination `\(formatPlace(destPlace, in: fn))`: view source `\(vs)` is not guaranteed to outlive destination (§5.4)",
-                                at: span
-                            )
-                            break
-                        }
-                    }
-
-                default:
-                    break
-                }
-            }
-
-            // Check return / throw view escapes (§5.4: A18, A19, A21, A25, X4, X5)
-            switch bb.terminator {
-            case .returnValue(let op, let span):
-                if !program.rules.isEscapable(fn.returnType), let op {
-                    checkReturnedViewEscapes(
-                        operand: op,
-                        viewSources: viewSources,
-                        allowed: allowedReturnSources,
-                        fn: fn,
-                        at: span
-                    )
-                }
-            case .throwErr(let op, let span):
-                if let th = fn.throwsType, !program.rules.isEscapable(th), let op {
-                    checkReturnedViewEscapes(
-                        operand: op,
-                        viewSources: viewSources,
-                        allowed: allowedReturnSources,
-                        fn: fn,
-                        at: span
-                    )
-                }
-            default:
-                break
-            }
-        }
-    }
-
-    private func checkSourceNotBorrowedByLiveViews(
-        mutatedPlace: Place,
-        liveViews: Set<LocalID>,
-        viewSources: [LocalID: Set<ViewSource>],
-        viewMintSpan: [LocalID: SourceSpan],
-        fn: VILFunction,
-        action: String,
-        at span: SourceSpan
-    ) {
-        for viewLocal in liveViews {
-            if viewLocal == mutatedPlace.root { continue }
-            guard let srcs = viewSources[viewLocal] else { continue }
-            for s in srcs {
-                if case .place(let srcPlace, _) = s, srcPlace.overlaps(mutatedPlace) {
-                    var labels: [DiagnosticLabel] = []
-                    if let mSpan = viewMintSpan[viewLocal] {
-                        labels.append(DiagnosticLabel(span: mSpan, message: "view `\(fn.locals[viewLocal.rawValue].name)` created here"))
-                    }
-                    diagnostics.error(
-                        .movedWhileBorrowed,
-                        "cannot \(action) `\(formatPlace(mutatedPlace, in: fn))` while `nonescaping` view `\(fn.locals[viewLocal.rawValue].name)` is still live (§5.4)",
-                        at: span,
-                        labels: labels
-                    )
-                    return
-                }
-            }
-        }
-    }
+    // MARK: - What a result may view (§5.4)
 
     struct AllowedReturnSources {
         var allowedPlaces: Set<LocalID> = []
@@ -837,64 +564,6 @@ public final class VILVerifier {
         return allowed
     }
 
-    private func checkReturnedViewEscapes(
-        operand: VILOperand,
-        viewSources: [LocalID: Set<ViewSource>],
-        allowed: AllowedReturnSources,
-        fn: VILFunction,
-        at span: SourceSpan
-    ) {
-        let srcs: Set<ViewSource>
-        switch operand {
-        case .local(let lid):
-            srcs = viewSources[lid] ?? []
-        case .place(let p):
-            if p.projections.isEmpty, let s = viewSources[p.root] {
-                srcs = s
-            } else {
-                srcs = [.place(p, mode: .read)]
-            }
-        case .nilConst, .constant, .unit:
-            // `nil`, fieldless enum cases, static literals have empty/static bound (X5)
-            return
-        }
-
-        for src in srcs {
-            switch src {
-            case .staticData:
-                continue
-            case .scope:
-                if !allowed.allowUnattached {
-                    diagnostics.error(
-                        .viewEscapes,
-                        "cannot return unattached `nonescaping` view from `\(fn.name)`: signature provides no `by:` source (§5.4)",
-                        at: span
-                    )
-                    return
-                }
-            case .paramBound(let lid):
-                if !allowed.allowedParamBounds.contains(lid) {
-                    diagnostics.error(
-                        .viewEscapes,
-                        "returned `nonescaping` view escapes through `\(fn.locals[lid.rawValue].name)` which is not permitted by `\(fn.name)`'s signature (§5.4)",
-                        at: span
-                    )
-                    return
-                }
-            case .place(let p, _):
-                if !allowed.allowedPlaces.contains(p.root) {
-                    let name = fn.locals[p.root.rawValue].name
-                    diagnostics.error(
-                        .viewEscapes,
-                        "returned `nonescaping` view borrows `\(name)` which does not outlive `\(fn.name)` (or is not listed as `by:` in `@bounded`) (§5.4)",
-                        at: span
-                    )
-                    return
-                }
-            }
-        }
-    }
-
     private func isParam(_ kind: LocalKind) -> Bool {
         if case .param = kind { return true }
         return false
@@ -905,90 +574,6 @@ public final class VILVerifier {
         case .primitive(let p): return p != .str
         case .nominal(let sym, _): return sym == program.symbols.ptrSym || sym == program.symbols.mutPtrSym
         default: return false
-        }
-    }
-
-    // MARK: - Backward Liveness for View Last-Use Release (§5.4)
-
-    private func computeBackwardLiveness(_ fn: VILFunction) -> [BlockID: [Set<LocalID>]] {
-        var liveIn: [BlockID: Set<LocalID>] = [:]
-        var liveOut: [BlockID: Set<LocalID>] = [:]
-
-        var changed = true
-        var iters = 0
-        while changed && iters < 64 {
-            changed = false
-            iters += 1
-            for bb in fn.blocks.reversed() {
-                var outSet: Set<LocalID> = []
-                for succ in bb.successors {
-                    outSet.formUnion(liveIn[succ] ?? [])
-                }
-                // Terminator uses
-                switch bb.terminator {
-                case .returnValue(let op, _), .throwErr(let op, _):
-                    if let op { addOperandUses(op, to: &outSet) }
-                default:
-                    break
-                }
-                liveOut[bb.id] = outSet
-
-                var cur = outSet
-                for inst in bb.instructions.reversed() {
-                    updateLivenessBackward(inst, live: &cur)
-                }
-                if liveIn[bb.id] != cur {
-                    liveIn[bb.id] = cur
-                    changed = true
-                }
-            }
-        }
-
-        var result: [BlockID: [Set<LocalID>]] = [:]
-        for bb in fn.blocks {
-            var cur = liveOut[bb.id] ?? []
-            var perInst = [Set<LocalID>](repeating: [], count: bb.instructions.count)
-            for idx in stride(from: bb.instructions.count - 1, through: 0, by: -1) {
-                perInst[idx] = cur
-                updateLivenessBackward(bb.instructions[idx], live: &cur)
-            }
-            result[bb.id] = perInst
-        }
-        return result
-    }
-
-    private func updateLivenessBackward(_ inst: VILInstruction, live: inout Set<LocalID>) {
-        switch inst {
-        case .initPlace(let p, let v, _, _):
-            if p.projections.isEmpty { live.remove(p.root) }
-            addOperandUses(v, to: &live)
-        case .assignPlace(let p, let v, _, _):
-            if p.projections.isEmpty { live.remove(p.root) } else { live.insert(p.root) }
-            addOperandUses(v, to: &live)
-        case .readPlace(let p, _), .movePlace(let p, _, _), .copyPlace(let p, _, _, _),
-             .destructure(let p, _), .optTake(let p, _, _), .beginBorrow(_, let p, _, _):
-            live.insert(p.root)
-        case .optPut(let p, let v, _), .optReplace(let p, let v, _, _):
-            live.insert(p.root)
-            addOperandUses(v, to: &live)
-        case .storeView(let dst, let val, _, _):
-            live.insert(dst.root)
-            live.insert(val)
-        case .call(_, _, _, _, let args, let dest, _):
-            if let d = dest { live.remove(d) }
-            for a in args { addOperandUses(a.operand, to: &live) }
-        case .mintView(let dest, _, _, _, _, _):
-            live.remove(dest)
-        default:
-            break
-        }
-    }
-
-    private func addOperandUses(_ op: VILOperand, to set: inout Set<LocalID>) {
-        switch op {
-        case .local(let l): set.insert(l)
-        case .place(let p): set.insert(p.root)
-        default: break
         }
     }
 

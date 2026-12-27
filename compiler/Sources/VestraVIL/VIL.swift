@@ -103,27 +103,6 @@ public struct Place: Equatable, Hashable, Sendable, CustomStringConvertible {
     }
 }
 
-/// Source dependency of a `nonescaping` view (§5.4).
-public enum ViewSource: Equatable, Hashable, Sendable, CustomStringConvertible {
-    /// Borrowed from a named place (local or parameter).
-    case place(Place, mode: BorrowMode)
-    /// Derived from the *own bound* (what it views, not its inline storage) of a parameter or local (`through: p`).
-    case paramBound(LocalID)
-    /// Unattached view tied to a lexical scope depth (or `with` discharge block).
-    case scope(Int)
-    /// Static/global data: unbounded, may escape anywhere.
-    case staticData
-
-    public var description: String {
-        switch self {
-        case .place(let p, let m): return "\(m.rawValue)(\(p))"
-        case .paramBound(let l): return "bound(\(l))"
-        case .scope(let d): return "scope(\(d))"
-        case .staticData: return "static"
-        }
-    }
-}
-
 /// Parsed `@bounded(by: p)` or `@bounded(through: p)` entry on a function signature (§5.4).
 public struct BoundedEntry: Equatable, Hashable, Sendable {
     public enum Kind: String, Equatable, Hashable, Sendable {
@@ -279,8 +258,6 @@ public enum VILInstruction: Sendable {
     // Borrows & views
     case beginBorrow(BorrowID, Place, mode: BorrowMode, span: SourceSpan)
     case endBorrow(BorrowID, span: SourceSpan)
-    case mintView(dest: LocalID, sources: [ViewSource], isWritable: Bool, isSplitPiece: Bool, splitGroupID: Int?, span: SourceSpan)
-    case storeView(destPlace: Place, valueLocal: LocalID, isThroughView: Bool, span: SourceSpan)
 
     // Loans (`LoanAnalysis`)
     /// `dest` now views `place`.
@@ -345,9 +322,6 @@ public final class BasicBlock {
     public var instructions: [VILInstruction] = []
     public var terminator: VILTerminator = .unreachable
     public var predecessors: [BlockID] = []
-    /// The block this one carries straight on from (after a `try`), whose borrows
-    /// are therefore still in force here.
-    public var continues: BlockID? = nil
 
     public init(id: BlockID, label: String) {
         self.id = id
@@ -489,10 +463,6 @@ public enum VILPrinter {
         case .clearKnownNil(let p, _): return "clear_nil \(p)"
         case .beginBorrow(let b, let p, let m, _): return "begin_borrow \(b) \(m.rawValue) \(p)"
         case .endBorrow(let b, _): return "end_borrow \(b)"
-        case .mintView(let d, let srcs, let w, let sp, _, _):
-            let sStr = srcs.map(\.description).joined(separator: ", ")
-            return "mint_view \(d) [\(sStr)]\(w ? " writable" : "")\(sp ? " split" : "")"
-        case .storeView(let dst, let v, let thr, _): return "store_view \(dst) <- \(v)\(thr ? " [through]" : "")"
         case .loanBorrow(let d, let p, let m, _): return "loan_borrow \(d) = \(m.rawValue) \(p)"
         case .loanDerive(let d, let from, _): return "loan_derive \(d) <- [\(from.map(\.description).joined(separator: ", "))]"
         case .loanStore(let d, let v, _): return "loan_store \(d) <- \(v.map(\.description) ?? "-")"

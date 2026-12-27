@@ -231,4 +231,36 @@ struct VILTests {
         let firstIdx = try #require(dump.range(of: "deinit \(firstLocal.id) if")?.lowerBound)
         #expect(secondIdx < firstIdx, "deinit must run in reverse declaration order")
     }
+
+    // The loan analysis: each mistake is rejected, and the program without it is accepted.
+    @Test func loansAreHeldUntilLastUse() {
+        let cases: [(bad: String, ok: String)] = [
+            // a view of an inner block's local
+            ("func f() { var a: [4]UInt8 = [0; 4]\n var s = a.span()\n if true { var b: [4]UInt8 = [0; 4]\n s = b.span() }\n let x = s[0] }",
+             "func f() { var a: [4]UInt8 = [0; 4]\n var s = a.span()\n if true { var b: [4]UInt8 = [0; 4]\n s = b.span() }\n s = a.span()\n let x = s[0] }"),
+            // the source changes while viewed
+            ("func f() { var a: [4]UInt8 = [0; 4]\n let s = a.span()\n a[0] = 1\n let x = s[0] }",
+             "func f() { var a: [4]UInt8 = [0; 4]\n let s = a.span()\n let x = s[0]\n a[0] = 1 }"),
+            // a view that came out of a branch
+            ("func f(c: Bool) { var a: [4]UInt8 = [0; 4]\n var b: [4]UInt8 = [0; 4]\n let s = if c { a.span() } else { b.span() }\n b[0] = 1\n let x = s[0] }",
+             "func f(c: Bool) { var a: [4]UInt8 = [0; 4]\n var b: [4]UInt8 = [0; 4]\n let s = if c { a.span() } else { b.span() }\n let x = s[0]\n b[0] = 1 }"),
+            // two writable views, one used in another block
+            ("func f(c: Bool) { var a: [4]UInt8 = [0; 4]\n var s = a.mutSpan()\n var t = a.mutSpan()\n if c { t[0] = 1 }\n s[0] = 2 }",
+             "func f(c: Bool) { var a: [4]UInt8 = [0; 4]\n var s = a.mutSpan()\n s[0] = 2\n var t = a.mutSpan()\n if c { t[0] = 1 } }"),
+            // a loop holds its sequence
+            ("func f() { var a: [4]UInt8 = [0; 4]\n for v in a { a[0] = v } }",
+             "func f() { var a: [4]UInt8 = [0; 4]\n var n: UInt8 = 0\n for v in a { n = v }\n a[0] = n }"),
+            // a view of a temporary ends with the statement
+            ("func make() -> [4]UInt8 { [0; 4] }\nfunc f() { let s = make().span()\n let x = s[0] }",
+             "func make() -> [4]UInt8 { [0; 4] }\nfunc f() { var a = make()\n let s = a.span()\n let x = s[0] }"),
+            // a view of a local cannot be returned
+            ("func f() -> Span[UInt8] { var a: [4]UInt8 = [0; 4]\n return a.span() }",
+             "func f(a: read [4]UInt8) -> Span[UInt8] { a.span() }"),
+        ]
+        for (bad, ok) in cases {
+            #expect(checkVIL("module loans\n" + bad).2.hasErrors, "accepted: \(bad)")
+            let diagnostics = checkVIL("module loans\n" + ok).2
+            #expect(!diagnostics.hasErrors, "rejected: \(ok) \(diagnostics.diagnostics)")
+        }
+    }
 }

@@ -338,12 +338,18 @@ struct LoanAnalysis {
             let allowed: Bool
             switch held.source {
             case .own(let id): allowed = allowedReturn.allowedParamBounds.contains(id)
-            case .place(let p): allowed = allowedReturn.allowedPlaces.contains(p.root)
+            case .place(let p):
+                allowed = allowedReturn.allowedPlaces.contains(p.root)
+                    || isUnattached(p.root) && allowedReturn.allowUnattached
             }
             if !allowed && reporting && !diagnostics.diagnostics.contains(where: { $0.primarySpan == span }) {
                 diagnostics.error(.viewEscapes, "the result views something that `\(fn.name)`'s signature does not let it (§5.4)", at: span)
             }
         }
+    }
+
+    private func isUnattached(_ id: LocalID) -> Bool {
+        fn.locals[id.rawValue].name.hasPrefix("$unattached")
     }
 
     private func isReadOnlyView(_ ty: TypeID) -> Bool {
@@ -377,6 +383,11 @@ struct LoanAnalysis {
         case .param(mode: .read), .param(mode: .inout), .closureCapture: return
         default: break
         }
+        // A view built from nothing is stopped only where it would leave the function.
+        if isUnattached(id) {
+            state.locals[id] = nil
+            return
+        }
         let dying = Place(root: id)
         let cause: Spoil.Cause = fn.locals[id.rawValue].name.hasPrefix("$frame") ? .frameGone : .gone
         for (other, loans) in state.locals where loans.spoiled == nil && other != id {
@@ -391,22 +402,28 @@ struct LoanAnalysis {
 
     private mutating func use(_ id: LocalID, at span: SourceSpan, escaping: Bool = false) {
         guard reporting, let spoil = state.locals[id]?.spoiled, reported.insert(id).inserted else { return }
-        // The passes this one is replacing may have said so already.
+        // Another pass may have said so already.
         if diagnostics.diagnostics.contains(where: { $0.primarySpan == span }) { return }
         let name = displayName(id)
-        let target = displayName(spoil.place.root)
+        let targetName = displayName(spoil.place.root)
+        let target = targetName.isEmpty ? "a temporary" : "`\(targetName)`"
         let tag: DiagnosticTag
         let what: String
         switch spoil.cause {
-        case .read: (tag, what) = (.exclusivity, "`\(target)` was read")
-        case .written: (tag, what) = (.exclusivity, "`\(target)` was changed")
-        case .moved: (tag, what) = (.movedWhileBorrowed, "`\(target)` was moved")
-        case .gone: (tag, what) = (.viewEscapes, "`\(target)` is gone")
+        case .read: (tag, what) = (.exclusivity, "\(target) was read")
+        case .written: (tag, what) = (.exclusivity, "\(target) was changed")
+        case .moved:
+            // Between two arguments of one call, it is the call that breaks exclusivity.
+            let argument = fn.locals[id.rawValue].kind == .temp
+            (tag, what) = (argument ? .exclusivity : .movedWhileBorrowed, "\(target) was moved")
+        case .gone: (tag, what) = (.viewEscapes, "\(target) is gone")
         case .frameGone: (tag, what) = (.exclusivity, "the block that wrote a closure in it ended")
         }
         diagnostics.error(
             escaping ? .viewEscapes : tag,
-            "cannot use \(name == "" ? "this view" : "`\(name)`"): \(what) while it was viewed (§5.4)",
+            escaping
+                ? "the result cannot leave the function: \(what) while the result viewed it (§5.4)"
+                : "cannot use \(name.isEmpty ? "this view" : "`\(name)`"): \(what) while it was viewed (§5.4)",
             at: span,
             labels: [DiagnosticLabel(span: spoil.at, message: "\(what) here")]
         )
