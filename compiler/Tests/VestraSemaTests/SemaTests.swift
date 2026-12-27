@@ -816,3 +816,8 @@ struct Guard { var n: Int
         #expect(diags.hasErrors, "\(body)")
     }
 }
+
+@Test func aTypeParameterWrapsIntoAnOptional() {
+    let (_, diags, sm) = checkSources(files: [("m.vst", "module m\nfunc wrapped[T](_ v: sink T) -> T? { v }")])
+    #expect(!diags.hasErrors, "\(diags.renderAll(using: sm))")
+}

@@ -117,9 +117,6 @@ extension TypeChecker {
                 return false
             }
         }
-        // Distinct type parameters and rank-2 brands NEVER unify unless identical (`src == dst` above).
-        if case .typeParam = types[src] { return false }
-        if case .typeParam = types[dst] { return false }
         // `T` -> `T?` implicit optional wrapping (§9)
         if case .optional(let inner) = types[dst] {
             if case .optional(let srcInner) = types[src], srcInner == types.errorType {
@@ -129,6 +126,9 @@ extension TypeChecker {
                 return true
             }
         }
+        // Distinct type parameters and rank-2 brands NEVER unify unless identical (`src == dst` above).
+        if case .typeParam = types[src] { return false }
+        if case .typeParam = types[dst] { return false }
         // Typed numeric literals (§4.1)
         if src == types.intLiteralType && types.isInteger(dst) { return true }
         if src == types.floatLiteralType && types.isFloat(dst) { return true }
