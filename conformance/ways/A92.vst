@@ -1,0 +1,21 @@
+// A92: conform one type to a protocol twice, with different arguments
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+protocol Store[T] {
+    func has(_ x: T) -> Bool
+}
+
+struct Disk {
+    let n: Int
+}
+
+extension Disk: Store[Int] {
+    func has(_ x: Int) -> Bool { true }
+}
+
+extension Disk: Store[Bool] { // @bad
+    func has(_ x: Bool) -> Bool { true } // @bad
+} // @bad
+
+public func caseBody() {}

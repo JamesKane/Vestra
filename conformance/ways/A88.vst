@@ -1,0 +1,8 @@
+// A88: a float literal that its type cannot hold
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+public func caseBody() {
+    let x: Float32 = 1.0e38 // @ok
+    let x: Float32 = 1.0e39 // @bad
+}

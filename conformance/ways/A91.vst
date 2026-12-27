@@ -1,0 +1,7 @@
+// A91: take a parameter from C as `sink`
+module probe.driver
+
+@extern("C") public func take(_ n: Int32) {} // @ok
+@extern("C") public func take(_ n: sink Int32) {} // @bad
+
+public func caseBody() {}

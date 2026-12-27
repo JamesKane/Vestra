@@ -143,3 +143,19 @@ Because [SPEC.md](../SPEC.md) and [conformance/](../conformance/README.md) are b
    - `VestraLLVMTests`: LLVM IR (`FileCheck`-style) assertions for Tier V ABI zero-cost erasure, trapping arithmetic, SIMD, atomics, volatile MMIO, and linkage attributes.
 2. **Conformance Gate:** `VESTRAC=... python3 conformance/run.py check` runs in CI on every commit from Phase 2 onward, tracking progress across all 46+ cases in `expect.tsv`.
 3. **Execution & Bare-Metal Tests:** Host arm64 compile-and-run tests in Phase 6; `aarch64-none-elf` / `riscv64-none-elf` cross-compilation and QEMU boot tests in Phase 7.
+
+---
+
+## 3.5 Spikes
+
+Ideas to try. S1–S6 come from a review of the Blood language (2026-12-27). None is committed work, and none needs a change to [SPEC.md](../SPEC.md). They are not tied to a phase.
+
+| Spike | What to try | What it should answer |
+|---|---|---|
+| **S1. Error lines in conformance** | Record the expected error line of each rejected case, and have `conformance/run.py` check it with the tag. | Is any case rejected for the wrong reason? On 2026-12-27, on `compiler-effects`, 105 of 137 rejections were on a `@bad` line. |
+| **S2. Fuzz `vestrac` against the model** | Print the random programs of `experiments/calculus/` as Vestra, and run them through the model and `vestrac`. | Does the compiler accept a program that gets the interpreter stuck, or disagree with the model elsewhere? Only what the model covers is tested. |
+| **S3. One table of diagnostics** | Generate a page of codes, causes and fixes from `DiagnosticTag`, with a test that it is current. Try machine-readable diagnostics with file and line. | Can the table have one home, and can `run.py` use the machine-readable form? |
+| **S4. Library naming guide** | A short non-normative page: what `as`, `to` and `into` promise, how absence differs from failure, one word for one meaning. | Do the names already in the specification fit one set of rules? To be done before the standard library is written. |
+| **S5. Defaults and their costs** | A page listing what the standard library picks when the program does not say. First case: maps hash with a random seed unless a fixed hash is asked for. | Which defaults put safety first, and what does each cost? |
+| **S6. Property tests and model checking** | A library that shrinks failing inputs, prints a replay token and explores the states of a model, with fakes bound by `with`. A `test` declaration is not part of it (SPEC §16). | Is this possible as ordinary library code? Needs code generation (Phase 6). |
+| **S7. Unattended compiler fixing** | After S2: a loop in which the fuzzer finds and shrinks a disagreement, an agent fixes the compiler, and the fix is kept only if conformance, the unit tests and freshly generated programs pass. The loop may not edit the specification, the model or the expected results; a disagreement that points at one of those goes to a person. | Does the compiler improve on unseen programs without a person steering each fix, or only on the programs it is scored against? |

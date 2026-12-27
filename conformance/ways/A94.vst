@@ -1,0 +1,12 @@
+// A94: nest `comptime` calls deeper than 2,000
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+comptime func down(_ n: Int) -> Int {
+    if n == 0 { 0 } else { down(n - 1) }
+}
+
+const DEPTH: Int = down(1000) // @ok
+const DEPTH: Int = down(3000) // @bad
+
+public func caseBody() {}

@@ -1,0 +1,28 @@
+// X22: a `case nil:` arm shows a slot is empty, and a struct of empty slots is consumed
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+linear struct Loan {
+    let id: Int
+}
+
+func end(_ l: sink Loan) {
+    let Loan(id: _) = l
+}
+
+struct Pair {
+    var a: Loan?
+    var b: Loan?
+}
+
+public func caseBody() {
+    var slot: Loan? = nil
+    match slot {
+        case nil: slot = Loan(id: 1)
+        case _?: ()
+    }
+    if let l = slot.take() { end(l) }
+    var pair = Pair(a: nil, b: nil)
+    pair.a.put(Loan(id: 2))
+    if let l = pair.a.take() { end(l) }
+}

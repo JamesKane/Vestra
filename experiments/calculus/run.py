@@ -392,7 +392,8 @@ class Gen:
         if self.temps: return self.temps_program()
         if self.arrays: return self.arrays_program()
         self.types = r.choice(CLOSURE_WORLDS) + [INT] if self.closures else r.choice([r.sample(TYPES, r.choice([1, 2, 3, 6])) + [INT, W], [ARENA, W], [R, W, INT], [St("C"), INT, R], [St("G"), ARENA, W], [View("w", St("S")), St("S"), St("P"), St("P")], [Opt(St("L")), View("w", Opt(St("L"))), St("L"), W], [Opt(W), View("w", Opt(W)), W, INT], [R, View("w", R), INT], [St("X"), R, View("w", R), INT], [St("X"), St("X"), R, INT],
-                               [W, St("P"), INT], [Cell(Opt(St("L"))), View("w", Opt(St("L"))), St("L")]])
+                               [W, St("P"), INT], [Cell(Opt(St("L"))), View("w", Opt(St("L"))), St("L")],
+                               [St("D"), St("D"), Opt(St("L")), St("L")], [St("D"), View("w", St("D")), View("w", Opt(St("L"))), Opt(St("L"))]])
         self.calls = r.choice([.3, .5, .7] if self.closures else [.1, .3, .5])
         funs = [t for t in self.types if t[0] == "fun"] + r.sample(FUNS, 1)
         holders = [t for t in self.types if t[0] == "st" and any(f[0] == "fun" for f in STRUCTS[t[1]][0].values())]

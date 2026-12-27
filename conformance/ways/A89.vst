@@ -1,0 +1,10 @@
+// A89: shift a vector by one amount instead of one for each lane
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+func shift(_ v: [4]UInt32) -> [4]UInt32 {
+    v.shiftedWrapping(left: [3; 4]) // @ok
+    v.shiftedWrapping(left: 3) // @bad
+}
+
+public func caseBody() {}
