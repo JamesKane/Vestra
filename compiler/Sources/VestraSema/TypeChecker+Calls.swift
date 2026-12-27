@@ -253,7 +253,7 @@ extension TypeChecker {
                 unifyGeneric(
                     pattern: paramTy,
                     concrete: types.defaultLiteralType(argTy),
-                    genericParams: typeParams,
+                    genericParams: typeParams.union(errorVars),
                     subst: &inferredSubst
                 )
             }
@@ -261,7 +261,12 @@ extension TypeChecker {
         }
 
         for v in rowVars { inferredSubst[v] = .row(CapEntry.row(rowContributions[v] ?? [])) }
-        for v in errorVars { inferredSubst[v] = .errors(types.errorMembers(types.errorSet(errorContributions[v] ?? []))) }
+        for v in errorVars {
+            // What closures throw, with what the other arguments fixed.
+            var members = errorContributions[v] ?? []
+            if case .errors(let already) = inferredSubst[v] { members += already }
+            inferredSubst[v] = .errors(types.errorMembers(types.errorSet(members)))
+        }
 
         for (i, var argTy) in argTypes.sorted(by: { $0.key < $1.key }) {
             let finalParamTy = rules.substitute(fnParams[i].type, with: inferredSubst)
@@ -280,18 +285,8 @@ extension TypeChecker {
         }
         requireRow(calleeRow, at: span)
 
-        // Enforce `try` / `try?` / `try!` on throwing calls (§9)
+        // A call of a `throws(E)` function yields `Result[T, E]` (§9).
         let calleeThrows = fnThrowsTy.flatMap { types.errorSet([rules.substitute($0, with: inferredSubst)]) }
-        if let calleeThrows {
-            if !inTryContext {
-                diagnostics.error(
-                    .typeMismatch,
-                    "call can throw `\(types.format(calleeThrows, symbols: symbols))` and must be marked with `try`, `try?`, or `try!`",
-                    at: span
-                )
-            }
-            thrownInTry.append(contentsOf: types.errorMembers(calleeThrows))
-        }
 
         // Enforce `comptime func` call rules (§10):
         // - Inside `comptime` context, only `comptime func`s (or built-ins) may be called.
@@ -330,7 +325,9 @@ extension TypeChecker {
             }
         }
 
-        return rules.substitute(retTy, with: inferredSubst)
+        let value = rules.substitute(retTy, with: inferredSubst)
+        guard let calleeThrows else { return value }
+        return types.intern(.nominal(symbols.resultSym, [.type(value), .type(calleeThrows)]))
     }
 
     func isConcreteTypeArgs(_ args: [TypeArg]) -> Bool {

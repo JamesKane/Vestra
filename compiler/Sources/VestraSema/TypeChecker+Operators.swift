@@ -258,9 +258,11 @@ extension TypeChecker {
 
     func checkAssignable(from src: TypeID, to dst: TypeID, at span: SourceSpan) {
         if !isAssignable(from: src, to: dst) {
+            let unmarked = resultParts(src).map { $0.value == dst } ?? false
+            let hint = unmarked ? "; a call that can throw must be marked with `try`, `try?`, or `try!`" : ""
             diagnostics.error(
                 .typeMismatch,
-                "cannot assign value of type `\(types.format(src, symbols: symbols))` to expected type `\(types.format(dst, symbols: symbols))`",
+                "cannot assign value of type `\(types.format(src, symbols: symbols))` to expected type `\(types.format(dst, symbols: symbols))`\(hint)",
                 at: span
             )
         }

@@ -216,6 +216,12 @@ extension TypeChecker {
     ) {
         if concrete == types.errorType { return }
         switch (types[pattern], types[concrete]) {
+        case (.typeParam(let sym), _) where genericParams.contains(sym) && errorSetParams.contains(sym):
+            if subst[sym] == nil {
+                subst[sym] = .errors(types.errorMembers(concrete))
+            }
+        case (.errorSet(let members), _):
+            unifyErrorSet(pattern: members, concrete: types.errorMembers(concrete), genericParams: genericParams, subst: &subst)
         case (.typeParam(let sym), _) where genericParams.contains(sym):
             if subst[sym] == nil {
                 subst[sym] = .type(concrete)
@@ -236,6 +242,8 @@ extension TypeChecker {
                 switch (x, y) {
                 case (.type(let t1), .type(let t2)):
                     unifyGeneric(pattern: t1, concrete: t2, genericParams: genericParams, subst: &subst)
+                case (.errors(let pMembers), .errors(let cMembers)):
+                    unifyErrorSet(pattern: pMembers, concrete: cMembers, genericParams: genericParams, subst: &subst)
                 case (.const(.param(let cSym)), .const(let cv)) where genericParams.contains(cSym):
                     if subst[cSym] == nil { subst[cSym] = .const(cv) }
                 default:
@@ -245,6 +253,20 @@ extension TypeChecker {
         default:
             break
         }
+    }
+
+    /// The one unknown member of an error set stands for what the known ones leave over.
+    private func unifyErrorSet(
+        pattern: [TypeID], concrete: [TypeID], genericParams: Set<SymbolID>, subst: inout [SymbolID: TypeArg]
+    ) {
+        var unknown: [SymbolID] = []
+        var known: [TypeID] = []
+        for member in pattern {
+            if case .typeParam(let s) = types[member], genericParams.contains(s), subst[s] == nil { unknown.append(s) }
+            else { known.append(member) }
+        }
+        guard unknown.count == 1 else { return }
+        subst[unknown[0]] = .errors(concrete.filter { !known.contains($0) })
     }
 
     func verifyGenericBounds(params: [GenericParamInfo], subst: [SymbolID: TypeArg], at span: SourceSpan) {

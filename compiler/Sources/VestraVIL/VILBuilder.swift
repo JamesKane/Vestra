@@ -671,6 +671,10 @@ private final class FnLowerCtx {
         case .expr(let exprID):
             let exprMode: ParamMode = (wantResult && !resultIsDynBorrow) ? .sink : .read
             let val = lowerExpr(exprID, mode: exprMode)
+            // A `Result` is never silently discarded (§7.1, §9).
+            if !wantResult, case .nominal(let sym, _) = builder.program.types[val.type], sym == builder.program.symbols.resultSym {
+                builder.diagnostics.error(.unusedResult, "the `Result` is discarded; propagate it with `try`, or match it", at: node.span)
+            }
             if !wantResult && val.type != builder.program.types.unitType && val.type != builder.program.types.neverType {
                 if builder.isLinearType(val.type, typeParamBounds: typeParamBounds) {
                     let lid = val.localID ?? makeTemp(type: val.type, span: node.span)

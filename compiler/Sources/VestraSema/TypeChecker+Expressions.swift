@@ -302,11 +302,8 @@ extension TypeChecker {
                 }
             }
             // Errors likewise stop at the closure.
-            let savedThrows = currentThrowsType, savedTry = inTryContext
-            let savedThrown = thrownInTry, savedDo = doErrors
+            let savedThrows = currentThrowsType, savedDo = doErrors
             currentThrowsType = expectedThrows
-            inTryContext = false
-            thrownInTry = []
             doErrors = nil
             // Passed to a `nonescaping` parameter it borrows its captures and takes that
             // type; otherwise it escapes, and has a type of its own (§7.4).
@@ -328,8 +325,6 @@ extension TypeChecker {
                 inferredErrors = savedErrors
             }
             currentThrowsType = savedThrows
-            inTryContext = savedTry
-            thrownInTry = savedThrown
             doErrors = savedDo
             activeCapabilities = savedCaps
             popScope()
@@ -429,14 +424,16 @@ extension TypeChecker {
             return ty
 
         case .try(let kind, let operand):
-            let savedTry = inTryContext
-            let savedThrown = thrownInTry
-            inTryContext = true
-            thrownInTry = []
-            let opTy = checkExpr(operand, expected: kind == .optional ? unwrapOptionalIfNeeded(expected ?? types.errorType) : expected)
-            let thrown = thrownInTry
-            inTryContext = savedTry
-            thrownInTry = savedThrown
+            // `try` and its variants are operators on a `Result` (§9).
+            let hint = kind == .optional ? expected.map { unwrapOptionalIfNeeded($0) } : expected
+            let opTy = checkExpr(operand, expected: hint)
+            guard let (value, error) = resultParts(opTy) else {
+                if opTy != types.errorType {
+                    diagnostics.error(.typeMismatch, "`try` applies to a `Result`, found `\(types.format(opTy, symbols: symbols))`", at: node.span)
+                }
+                return types.errorType
+            }
+            let thrown = types.errorMembers(error)
             switch kind {
             case .propagate:
                 if doErrors != nil {
@@ -444,13 +441,13 @@ extension TypeChecker {
                 } else {
                     requirePropagable(thrown, verb: "`try` propagates", at: node.span)
                 }
-                return opTy
+                return value
             case .optional:
                 requireDiscardableErrors(thrown, by: "`try?`", at: node.span)
-                return types.optional(types.defaultLiteralType(opTy))
+                return types.optional(types.defaultLiteralType(value))
             case .force:
                 requireDiscardableErrors(thrown, by: "`try!`", at: node.span)
-                return opTy
+                return value
             }
 
         case .do(let body, let catches):
@@ -624,6 +621,13 @@ extension TypeChecker {
 
     private func nonLiteral(_ ty: TypeID) -> TypeID? {
         ty == types.intLiteralType || ty == types.floatLiteralType ? nil : ty
+    }
+
+    /// The value and error of a `Result`.
+    func resultParts(_ type: TypeID) -> (value: TypeID, error: TypeID)? {
+        guard case .nominal(let sym, let args) = types[type], sym == symbols.resultSym, args.count == 2,
+              case .type(let value) = args[0], case .type(let error) = args[1] else { return nil }
+        return (value, error)
     }
 
     private func requirePropagable(_ errors: [TypeID], verb: String, at span: SourceSpan) {

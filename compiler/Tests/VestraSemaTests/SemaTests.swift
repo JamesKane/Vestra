@@ -787,3 +787,32 @@ struct Guard { var n: Int
         #expect(!diagnostics.hasErrors, "\(diagnostics.renderAll(using: sources))")
     }
 }
+
+@Test func tryIsAnOperatorOnAResult() {
+    let prelude = """
+    module m
+    struct Bad { let code: Int }
+    func may() throws(Bad) -> Int { 1 }
+    func settle[T, throws E](_ slot: inout Result[T, E]?) throws(E) -> T {
+        if let r = slot.take() { return try r }
+        panic("none")
+    }
+
+    """
+    let good = [
+        "func f() throws(Bad) -> Int { let r = may()\n try r }",
+        "func f(_ a: inout Result[Int, Bad]?) throws(Bad) -> Int { try settle(&a) }",
+    ]
+    let bad = [
+        "func f() -> Int { may() }",
+        "func f() throws(Bad) -> Int { let n = 1\n try n }",
+    ]
+    for body in good {
+        let (_, diags, sm) = checkSources(files: [("m.vst", prelude + body)])
+        #expect(!diags.hasErrors, "\(diags.renderAll(using: sm))")
+    }
+    for body in bad {
+        let (_, diags, _) = checkSources(files: [("m.vst", prelude + body)])
+        #expect(diags.hasErrors, "\(body)")
+    }
+}

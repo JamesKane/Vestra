@@ -43,9 +43,6 @@ public final class TypeChecker {
     var captureStack: [[String: (type: TypeID, span: SourceSpan)]] = []
     var mutatedCaptureStack: [[String: SourceSpan]] = []
     var scopeDepthAtClosure: [Int] = []
-    var inTryContext: Bool = false
-    /// The error types of the calls under the innermost `try`.
-    var thrownInTry: [TypeID] = []
     /// What the `try`s of the innermost `do` propagate; `nil` outside a `do`.
     var doErrors: [TypeID]? = nil
     /// Set in a closure whose row, or error set, is being inferred from its body.
