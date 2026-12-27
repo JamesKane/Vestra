@@ -164,6 +164,7 @@ struct DecisionAuditTests {
         "func f(_ a: Int) { if let b = a { _ = b } }",
         "func f(_ a: Int) { while let b = a { _ = b } }",
         "struct S { let f: @extern(\"pascal\") fn() -> Unit }",
+        "@extern(\"C\") func g(_ a: sink Int)",
     ])
     func rejectedLowLevel(_ program: String) {
         #expect(diagnose(program).count == 1)

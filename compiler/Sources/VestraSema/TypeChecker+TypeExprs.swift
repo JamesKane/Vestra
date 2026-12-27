@@ -225,7 +225,8 @@ extension TypeChecker {
             if convention != 0 {
                 foreignSignatures.append(ForeignSignature(
                     params: fnParams.map(\.type), result: retTy, throwsType: th,
-                    row: zip(caps, effects.inoutCapabilities).map { CapEntry(cap: $0, isInout: $1) }, span: node.span))
+                    row: zip(caps, effects.inoutCapabilities).map { CapEntry(cap: $0, isInout: $1) }, span: node.span,
+                    hasSink: fnParams.contains { $0.mode == .sink }))
             }
             return types.function(
                 traits: ([

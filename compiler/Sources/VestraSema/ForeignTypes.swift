@@ -89,6 +89,9 @@ extension TypeChecker {
                     reject("a function that comes from C has `Extern` in its row")
                 }
             }
+            if signature.hasSink {
+                reject("C takes a value or a pointer, so a parameter of an `@extern` signature is not `sink`")
+            }
             if signature.isGeneric { reject("an `@extern` function is not generic") }
             if signature.throwsType != nil {
                 reject("an `@extern` function cannot throw: C cannot receive an error")
@@ -127,4 +130,5 @@ struct ForeignSignature {
     /// Whether it is a function that comes from C; `nil` for a type.
     var isForeign: Bool? = nil
     var isGeneric = false
+    var hasSink = false
 }
