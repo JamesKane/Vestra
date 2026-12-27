@@ -37,6 +37,7 @@ extension TypeChecker {
     }
 
     private func checkPlainCall(calleeExpr: ExprID, args: [CallArg], expected: TypeID?, at span: SourceSpan) -> TypeID {
+        if case .ident = currentAST.arena[calleeExpr].kind { typeNames.insert(calleeExpr) }
         let calleeTy = checkExpr(calleeExpr, expected: nil)
         if calleeTy == types.errorType {
             for a in args { _ = checkExpr(a.expr, expected: nil) }

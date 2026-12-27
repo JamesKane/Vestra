@@ -30,6 +30,13 @@ extension TypeChecker {
                 }
                 return
             }
+            if let own = exprTypes[currentFile]?[exprID], case .nominal(let sym, _) = types[own],
+               case .struct(let s) = symbols[sym], s.modifiers.contains(.capability), activeCapabilities[own] != nil {
+                if activeCapabilities[own] != true && !useInoutWhileInferring(own) {
+                    diagnostics.error(.typeMismatch, "`\(name)` is in scope `read`: writing it needs `inout \(name)` (§8.1)", at: span)
+                }
+                return
+            }
             diagnostics.error(.typeMismatch, "cannot assign to non-mutable identifier `\(name)`", at: span)
 
         case .selfLower:

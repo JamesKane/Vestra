@@ -661,6 +661,12 @@ extension TypeChecker {
                 return types.intern(.dynBound([protoTy]))
             }
             return types.metatype(protoTy)
+        case .struct(let s) where s.modifiers.contains(.capability) && !typeNames.contains(exprID):
+            // Where an expression is expected, the name of a capability in scope
+            // is its value (§8.1).
+            let own = types.intern(.nominal(sym, []))
+            useWhileInferring(own)
+            return activeCapabilities[own] != nil ? own : types.metatype(own)
         case .struct, .enum:
             return types.metatype(types.intern(.nominal(sym, [])))
         case .func(let f):
@@ -715,6 +721,12 @@ extension TypeChecker {
         isOptionalChain: Bool,
         at span: SourceSpan
     ) -> TypeID {
+        // Static members are reached through the name as the type it is.
+        if case .ident(let typeName) = currentAST.arena[baseExpr].kind, lookupLocal(typeName) == nil,
+           let sym = symbols[currentModule].members[typeName], case .struct(let s) = symbols[sym],
+           s.staticMethods[name] != nil {
+            typeNames.insert(baseExpr)
+        }
         let rawBase = checkExpr(baseExpr, expected: nil)
         if rawBase == types.errorType { return types.errorType }
 

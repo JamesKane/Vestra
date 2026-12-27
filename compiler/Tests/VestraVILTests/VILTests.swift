@@ -8,7 +8,7 @@ import VestraVIL
 
 @Suite("VestraVIL Phase 5 Safety Passes Tests")
 struct VILTests {
-    private func checkVIL(
+    fileprivate func checkVIL(
         _ source: String,
         target: TargetConfig = .macOSArm64
     ) -> ([VILFunction], TypedProgram, DiagnosticEngine) {
@@ -535,6 +535,28 @@ struct VILTests {
         for body in ["func f(_ a: [4]Int) -> Int { a[4] }", "func f(_ x: Int) -> Int { x / -1 }",
                      "func f(_ x: UInt32) -> UInt32 { x / 0 }", "func f(_ x: UInt32) -> UInt32 { x << 32 }"] {
             #expect(checkVIL("module m\n@nopanic " + body).2.hasErrors, "\(body)")
+        }
+    }
+}
+
+extension VILTests {
+    @Test("A capability in scope is a value named by its type")
+    func capabilityNamesAreValues() {
+        let source = """
+        module c
+        capability struct S { var n: Int
+         static func make() -> Int { 1 } }
+        func set(_ s: inout S) { s.n = 1 }
+        func get(_ s: S) -> Int { s.n }
+        func f() using inout S { set(&S)
+         S.n = 2
+         _ = get(S) + S.make() + S.n }
+        """
+        let ok = checkVIL(source).2
+        #expect(!ok.hasErrors, "\(ok.diagnostics.map(\.message))")
+        for use in ["func g() using S { S.n = 2 }", "func h() using S { set(&S) }",
+                    "func t(_ s: sink S) {}\nfunc i() using S { t(S) }", "func j() { _ = get(S) }"] {
+            #expect(checkVIL(source + "\n" + use).2.hasErrors, "\(use)")
         }
     }
 }

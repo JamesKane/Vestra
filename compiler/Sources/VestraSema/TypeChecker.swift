@@ -45,6 +45,8 @@ public final class TypeChecker {
     var currentReturnType: TypeID
     /// The aliases being expanded, to catch one defined in terms of itself.
     var expandingAliases: Set<SymbolID> = []
+    /// Names that are read as types: a callee, or the base of a static member.
+    var typeNames: Set<ExprID> = []
     /// The literal about to be negated, and the place about to be assigned.
     var negatedLiteral: ExprID?
     var assignedPlace: ExprID?

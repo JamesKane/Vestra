@@ -1084,6 +1084,10 @@ private final class FnLowerCtx {
 
         case .ident(let name):
             guard let localID = lookupLocal(name) else {
+                if mode == .sink, case .nominal(let sym, _) = builder.program.types[ty],
+                   case .struct(let s) = builder.program.symbols[sym], s.modifiers.contains(.capability) {
+                    builder.diagnostics.error(.typeMismatch, "the capability `\(name)` cannot be moved: it is borrowed from the row (§8.1)", at: node.span)
+                }
                 return LoweredValue(operand: .constant(name), type: ty)
             }
             return lowerPlaceUse(Place(root: localID), type: ty, mode: mode, span: node.span)
