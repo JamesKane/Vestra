@@ -12,7 +12,7 @@ A function's signature states what it borrows versus consumes (`read`/`inout`/`s
 
 ## 1. Vision, priorities, and non-goals
 
-Vestra is **first a language for operating systems**: bare-metal kernels, drivers and userland services. It also suits performance-critical application code (engines, audio, numerics, simulation) that fits the same constraints, with **one language and no mode switch**. Where the two pull apart, the kernel wins. Applications should know what is absent today: stackless coroutines (fibers have a small stack each, §12.7), a dynamic-linking model, and heap containers of views (§5.4, §16). There is no freestanding vs. hosted dialect, no strict vs. managed split, and no global allocator assumption.
+Vestra is **first a language for operating systems**: bare-metal kernels, drivers and userland services. It also suits performance-critical application code (engines, audio, numerics, simulation) that fits the same constraints, with **one language and no mode switch**. Where the two pull apart, the kernel wins. Applications should know what is absent today: stackless coroutines (fibers have a small stack each, §12.7), dynamic linking (required, but not designed yet, §16), and heap containers of views (§5.4, §16). There is no freestanding vs. hosted dialect, no strict vs. managed split, and no global allocator assumption.
 
 Priorities, in order: **safety, performance, security — weighted by comprehensibility.** When expressive power conflicts with comprehensibility, comprehensibility wins, and the boundary is bridged by ordinary libraries or external code generators (e.g., machine-description compilers), never by adding language magic. One exception is deliberate: effect-oriented programs (typed environment, typed errors, composable effects, structured fibers) are supported at the cost of a few extra generic forms (§7.2, §7.4, §8.2, §9). Code that does not use them need not know them. §12.6 shows the result.
 
@@ -334,8 +334,8 @@ A `struct` or `enum` may be declared `linear`:
 
 - **Left to right, always.** Operands of a binary operator, arguments of a call, elements of an array or tuple literal, and fields of a struct initializer are evaluated in the order **written** (not field-declaration order). A callee expression is evaluated before its arguments. In an assignment, the sub-expressions of the left side are evaluated first, then the right side, then the store. `&&`, `||` and `??` short-circuit in every context, including `static` and `const` initializers.
 - **An argument's access lasts until the call returns.** The `read`, `inout` or `sink` access of each argument begins when that argument is evaluated and ends when the call returns. So `f(x, eat(x))` with `eat` taking `sink` is a compile error: the move overlaps the earlier `read` of `x`. So are `g(&x, x)` and `g(&t, t.count)`; read the field into a local first.
-- **Scrutinees.** `match e` and `if let p = e` (likewise `while let`) over a named place **borrow** it (`read`) for the arm, and their bindings are read-only views into it. Changing a place the arm borrows from, while a binding from it is still live, is an exclusivity error under §5.3 rule 4.
-  - **Mutable matching (`inout`).** `match inout place`, `if inout p = place`, and `while inout p = place` borrow a mutable lvalue `place` (including an element of a `var` array or `MutSpan`) **`inout`** exclusively for the arm or body. In a `match inout` arm, `inout x` binds a mutable exclusive view of that field or payload (disjoint fields/payloads in the same pattern are independent per §5.3 rule 4), and `let x` binds a read-only view. Because `place` is borrowed `inout`, assigning to `place` itself while any binding is live is an exclusivity error, so an enum's tag cannot change underneath a payload binding. Moving out of an `inout` pattern binding requires reassigning it before every arm exit (§5.7).
+- **Scrutinees.** `match e` and `if let p = e` (likewise `while let`) over a named place **borrow** it (`read`) for as long as a binding from it is live, and their bindings are read-only views into it. Changing a place the arm borrows from, while a binding from it is still live, is an exclusivity error under §5.3 rule 4.
+  - **Mutable matching (`inout`).** `match inout place`, `if inout p = place`, and `while inout p = place` borrow a mutable lvalue `place` (including an element of a `var` array or `MutSpan`) **`inout`**, exclusively for as long as a binding from it is live. So `case .a(inout n): if n == 0 { s = .b }` over `s` is legal, since `n` is not used after the test. In a `match inout` arm, `inout x` binds a mutable exclusive view of that field or payload (disjoint fields/payloads in the same pattern are independent per §5.3 rule 4), and `let x` binds a read-only view. In `if inout`, `while inout` and `for inout` (§7.5) a bare name binds as `inout x` does, at any depth of the pattern, and `let x` is read-only there too. Because `place` is borrowed `inout`, assigning to `place` itself while any binding is live is an exclusivity error, so an enum's tag cannot change underneath a payload binding. Moving out of an `inout` pattern binding requires reassigning it before every arm exit (§5.7).
   - **Consuming matching (`sink`).** To take ownership instead, write `match sink x`, or, for an `Optional`, `if let p = sink x` (likewise `while let`), where `p` is a single name that takes the whole wrapped value. Any other pattern over an owned value goes through `match sink x`, which is exhaustive. The bindings own their payloads, and `x` is moved on every path, including the failing path of `if let`, where it was `nil`. If a guard fails on `match sink x`, ownership stays with the scrutinee for the remaining arms. A scrutinee that is a temporary (a call result, `.take()`) is always owned.
 
 ### 5.7 Initialization state
@@ -343,7 +343,8 @@ A `struct` or `enum` may be declared `linear`:
 The compiler tracks, at every point of a function, whether each **place** — a local, a parameter, or a field path of one — is initialised. The analysis follows control flow; it never depends on a run-time value. A statement that control cannot reach (§7.1) is an error. A loop is analysed until what is known at its head no longer changes, with no limit on rounds.
 
 - **Using** a place requires it to be initialised on **every** path that reaches the use.
-- **Moving** from a place leaves it uninitialised. A `let` or `sink` parameter may be moved from but never assigned.
+- **Declaring without a value.** `var x: T` and `let x: T` begin uninitialised. The first value is assigned to the whole binding, never field by field: a field may be assigned alone only to change it, or to refill one that was moved out. A `let` declared this way is assigned once on each path before it is used, and never again.
+- **Moving** from a place leaves it uninitialised. An initialised `let`, and a `sink` parameter, may be moved from but never assigned.
 - **Assigning** a moved `var` initialises it again. A loop body must leave every place that is live at the loop head as it found it, on the back edge and on every `continue`.
 - **Assigning over a live value** destroys the old value (running its `deinit`) after the right side has been evaluated. Over a live `linear` value it is an error.
 - **Scope exit** destroys whatever is still initialised on the path taken. Where a value with a `deinit` was moved on only some paths, the compiler keeps a hidden flag to destroy it exactly once.
@@ -461,7 +462,7 @@ Vestra keeps all three protocol uses, each with one clear cost model:
 - **`dyn P`** — explicit existential **view** (two words: the address of a value + a witness table). The *only* dynamic dispatch in the language besides protocol capabilities (§8.1). Nothing moves into a `dyn P` and nothing is allocated: it borrows a value that stays where it is, and is `nonescaping`, bounded by that value. It is formed wherever `dyn P` is expected and a conforming value is given. A `dyn P` binding is a read view and copies implicitly; the one mutable form is an argument, `f(&x)` to an `inout dyn P` parameter, through which `inout` methods may be called. An `inout dyn P` parameter cannot be reassigned as a whole (its concrete type is unknown). `sink` methods cannot be called through `dyn`. Owned collections of mixed types are written as an `enum`.
 - **`dyn`-compatibility (object safety):** A protocol `P` may be used as `dyn P` or as a protocol capability (§8.1) only if:
   1. every callable (non-`sink`, non-`static`) requirement has no generic parameters of its own and mentions `Self` only as its receiver (not in parameter or return types);
-  2. every associated type of `P` is pinned at the use site (`dyn Iterator[Element = UInt8]`).
+  2. every associated type, row and error set of `P`, and of every protocol that `P` refines, is pinned at the use site (`dyn Iterator[Element = UInt8]`). An inherited one is pinned by its name like `P`'s own: if `Sub` refines a `Base` with `type Item`, one writes `dyn Sub[Item = UInt8]`. Otherwise an inherited method could return a value whose type nobody knows.
   3. every callable requirement whose row contains `Suspend` declares a stack budget, `@stack(max: N)` (§12.7).
 
   `static` methods and `sink` methods on `P` do not prevent `dyn`-compatibility; they simply cannot be called through `dyn P`.
@@ -490,7 +491,7 @@ func timed[E: Effect](_ e: sink E) using E.Env, Clock throws(E.Failure) -> E.Val
 // pinned: some Effect[Value = User, using Env = (Db), throws Failure = (DbError)]
 ```
 
-A conformance writes all of them; none is inferred. For `dyn P` each must be pinned, like an associated type. A bound may be given as for a parameter: `using Env: Shareable`, `throws Failure: Discardable`.
+A conformance writes all of them; none is inferred. For `dyn P`, and for `P` in a row, each must be pinned, like an associated type. Two members of one protocol may not share a name, whatever they are. A bound may be given as for a parameter: `using Env: Shareable`, `throws Failure: Discardable`.
 
 **Function pointers vs. closures.** A **function pointer** `fn(T) using C throws(E) -> U` is a single non-capturing code address: it is `Trivial`, `Sendable`, `Shareable`, has `.address -> UInt`, and is ABI-compatible with a C function pointer when `@extern("C")`. Any named function or non-capturing closure converts implicitly to a matching `fn(...)` type (and `addr(f)` produces one, §12.3). The value of a foreign function, an `@extern` one declared without a body, has `using Extern` in its type, so a call through the pointer needs the capability as a direct call does (§12). A **closure** may carry captured state, and has no single type that hides what it captured (§7.4).
 
@@ -1367,7 +1368,7 @@ For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm
 
 ## 16. Open questions
 
-**Feature freeze (2026-12-26).** No feature is added until the text has been reviewed again and `conformance/effects/` has been checked against it. Corrections and removals continue. Two exceptions were made on 2026-12-27, after five kernel spikes had no safe way to write either: repeat literals of values that are not copied (§11), and `dividingChecked` and `remainderChecked` (§4.1).
+**Feature freeze (2026-12-26).** No feature is added until the text has been reviewed again and `conformance/effects/` has been checked against it. Corrections and removals continue. Two exceptions were made on 2026-12-27, after five kernel spikes had no safe way to write either: repeat literals of values that are not copied (§11), and `dividingChecked` and `remainderChecked` (§4.1). The pattern `p?` followed the same day (§9). Dynamic linking is not frozen: it must be added (below).
 
 **Open.** Each needs a decision, and those marked † wait for the core calculus below.
 
@@ -1376,7 +1377,12 @@ For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm
 - **† Heap containers of views.** `Vec[Str]` and `HashMap[Str, V]` are rejected, since no view may be written through a pointer. Offsets into the source are the present answer.
 - **† Forked fibers that borrow.** A closure given to `scope.fork` must own what it uses, because an ordinary borrow ends with the call. The candidate is a parameter tied to a scope's brand, whose closure may borrow places and capabilities declared outside the scope until the scope ends.
 - **Destroying a value of abstract type** in `@nopanic` and `@without` code (§8.5, §9.1). Only a type known `Trivial` qualifies, so generic code of that kind cannot drop a `unique` handle that has no `deinit`, or an `Atomic`. The candidates are a derived marker for "destroying it runs no code", or judging it at each instantiation, as `@threadbound` is. Related: a combinator needs one version for each promise.
-- **Dynamic linking**, and what separately loaded images share (§4.3).
+- **Dynamic linking: required.** Building and loading dynamic libraries is a core feature that Vestra must have (decided 2026-12-27). It is not designed yet, and until it is, everything here speaks of one program linked as a whole. The design has to say:
+  - what the interface of a library is, and which changes to it keep old users working. Tier V (§13) promises nothing between builds, and generics are monomorphized in their user;
+  - which `static`s, allocators and thread-locals loaded images share (§4.3), and who runs `@panic_handler`;
+  - how rules now checked over the whole program hold when a library is loaded: one conformance of a type to a protocol (§7.3), `forbid` (§8.4), `@nopanic`, and the stack need of a suspending function (§12.7);
+  - how a library is found and loaded, how that can fail, and which capability it takes;
+  - whether a library can be unloaded. `StrConst`, `fn` values, witness tables and views of `static`s are taken to last for ever.
 - **Defining C variadic functions,** and checking a layout against C headers.
 - **Front-end definitions:** imports and name qualification, the package manifest's format, and inference of constant arguments.
 
@@ -1389,6 +1395,8 @@ For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm
   - Gaps filled: conversions that cannot fail in `@nopanic` code (§9.1), the signatures of `Atomic` (§12.2), combinations of `@repr` (§6.3), `@naked` functions and pinned operands (§12.3), dotted constants in patterns (§6.2), shift amounts (§4.1), and unused type parameters (§7.2).
   - `addr` is a contextual word and no longer a keyword (§3), since it is a common name in kernel code.
 - *Accepted (2026-12-27), from a compiler author's questions, not yet independently reviewed:*
+  - The pins of `dyn P` and of `P` in a row include what `P` inherits (§7.3). Without that, an inherited method returned a value of unknown type.
+  - A binding declared without a value gets its first one whole, a `let` once on each path (§5.7); a scrutinee is held while a binding from it is live, and bare names under `inout` bind `inout` at any depth (§5.6); members of a protocol have different names (§7.3).
   - An exception to the freeze: the pattern `p?` for an `Optional` that holds something (§9). `match` was promised over optionals, with no way to reach the value.
   - The value of a foreign function has `Extern` in its row (§7.3). Without that, a pointer to it could be called with no capability.
   - A `deinit` has `self` as `inout` (§6.1); an integer literal may adopt a float type that holds it exactly (§4.1), and waits for the other arguments when a type argument is inferred (§7.2); moving every linear field out consumes a struct that is not itself declared `linear` (§5.5); a conformance's labels match (§7.3).

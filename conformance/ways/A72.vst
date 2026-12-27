@@ -1,0 +1,17 @@
+// A72: leave an inherited associated type open in a `dyn`
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+protocol Source {
+    type Item
+    func get() -> Item
+}
+
+protocol Named: Source {
+    func id() -> Int
+}
+
+func first(_ d: dyn Named[Item = Int]) -> Int { d.get() } // @ok
+func first(_ d: dyn Named) -> Int { d.id() } // @bad
+
+public func caseBody() {}
