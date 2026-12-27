@@ -568,11 +568,7 @@ extension TypeChecker {
                 case .call(let callee, let args) where args.count == 1:
                     guard case .ident(let what) = currentAST.arena[callee].kind, what == "packed" || what == "align" else { break }
                     if what == "packed" { sym.isPacked = true; layouts += 1 }
-                    _ = checkExpr(args[0].expr, expected: types.intType)
-                    guard case .int(let n) = evalConstExpr(args[0].expr), n > 0, n & (n - 1) == 0 else {
-                        diagnostics.error(.typeMismatch, "`@repr(\(what)(N))` needs a constant power of two (§6.3)", at: argument.span)
-                        break
-                    }
+                    guard let n = reprBytes(args[0].expr, of: what, at: argument.span) else { break }
                     if what == "packed" { sym.packLimit = Int(n) } else { sym.minAlign = max(sym.minAlign, Int(n)) }
                 default: break
                 }
@@ -581,6 +577,19 @@ extension TypeChecker {
         if layouts > 1 {
             diagnostics.error(.typeMismatch, "a struct has at most one of `C`, `packed`, `packed(N)` and `union` (§6.3)", at: span)
         }
+    }
+
+    /// The `N` of `packed(N)` or `align(N)`, which may be found by reflection.
+    func reprBytes(_ expr: ExprID, of what: String, at span: SourceSpan) -> Int64? {
+        let reported = diagnostics.diagnostics.count
+        _ = checkExpr(expr, expected: types.intType)
+        if case .int(let n) = evalConstExpr(expr) {
+            if n > 0, n & (n - 1) == 0 { return Int64(n) }
+        } else if diagnostics.diagnostics.count == reported {
+            unfoldedLengths.append((currentFile, expr))
+        }
+        diagnostics.error(.typeMismatch, "`@repr(\(what)(N))` needs a constant power of two (§6.3)", at: span)
+        return nil
     }
 
     /// A `linear` type is consumed explicitly and has no `deinit` (§5.5).

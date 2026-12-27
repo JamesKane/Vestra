@@ -146,4 +146,14 @@ struct DecisionAuditTests {
         let found = diagnose(files: [lib, "module t\nimport lib\nfunc f(_ h: lib.Handle) -> UInt32 { match h { case lib.Handle(..): 1 } }\n"])
         #expect(found.count == 1)
     }
+
+    @Test("An attribute is written where its section says, with what it takes", arguments: [
+        "@inline(.sometimes) func f() {}", "@visibility(.secret) func f() {}", "@inline(.always) static a: Int = 1",
+        "@interrupt struct S {}", "@repr(C) enum E { case a }", "@section static a: Int = 1", "@section(3) static a: Int = 1",
+        "struct S { @section(\"x\") var a: Int }", "@thread_local func f() {}", "@without func f() {}",
+        "@repr(packed) static x: Int = 1", "@repr(align(Type.of(Int).size - 1)) static x: Int = 1",
+    ])
+    func misplacedAttribute(_ program: String) {
+        #expect(diagnose(program).count == 1)
+    }
 }

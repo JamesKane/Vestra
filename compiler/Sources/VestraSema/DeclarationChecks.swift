@@ -9,6 +9,7 @@ extension TypeChecker {
         currentModule = fileModules[ast.fileID]!
         currentAST = ast
         for declID in ast.declarations {
+            checkAttributePlacement(declID)
             switch ast.arena[declID].kind {
             case .struct(let s):
                 var members: [(String, SourceSpan)] = []
@@ -23,6 +24,12 @@ extension TypeChecker {
                 if let sym = declSymbols[ast.fileID]?[declID] { checkFinite(sym, s.name, at: s.span) }
             case .enum(let e):
                 checkEnum(e, symbol: declSymbols[ast.fileID]?[declID])
+            case .static(let st):
+                for attribute in st.attributes where attribute.name == "repr" {
+                    guard attribute.args.count == 1, case .call(_, let args) = ast.arena[attribute.args[0].expr].kind,
+                          args.count == 1 else { continue }
+                    _ = reprBytes(args[0].expr, of: "align", at: attribute.span)
+                }
             default:
                 break
             }
