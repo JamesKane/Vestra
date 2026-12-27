@@ -7,7 +7,7 @@ public func caseBody(_ given: sink model.Grants) {
     var g = given
     let gpu = g.gpu
     model.give(gpu) // @ok
-    let mint: () -> model.GpuOff = { gpu } // @bad
+    let mint = { gpu } // @bad
     model.give(mint()) // @bad
     model.give(mint()) // @bad
 }

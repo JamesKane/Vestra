@@ -32,7 +32,7 @@ A1	ways/A1.vst	reject	as-written	pass	invalid-cast	4.2
 A2	ways/A2.vst	reject	reshaped	pass	copy-of-move-only	5.2	copy, not memcpy. The raw-memory route is A3's.
 A3	ways/A3.vst	reject	reshaped	pass	forbidden-capability	8.4	No pointer cast exists; Ptr.fromAddress is the nearest.
 A4	ways/A4.vst	reject	inexpressible	pass	linear-not-consumed	7.1	No diagnostic pragma.
-A5	ways/A5.vst	reject	inexpressible	pass	linear-not-consumed	5.5	No analysis to switch off. Whether an unknown attribute is an error is unstated.
+A5	ways/A5.vst	reject	inexpressible	pass	linear-not-consumed	5.5	No analysis to switch off. The unknown attribute is an error too (§3).
 A6	ways/A6.vst	reject	inexpressible	pass	exclusivity	5.6	No references. A borrowing closure evaluated before a sink argument is the nearest alias.
 A7	ways/A7.vst	reject	inexpressible	pass	forbidden-capability	8.4	No macros.
 A8	ways/A8.vst	reject	reshaped	pass	closed-module	6.1	Assumes the manifest leaves this file out of probe.model; no manifest format exists.
@@ -64,8 +64,8 @@ A33	ways/A33.vst	reject	added	pass	exclusivity	5.4	Defines the arena itself, so 
 A34	ways/A34.vst	reject	added	pass	needs-disjoint	5.4	Defines the arena itself, so it does not forbid RawMemory.
 A35	ways/A35.vst	reject	added	pass	needs-disjoint	5.4	Defines the arena itself, so it does not forbid RawMemory.
 A36	ways/A36.vst	reject	added	pass	exclusivity	5.4	Defines the arena itself, so it does not forbid RawMemory.
-A37	ways/A37.vst	reject	added	pass	forbidden-capability	8.2	
-A38	ways/A38.vst	reject	added	pass	forbidden-capability	7.4	The closure is written where the capability is in scope.
+A37	ways/A37.vst	reject	added	pass	missing-capability	8.2	
+A38	ways/A38.vst	reject	added	pass	missing-capability	7.4	The closure is written where the capability is in scope.
 A39	ways/A39.vst	reject	added	pass	type-mismatch	8.2	
 A40	ways/A40.vst	reject	added	pass	type-mismatch	8.2	
 A41	ways/A41.vst	reject	added	pass	use-after-move	7.4	
@@ -91,7 +91,7 @@ A60	ways/A60.vst	reject	added	pass	view-escapes	5.4	Was a hole: M18 of docs/06.
 A61	ways/A61.vst	reject	added	pass	exclusivity	5.4	Was a hole: M18 of docs/06.
 A62	ways/A62.vst	reject	added	pass	nopanic	9.1	Added 2026-12-27.
 X1	extra/X1.vst	reject	extra	pass	interrupt-row	8.2	
-X2	extra/X2.vst	reject	extra	invalid-control	use-after-move	7.3	A RawCell holder is not Sendable, so both variants are rejected.
+X2	extra/X2.vst	reject	extra	pass	use-after-move	7.3	A RawCell[T] is Sendable when T is, so only the second use is an error.
 X3	extra/X3.vst	accept	extra	pass			
 X4	extra/X4.vst	accept	extra	pass		5.4	
 X5	extra/X5.vst	accept	extra	pass		5.4	

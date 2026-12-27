@@ -121,7 +121,7 @@ code), **blocked** (rests on something the spec does not define),
 | A33–A44, X6–X8 | Written for the rules added on 2026-12-23; the author's reading only |
 | A45–A61 | Written for later corrections; the author's reading only. The core calculus models what is behind A48–A61 |
 | X9–X13, A62 | Written for the two exceptions to the feature freeze and the corrections that came from the kernel spikes (SPEC.md §16); the author's reading only. The build has not been run on them |
-| X2 | The control is rejected: a type holding a `RawCell` cannot even be moved to another core. Rust accepts this because moving and sharing are separate properties there |
+| X2 | The control is accepted, as in Rust: a type holding a `RawCell` may be moved to another core, but not shared (§7.3). It was rejected when the build above was run |
 
 ## Holes in the specification
 
