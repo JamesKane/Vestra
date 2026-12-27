@@ -264,6 +264,8 @@ struct OwnershipAuditTests {
         "func f(_ s: StrConst) { match s { case \"A\": () case \"\\x41\": () default: () } }",
         "const one: Int = 1\nfunc f(_ n: Int) { match n {\n case one: ()\n case 1: ()\n default: () } }",
         "func f(_ n: UInt8) { match n {\n case b'A': ()\n case 65: ()\n default: () } }",
+        "struct S { const K: Int = 3 }\nfunc f(_ n: Int) { match n {\n case S.K: ()\n case 3: ()\n default: () } }",
+        "func f(_ n: UInt128) { match n {\n case 0x1_0000_0000_0000_0000: ()\n case 18446744073709551616: ()\n default: () } }",
     ])
     func sameValue(_ program: String) {
         #expect(!accepted(program.replacingOccurrences(of: ": () case", with: ": ()\n case").replacingOccurrences(of: ": () default", with: ": ()\n default")))

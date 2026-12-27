@@ -420,7 +420,7 @@ extension TypeChecker {
         switch currentAST.arena[patID].kind {
         case .ident(let name) where caseReferences[currentFile]?.contains(patID) == true:
             if let found = cases, found.contains(where: { $0.name == name }) { return constructor(name, []) }
-            return constantShape(name, constructor) ?? unlike
+            return constantShape(symbols[currentModule].members[name], constructor) ?? unlike
         case .wildcard:
             return .any
         case .ident, .letBinding:
@@ -443,6 +443,12 @@ extension TypeChecker {
             if member == type { return shape(of: sub, type: type) }
             return constructor(types.format(member, symbols: symbols), [sub])
         case .path(let path):
+            // An associated constant covers its value.
+            if path.parts.count == 2, let owner = symbols[currentModule].members[path.parts[0]],
+               case .struct(let s) = symbols[owner], let sym = s.consts[path.parts[1]],
+               let shape = constantShape(sym, constructor) {
+                return shape
+            }
             return path.parts.last.map { constructor($0, []) } ?? unlike
         case .tuple(let subpatterns):
             return constructor("(", subpatterns)
@@ -460,7 +466,7 @@ extension TypeChecker {
             }
             // A value too large to work out here still matches its own spelling.
             return value.map { .literal("\(isNegative && $0 != 0 ? "-" : "")\($0)") }
-                ?? .literal("\(isNegative ? "-" : "")\(digits.lowercased())")
+                ?? .literal("\(isNegative ? "-" : "")\(decimalDigits(digits))")
         case .floatLiteral(let text):
             // `0.0` and `-0.0` compare equal.
             return Double(text.filter { $0 != "_" }).map { .literal("f\($0 == 0 ? 0 : $0)") } ?? unlike
@@ -474,11 +480,35 @@ extension TypeChecker {
         }
     }
 
+    /// A literal of any size, written in decimal.
+    private func decimalDigits(_ literal: String) -> String {
+        var text = literal.filter { $0 != "_" }.lowercased()[...]
+        var radix = 10
+        for (prefix, base) in [("0x", 16), ("0b", 2), ("0o", 8)] where text.hasPrefix(prefix) {
+            text = text.dropFirst(2)
+            radix = base
+        }
+        var digits = [0]  // Least significant first.
+        for character in text {
+            guard var carry = character.hexDigitValue else { return String(text) }
+            for index in digits.indices {
+                let value = digits[index] * radix + carry
+                digits[index] = value % 10
+                carry = value / 10
+            }
+            while carry > 0 {
+                digits.append(carry % 10)
+                carry /= 10
+            }
+        }
+        return digits.reversed().map(String.init).joined()
+    }
+
     /// A constant covers its value, however that is written elsewhere.
     private func constantShape(
-        _ name: String, _ constructor: (String, [PatternID]) -> PatternShape
+        _ sym: SymbolID?, _ constructor: (String, [PatternID]) -> PatternShape
     ) -> PatternShape? {
-        guard let sym = symbols[currentModule].members[name], case .const(let c) = symbols[sym] else { return nil }
+        guard let sym, case .const(let c) = symbols[sym] else { return nil }
         switch c.value {
         case .int(let value): return .literal("\(value)")
         case .uint(let value): return .literal("\(value)")
