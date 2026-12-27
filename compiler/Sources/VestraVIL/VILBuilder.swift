@@ -657,6 +657,10 @@ private final class FnLowerCtx {
 
         case .asm:
             return nil
+
+        case .defer, .declare:
+            // Rejected by the type checker as unimplemented; never lowered.
+            return nil
         }
     }
 
@@ -758,6 +762,10 @@ private final class FnLowerCtx {
 
         switch node.kind {
         case .unitLiteral:
+            return LoweredValue(operand: .unit, type: ty)
+
+        case .statement:
+            // Rejected by the type checker as unimplemented; never lowered.
             return LoweredValue(operand: .unit, type: ty)
 
         case .nilLiteral:

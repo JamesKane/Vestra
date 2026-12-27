@@ -275,10 +275,25 @@ public final class TypeChecker {
         symbols.register(sym, named: name, in: moduleID)
     }
 
+    /// For syntax the parser reads but the checker does not yet check. Every such
+    /// construct is rejected rather than silently accepted.
+    private func unimplemented(_ what: String, at span: SourceSpan) {
+        diagnostics.error(.unimplemented, "\(what) is not yet checked by this compiler", at: span)
+    }
+
     private func collectTopLevelDecl(_ declID: DeclID, in ast: SourceFileAST, moduleID: ModuleID) {
         let node = ast.arena[declID]
         switch node.kind {
+        case .typeAlias:
+            unimplemented("`typealias`", at: node.span)
+
+        case .moduleAsm:
+            unimplemented("module-level `asm`", at: node.span)
+
         case .struct(let s):
+            if s.modifiers.contains(.capability) {
+                unimplemented("`capability struct`", at: s.span)
+            }
             var sym = StructSymbol(
                 name: s.name,
                 visibility: s.visibility,
@@ -382,8 +397,14 @@ public final class TypeChecker {
             case .constant(let name, _):
                 let sym = symbols.addSymbol(.genericConstParam(name: name, type: types.intType))
                 return GenericParamInfo(symbol: sym, name: name, kind: .constant(types.intType))
-            case .capabilityRow(let name):
+            case .errorSet(let name, _):
+                unimplemented("an error-set parameter", at: p.span)
+                let sym = symbols.addSymbol(.genericTypeParam(name: name, isBrand: false))
+                return GenericParamInfo(symbol: sym, name: name, kind: .type(bounds: []))
+
+            case .capabilityRow(let name, let bound):
                 let sym = symbols.addSymbol(.capabilityRowParam(name: name))
+                if bound != nil { unimplemented("a bound on a capability row", at: p.span) }
                 return GenericParamInfo(symbol: sym, name: name, kind: .capabilityRow)
             }
         }
@@ -480,7 +501,7 @@ public final class TypeChecker {
             case .derive(let d):
                 resolveDeriveDecl(d)
 
-            case .const, .comptimeBlock:
+            case .const, .comptimeBlock, .typeAlias, .moduleAsm:
                 break
             }
         }
@@ -510,7 +531,7 @@ public final class TypeChecker {
                 let sym = info[i].symbol
                 info[i] = GenericParamInfo(symbol: sym, name: info[i].name, kind: .type(bounds: bounds))
                 typeParamBounds[sym] = bounds
-            case .capabilityRow:
+            case .capabilityRow, .errorSet:
                 break
             }
         }
@@ -694,6 +715,8 @@ public final class TypeChecker {
                 sym.comptimeRequirements.append((currentFile, block, span))
             case .assocType:
                 break
+            case .assocRow(_, _, let span), .assocSet(_, _, let span):
+                unimplemented("an associated row or error set", at: span)
             }
         }
 
@@ -704,6 +727,9 @@ public final class TypeChecker {
     }
 
     private func resolveExtensionDecl(_ ext: ExtensionDecl) {
+        if !ext.generics.isEmpty {
+            unimplemented("a generic `extension`", at: ext.span)
+        }
         let savedGen = pushExtensionGenericScope(for: ext.targetType)
         let targetTy = resolveType(ext.targetType)
         let conformanceTarget: ConformanceTarget?
@@ -760,6 +786,8 @@ public final class TypeChecker {
             switch member {
             case .assocTypeBinding(let name, let tyExpr, _):
                 assocBindings[name] = resolveType(tyExpr)
+            case .assocRowBinding(_, _, let span), .assocSetBinding(_, _, let span):
+                unimplemented("an associated row or error set", at: span)
             case .decl(let mDeclID):
                 if case .function(let fn) = currentAST.arena[mDeclID].kind {
                     let mSymID = createAndResolveMethod(fn, ownerType: ownerSym ?? symbols.typeSym)
@@ -1203,6 +1231,9 @@ public final class TypeChecker {
                 hasDefault: p.defaultValue != nil
             )
         }
+        if fn.effects.inoutCapabilities.contains(true) {
+            unimplemented("an `inout` capability", at: fn.span)
+        }
         sym.capabilities = fn.effects.capabilities.map { resolveType($0) }
         sym.throwsType = fn.effects.throwsType.map { resolveType($0) }
         sym.returnType = fn.returnType.map { resolveType($0) } ?? types.unitType
@@ -1359,6 +1390,9 @@ public final class TypeChecker {
                     return .type(resolveType(t))
                 case .expr(let e): return .const(evalConstExpr(e) ?? .unevaluated("expr"))
                 case .assocBinding: return nil
+                case .row, .errorSet, .assocRow, .assocSet:
+                    unimplemented("a row or error-set argument", at: garg.span)
+                    return nil
                 }
             }
             if !resolvedArgs.isEmpty {
@@ -1396,7 +1430,21 @@ public final class TypeChecker {
             if elems.isEmpty { return types.unitType }
             return types.intern(.tuple(elems.map { resolveType($0) }))
 
-        case .function(let attrs, let isNonEsc, let brands, let params, let effects, let ret):
+        case .errorSet(let members):
+            for m in members { _ = resolveType(m) }
+            unimplemented("an error set", at: node.span)
+            return types.errorType
+
+        case .handlerPointer:
+            unimplemented("a handler pointer type", at: node.span)
+            return types.errorType
+
+        case .function(let attrs, let isNonEsc, let isLinear, let isFnPointer, let brands, let params, let effects, let ret):
+            if isLinear { unimplemented("a `linear` function type", at: node.span) }
+            if isFnPointer { unimplemented("an `fn` pointer type", at: node.span) }
+            if effects.inoutCapabilities.contains(true) {
+                unimplemented("an `inout` capability", at: node.span)
+            }
             let savedGen = genericScope
             for b in brands {
                 let bSym = symbols.addSymbol(.genericTypeParam(name: b, isBrand: true))
@@ -1627,6 +1675,9 @@ public final class TypeChecker {
 
     private func checkDeclBody(_ declID: DeclID) {
         switch currentAST.arena[declID].kind {
+        case .typeAlias, .moduleAsm:
+            break  // reported in pass 1
+
         case .function(let fn):
             validateWhenAttributes(fn.attributes)
             guard let symID = declSymbols[currentFile]?[declID] else { return }
@@ -1763,6 +1814,8 @@ public final class TypeChecker {
                         checkFuncBody(fn, symID: mSymID, ownerType: symID)
                         isInReflectiveDefault = savedRefl
                     }
+                case .assocRow, .assocSet:
+                    break
                 case .comptimeRequirement(let block, _):
                     let savedComptime = isInComptimeContext
                     isInComptimeContext = true
@@ -1967,6 +2020,16 @@ public final class TypeChecker {
             popScope()
             return types.unitType
 
+        case .defer(let body):
+            unimplemented("`defer`", at: node.span)
+            _ = checkBlock(body, expected: types.unitType)
+            return types.unitType
+
+        case .declare(let isMutable, let name, let typeExpr):
+            unimplemented("a binding without a value", at: node.span)
+            bindLocal(name, type: resolveType(typeExpr), isMutable: isMutable)
+            return types.unitType
+
         case .with(let bindings, let body, let safetyComment):
             let savedCaps = activeCapabilities
             let unsafeMarkers: Set<SymbolID> = Set(["RawMemory", "Mmio", "Asm", "Extern"].compactMap { symbols.builtinCapabilities[$0] })
@@ -2020,7 +2083,10 @@ public final class TypeChecker {
                 switch arg.kind {
                 case .input(let ops), .output(let ops), .inout(let ops):
                     for op in ops { _ = checkExpr(op.expr, expected: nil) }
-                case .volatile, .clobbers:
+                case .lateOutput(let ops), .constant(let ops), .symbol(let ops):
+                    unimplemented("`lateout`, `const` and `sym` `asm` operands", at: arg.span)
+                    for op in ops { _ = checkExpr(op.expr, expected: nil) }
+                case .volatile, .clobbers, .options:
                     break
                 }
             }
@@ -2202,7 +2268,15 @@ public final class TypeChecker {
             checkMatchExhaustiveness(scrutineeType: scrutTy, arms: arms, at: node.span)
             return resultTy ?? types.unitType
 
+        case .statement(let stmt):
+            unimplemented("`with` or `asm` used as a value", at: node.span)
+            _ = checkStmt(stmt, expectedExprType: nil)
+            return types.errorType
+
         case .closure(let closureBrands, let params, let body):
+            if currentAST.arena.closureHeads[exprID] != nil {
+                unimplemented("a parameter type or captured row in a closure head", at: node.span)
+            }
             var expectedParamTypes: [TypeID] = []
             var expectedRet: TypeID? = nil
             var isExpectedSendable = false
@@ -3043,6 +3117,9 @@ public final class TypeChecker {
             return resolveExprAsType(callArg.expr)
         case .assocBinding(_, let tyExpr):
             return resolveType(tyExpr)
+        case .row, .errorSet, .assocRow, .assocSet:
+            unimplemented("a row or error-set argument", at: arg.span)
+            return types.errorType
         }
     }
 
@@ -3052,6 +3129,9 @@ public final class TypeChecker {
             return .type(resolveType(tyExpr))
         case .assocBinding(_, let tyExpr):
             return .type(resolveType(tyExpr))
+        case .row, .errorSet, .assocRow, .assocSet:
+            unimplemented("a row or error-set argument", at: arg.span)
+            return .type(types.errorType)
         case .arg(let callArg):
             if let cv = evalConstExpr(callArg.expr) {
                 return .const(cv)
@@ -3679,6 +3759,14 @@ public final class TypeChecker {
     private func bindPattern(_ patID: PatternID, type: TypeID, isMutable: Bool) {
         let node = currentAST.arena[patID]
         switch node.kind {
+        case .path:
+            unimplemented("a dotted constant or case pattern", at: node.span)
+        case .inoutBinding(let inner):
+            unimplemented("an `inout` binding", at: node.span)
+            bindPattern(inner, type: type, isMutable: true)
+        case .typedMember(_, _, let sub):
+            unimplemented("an error-set member pattern", at: node.span)
+            bindPattern(sub, type: types.errorType, isMutable: isMutable)
         case .wildcard:
             break
         case .intLiteral:

@@ -55,7 +55,7 @@ public struct ASTPrinter {
             let params = fn.params.map { formatFuncParam($0) }.joined(separator: ", ")
             let eff = formatEffects(fn.effects)
             let ret = fn.returnType.map { " -> \(formatType($0))" } ?? ""
-            let wh = fn.whereClause.map { " where \(formatExpr($0))" } ?? ""
+            let wh = formatWhere(fn.whereClause)
             let head = "(func \(parts.joined(separator: " ")) \(fn.name)\(gens)(\(params))\(eff)\(ret)\(wh)"
             if let body = fn.body {
                 line(head)
@@ -71,7 +71,7 @@ public struct ASTPrinter {
             let attrs = formatAttrsPrefix(s.attributes)
             let mods = ([s.visibility.rawValue] + s.modifiers.map { $0.rawValue }).joined(separator: " ")
             let gens = formatGenericParams(s.generics)
-            let wh = s.whereClause.map { " where \(formatExpr($0))" } ?? ""
+            let wh = formatWhere(s.whereClause)
             line("(struct \(attrs)[\(mods)] \(s.name)\(gens)\(wh)")
             indent += 2
             for member in s.members {
@@ -98,7 +98,7 @@ public struct ASTPrinter {
             let mods = ([e.visibility.rawValue] + e.modifiers.map { $0.rawValue }).joined(separator: " ")
             let gens = formatGenericParams(e.generics)
             let raw = e.rawType.map { ": \(formatType($0))" } ?? ""
-            line("(enum \(attrs)[\(mods)] \(e.name)\(gens)\(raw)")
+            line("(enum \(attrs)[\(mods)] \(e.name)\(gens)\(raw)\(formatWhere(e.whereClause))")
             indent += 2
             for member in e.members {
                 switch member {
@@ -127,13 +127,17 @@ public struct ASTPrinter {
             let attrs = formatAttrsPrefix(p.attributes)
             let gens = formatGenericParams(p.generics)
             let supers = p.superProtocols.isEmpty ? "" : ": " + p.superProtocols.map { formatType($0) }.joined(separator: ", ")
-            line("(protocol \(attrs)[\(p.visibility.rawValue)] \(p.name)\(gens)\(supers)")
+            line("(protocol \(attrs)[\(p.visibility.rawValue)] \(p.name)\(gens)\(supers)\(formatWhere(p.whereClause))")
             indent += 2
             for member in p.members {
                 switch member {
                 case .assocType(let name, let bound, _):
                     let b = bound.map { ": \(formatType($0))" } ?? ""
                     line("(assoc-type \(name)\(b))")
+                case .assocRow(let name, let bound, _):
+                    line("(assoc-row \(name)\(bound.map { ": \(formatType($0))" } ?? ""))")
+                case .assocSet(let name, let bound, _):
+                    line("(assoc-set \(name)\(bound.map { ": \(formatType($0))" } ?? ""))")
                 case .decl(let d):
                     printDecl(d)
                 case .comptimeRequirement(let block, _):
@@ -150,13 +154,17 @@ public struct ASTPrinter {
         case .extension(let ext):
             let attrs = formatAttrsPrefix(ext.attributes)
             let confs = ext.conformances.isEmpty ? "" : ": " + ext.conformances.map { formatType($0) }.joined(separator: ", ")
-            let wh = ext.whereClause.map { " where \(formatExpr($0))" } ?? ""
-            line("(extension \(attrs)\(formatType(ext.targetType))\(confs)\(wh)")
+            let wh = formatWhere(ext.whereClause)
+            line("(extension \(attrs)\(formatGenericParams(ext.generics))\(formatType(ext.targetType))\(confs)\(wh)")
             indent += 2
             for member in ext.members {
                 switch member {
                 case .assocTypeBinding(let name, let ty, _):
                     line("(type \(name) = \(formatType(ty)))")
+                case .assocRowBinding(let name, let items, _):
+                    line("(using \(name) = \(formatRow(items)))")
+                case .assocSetBinding(let name, let types, _):
+                    line("(throws \(name) = \(formatSet(types)))")
                 case .decl(let d):
                     printDecl(d)
                 }
@@ -177,7 +185,7 @@ public struct ASTPrinter {
         case .derive(let d):
             let attrs = formatAttrsPrefix(d.attributes)
             let protos = d.protocols.map { formatType($0) }.joined(separator: ", ")
-            line("(derive \(attrs)[\(d.visibility.rawValue)] (\(protos)) for \(formatType(d.targetType)))")
+            line("(derive \(attrs)[\(d.visibility.rawValue)] \(formatGenericParams(d.generics))(\(protos)) for \(formatType(d.targetType))\(formatWhere(d.whereClause)))")
 
         case .comptimeBlock(let b):
             line("(comptime-block")
@@ -185,6 +193,12 @@ public struct ASTPrinter {
             printBlock(b)
             indent -= 2
             line(")")
+
+        case .typeAlias(let a):
+            line("(typealias \(formatAttrsPrefix(a.attributes))[\(a.visibility.rawValue)] \(a.name)\(formatGenericParams(a.generics)) = \(formatType(a.type)))")
+
+        case .moduleAsm(let stmt):
+            printStmt(stmt)
         }
     }
 
@@ -260,6 +274,14 @@ public struct ASTPrinter {
             let argStrs = args.map { formatAsmArg($0) }.joined(separator: ", ")
             let tmplStr = templates.joined(separator: " ")
             line("(asm (\(argStrs)) \(tmplStr))")
+        case .defer(let body):
+            line("(defer")
+            indent += 2
+            printBlock(body)
+            indent -= 2
+            line(")")
+        case .declare(let isMut, let name, let ty):
+            line("(\(isMut ? "var" : "let") \(name): \(formatType(ty)))")
         }
     }
 
@@ -327,11 +349,18 @@ public struct ASTPrinter {
                 }
                 return "(\(head): \(bodyStr))"
             }.joined(separator: " ")
-            return "(match \(s)\(formatExpr(scrut)) \(armStrs))"
+            let io = ast.arena.inoutMatches.contains(id) ? "inout " : ""
+            return "(match \(s)\(io)\(formatExpr(scrut)) \(armStrs))"
         case .closure(let brands, let params, let body):
             let br = brands.isEmpty ? "" : "[\(brands.joined(separator: ", "))] "
-            let ps = params.joined(separator: ", ")
-            return "(closure \(br)(\(ps)) \(formatInlineBlock(body)))"
+            let head = ast.arena.closureHeads[id]
+            let row = head?.capturedRow.map { "using \(formatRow($0)) " } ?? ""
+            let ps = params.enumerated().map { i, name -> String in
+                guard let head, let ty = head.paramTypes[i] else { return name }
+                let mode = head.paramModes[i].map { "\($0.rawValue) " } ?? ""
+                return "\(name): \(mode)\(formatType(ty))"
+            }.joined(separator: ", ")
+            return "(closure \(br)\(row)(\(ps)) \(formatInlineBlock(body)))"
         case .comptimeBlock(let b): return "(comptime \(formatInlineBlock(b)))"
         case .comptimeExpr(let e): return "(comptime \(formatExpr(e)))"
         case .try(let kind, let e): return "(\(kind.rawValue) \(formatExpr(e)))"
@@ -352,6 +381,8 @@ public struct ASTPrinter {
             return "(array [\(elems.map { formatExpr($0) }.joined(separator: ", "))])"
         case .arrayRepeat(let val, let count):
             return "(array-repeat \(formatExpr(val)); \(formatExpr(count)))"
+        case .statement(let stmt):
+            return formatInlineStmt(stmt)
         case .tuple(let elems):
             return "(tuple \(elems.map { formatExpr($0) }.joined(separator: ", ")))"
         }
@@ -387,6 +418,10 @@ public struct ASTPrinter {
                 case .type(let t): return formatType(t)
                 case .expr(let e): return formatExpr(e)
                 case .assocBinding(let name, let t): return "\(name) = \(formatType(t))"
+                case .row(let items): return "using \(formatRow(items))"
+                case .errorSet(let types): return "throws \(formatSet(types))"
+                case .assocRow(let name, let items): return "using \(name) = \(formatRow(items))"
+                case .assocSet(let name, let types): return "throws \(name) = \(formatSet(types))"
                 }
             }.joined(separator: ", ")
             return "\(path.joined)[\(formattedArgs)]"
@@ -394,13 +429,14 @@ public struct ASTPrinter {
             return "[\(formatExpr(count))]\(formatType(elem))"
         case .optional(let inner):
             return "\(formatType(inner))?"
-        case .function(let attrs, let isNonEsc, let brands, let params, let effects, let ret):
+        case .function(let attrs, let isNonEsc, let isLinear, let isFnPointer, let brands, let params, let effects, let ret):
             let at = formatAttrsPrefix(attrs)
             let ne = isNonEsc ? "nonescaping " : ""
             let br = brands.isEmpty ? "" : "[\(brands.joined(separator: ", "))]"
             let ps = params.map { "\($0.mode.rawValue) \(formatType($0.type))" }.joined(separator: ", ")
             let eff = formatEffects(effects)
-            return "\(at)\(ne)\(br)(\(ps))\(eff) -> \(formatType(ret))"
+            let kind = (isLinear ? "linear " : "") + (isFnPointer ? "fn " : "")
+            return "\(at)\(ne)\(kind)\(br)(\(ps))\(eff) -> \(formatType(ret))"
         case .tuple(let elems):
             return "(\(elems.map { formatType($0) }.joined(separator: ", ")))"
         case .someBound(let bs):
@@ -409,7 +445,30 @@ public struct ASTPrinter {
             return "dyn \(bs.map { formatType($0) }.joined(separator: " & "))"
         case .composition(let bs):
             return bs.map { formatType($0) }.joined(separator: " & ")
+        case .errorSet(let members):
+            return members.map { formatType($0) }.joined(separator: " | ")
+        case .handlerPointer(let attrs):
+            return "\(formatAttrsPrefix(attrs))fn"
         }
+    }
+
+    private func formatRow(_ items: [RowItem]) -> String {
+        "(" + items.map { ($0.isInout ? "inout " : "") + formatType($0.type) }.joined(separator: ", ") + ")"
+    }
+
+    private func formatSet(_ types: [TypeExprID]) -> String {
+        "(" + types.map { formatType($0) }.joined(separator: " | ") + ")"
+    }
+
+    private func formatWhere(_ constraints: [WhereConstraint]) -> String {
+        if constraints.isEmpty { return "" }
+        return " where " + constraints.map { c in
+            switch c {
+            case .bound(let t, let b): return "\(formatType(t)): \(formatType(b))"
+            case .sameType(let a, let b): return "\(formatType(a)) == \(formatType(b))"
+            case .predicate(let e): return formatExpr(e)
+            }
+        }.joined(separator: ", ")
     }
 
     private func formatPattern(_ id: PatternID) -> String {
@@ -432,6 +491,12 @@ public struct ASTPrinter {
             return "\(path.joined)(\(items.joined(separator: ", ")))"
         case .tuple(let pats):
             return "(\(pats.map { formatPattern($0) }.joined(separator: ", ")))"
+        case .path(let path):
+            return path.joined
+        case .inoutBinding(let inner):
+            return "(inout \(formatPattern(inner)))"
+        case .typedMember(let path, _, let sub):
+            return "\(path.joined)(\(formatPattern(sub)))"
         }
     }
 
@@ -455,8 +520,10 @@ public struct ASTPrinter {
                 return bound.map { "\(name): \(formatType($0))" } ?? name
             case .constant(let name, let ty):
                 return "const \(name): \(formatType(ty))"
-            case .capabilityRow(let name):
-                return "using \(name)"
+            case .capabilityRow(let name, let bound):
+                return "using \(name)" + (bound.map { ": \(formatType($0))" } ?? "")
+            case .errorSet(let name, let bound):
+                return "throws \(name)" + (bound.map { ": \(formatType($0))" } ?? "")
             }
         }.joined(separator: ", ")
         return "[\(inner)]"
@@ -490,6 +557,10 @@ public struct ASTPrinter {
         case .arg(let a): return formatCallArg(a)
         case .type(let t): return "type:\(formatType(t))"
         case .assocBinding(let name, let t): return "\(name) = \(formatType(t))"
+        case .row(let items): return "using \(formatRow(items))"
+        case .errorSet(let types): return "throws \(formatSet(types))"
+        case .assocRow(let name, let items): return "using \(name) = \(formatRow(items))"
+        case .assocSet(let name, let types): return "throws \(name) = \(formatSet(types))"
         }
     }
 
@@ -500,6 +571,10 @@ public struct ASTPrinter {
         case .output(let ops): return "out: [\(ops.map(formatAsmOpnd).joined(separator: ", "))]"
         case .inout(let ops): return "inout: [\(ops.map(formatAsmOpnd).joined(separator: ", "))]"
         case .clobbers(let cs): return "clobbers: [\(cs.joined(separator: ", "))]"
+        case .lateOutput(let ops): return "lateout: [\(ops.map(formatAsmOpnd).joined(separator: ", "))]"
+        case .constant(let ops): return "const: [\(ops.map(formatAsmOpnd).joined(separator: ", "))]"
+        case .symbol(let ops): return "sym: [\(ops.map(formatAsmOpnd).joined(separator: ", "))]"
+        case .options(let names): return "options: [\(names.joined(separator: ", "))]"
         }
     }
 

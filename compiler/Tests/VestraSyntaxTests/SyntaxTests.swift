@@ -85,7 +85,7 @@ private func parseSource(_ src: String) -> (SourceFileAST, DiagnosticEngine, Sou
         .deletingLastPathComponent() // Vestra2
     let conformanceRoot = repoRoot.appendingPathComponent("conformance")
 
-    let subdirs = ["model", "cases", "controls", "ways", "extra"]
+    let subdirs = ["model", "cases", "controls", "ways", "extra", "effects", "effects/lib"]
     var filesChecked = 0
 
     for sub in subdirs {
@@ -228,7 +228,7 @@ private func parseSource(_ src: String) -> (SourceFileAST, DiagnosticEngine, Sou
     """)
     #expect(!diag.hasErrors, "\(diag.renderAll(using: sm))")
     guard case .function(let fn) = ast.arena[ast.declarations[0]].kind,
-          case .function(_, let isNonEsc, let brands, _, _, _) = ast.arena[fn.params[0].type].kind else {
+          case .function(_, let isNonEsc, _, _, let brands, _, _, _) = ast.arena[fn.params[0].type].kind else {
         Issue.record("expected function parameter with nonescaping function type")
         return
     }
@@ -262,10 +262,44 @@ private func parseSource(_ src: String) -> (SourceFileAST, DiagnosticEngine, Sou
         "module m\nextension T { 42 }\n",
         "module m\nfunc f(42) {}\n",
         "module m\nfunc f[42]() {}\n",
-        "module m\nfunc f() { match x { case Foo(42): 1 } }\n",
+        "module m\nfunc f() { match x { case Foo(42 43): 1 } }\n",
     ]
     for src in malformed {
         let (_, diag, _) = parseSource(src)
         #expect(diag.hasErrors, "expected syntax error for malformed input:\n\(src)")
     }
+}
+
+@Test func parseEffectsSyntax() {
+    let (ast, diag, sm) = parseSource("""
+    module m
+    typealias Cleanup = linear () using Suspend, inout Log -> Unit
+    linear capability struct Token[using C: Readable, throws E] where C: Copyable { let id: Int }
+    protocol P { using R
+        throws E: Error }
+    extension[T] Box[T]: P { using R = (inout Log, Clock)
+        throws E = (IoError | Timeout) }
+    func run[F: nonescaping [B](Int) using C throws(E) -> Unit, using C, throws E](
+        _ body: sink F, h: @without(Suspend) @stack(max: 64) fn (Int) -> Unit)
+        using C
+        throws(E | Timeout) {
+        defer { done() }
+        var slot: Int
+        let r: Result[Unit, IoError | Timeout] = with Clock = &clock { go() }
+        f[using (inout Log), throws ()]({ using (Clock) x: inout Int, _ => x })
+        for inout item in table { touch(item) }
+        match inout state { case .idle: {}
+            case IoError(let e): {} }
+    }
+    """)
+    #expect(!diag.hasErrors, "\(diag.renderAll(using: sm))")
+    #expect(ast.declarations.count == 5)
+}
+
+@Test func parseAddrIsContextual() {
+    let (_, diag, sm) = parseSource("""
+    module m
+    func f(addr: UInt) { let a = addr + 1; let b = addr(table[2]); p.addr() }
+    """)
+    #expect(!diag.hasErrors, "\(diag.renderAll(using: sm))")
 }

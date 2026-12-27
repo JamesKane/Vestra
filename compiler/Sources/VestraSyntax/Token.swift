@@ -12,7 +12,7 @@ public enum TokenKind: Equatable, Hashable, Sendable {
     case byteStringLiteral
     case byteCharLiteral
 
-    // Keywords (53 from SPEC.md §14)
+    // Keywords (56 from SPEC.md §14; `addr` and `asm` are contextual)
     case kwModule
     case kwImport
     case kwForbid
@@ -61,7 +61,10 @@ public enum TokenKind: Equatable, Hashable, Sendable {
     case kwNil
     case kwSelfLower // self
     case kwSelfUpper // Self
-    case kwAddr
+    case kwTypealias
+    case kwDefer
+    case kwCapability
+    case kwFn
     case kwPrivate
     case kwInternal
     case kwPackage
@@ -222,7 +225,10 @@ public enum TokenKind: Equatable, Hashable, Sendable {
         case "nil": return .kwNil
         case "self": return .kwSelfLower
         case "Self": return .kwSelfUpper
-        case "addr": return .kwAddr
+        case "typealias": return .kwTypealias
+        case "defer": return .kwDefer
+        case "capability": return .kwCapability
+        case "fn": return .kwFn
         case "private": return .kwPrivate
         case "internal": return .kwInternal
         case "package": return .kwPackage

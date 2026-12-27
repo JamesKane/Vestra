@@ -23,7 +23,7 @@ public enum DiagnosticTag: String, Sendable, CaseIterable {
     case forbiddenCapability = "forbidden-capability"
     case interruptRow = "interrupt-row"
     case comptimeAssert = "comptime-assert"
-    case noPanicViolation = "nopanic-violation"
+    case noPanicViolation = "nopanic"
     case moveOutOfCapture = "move-out-of-capture"
     case moveOutOfBorrow = "move-out-of-borrow"
     case slotNotEmpty = "slot-not-empty"

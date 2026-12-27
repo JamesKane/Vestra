@@ -583,7 +583,7 @@ public final class ComptimeEvaluator {
             try assignLValue(lhsExpr, op: op, rhs: rhsVal, frame: frame, span: node.span)
             return .unit
 
-        case .with, .asm:
+        case .with, .asm, .defer, .declare:
             throw EvalSignal.fail(tag: .comptimeAssert, message: "statement is not permitted in `comptime` evaluation (§10)", span: node.span)
         }
     }
@@ -1879,6 +1879,7 @@ public final class ComptimeEvaluator {
                             }
                             return .const(.unevaluated("const"))
                         case .assocBinding(_, let t): return .type(resolveTypeExpr(t, frame: frame))
+                        case .row, .errorSet, .assocRow, .assocSet: return .type(program.types.errorType)
                         }
                     }
                     return program.types.intern(.nominal(sym, resolvedArgs))
@@ -1896,6 +1897,7 @@ public final class ComptimeEvaluator {
                         }
                         return .const(.unevaluated("const"))
                     case .assocBinding(_, let t): return .type(resolveTypeExpr(t, frame: frame))
+                    case .row, .errorSet, .assocRow, .assocSet: return .type(program.types.errorType)
                     }
                 }
                 return program.types.intern(.nominal(sym, resolvedArgs))
@@ -1921,6 +1923,7 @@ public final class ComptimeEvaluator {
         case .type(let t): return resolveTypeExpr(t, frame: frame)
         case .arg(let a): return resolveExprAsType(a.expr, frame: frame)
         case .assocBinding(_, let t): return resolveTypeExpr(t, frame: frame)
+        case .row, .errorSet, .assocRow, .assocSet: return program.types.errorType
         }
     }
 
@@ -1930,6 +1933,8 @@ public final class ComptimeEvaluator {
             return .type(resolveTypeExpr(t, frame: frame))
         case .assocBinding(_, let t):
             return .type(resolveTypeExpr(t, frame: frame))
+        case .row, .errorSet, .assocRow, .assocSet:
+            return .type(program.types.errorType)
         case .arg(let a):
             if let val = try? evalExpr(a.expr, frame: frame, expectedType: nil) {
                 switch val {

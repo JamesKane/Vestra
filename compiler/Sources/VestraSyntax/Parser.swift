@@ -10,6 +10,9 @@ public struct Parser {
     private var index: Int = 0
     private var insideDelims: Int = 0
     private var allowClosureLiteral: Bool = true
+    private var errorSetStart: Int = 0
+    /// The `// Safety:` comment above the current statement, for a `with` inside it.
+    private var statementSafetyComment: String?
 
     public init(file: SourceFile, tokens: [Token], diagnostics: DiagnosticEngine) {
         self.file = file
@@ -125,7 +128,7 @@ public struct Parser {
         while !isAtEnd {
             switch current.kind {
             case .kwFunc, .kwStruct, .kwEnum, .kwProtocol, .kwExtension,
-                 .kwConst, .kwStatic, .kwDerive, .kwComptime,
+                 .kwConst, .kwStatic, .kwDerive, .kwComptime, .kwTypealias, .kwCapability,
                  .kwPublic, .kwInternal, .kwPackage, .kwPrivate, .at:
                 return
             case .rBrace:
@@ -203,20 +206,24 @@ public struct Parser {
     private mutating func parseAttributes(allowParenArgs: Bool = true) -> [Attribute] {
         var attrs: [Attribute] = []
         while current.kind == .at {
-            let start = advance().span
-            let (name, nameSpan) = expectIdent("expected attribute name after `@`")
-            var args: [CallArg] = []
-            var endSpan = nameSpan
-            if allowParenArgs && current.kind == .lParen && !current.hasLeadingNewline {
-                advance()
-                insideDelims += 1
-                args = parseCallArgList(closing: .rParen)
-                insideDelims -= 1
-                endSpan = expect(.rParen, "expected `)` after attribute arguments").span
-            }
-            attrs.append(Attribute(name: name, args: args, span: start.merged(with: endSpan)))
+            attrs.append(parseOneAttribute(allowParenArgs: allowParenArgs))
         }
         return attrs
+    }
+
+    private mutating func parseOneAttribute(allowParenArgs: Bool) -> Attribute {
+        let start = advance().span
+        let (name, nameSpan) = expectIdent("expected attribute name after `@`")
+        var args: [CallArg] = []
+        var endSpan = nameSpan
+        if allowParenArgs && current.kind == .lParen && !current.hasLeadingNewline {
+            advance()
+            insideDelims += 1
+            args = parseCallArgList(closing: .rParen)
+            insideDelims -= 1
+            endSpan = expect(.rParen, "expected `)` after attribute arguments").span
+        }
+        return Attribute(name: name, args: args, span: start.merged(with: endSpan))
     }
 
     private mutating func parseVisibility() -> Visibility {
@@ -264,7 +271,7 @@ public struct Parser {
             }
             return parseStaticDecl(attrs: attrs, vis: vis, startSpan: startSpan)
 
-        case .kwLinear, .kwUnique, .kwNonescaping, .kwStruct, .kwEnum:
+        case .kwLinear, .kwUnique, .kwCapability, .kwNonescaping, .kwStruct, .kwEnum:
             return parseStructOrEnumDecl(attrs: attrs, vis: vis, startSpan: startSpan)
 
         case .kwProtocol:
@@ -278,6 +285,13 @@ public struct Parser {
 
         case .kwDerive:
             return parseDeriveDecl(attrs: attrs, vis: vis, startSpan: startSpan)
+
+        case .kwTypealias:
+            return parseTypeAliasDecl(attrs: attrs, vis: vis, startSpan: startSpan)
+
+        case .ident where isAsmStart:
+            let stmt = parseAsmStmt(startSpan: startSpan)
+            return arena.addDecl(DeclNode(kind: .moduleAsm(stmt), span: arena[stmt].span))
 
         default:
             if !attrs.isEmpty {
@@ -310,13 +324,7 @@ public struct Parser {
         if match(.arrow) {
             returnType = parseType()
         }
-        var whereClause: ExprID? = nil
-        if match(.kwWhere) {
-            let saved = allowClosureLiteral
-            allowClosureLiteral = false
-            whereClause = parseExpr()
-            allowClosureLiteral = saved
-        }
+        let whereClause = parseWhereClause()
         var body: Block? = nil
         if current.kind == .lBrace {
             body = parseBlock()
@@ -354,8 +362,13 @@ public struct Parser {
                 let ty = parseType()
                 params.append(GenericParam(kind: .constant(name: name, type: ty), span: start.merged(with: previous.span)))
             } else if match(.kwUsing) {
-                let (name, nameSpan) = expectIdent("expected capability row parameter name")
-                params.append(GenericParam(kind: .capabilityRow(name: name), span: start.merged(with: nameSpan)))
+                let (name, _) = expectIdent("expected capability row parameter name")
+                let bound = match(.colon) ? parseBoundType() : nil
+                params.append(GenericParam(kind: .capabilityRow(name: name, bound: bound), span: start.merged(with: previous.span)))
+            } else if match(.kwThrows) {
+                let (name, _) = expectIdent("expected error set parameter name")
+                let bound = match(.colon) ? parseBoundType() : nil
+                params.append(GenericParam(kind: .errorSet(name: name, bound: bound), span: start.merged(with: previous.span)))
             } else {
                 let (name, nameSpan) = expectIdent("expected type parameter name")
                 var bound: TypeExprID? = nil
@@ -423,22 +436,122 @@ public struct Parser {
     }
 
     private mutating func parseEffectClause() -> EffectClause {
-        var caps: [TypeExprID] = []
+        var items: [RowItem] = []
         if match(.kwUsing) {
-            caps.append(parseType())
+            items.append(parseRowItem())
             while match(.comma) {
-                caps.append(parseType())
+                items.append(parseRowItem())
             }
         }
         var throwsTy: TypeExprID? = nil
         if match(.kwThrows) {
             expect(.lParen, "expected `(` after `throws`")
             insideDelims += 1
-            throwsTy = parseType()
+            throwsTy = parseErrorSetType()
             insideDelims -= 1
             expect(.rParen, "expected `)` after error type")
         }
-        return EffectClause(capabilities: caps, throwsType: throwsTy)
+        return EffectClause(capabilities: items.map(\.type), inoutCapabilities: items.map(\.isInout), throwsType: throwsTy)
+    }
+
+    private mutating func parseRowItem() -> RowItem {
+        let isInout = match(.kwInout)
+        return RowItem(isInout: isInout, type: parseType())
+    }
+
+    /// `type ('|' type)*`; more than one member yields a `.errorSet` node.
+    private mutating func parseErrorSetType() -> TypeExprID {
+        let first = parseType()
+        if current.kind != .pipe { return first }
+        var members = [first]
+        while match(.pipe) { members.append(parseType()) }
+        return arena.addType(TypeExprNode(kind: .errorSet(members), span: arena[first].span.merged(with: previous.span)))
+    }
+
+    private mutating func parseRowList() -> [RowItem] {
+        expect(.lParen, "expected `(` to open a capability row")
+        insideDelims += 1
+        var items: [RowItem] = []
+        while !isAtEnd && current.kind != .rParen {
+            let before = index
+            items.append(parseRowItem())
+            if !match(.comma) { break }
+            if index == before { advance() }
+        }
+        insideDelims -= 1
+        expect(.rParen, "expected `)` after capability row")
+        return items
+    }
+
+    private mutating func parseSetList() -> [TypeExprID] {
+        expect(.lParen, "expected `(` to open an error set")
+        insideDelims += 1
+        var types: [TypeExprID] = []
+        if current.kind != .rParen {
+            types.append(parseType())
+            while match(.pipe) { types.append(parseType()) }
+        }
+        insideDelims -= 1
+        expect(.rParen, "expected `)` after error set")
+        return types
+    }
+
+    /// `using (...)`, `throws (...)`, `using R = (...)` and `throws E = (...)` in brackets.
+    private mutating func parseRowOrSetArg() -> GenericArgKind {
+        let isRow = advance().kind == .kwUsing
+        var name: String? = nil
+        if current.kind == .ident {
+            name = text(of: advance())
+            expect(.eq, "expected `=` after associated row or set name")
+        }
+        if isRow {
+            let items = parseRowList()
+            if let name { return .assocRow(name: name, items: items) }
+            return .row(items)
+        }
+        let types = parseSetList()
+        if let name { return .assocSet(name: name, types: types) }
+        return .errorSet(types)
+    }
+
+    private mutating func parseWhereClause() -> [WhereConstraint] {
+        guard match(.kwWhere) else { return [] }
+        let saved = allowClosureLiteral
+        allowClosureLiteral = false
+        var constraints: [WhereConstraint] = []
+        repeat {
+            let savedIndex = index
+            let savedDelims = insideDelims
+            let savedDiagCount = diagnostics.diagnostics.count
+            let lhs = parseType()
+            if diagnostics.diagnostics.count == savedDiagCount && match(.colon) {
+                constraints.append(.bound(lhs, parseBoundType()))
+                continue
+            }
+            if diagnostics.diagnostics.count == savedDiagCount && match(.eqEq) {
+                let rhs = parseType()
+                if diagnostics.diagnostics.count == savedDiagCount && (current.kind == .comma || current.kind == .lBrace || current.hasLeadingNewline) {
+                    constraints.append(.sameType(lhs, rhs))
+                    continue
+                }
+            }
+            index = savedIndex
+            insideDelims = savedDelims
+            diagnostics.truncate(to: savedDiagCount)
+            constraints.append(.predicate(parseExpr()))
+        } while match(.comma)
+        allowClosureLiteral = saved
+        return constraints
+    }
+
+    private mutating func parseTypeAliasDecl(attrs: [Attribute], vis: Visibility, startSpan: SourceSpan) -> DeclID {
+        expect(.kwTypealias, "expected `typealias`")
+        let (name, _) = expectIdent("expected type alias name")
+        let generics = current.kind == .lBracket ? parseGenericParams() : []
+        expect(.eq, "expected `=` in `typealias`")
+        let ty = parseType()
+        let decl = TypeAliasDecl(attributes: attrs, visibility: vis, name: name, generics: generics, type: ty, span: startSpan.merged(with: previous.span))
+        return arena.addDecl(DeclNode(kind: .typeAlias(decl), span: decl.span))
     }
 
     private mutating func parseStructOrEnumDecl(
@@ -452,6 +565,7 @@ public struct Parser {
             let mod: StructModifier
             if match(.kwLinear) { mod = .linear }
             else if match(.kwUnique) { mod = .unique }
+            else if match(.kwCapability) { mod = .capability }
             else if match(.kwNonescaping) { mod = .nonescaping }
             else { break }
             if modifiers.contains(mod) {
@@ -466,15 +580,12 @@ public struct Parser {
             if modifiers.contains(.linear) && modifiers.contains(.unique) {
                 diagnostics.error(.syntax, "`linear` and `unique` cannot both appear on a struct", at: startSpan)
             }
+            if modifiers.contains(.capability) && modifiers.contains(.unique) {
+                diagnostics.error(.syntax, "`capability` and `unique` cannot both appear on a struct", at: startSpan)
+            }
             let (name, _) = expectIdent("expected struct name")
             let generics = current.kind == .lBracket ? parseGenericParams() : []
-            var whereClause: ExprID? = nil
-            if match(.kwWhere) {
-                let saved = allowClosureLiteral
-                allowClosureLiteral = false
-                whereClause = parseExpr()
-                allowClosureLiteral = saved
-            }
+            let whereClause = parseWhereClause()
             expect(.lBrace, "expected `{` to open struct body")
             var members: [StructMember] = []
             var sawSep = true
@@ -531,6 +642,9 @@ public struct Parser {
         }
 
         // Enum: SPEC §14: 'linear'? 'nonescaping'? 'enum'
+        if modifiers.contains(.capability) {
+            diagnostics.error(.syntax, "`capability` modifier is not valid on an `enum`", at: startSpan)
+        }
         if modifiers.contains(.unique) {
             diagnostics.error(.syntax, "`unique` modifier is not valid on an `enum`", at: startSpan)
         }
@@ -541,6 +655,7 @@ public struct Parser {
         if match(.colon) {
             rawType = parseType()
         }
+        let whereClause = parseWhereClause()
         expect(.lBrace, "expected `{` to open enum body")
         var members: [EnumMember] = []
         var sawSep = true
@@ -582,6 +697,7 @@ public struct Parser {
             name: name,
             generics: generics,
             rawType: rawType,
+            whereClause: whereClause,
             members: members,
             span: startSpan.merged(with: endSpan)
         )
@@ -631,6 +747,7 @@ public struct Parser {
                 supers.append(parseType())
             }
         }
+        let whereClause = parseWhereClause()
         expect(.lBrace, "expected `{` to open protocol body")
         var members: [ProtocolMember] = []
         var sawSep = true
@@ -648,6 +765,12 @@ public struct Parser {
                     bound = parseBoundType()
                 }
                 members.append(.assocType(name: tname, bound: bound, span: mStart.merged(with: previous.span)))
+            } else if current.kind == .kwUsing || current.kind == .kwThrows {
+                let isRow = advance().kind == .kwUsing
+                let (aname, _) = expectIdent("expected associated row or set name")
+                let bound = match(.colon) ? parseBoundType() : nil
+                let span = mStart.merged(with: previous.span)
+                members.append(isRow ? .assocRow(name: aname, bound: bound, span: span) : .assocSet(name: aname, bound: bound, span: span))
             } else if current.kind == .kwComptime && peek().kind == .lBrace {
                 advance()
                 let block = parseBlock()
@@ -673,6 +796,7 @@ public struct Parser {
             name: name,
             generics: generics,
             superProtocols: supers,
+            whereClause: whereClause,
             members: members,
             span: startSpan.merged(with: endSpan)
         )
@@ -686,6 +810,7 @@ public struct Parser {
         startSpan: SourceSpan
     ) -> DeclID {
         expect(.kwExtension, "expected `extension`")
+        let generics = current.kind == .lBracket ? parseGenericParams() : []
         let target = parseType()
         var conformances: [TypeExprID] = []
         if match(.colon) {
@@ -694,13 +819,7 @@ public struct Parser {
                 conformances.append(parseType())
             }
         }
-        var whereClause: ExprID? = nil
-        if match(.kwWhere) {
-            let saved = allowClosureLiteral
-            allowClosureLiteral = false
-            whereClause = parseExpr()
-            allowClosureLiteral = saved
-        }
+        let whereClause = parseWhereClause()
         expect(.lBrace, "expected `{` to open extension body")
         var members: [ExtensionMember] = []
         var sawSep = true
@@ -716,6 +835,17 @@ public struct Parser {
                 expect(.eq, "expected `=` in associated type binding")
                 let ty = parseType()
                 members.append(.assocTypeBinding(name: tname, type: ty, span: mStart.merged(with: previous.span)))
+            } else if current.kind == .kwUsing || current.kind == .kwThrows {
+                let isRow = advance().kind == .kwUsing
+                let (aname, _) = expectIdent("expected associated row or set name")
+                expect(.eq, "expected `=` in associated row or set binding")
+                if isRow {
+                    let items = parseRowList()
+                    members.append(.assocRowBinding(name: aname, items: items, span: mStart.merged(with: previous.span)))
+                } else {
+                    let types = parseSetList()
+                    members.append(.assocSetBinding(name: aname, types: types, span: mStart.merged(with: previous.span)))
+                }
             } else {
                 let mSafety = current.leadingSafetyComment
                 let mAttrs = parseAttributes()
@@ -736,6 +866,7 @@ public struct Parser {
         let ext = ExtensionDecl(
             attributes: attrs,
             visibility: vis,
+            generics: generics,
             targetType: target,
             conformances: conformances,
             whereClause: whereClause,
@@ -788,6 +919,7 @@ public struct Parser {
 
     private mutating func parseDeriveDecl(attrs: [Attribute], vis: Visibility, startSpan: SourceSpan) -> DeclID {
         expect(.kwDerive, "expected `derive`")
+        let generics = current.kind == .lBracket ? parseGenericParams() : []
         expect(.lParen, "expected `(` after `derive`")
         insideDelims += 1
         var protos: [TypeExprID] = [parseType()]
@@ -798,11 +930,14 @@ public struct Parser {
         expect(.rParen, "expected `)` after derive protocol list")
         expect(.kwFor, "expected `for` in `derive` declaration")
         let target = parseType()
+        let whereClause = parseWhereClause()
         let d = DeriveDecl(
             attributes: attrs,
             visibility: vis,
+            generics: generics,
             protocols: protos,
             targetType: target,
+            whereClause: whereClause,
             span: startSpan.merged(with: previous.span)
         )
         return arena.addDecl(DeclNode(kind: .derive(d), span: d.span))
@@ -849,7 +984,7 @@ public struct Parser {
         }
 
         // Function type starting with `@attr`, `nonescaping`, or `[Brand](...) -> R`
-        if current.kind == .at || current.kind == .kwNonescaping || isBrandFunctionTypeStart() {
+        if current.kind == .at || current.kind == .kwNonescaping || current.kind == .kwLinear || current.kind == .kwFn || isBrandFunctionTypeStart() {
             return parseFunctionType()
         }
 
@@ -949,8 +1084,13 @@ public struct Parser {
 
     private mutating func parseFunctionType() -> TypeExprID {
         let start = current.span
-        let attrs = parseAttributes(allowParenArgs: false)
+        let attrs = parseTypeAttributes()
         let isNonescaping = match(.kwNonescaping)
+        let isLinear = match(.kwLinear)
+        let isFnPointer = !isNonescaping && !isLinear && match(.kwFn)
+        if isFnPointer && (current.kind != .lParen || current.hasLeadingNewline) {
+            return arena.addType(TypeExprNode(kind: .handlerPointer(attributes: attrs), span: start.merged(with: previous.span)))
+        }
         var brands: [String] = []
         if match(.lBracket) {
             insideDelims += 1
@@ -980,6 +1120,8 @@ public struct Parser {
             kind: .function(
                 attributes: attrs,
                 isNonescaping: isNonescaping,
+                isLinear: isLinear,
+                isFnPointer: isFnPointer,
                 brands: brands,
                 params: params,
                 effects: effects,
@@ -989,6 +1131,21 @@ public struct Parser {
         ))
     }
 
+    /// Attributes of a type. Only the ones that take arguments may consume a `(`,
+    /// which otherwise opens the parameter list of a function type.
+    private mutating func parseTypeAttributes() -> [Attribute] {
+        var attrs: [Attribute] = []
+        while current.kind == .at {
+            let takesArgs = ["without", "extern", "stack"].contains(text(of: peek()))
+            if takesArgs {
+                attrs.append(parseOneAttribute(allowParenArgs: true))
+            } else {
+                attrs.append(parseOneAttribute(allowParenArgs: false))
+            }
+        }
+        return attrs
+    }
+
     private mutating func parseGenericArgs() -> [GenericArg] {
         expect(.lBracket, "expected `[`")
         insideDelims += 1
@@ -996,11 +1153,16 @@ public struct Parser {
         while !isAtEnd && current.kind != .rBracket {
             let before = index
             let start = current.span
-            if current.kind == .ident && peek().kind == .eq {
+            if current.kind == .kwUsing || current.kind == .kwThrows {
+                let kind = parseRowOrSetArg()
+                args.append(GenericArg(kind: kind, span: start.merged(with: previous.span)))
+            } else if current.kind == .ident && peek().kind == .eq {
                 let name = text(of: advance())
                 advance() // '='
                 let ty = parseType()
                 args.append(GenericArg(kind: .assocBinding(name: name, type: ty), span: start.merged(with: previous.span)))
+            } else if let ty = tryParseErrorSetArg() {
+                args.append(GenericArg(kind: .type(ty), span: start.merged(with: previous.span)))
             } else if let ty = tryParseTypeFollowedBy([.comma, .rBracket]) {
                 args.append(GenericArg(kind: .type(ty), span: start.merged(with: previous.span)))
             } else {
@@ -1015,6 +1177,13 @@ public struct Parser {
         return args
     }
 
+    /// `A | B` as the error argument of `Result`, in a type position.
+    private mutating func tryParseErrorSetArg() -> TypeExprID? {
+        guard tryParseTypeFollowedBy([.pipe]) != nil else { return nil }
+        index = errorSetStart
+        return parseErrorSetType()
+    }
+
     /// Speculatively parses a `TypeExpr` and commits only if zero diagnostics were emitted
     /// and the next token is one of `terminators`.
     private mutating func tryParseTypeFollowedBy(_ terminators: [TokenKind]) -> TypeExprID? {
@@ -1023,6 +1192,7 @@ public struct Parser {
         let savedDiagCount = diagnostics.diagnostics.count
         let ty = parseType()
         if diagnostics.diagnostics.count == savedDiagCount && terminators.contains(current.kind) {
+            errorSetStart = savedIndex
             return ty
         }
         index = savedIndex
@@ -1059,6 +1229,7 @@ public struct Parser {
     private mutating func parseStatement() -> StmtID {
         let start = current.span
         let safetyComment = current.leadingSafetyComment
+        statementSafetyComment = safetyComment
 
         // `let` / `var` binding
         if current.kind == .kwLet || current.kind == .kwVar {
@@ -1067,6 +1238,9 @@ public struct Parser {
             var ty: TypeExprID? = nil
             if match(.colon) {
                 ty = parseType()
+            }
+            if let ty, current.kind != .eq, case .ident(let name) = arena[pat].kind {
+                return arena.addStmt(StmtNode(kind: .declare(isMutable: isMut, name: name, type: ty), span: start.merged(with: previous.span)))
             }
             expect(.eq, "expected `=` in binding statement")
             let value = parseExpr()
@@ -1127,30 +1301,17 @@ public struct Parser {
             return parseWhileStmt(label: nil, startSpan: start)
         }
 
-        // `with Cap [= expr], ... { ... }`
-        if match(.kwWith) {
-            var bindings: [WithBinding] = []
-            repeat {
-                let bStart = current.span
-                let cap = parseType()
-                var val: ExprID? = nil
-                if match(.eq) {
-                    let saved = allowClosureLiteral
-                    allowClosureLiteral = false
-                    val = parseExpr()
-                    allowClosureLiteral = saved
-                }
-                bindings.append(WithBinding(capability: cap, value: val, span: bStart.merged(with: previous.span)))
-            } while match(.comma)
-            let body = parseBlock()
-            return arena.addStmt(StmtNode(
-                kind: .with(bindings: bindings, body: body, safetyComment: safetyComment),
-                span: start.merged(with: body.span)
-            ))
+        if current.kind == .kwWith {
+            return parseWithStmt(startSpan: start, safetyComment: safetyComment)
         }
 
-        // `asm(...) { "..." }` (SPEC §14)
-        if isContextual("asm") && peek().kind == .lParen {
+        if match(.kwDefer) {
+            let body = parseBlock()
+            return arena.addStmt(StmtNode(kind: .defer(body), span: start.merged(with: body.span)))
+        }
+
+        // `asm(...) { "..." }` or `asm { "..." }` (SPEC §14)
+        if isAsmStart {
             return parseAsmStmt(startSpan: start)
         }
 
@@ -1168,12 +1329,39 @@ public struct Parser {
         return arena.addStmt(StmtNode(kind: .expr(expr), span: arena[expr].span))
     }
 
+    private var isAsmStart: Bool {
+        isContextual("asm") && (peek().kind == .lParen || peek().kind == .lBrace) && !peek().hasLeadingNewline
+    }
+
+    private mutating func parseWithStmt(startSpan: SourceSpan, safetyComment: String?) -> StmtID {
+        expect(.kwWith, "expected `with`")
+        var bindings: [WithBinding] = []
+        repeat {
+            let bStart = current.span
+            let cap = parseType()
+            var val: ExprID? = nil
+            if match(.eq) {
+                _ = match(.amp)
+                let saved = allowClosureLiteral
+                allowClosureLiteral = false
+                val = parseExpr()
+                allowClosureLiteral = saved
+            }
+            bindings.append(WithBinding(capability: cap, value: val, span: bStart.merged(with: previous.span)))
+        } while match(.comma)
+        let body = parseBlock()
+        return arena.addStmt(StmtNode(
+            kind: .with(bindings: bindings, body: body, safetyComment: safetyComment),
+            span: startSpan.merged(with: body.span)
+        ))
+    }
+
     private mutating func parseAsmStmt(startSpan: SourceSpan) -> StmtID {
         advance() // 'asm'
-        expect(.lParen, "expected `(` after `asm`")
+        let hasArgs = match(.lParen)
         insideDelims += 1
         var args: [AsmArg] = []
-        while !isAtEnd && current.kind != .rParen {
+        while hasArgs && !isAtEnd && current.kind != .rParen {
             let before = index
             let aStart = current.span
             if isContextual("volatile") {
@@ -1218,15 +1406,37 @@ public struct Parser {
                 }
                 expect(.rBracket, "expected `]` after `clobbers` list")
                 args.append(AsmArg(kind: .clobbers(clobbers), span: aStart.merged(with: previous.span)))
+            } else if isContextual("lateout") || isContextual("sym") {
+                let word = text(of: advance())
+                expect(.colon, "expected `:` after `\(word)`")
+                let opnds = parseAsmOperandList()
+                args.append(AsmArg(kind: word == "sym" ? .symbol(opnds) : .lateOutput(opnds), span: aStart.merged(with: previous.span)))
+            } else if match(.kwConst) {
+                expect(.colon, "expected `:` after `const`")
+                let opnds = parseAsmOperandList()
+                args.append(AsmArg(kind: .constant(opnds), span: aStart.merged(with: previous.span)))
+            } else if isContextual("options") {
+                advance()
+                expect(.colon, "expected `:` after `options`")
+                expect(.lBracket, "expected `[` after `options:`")
+                var options: [String] = []
+                while current.kind == .ident {
+                    options.append(text(of: advance()))
+                    if !match(.comma) { break }
+                }
+                expect(.rBracket, "expected `]` after `options` list")
+                args.append(AsmArg(kind: .options(options), span: aStart.merged(with: previous.span)))
             } else {
-                diagnostics.error(.syntax, "expected `asm` argument (`volatile`, `in`, `out`, `inout`, or `clobbers`)", at: current.span)
+                diagnostics.error(.syntax, "expected `asm` argument", at: current.span)
                 advance()
             }
             if !match(.comma) { break }
             if index == before { advance() }
         }
         insideDelims -= 1
-        expect(.rParen, "expected `)` after `asm` arguments")
+        if hasArgs {
+            expect(.rParen, "expected `)` after `asm` arguments")
+        }
         expect(.lBrace, "expected `{` after `asm(...)`")
         var templates: [String] = []
         while !isAtEnd && current.kind != .rBrace {
@@ -1285,7 +1495,7 @@ public struct Parser {
 
     private mutating func parseForStmt(label: String?, startSpan: SourceSpan) -> StmtID {
         expect(.kwFor, "expected `for`")
-        let pat = parsePattern(inCase: false)
+        let pat = parseBinder()
         expect(.kwIn, "expected `in` in `for` loop")
         let isSink = match(.kwSink)
         let saved = allowClosureLiteral
@@ -1304,8 +1514,9 @@ public struct Parser {
         let saved = allowClosureLiteral
         allowClosureLiteral = false
         let cond: WhileCondition
-        if match(.kwLet) {
-            let pat = parsePattern(inCase: false)
+        if current.kind == .kwLet || current.kind == .kwInout {
+            _ = match(.kwLet)
+            let pat = parseBinder()
             expect(.eq, "expected `=` in `while let`")
             let isSink = match(.kwSink)
             let scrut = parseExpr()
@@ -1589,9 +1800,20 @@ public struct Parser {
         case .kwSelfUpper:
             let tok = advance()
             return arena.addExpr(ExprNode(kind: .selfUpper, span: tok.span))
+        case .ident where isAsmStart:
+            let stmt = parseAsmStmt(startSpan: start)
+            return arena.addExpr(ExprNode(kind: .statement(stmt), span: arena[stmt].span))
+
+        case .ident where isContextual("addr") && peek().kind == .lParen && !peek().hasLeadingNewline:
+            return parseAddrExpr()
+
         case .ident:
             let tok = advance()
             return arena.addExpr(ExprNode(kind: .ident(text(of: tok)), span: tok.span))
+
+        case .kwWith:
+            let stmt = parseWithStmt(startSpan: start, safetyComment: current.leadingSafetyComment ?? statementSafetyComment)
+            return arena.addExpr(ExprNode(kind: .statement(stmt), span: arena[stmt].span))
 
         case .dot:
             advance()
@@ -1616,20 +1838,6 @@ public struct Parser {
                 let inner = parseExpr()
                 return arena.addExpr(ExprNode(kind: .comptimeExpr(inner), span: start.merged(with: arena[inner].span)))
             }
-
-        case .kwAddr:
-            advance()
-            expect(.lParen, "expected `(` after `addr`")
-            insideDelims += 1
-            let path = parseDottedName()
-            var idxExpr: ExprID? = nil
-            if match(.lBracket) {
-                idxExpr = parseExpr()
-                expect(.rBracket, "expected `]` after `addr` index")
-            }
-            insideDelims -= 1
-            let end = expect(.rParen, "expected `)` after `addr` target").span
-            return arena.addExpr(ExprNode(kind: .addr(path: path, index: idxExpr), span: start.merged(with: end)))
 
         case .lBracket:
             advance()
@@ -1688,13 +1896,29 @@ public struct Parser {
         }
     }
 
+    private mutating func parseAddrExpr() -> ExprID {
+        let start = advance().span // 'addr'
+        expect(.lParen, "expected `(` after `addr`")
+        insideDelims += 1
+        let path = parseDottedName()
+        var idxExpr: ExprID? = nil
+        if match(.lBracket) {
+            idxExpr = parseExpr()
+            expect(.rBracket, "expected `]` after `addr` index")
+        }
+        insideDelims -= 1
+        let end = expect(.rParen, "expected `)` after `addr` target").span
+        return arena.addExpr(ExprNode(kind: .addr(path: path, index: idxExpr), span: start.merged(with: end)))
+    }
+
     private mutating func parseIfExpr() -> ExprID {
         let start = expect(.kwIf, "expected `if`").span
         let saved = allowClosureLiteral
         allowClosureLiteral = false
         let cond: IfCondition
-        if match(.kwLet) {
-            let pat = parsePattern(inCase: false)
+        if current.kind == .kwLet || current.kind == .kwInout {
+            _ = match(.kwLet)
+            let pat = parseBinder()
             expect(.eq, "expected `=` in `if let`")
             let isSink = match(.kwSink)
             let scrut = parseExpr()
@@ -1723,6 +1947,7 @@ public struct Parser {
     private mutating func parseMatchExpr() -> ExprID {
         let start = expect(.kwMatch, "expected `match`").span
         let isSink = match(.kwSink)
+        let isInoutMatch = !isSink && match(.kwInout)
         let saved = allowClosureLiteral
         allowClosureLiteral = false
         let scrut = parseExpr()
@@ -1760,10 +1985,12 @@ public struct Parser {
             sawSep = consumeOptionalSemicolons()
         }
         let end = expect(.rBrace, "expected `}` to close `match`").span
-        return arena.addExpr(ExprNode(
+        let id = arena.addExpr(ExprNode(
             kind: .match(isSink: isSink, scrutinee: scrut, arms: arms),
             span: start.merged(with: end)
         ))
+        if isInoutMatch { arena.inoutMatches.insert(id) }
+        return id
     }
 
     private mutating func parseDoExpr() -> ExprID {
@@ -1792,51 +2019,13 @@ public struct Parser {
         let start = expect(.lBrace, "expected `{`").span
         var brands: [String] = []
         var params: [String] = []
+        var head: ClosureHead? = nil
 
-        // Speculatively check for closure head: `([A, B])? x, y =>`
-        let savedIndex = index
-        var parsedHead = false
-        if current.kind == .lBracket {
-            advance()
-            var candidateBrands: [String] = []
-            var ok = true
-            while !isAtEnd && current.kind != .rBracket {
-                if current.kind == .ident {
-                    candidateBrands.append(text(of: advance()))
-                    if !match(.comma) { break }
-                } else {
-                    ok = false
-                    break
-                }
-            }
-            if ok && match(.rBracket) {
-                var candidateParams: [String] = []
-                while current.kind == .ident {
-                    candidateParams.append(text(of: advance()))
-                    if !match(.comma) { break }
-                }
-                if match(.fatArrow) {
-                    brands = candidateBrands
-                    params = candidateParams
-                    parsedHead = true
-                }
-            }
-        } else if current.kind == .ident {
-            var candidateParams: [String] = []
-            while current.kind == .ident {
-                candidateParams.append(text(of: advance()))
-                if !match(.comma) { break }
-            }
-            if match(.fatArrow) {
-                params = candidateParams
-                parsedHead = true
-            }
-        } else if match(.fatArrow) {
-            parsedHead = true
-        }
-
-        if !parsedHead {
-            index = savedIndex
+        // Speculatively check for a closure head; anything else is the body.
+        if let parsed = tryParseClosureHead() {
+            brands = parsed.brands
+            params = parsed.params
+            head = parsed.head
         }
 
         // SPEC §3 Rule 1: a `{` closure body opened inside `(` or `[` separates by newline within its own body.
@@ -1856,10 +2045,59 @@ public struct Parser {
         insideDelims = savedDelims
         let end = expect(.rBrace, "expected `}` to close closure").span
         let body = Block(statements: stmts, span: start.merged(with: end))
-        return arena.addExpr(ExprNode(
+        let id = arena.addExpr(ExprNode(
             kind: .closure(brands: brands, params: params, body: body),
             span: body.span
         ))
+        if let head { arena.closureHeads[id] = head }
+        return id
+    }
+
+    /// `brands? ('using' row-list ','?)? (c-param (',' c-param)*)? '=>'`
+    private mutating func tryParseClosureHead() -> (brands: [String], params: [String], head: ClosureHead?)? {
+        let savedIndex = index
+        let savedDelims = insideDelims
+        let savedDiagCount = diagnostics.diagnostics.count
+        func restore(_ parser: inout Parser) -> (brands: [String], params: [String], head: ClosureHead?)? {
+            parser.index = savedIndex
+            parser.insideDelims = savedDelims
+            parser.diagnostics.truncate(to: savedDiagCount)
+            return nil
+        }
+
+        var brands: [String] = []
+        if match(.lBracket) {
+            while current.kind == .ident {
+                brands.append(text(of: advance()))
+                if !match(.comma) { break }
+            }
+            if !match(.rBracket) { return restore(&self) }
+        }
+        var row: [RowItem]? = nil
+        if match(.kwUsing) {
+            row = parseRowList()
+            _ = match(.comma)
+        }
+        var params: [String] = []
+        var modes: [ParamMode?] = []
+        var types: [TypeExprID?] = []
+        while current.kind == .ident {
+            params.append(text(of: advance()))
+            var mode: ParamMode? = nil
+            var type: TypeExprID? = nil
+            if match(.colon) {
+                if current.kind == .kwInout || current.kind == .kwSink || isContextual("read") {
+                    mode = parseParamMode()
+                }
+                type = parseType()
+            }
+            modes.append(mode)
+            types.append(type)
+            if !match(.comma) { break }
+        }
+        if !match(.fatArrow) || diagnostics.diagnostics.count != savedDiagCount { return restore(&self) }
+        let written = row != nil || types.contains { $0 != nil }
+        return (brands, params, written ? ClosureHead(paramModes: modes, paramTypes: types, capturedRow: row) : nil)
     }
 
     private mutating func parseCallArgList(closing: TokenKind) -> [CallArg] {
@@ -1894,7 +2132,17 @@ public struct Parser {
         while !isAtEnd && current.kind != .rBracket {
             let before = index
             let start = current.span
-            if current.kind == .ident && peek().kind == .eq {
+            if current.kind == .kwUsing || current.kind == .kwThrows {
+                let kind: BracketArgKind
+                switch parseRowOrSetArg() {
+                case .row(let items): kind = .row(items)
+                case .errorSet(let types): kind = .errorSet(types)
+                case .assocRow(let name, let items): kind = .assocRow(name: name, items: items)
+                case .assocSet(let name, let types): kind = .assocSet(name: name, types: types)
+                case .type, .expr, .assocBinding: preconditionFailure("parseRowOrSetArg returns rows and sets")
+                }
+                args.append(BracketArg(kind: kind, span: start.merged(with: previous.span)))
+            } else if current.kind == .ident && peek().kind == .eq {
                 let name = text(of: advance())
                 advance() // '='
                 let ty = parseType()
@@ -1955,6 +2203,11 @@ public struct Parser {
         case .kwNil:
             let tok = advance()
             return arena.addPattern(PatternNode(kind: .nilLiteral, span: tok.span))
+        case .kwInout:
+            advance()
+            let inner = parsePattern(inCase: inCase)
+            return arena.addPattern(PatternNode(kind: .inoutBinding(inner), span: start.merged(with: previous.span)))
+
         case .kwLet:
             advance()
             let (name, nameSpan) = expectIdent("expected identifier after `let` in pattern")
@@ -2009,6 +2262,9 @@ public struct Parser {
                 return arena.addPattern(PatternNode(kind: .wildcard, span: tok.span))
             }
             // Check for struct pattern `DottedName(...)`
+            if let member = tryParseTypedMemberPattern(inCase: inCase) {
+                return member
+            }
             if isStructPatternStart() {
                 let path = parseDottedName()
                 expect(.lParen, "expected `(` in struct pattern")
@@ -2036,6 +2292,10 @@ public struct Parser {
                     span: start.merged(with: end)
                 ))
             }
+            if peek().kind == .dot && peek(2).kind == .ident {
+                let path = parseDottedName()
+                return arena.addPattern(PatternNode(kind: .path(path), span: path.span))
+            }
             let tok = advance()
             return arena.addPattern(PatternNode(kind: .ident(text(of: tok)), span: tok.span))
 
@@ -2044,6 +2304,41 @@ public struct Parser {
             let tok = advance()
             return arena.addPattern(PatternNode(kind: .wildcard, span: tok.span))
         }
+    }
+
+    /// The binder of `for`, `if let` and `while let`, optionally `inout`.
+    private mutating func parseBinder() -> PatternID {
+        parsePattern(inCase: false)
+    }
+
+    /// `dotted gargs? '(' pattern ')'`: a member of an error set (SPEC §9).
+    /// A struct pattern is told apart by its `field:` or `..`.
+    private mutating func tryParseTypedMemberPattern(inCase: Bool) -> PatternID? {
+        let savedIndex = index
+        let savedDelims = insideDelims
+        let savedDiagCount = diagnostics.diagnostics.count
+        let start = current.span
+        let path = parseDottedName()
+        var gargs: [GenericArg] = []
+        if current.kind == .lBracket && !current.hasLeadingNewline {
+            gargs = parseGenericArgs()
+        }
+        if match(.lParen) && current.kind != .dotDot && current.kind != .rParen
+            && !(current.kind == .ident && peek().kind == .colon) {
+            insideDelims += 1
+            let sub = parsePattern(inCase: inCase)
+            insideDelims -= 1
+            if match(.rParen) && diagnostics.diagnostics.count == savedDiagCount {
+                return arena.addPattern(PatternNode(
+                    kind: .typedMember(path: path, genericArgs: gargs, subpattern: sub),
+                    span: start.merged(with: previous.span)
+                ))
+            }
+        }
+        index = savedIndex
+        insideDelims = savedDelims
+        diagnostics.truncate(to: savedDiagCount)
+        return nil
     }
 
     private func isStructPatternStart() -> Bool {

@@ -51,6 +51,7 @@ public enum StructModifier: String, Equatable, Hashable, Sendable {
     case linear
     case unique
     case nonescaping
+    case capability
 }
 
 public struct DottedName: Equatable, Hashable, Sendable {
@@ -95,6 +96,10 @@ public enum BracketArgKind: Equatable, Sendable {
     case arg(CallArg)
     case type(TypeExprID)
     case assocBinding(name: String, type: TypeExprID)
+    case row([RowItem])
+    case errorSet([TypeExprID])
+    case assocRow(name: String, items: [RowItem])
+    case assocSet(name: String, types: [TypeExprID])
 }
 
 public struct BracketArg: Equatable, Sendable {
@@ -129,6 +134,10 @@ public enum AsmArgKind: Equatable, Sendable {
     case output([AsmOperand])
     case `inout`([AsmOperand])
     case clobbers([String])
+    case lateOutput([AsmOperand])
+    case constant([AsmOperand])
+    case symbol([AsmOperand])
+    case options([String])
 }
 
 public struct AsmArg: Equatable, Sendable {
@@ -144,7 +153,8 @@ public struct AsmArg: Equatable, Sendable {
 public enum GenericParamKind: Equatable, Sendable {
     case type(name: String, bound: TypeExprID?)
     case constant(name: String, type: TypeExprID)
-    case capabilityRow(name: String)
+    case capabilityRow(name: String, bound: TypeExprID?)
+    case errorSet(name: String, bound: TypeExprID?)
 }
 
 public struct GenericParam: Equatable, Sendable {
@@ -161,6 +171,10 @@ public enum GenericArgKind: Equatable, Sendable {
     case type(TypeExprID)
     case expr(ExprID)
     case assocBinding(name: String, type: TypeExprID)
+    case row([RowItem])
+    case errorSet([TypeExprID])
+    case assocRow(name: String, items: [RowItem])
+    case assocSet(name: String, types: [TypeExprID])
 }
 
 public struct GenericArg: Equatable, Sendable {
@@ -173,12 +187,40 @@ public struct GenericArg: Equatable, Sendable {
     }
 }
 
+/// One item of a capability row: `inout? type` (SPEC §8.2).
+public struct RowItem: Equatable, Sendable {
+    public let isInout: Bool
+    public let type: TypeExprID
+
+    public init(isInout: Bool, type: TypeExprID) {
+        self.isInout = isInout
+        self.type = type
+    }
+}
+
+/// Type information written in a closure head (SPEC §14 `closure-head`).
+public struct ClosureHead: Equatable, Sendable {
+    public let paramModes: [ParamMode?]
+    public let paramTypes: [TypeExprID?]
+    public let capturedRow: [RowItem]?
+}
+
+public enum WhereConstraint: Equatable, Sendable {
+    case bound(TypeExprID, TypeExprID)
+    case sameType(TypeExprID, TypeExprID)
+    case predicate(ExprID)
+}
+
 public struct EffectClause: Equatable, Sendable {
     public let capabilities: [TypeExprID]
+    /// Parallel to `capabilities`: whether the item was written `inout`.
+    public let inoutCapabilities: [Bool]
+    /// A single error type, or a `.errorSet` node for `throws(A | B)`.
     public let throwsType: TypeExprID?
 
-    public init(capabilities: [TypeExprID] = [], throwsType: TypeExprID? = nil) {
+    public init(capabilities: [TypeExprID] = [], inoutCapabilities: [Bool] = [], throwsType: TypeExprID? = nil) {
         self.capabilities = capabilities
+        self.inoutCapabilities = inoutCapabilities
         self.throwsType = throwsType
     }
 }
@@ -357,10 +399,14 @@ public enum ProtocolMember: Equatable, Sendable {
     case assocType(name: String, bound: TypeExprID?, span: SourceSpan)
     case decl(DeclID)
     case comptimeRequirement(Block, span: SourceSpan)
+    case assocRow(name: String, bound: TypeExprID?, span: SourceSpan)
+    case assocSet(name: String, bound: TypeExprID?, span: SourceSpan)
 }
 
 public enum ExtensionMember: Equatable, Sendable {
     case assocTypeBinding(name: String, type: TypeExprID, span: SourceSpan)
+    case assocRowBinding(name: String, items: [RowItem], span: SourceSpan)
+    case assocSetBinding(name: String, types: [TypeExprID], span: SourceSpan)
     case decl(DeclID)
 }
 
@@ -377,7 +423,7 @@ public struct FuncDecl: Equatable, Sendable {
     public let params: [FuncParam]
     public let effects: EffectClause
     public let returnType: TypeExprID?
-    public let whereClause: ExprID?
+    public let whereClause: [WhereConstraint]
     public let body: Block?
     public let safetyComment: String?
     public let span: SourceSpan
@@ -393,7 +439,7 @@ public struct FuncDecl: Equatable, Sendable {
         params: [FuncParam],
         effects: EffectClause,
         returnType: TypeExprID?,
-        whereClause: ExprID?,
+        whereClause: [WhereConstraint],
         body: Block?,
         safetyComment: String?,
         span: SourceSpan
@@ -421,7 +467,7 @@ public struct StructDecl: Equatable, Sendable {
     public let modifiers: [StructModifier]
     public let name: String
     public let generics: [GenericParam]
-    public let whereClause: ExprID?
+    public let whereClause: [WhereConstraint]
     public let members: [StructMember]
     public let span: SourceSpan
 }
@@ -433,6 +479,7 @@ public struct EnumDecl: Equatable, Sendable {
     public let name: String
     public let generics: [GenericParam]
     public let rawType: TypeExprID?
+    public let whereClause: [WhereConstraint]
     public let members: [EnumMember]
     public let span: SourceSpan
 }
@@ -443,6 +490,7 @@ public struct ProtocolDecl: Equatable, Sendable {
     public let name: String
     public let generics: [GenericParam]
     public let superProtocols: [TypeExprID]
+    public let whereClause: [WhereConstraint]
     public let members: [ProtocolMember]
     public let span: SourceSpan
 }
@@ -450,9 +498,10 @@ public struct ProtocolDecl: Equatable, Sendable {
 public struct ExtensionDecl: Equatable, Sendable {
     public let attributes: [Attribute]
     public let visibility: Visibility
+    public let generics: [GenericParam]
     public let targetType: TypeExprID
     public let conformances: [TypeExprID]
-    public let whereClause: ExprID?
+    public let whereClause: [WhereConstraint]
     public let members: [ExtensionMember]
     public let safetyComment: String?
     public let span: SourceSpan
@@ -479,8 +528,10 @@ public struct StaticDecl: Equatable, Sendable {
 public struct DeriveDecl: Equatable, Sendable {
     public let attributes: [Attribute]
     public let visibility: Visibility
+    public let generics: [GenericParam]
     public let protocols: [TypeExprID]
     public let targetType: TypeExprID
+    public let whereClause: [WhereConstraint]
     public let span: SourceSpan
 }
 
@@ -494,6 +545,17 @@ public enum DeclKind: Equatable, Sendable {
     case `static`(StaticDecl)
     case derive(DeriveDecl)
     case comptimeBlock(Block)
+    case typeAlias(TypeAliasDecl)
+    case moduleAsm(StmtID)
+}
+
+public struct TypeAliasDecl: Equatable, Sendable {
+    public let attributes: [Attribute]
+    public let visibility: Visibility
+    public let name: String
+    public let generics: [GenericParam]
+    public let type: TypeExprID
+    public let span: SourceSpan
 }
 
 public struct DeclNode: Equatable, Sendable {
@@ -515,6 +577,8 @@ public enum TypeExprKind: Equatable, Sendable {
     case function(
         attributes: [Attribute],
         isNonescaping: Bool,
+        isLinear: Bool,
+        isFnPointer: Bool,
         brands: [String],
         params: [FnTypeParam],
         effects: EffectClause,
@@ -524,6 +588,8 @@ public enum TypeExprKind: Equatable, Sendable {
     case someBound([TypeExprID])
     case dynBound([TypeExprID])
     case composition([TypeExprID]) // P1 & P2 in generic bounds
+    case errorSet([TypeExprID]) // A | B
+    case handlerPointer(attributes: [Attribute]) // `fn` with no signature
 }
 
 public struct TypeExprNode: Equatable, Sendable {
@@ -551,6 +617,9 @@ public enum PatternKind: Equatable, Sendable {
     case enumCase(name: String, subpatterns: [PatternID])
     case structPattern(path: DottedName, fields: [FieldPattern], hasRest: Bool)
     case tuple([PatternID])
+    case inoutBinding(PatternID)
+    case path(DottedName) // `Type.CONST` or `Enum.case`
+    case typedMember(path: DottedName, genericArgs: [GenericArg], subpattern: PatternID)
 }
 
 public struct PatternNode: Equatable, Sendable {
@@ -591,6 +660,8 @@ public enum StmtKind: Equatable, Sendable {
     case `while`(label: String?, condition: WhileCondition, body: Block)
     case with(bindings: [WithBinding], body: Block, safetyComment: String?)
     case asm(args: [AsmArg], templates: [String])
+    case `defer`(Block)
+    case declare(isMutable: Bool, name: String, type: TypeExprID)
 }
 
 public enum WhileCondition: Equatable, Sendable {
@@ -695,6 +766,8 @@ public enum ExprKind: Equatable, Sendable {
     case arrayLiteral([ExprID])
     case arrayRepeat(value: ExprID, count: ExprID)
     case tuple([ExprID])
+    /// `with` or `asm` in expression position; the statement holds the body.
+    case statement(StmtID)
 }
 
 public struct ExprNode: Equatable, Sendable {
@@ -761,6 +834,9 @@ public struct ASTArena: Sendable {
     public private(set) var exprs: ContiguousArray<ExprNode> = []
     public private(set) var types: ContiguousArray<TypeExprNode> = []
     public private(set) var patterns: ContiguousArray<PatternNode> = []
+    public var closureHeads: [ExprID: ClosureHead] = [:]
+    /// `match inout e` expressions.
+    public var inoutMatches: Set<ExprID> = []
 
     public init() {}
 
