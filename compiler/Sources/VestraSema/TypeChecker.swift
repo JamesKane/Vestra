@@ -78,6 +78,8 @@ public final class TypeChecker {
     var currentThrowsType: TypeID? = nil
     /// The capabilities in scope, each with whether it is bound `inout`.
     var activeCapabilities: [TypeID: Bool] = [:]
+    /// What the body has used, for the warning on the rest of its row (§8.1).
+    var usedCapabilities: Set<TypeID> = []
     var typeParamBounds: [SymbolID: [TypeID]] = [:]
     var activeSkolems: Set<SymbolID> = []
     var protocolAssocScope: [String: (protocolSym: SymbolID, selfType: TypeID)] = [:]

@@ -338,6 +338,7 @@ extension TypeChecker {
                         && !rules.conforms(cap, to: symbols.shareableProtoSym, typeParamBounds: typeParamBounds) {
                         diagnostics.error(.notShareable, "`\(isExpectedShareable ? "@shareable" : "@sendable")` closure captures `\(types.format(cap, symbols: symbols))`, which is not `Shareable`", at: at)
                     }
+                    usedCapabilities.insert(cap)
                     activeCapabilities[cap] = activeCapabilities[cap] ?? false
                 }
             }
@@ -675,6 +676,7 @@ extension TypeChecker {
     }
 
     func useInoutWhileInferring(_ capability: TypeID) -> Bool {
+        usedCapabilities.insert(capability)
         guard let index = inferredRow?.firstIndex(where: { $0.cap == capability }),
               outerCapabilities[capability] == true else { return false }
         inferredRow?[index] = CapEntry(cap: capability, isInout: true)
@@ -685,6 +687,7 @@ extension TypeChecker {
     /// In a closure whose row is being inferred, naming a capability puts it in
     /// that row (§8.2); the call the closure is passed to must then have it.
     func useWhileInferring(_ capability: TypeID) {
+        usedCapabilities.insert(capability)
         guard inferredRow != nil, activeCapabilities[capability] == nil else { return }
         inferredRow?.append(CapEntry(cap: capability, isInout: false))
         activeCapabilities[capability] = false

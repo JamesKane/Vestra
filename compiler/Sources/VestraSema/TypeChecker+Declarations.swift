@@ -1559,7 +1559,8 @@ extension TypeChecker {
     }
 
     func hasActiveCapability(_ reqCap: TypeID) -> Bool {
-        activeCapabilities[reqCap] != nil
+        usedCapabilities.insert(reqCap)
+        return activeCapabilities[reqCap] != nil
     }
 
     func resolveWithout(_ attributes: [Attribute]) -> [TypeID] {
@@ -1716,6 +1717,7 @@ extension TypeChecker {
     func requireRow(_ row: [CapEntry], at span: SourceSpan) {
         for entry in row {
             let name = types.format(entry.cap, symbols: symbols)
+            usedCapabilities.insert(entry.cap)
             guard let isInout = activeCapabilities[entry.cap] else {
                 if inferredRow != nil {
                     inferredRow?.append(entry)

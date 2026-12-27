@@ -329,8 +329,14 @@ extension TypeChecker {
             localFunctions[p.name] = .parameter(symID, i)
         }
         asmHere = []
+        let savedUsed = usedCapabilities
+        defer { usedCapabilities = savedUsed }
+        usedCapabilities = []
         let bodyTy = checkBlock(body, expected: fSym.returnType)
         checkAsm(row: fSym.capabilities)
+        for entry in fSym.capabilities where !usedCapabilities.contains(entry.cap) {
+            diagnostics.warning(.unusedCapability, "`\(fSym.name)` never uses `\(types.format(entry.cap, symbols: symbols))` (§8.1)", at: fn.span)
+        }
         if fSym.returnType != types.unitType && bodyTy != types.neverType && bodyTy != types.errorType && completes(block: body) {
             checkAssignable(from: bodyTy, to: fSym.returnType, at: body.span)
         }

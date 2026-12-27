@@ -953,6 +953,7 @@ extension TypeChecker {
                   let type = exprTypes[currentFile]?[arg.expr] else { return nil }
             var capability = type
             if case .dynBound(let bounds) = types[type], let first = bounds.first { capability = first }
+            if activeCapabilities[capability] != nil { usedCapabilities.insert(capability) }
             return activeCapabilities[capability] == nil ? nil : (capability, arg)
         }
         for (index, use) in named.enumerated() {
@@ -984,6 +985,7 @@ extension TypeChecker {
             default: cap = nil
             }
             if let cap, let isInout = activeCapabilities[cap] {
+                usedCapabilities.insert(cap)
                 if !isInout && !useInoutWhileInferring(cap) {
                     diagnostics.error(.typeMismatch, "`\(method)` is `inout`, but `\(name)` is bound `read`", at: currentAST.arena[recv].span)
                 }

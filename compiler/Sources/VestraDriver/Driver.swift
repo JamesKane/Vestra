@@ -181,6 +181,10 @@ public enum Driver {
             return 1
         }
 
+        // Warnings, which do not fail the check.
+        if !diagnostics.diagnostics.isEmpty {
+            fputs(diagnostics.renderAll(using: sources) + "\n", stderr)
+        }
         return status
     }
 
