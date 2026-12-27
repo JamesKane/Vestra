@@ -394,6 +394,7 @@ extension TypeChecker {
         noteSuspension(calleeRow, at: span)
         requireBorrowableArguments(calleeExpr, args)
         requireExclusiveCapabilities(args, row: calleeRow)
+        requireNoFloatCallee(calleeExpr, type: calleeTy, at: span)
         noteFlow(calleeExpr, calleeTy, args, at: span)
 
         // A call of a `throws(E)` function yields `Result[T, E]` (§9).

@@ -753,8 +753,12 @@ public final class VILVerifier {
 
     /// §9.1: destroying a value runs its `deinit` and those of what it holds, at
     /// scope exit, of a temporary, or by assignment over a live value.
-    /// `without` is the capability of `@without`, or nil for `@nopanic`.
-    private func checkDestruction(_ fn: VILFunction, stateAtInst: Pass1Result, without: TypeID?) {
+    /// What a `deinit` run by a function must also promise.
+    private enum Promise {
+        case noPanic, noFloat, without(TypeID)
+    }
+
+    private func checkDestruction(_ fn: VILFunction, stateAtInst: Pass1Result, promise: Promise) {
         var reported: Set<SourceSpan> = []
         // A temporary whose value went somewhere else has nothing left to destroy.
         var handedOn = fn.consumedTemps
@@ -786,11 +790,14 @@ public final class VILVerifier {
                     }
                 }
                 func check(_ type: TypeID, at span: SourceSpan) {
-                    guard destructionMayBreak(type, in: fn, without: without), reported.insert(span).inserted else { return }
+                    guard destructionMayBreak(type, in: fn, promise: promise), reported.insert(span).inserted else { return }
                     let name = program.types.format(type, symbols: program.symbols)
-                    if let without {
-                        diagnostics.error(.forbiddenCapability, "destroying a `\(name)` here may use `\(program.types.format(without, symbols: program.symbols))`, which `\(fn.name)` is `@without` (§8.5)", at: span)
-                    } else {
+                    switch promise {
+                    case .without(let capability):
+                        diagnostics.error(.forbiddenCapability, "destroying a `\(name)` here may use `\(program.types.format(capability, symbols: program.symbols))`, which `\(fn.name)` is `@without` (§8.5)", at: span)
+                    case .noFloat:
+                        diagnostics.error(.typeMismatch, "destroying a `\(name)` here runs a `deinit` that is not `@nofp`, as `\(fn.name)` is (§12.3)", at: span)
+                    case .noPanic:
                         diagnostics.error(.noPanicViolation, "destroying a `\(name)` here can panic, which `@nopanic` function `\(fn.name)` must not (§9.1)", at: span)
                     }
                 }
@@ -814,31 +821,39 @@ public final class VILVerifier {
         }
     }
 
-    private func destructionMayBreak(_ type: TypeID, in fn: VILFunction, without: TypeID?, _ seen: Set<TypeID> = []) -> Bool {
+    private func destructionMayBreak(_ type: TypeID, in fn: VILFunction, promise: Promise, _ seen: Set<TypeID> = []) -> Bool {
         if seen.contains(type) { return false }
         switch program.types[type] {
         case .typeParam, .assocType, .someBound, .dynBound:
             return !program.rules.conforms(type, to: program.symbols.trivialProtoSym, typeParamBounds: fn.typeParamBounds)
         case .nominal(let sym, _):
+            func keeps(_ noPanic: Bool, _ without: [TypeID], _ noFloat: Bool) -> Bool {
+                switch promise {
+                case .noPanic: return noPanic
+                case .noFloat: return noFloat
+                case .without(let capability): return without.contains(capability)
+                }
+            }
             if case .struct(let s) = program.symbols[sym], s.hasDeinit,
-               !(without.map { s.deinitWithout.contains($0) } ?? s.isDeinitNoPanic) { return true }
+               !keeps(s.isDeinitNoPanic, s.deinitWithout, s.isDeinitNoFloat) { return true }
             if case .enum(let e) = program.symbols[sym], e.hasDeinit,
-               !(without.map { e.deinitWithout.contains($0) } ?? e.isDeinitNoPanic) { return true }
+               !keeps(e.isDeinitNoPanic, e.deinitWithout, e.isDeinitNoFloat) { return true }
         default:
             break
         }
         return program.rules.directHeldTypes(of: type).contains {
-            destructionMayBreak($0, in: fn, without: without, seen.union([type]))
+            destructionMayBreak($0, in: fn, promise: promise, seen.union([type]))
         }
     }
 
     private func runPass5NoPanicAndDeinit(_ fn: VILFunction, stateAtInst: Pass1Result) {
         // `@without` covers what destruction runs (§8.5).
-        for capability in fn.without { checkDestruction(fn, stateAtInst: stateAtInst, without: capability) }
+        for capability in fn.without { checkDestruction(fn, stateAtInst: stateAtInst, promise: .without(capability)) }
+        if fn.isNoFloat { checkDestruction(fn, stateAtInst: stateAtInst, promise: .noFloat) }
 
         // 5a. `@nopanic` verification (§9.1)
         if fn.isNoPanic {
-            checkDestruction(fn, stateAtInst: stateAtInst, without: nil)
+            checkDestruction(fn, stateAtInst: stateAtInst, promise: .noPanic)
             for bb in fn.blocks {
                 for inst in bb.instructions {
                     switch inst {

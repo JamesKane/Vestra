@@ -139,6 +139,7 @@ public struct StructSymbol: Sendable {
     public var hasDeinit: Bool = false
     public var isDeinitNoPanic: Bool = false
     public var deinitWithout: [TypeID] = []
+    public var isDeinitNoFloat: Bool = false
     /// Declared `@repr(packed)`.
     public var isUnion: Bool = false
     public var isPacked: Bool = false
@@ -179,6 +180,7 @@ public struct EnumSymbol: Sendable {
     public var hasDeinit: Bool = false
     public var isDeinitNoPanic: Bool = false
     public var deinitWithout: [TypeID] = []
+    public var isDeinitNoFloat: Bool = false
 }
 
 public struct ProtocolSymbol: Sendable {

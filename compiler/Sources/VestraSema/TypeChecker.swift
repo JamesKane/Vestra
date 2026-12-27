@@ -43,6 +43,8 @@ public final class TypeChecker {
     /// The `@cpu` features of the function being checked.
     var cpuFeatures: Set<String> = []
     var isInNoPanicFunction = false
+    var isInNoFloatFunction = false
+    var reportedFloat = false
     var isInComptimeContext: Bool = false
     var isInReflectiveDefault: Bool = false
     var currentReturnType: TypeID

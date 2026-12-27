@@ -354,6 +354,7 @@ public final class VILFunction {
     public let isPanicHandler: Bool
     /// The capabilities of `@without`.
     public var without: [TypeID] = []
+    public var isNoFloat = false
     /// Temporaries whose value became part of another, so that nothing is left to destroy.
     public var consumedTemps: Set<LocalID> = []
     public let isInterrupt: Bool

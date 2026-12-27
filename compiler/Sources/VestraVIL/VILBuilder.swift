@@ -201,6 +201,7 @@ public final class VILBuilder {
             span: fn.span
         )
         vilFn.without = fSym.without
+        vilFn.isNoFloat = fn.attributes.contains { $0.name == "nofp" }
 
         var typeParamBounds: [SymbolID: [TypeID]] = [:]
         func bind(_ generics: [GenericParamInfo]) {
@@ -632,7 +633,7 @@ private final class FnLowerCtx {
     /// A `nonescaping` function value may change what it borrows, so using it is exclusive (§7.4).
     func isExclusiveFunctionValue(_ type: TypeID) -> Bool {
         guard case .function(let traits, _, _, _, _, _, _, _) = builder.program.types[type] else { return false }
-        return !traits.contains(.pointer) && !traits.contains(.named)
+        return !traits.contains(.pointer) && !traits.contains(.named) && !traits.contains(.shareable)
             && builder.isNonescapingType(type, typeParamBounds: typeParamBounds)
     }
 
@@ -1996,6 +1997,7 @@ private final class FnLowerCtx {
             span: span
         )
         closureFn.without = fn.without
+        closureFn.isNoFloat = fn.isNoFloat
 
         // Snapshot current lexical scopes for capture resolution
         var outerSnap: [[String: (type: TypeID, isMutable: Bool)]] = []

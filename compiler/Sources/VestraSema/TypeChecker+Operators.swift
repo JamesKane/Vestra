@@ -224,7 +224,17 @@ extension TypeChecker {
                 // A linear closure never becomes ordinary; only one with no captures is an `fn`.
                 if info.isLinear && !traits.contains(.linear) { return false }
                 if traits.contains(.pointer) && !info.captures.isEmpty { return false }
-                return isAssignable(from: info.signature, to: dst)
+                var target = dst
+                if case .function(var t, let np, let ne, let br, let ps, let row, let th, let r) = types[dst] {
+                    // The captures say whether it may cross threads (§7.3).
+                    if t.contains(.sendable) && !rules.isSendable(src) { return false }
+                    if t.contains(.shareable) && !rules.isShareable(src) { return false }
+                    t.subtract([.sendable, .shareable])
+                    target = types.function(
+                        traits: t, isNoPanic: np, isNonescaping: ne, brands: br, params: ps, capabilities: row,
+                        throwsType: th, returnType: r)
+                }
+                return isAssignable(from: info.signature, to: target)
             }
             if let bound = functionBound(of: dst) { return isAssignable(from: src, to: bound) }
         }
@@ -232,6 +242,12 @@ extension TypeChecker {
            case .function(let t2, let np2, _, _, let p2, let row2, let th2, let r2) = types[dst],
            p1.count == p2.count {
             if t1.contains(.linear) && !t2.contains(.linear) { return false }
+            if t2.contains(.nofp) && !t1.contains(.nofp) { return false }
+            // A named function and an `fn` pointer capture nothing.
+            if t1.isDisjoint(with: [.named, .pointer]) {
+                if t2.contains(.sendable) && !t1.contains(.sendable) { return false }
+                if t2.contains(.shareable) && !t1.contains(.shareable) { return false }
+            }
             if t1.contains(.interrupt) != t2.contains(.interrupt) { return false }
             // A smaller budget fits where a larger one is expected (§12.7).
             if let have = t1.budget, let wanted = t2.budget, have > wanted { return false }

@@ -384,6 +384,7 @@ extension TypeChecker {
                 hasDeinit = true
                 sym.isDeinitNoPanic = attributes.contains { $0.name == "nopanic" }
                 sym.deinitWithout = resolveWithout(attributes)
+                sym.isDeinitNoFloat = attributes.contains { $0.name == "nofp" }
             case .decl(let mDeclID):
                 switch currentAST.arena[mDeclID].kind {
                 case .function(let fn):
@@ -481,6 +482,7 @@ extension TypeChecker {
                 sym.hasDeinit = true
                 sym.isDeinitNoPanic = attributes.contains { $0.name == "nopanic" }
                 sym.deinitWithout = resolveWithout(attributes)
+                sym.isDeinitNoFloat = attributes.contains { $0.name == "nofp" }
                 checkNoLinearDeinit(sym.modifiers, hasDeinit: true, at: e.span)
             case .decl(let mDeclID):
                 switch currentAST.arena[mDeclID].kind {
@@ -1246,6 +1248,9 @@ extension TypeChecker {
             if !required.contains(where: { $0.cap == entry.cap && ($0.isInout || !entry.isInout) }) {
                 diagnostics.error(.rowBound, "`\(implFn.name)` requires `\(entry.isInout ? "inout " : "")\(types.format(entry.cap, symbols: symbols))`, which its requirement in `\(protoName)` does not (§7.3)", at: implFn.span)
             }
+        }
+        if reqFn.attributes.contains(where: { $0.name == "nofp" }) && !implFn.attributes.contains(where: { $0.name == "nofp" }) {
+            diagnostics.error(.typeMismatch, "`\(implFn.name)` must be `@nofp`, as its requirement is", at: implFn.span)
         }
         if reqFn.attributes.contains(where: { $0.name == "nopanic" }) && !implFn.attributes.contains(where: { $0.name == "nopanic" }) {
             diagnostics.error(.noPanicViolation, "`\(implFn.name)` must be `@nopanic`, as its requirement is", at: implFn.span)

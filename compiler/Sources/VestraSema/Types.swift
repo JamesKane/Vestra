@@ -161,6 +161,8 @@ public struct FnTraits: OptionSet, Hashable, Sendable {
     public static let named = FnTraits(rawValue: 8)
     /// `@interrupt fn`: the address of a handler, which only the hardware enters.
     public static let interrupt = FnTraits(rawValue: 16)
+    public static let nofp = FnTraits(rawValue: 32)
+    public static let shareable = FnTraits(rawValue: 64)
 }
 
 /// The type of an escaping closure literal (SPEC §7.4): anonymous, holding its captures.
@@ -402,6 +404,8 @@ public final class TypeTable {
             if let budget = traits.budget { prefix += "@stack(max: \(budget)) " }
             if traits.contains(.interrupt) { prefix += "@interrupt " }
             if traits.contains(.sendable) { prefix += "@sendable " }
+            if traits.contains(.shareable) { prefix += "@shareable " }
+            if traits.contains(.nofp) { prefix += "@nofp " }
             if nopanic { prefix += "@nopanic " }
             if nonesc { prefix += "nonescaping " }
             if traits.contains(.linear) { prefix += "linear " }

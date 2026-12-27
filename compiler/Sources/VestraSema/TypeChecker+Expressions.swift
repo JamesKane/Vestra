@@ -10,6 +10,7 @@ extension TypeChecker {
     func checkExpr(_ exprID: ExprID, expected: TypeID?) -> TypeID {
         let ty = checkExprInner(exprID, expected: expected)
         exprTypes[currentFile]?[exprID] = ty
+        requireNoFloat(ty, at: currentAST.arena[exprID].span)
         return ty
     }
 
@@ -229,6 +230,7 @@ extension TypeChecker {
             var expectedParamTypes: [TypeID] = []
             var expectedRet: TypeID? = nil
             var isExpectedSendable = false
+            var isExpectedShareable = false
             var isExpectedNonescaping = false
             var expectedRow: [CapEntry] = []
             var expectedThrows: TypeID? = nil
@@ -244,6 +246,7 @@ extension TypeChecker {
                 expectedModes = fnParams.map(\.mode)
                 hasExpectedSignature = true
                 isExpectedSendable = expTraits.contains(.sendable)
+                isExpectedShareable = expTraits.contains(.shareable)
                 expectedTraits = expTraits
                 isExpectedNonescaping = expNonescaping
                 let brandNames = !closureBrands.isEmpty ? closureBrands : expBrands
@@ -327,8 +330,9 @@ extension TypeChecker {
                 } else if savedCaps[cap] == nil {
                     diagnostics.error(.rowCapture, "`\(types.format(cap, symbols: symbols))` is not in scope here", at: at)
                 } else {
-                    if isExpectedSendable && !rules.conforms(cap, to: symbols.shareableProtoSym, typeParamBounds: typeParamBounds) {
-                        diagnostics.error(.notShareable, "`@sendable` closure captures `\(types.format(cap, symbols: symbols))`, which is not `Shareable`", at: at)
+                    if (isExpectedSendable || isExpectedShareable)
+                        && !rules.conforms(cap, to: symbols.shareableProtoSym, typeParamBounds: typeParamBounds) {
+                        diagnostics.error(.notShareable, "`\(isExpectedShareable ? "@shareable" : "@sendable")` closure captures `\(types.format(cap, symbols: symbols))`, which is not `Shareable`", at: at)
                     }
                     activeCapabilities[cap] = activeCapabilities[cap] ?? false
                 }
@@ -442,6 +446,20 @@ extension TypeChecker {
                             at: mutSpan
                         )
                     }
+                }
+            }
+
+            // A `@shareable` closure is read by many at once: every capture is
+            // `Shareable`, and its body changes none (§7.3).
+            if isExpectedShareable {
+                for (capName, capInfo) in captures where !rules.isShareable(capInfo.type) {
+                    diagnostics.error(
+                        .notShareable,
+                        "`@shareable` closure captures `\(capName)`, whose type `\(types.format(capInfo.type, symbols: symbols))` is not `Shareable`",
+                        at: capInfo.span)
+                }
+                for (capName, mutSpan) in mutatedCaptures {
+                    diagnostics.error(.notShareable, "`@shareable` closure cannot change the captured `\(capName)` (§7.3)", at: mutSpan)
                 }
             }
 

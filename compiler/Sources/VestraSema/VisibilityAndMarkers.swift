@@ -454,6 +454,9 @@ public struct SemaRules {
         case .primitive(.str): return true
         case .nominal(let sym, _):
             return sym == symbols.spanSym
+        case .function(let traits, _, _, _, _, _, _, _):
+            // A `@shareable` value changes nothing, so two of it do no harm (§7.4).
+            return traits.contains(.shareable)
         default:
             return false
         }
@@ -641,7 +644,7 @@ public struct SemaRules {
             return true
         case .function(let traits, _, _, _, _, _, _, _):
             // A named function and an `fn` pointer capture nothing.
-            return !traits.isDisjoint(with: [.sendable, .pointer, .named])
+            return !traits.isDisjoint(with: [key.asShared ? .shareable : .sendable, .pointer, .named])
         case .closure(let index):
             // §7.3: an ordinary closure that changes a capture is neither.
             let info = types.closures[index]

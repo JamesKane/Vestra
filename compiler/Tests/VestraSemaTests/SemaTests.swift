@@ -525,14 +525,6 @@ private func checkSources(libs: [(String, String)] = [], files: [(String, String
     #expect(bad.diagnostics.contains { $0.tag == .invalidCast })
 }
 
-@Test func attributesAreNeverSilentlyIgnored() {
-    let (_, diag, _) = checkSources(files: [("attr.vst", """
-    module attr
-    @nofp func f() {}
-    """)])
-    #expect(diag.diagnostics.contains { $0.tag == .unimplemented && $0.message.contains("@nofp") })
-}
-
 @Test func writableResultsNeedAWritableSource() {
     let bad = [
         "func f(_ a: read MutSpan[UInt8]) -> MutSpan[UInt8] { panic(\"x\") }",

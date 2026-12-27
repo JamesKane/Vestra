@@ -222,6 +222,8 @@ extension TypeChecker {
                     attrs.contains { $0.name == "sendable" } ? .sendable : [],
                     isLinear ? .linear : [],
                     isFnPointer ? .pointer : [],
+                    attrs.contains { $0.name == "nofp" } ? .nofp : [],
+                    attrs.contains { $0.name == "shareable" } ? .shareable : [],
                 ] as FnTraits).union(stackBudget(attrs, isFnPointer: isFnPointer)),
                 isNoPanic: attrs.contains { $0.name == "nopanic" },
                 isNonescaping: isNonEsc,

@@ -7,13 +7,12 @@ public enum Attributes {
     /// Enforced, or asking nothing of the checker.
     static let checked: Set<String> = [
         "asserted", "bits", "bounded", "cpu", "discardable", "disjoint", "extern", "inline", "interrupt", "naked",
-        "noinit", "nopanic", "panic_handler", "repr", "retroactive", "sealed", "section",
-        "sendable", "stack", "symbol", "threadbound", "thread_local", "visibility", "weak", "when", "without",
+        "nofp", "noinit", "nopanic", "panic_handler", "repr", "retroactive", "sealed", "section",
+        "sendable", "shareable", "stack", "symbol", "threadbound", "thread_local", "visibility", "weak", "when", "without",
     ]
 
     /// Each carries a rule that is not enforced yet, so a program that uses one is rejected.
     static let unchecked: Set<String> = [
-        "nofp", "shareable",
     ]
 
     /// An unknown attribute is an error. The driver reports these after the other

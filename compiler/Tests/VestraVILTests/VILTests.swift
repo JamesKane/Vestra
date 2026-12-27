@@ -740,3 +740,29 @@ extension VILTests {
         #expect(checkVIL(prelude + "func f() throws(E) { try g().mapError({ e => F() }) }").2.hasErrors)
     }
 }
+
+extension VILTests {
+    @Test func noFloatFunctionsUseNoFloats() {
+        let prelude = "module m\n@nofp func soft(_ x: Int) -> Int { x }\nfunc hard() {}\n"
+        #expect(!checkVIL(prelude + "@nofp func f(_ g: @nofp () -> Unit) { _ = soft(1); g() }").2.hasErrors)
+        #expect(checkVIL(prelude + "@nofp func f() { hard() }").2.hasErrors)
+        #expect(checkVIL(prelude + "@nofp func f() { _ = 1.5 }").2.hasErrors)
+        #expect(checkVIL(prelude + "@nofp func f(_ x: (Int, Float64)) {}").2.hasErrors)
+        #expect(checkVIL(prelude + "@nofp func f(_ g: () -> Unit) { g() }").2.hasErrors)
+    }
+}
+
+extension VILTests {
+    @Test func functionTypesSayWhetherTheyCrossThreads() {
+        let prelude = """
+        module m
+        func take(_ f: @shareable nonescaping () -> Unit) {}
+        func spawn(_ f: @sendable nonescaping () -> Unit) {}
+
+        """
+        #expect(!checkVIL(prelude + "func f(_ g: @shareable nonescaping () -> Unit) { let h = copy g; g(); h() }\nfunc k(_ x: Int) { take({ _ = x }) }").2.hasErrors)
+        #expect(checkVIL(prelude + "func f(_ x: inout Int) { take({ x = 1 }) }").2.hasErrors)
+        #expect(checkVIL(prelude + "func f(_ h: nonescaping () -> Unit) { spawn(h) }").2.hasErrors)
+        #expect(checkVIL(prelude + "func f(_ h: @sendable nonescaping () -> Unit) { take(h) }").2.hasErrors)
+    }
+}

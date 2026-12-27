@@ -183,7 +183,7 @@ extension TypeChecker {
             row.append(CapEntry(cap: types.intern(.nominal(externSym, [])), isInout: false))
         }
         return types.function(
-            traits: .named,
+            traits: f.isBuiltin || f.attributes.contains { $0.name == "nofp" } ? [.named, .nofp] : .named,
             isNoPanic: f.isBuiltin || f.attributes.contains { $0.name == "nopanic" },
             params: f.params.map { FnParamType(mode: $0.mode, type: rules.substitute($0.type, with: subst)) },
             capabilities: row,

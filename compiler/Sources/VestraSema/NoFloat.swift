@@ -1,0 +1,44 @@
+import VestraCore
+import VestraDiagnostics
+import VestraSyntax
+
+// §12.3: a `@nofp` function uses no floating-point register.
+extension TypeChecker {
+    /// Whether a value of `type` holds a float anywhere.
+    func holdsFloat(_ type: TypeID, seen: Set<TypeID> = []) -> Bool {
+        if seen.contains(type) { return false }
+        let next = seen.union([type])
+        switch types[type] {
+        case .primitive(let p):
+            return p == .float32 || p == .float64
+        case .floatLiteral:
+            return true
+        default:
+            return rules.directHeldTypes(of: type).contains { holdsFloat($0, seen: next) }
+        }
+    }
+
+    func requireNoFloat(_ type: TypeID, at span: SourceSpan) {
+        guard isInNoFloatFunction, !reportedFloat, holdsFloat(type) else { return }
+        reportedFloat = true
+        diagnostics.error(.typeMismatch, "a `@nofp` function may not use `\(types.format(type, symbols: symbols))` (§12.3)", at: span)
+    }
+
+    /// It calls only `@nofp` functions, directly or through a function type or
+    /// requirement so marked.
+    func requireNoFloatCallee(_ calleeExpr: ExprID, type: TypeID, at span: SourceSpan) {
+        guard isInNoFloatFunction else { return }
+        let marked: Bool
+        if let symbol = calleeFuncSymbol[calleeExpr], case .func(let f) = symbols[symbol] {
+            marked = f.isBuiltin || f.attributes.contains { $0.name == "nofp" }
+        } else if case .ident(let name) = currentAST.arena[calleeExpr].kind, lookupLocal(name) != nil,
+                  case .function(let traits, _, _, _, _, _, _, _) = types[type] {
+            marked = traits.contains(.nofp)
+        } else {
+            return
+        }
+        if !marked {
+            diagnostics.error(.typeMismatch, "a `@nofp` function calls only `@nofp` functions (§12.3)", at: span)
+        }
+    }
+}

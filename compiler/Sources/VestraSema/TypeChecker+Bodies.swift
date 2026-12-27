@@ -304,6 +304,11 @@ extension TypeChecker {
         let savedNoPanic = isInNoPanicFunction
         defer { isInNoPanicFunction = savedNoPanic }
         isInNoPanicFunction = fn.attributes.contains { $0.name == "nopanic" }
+        let savedNoFloat = isInNoFloatFunction, savedReported = reportedFloat
+        defer { isInNoFloatFunction = savedNoFloat; reportedFloat = savedReported }
+        isInNoFloatFunction = fn.attributes.contains { $0.name == "nofp" }
+        reportedFloat = false
+        for type in fSym.params.map(\.type) + [fSym.returnType] { requireNoFloat(type, at: fn.span) }
         isInComptimeContext = fn.isComptime || savedComptime
         currentReceiverMode = fn.receiverMode
         loopStack = []
