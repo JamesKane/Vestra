@@ -1209,3 +1209,11 @@ struct Guard { var n: Int
         #expect(bad.hasErrors, "\(source)")
     }
 }
+
+@Test func dynCompatibility() {
+    for source in ["protocol A { func same(_ other: Self) -> Bool }\nfunc a(_ x: dyn A) {}",
+                   "protocol B { func make[T](_ x: T) }\nfunc b() using B {}"] {
+        let (_, bad, _) = checkSources(files: [("bad.vst", "module bad\n" + source)])
+        #expect(bad.hasErrors, "\(source)")
+    }
+}

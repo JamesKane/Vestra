@@ -1497,6 +1497,7 @@ extension TypeChecker {
     /// so a requirement that may suspend says how much stack it needs.
     func checkSuspendingRequirementsHaveBudgets() {
         var reported: Set<SourceSpan> = []
+        checkDynCompatibility()
         for use in dynamicUses {
             var seen: Set<SymbolID> = []
             var work = [use.protocolSym]
@@ -1514,6 +1515,50 @@ extension TypeChecker {
                     diagnostics.error(.typeMismatch, "`\(p.name)` cannot be used here: its suspending requirement `\(name)` declares no `@stack(max: N)` (§7.3, §12.7)", at: use.span)
                 }
             }
+        }
+    }
+
+    /// §7.3 rules 1 and 2, for every protocol used as `dyn P` or as a capability.
+    private func checkDynCompatibility() {
+        var reported: Set<SourceSpan> = []
+        for use in dynamicUses {
+            var seen: Set<SymbolID> = []
+            var work = [use.protocolSym]
+            while let sym = work.popLast() {
+                guard seen.insert(sym).inserted, case .protocol(let p) = symbols[sym], !p.isBuiltin else { continue }
+                for parent in p.superProtocols {
+                    if case .nominal(let parentSym, _) = types[parent] { work.append(parentSym) }
+                }
+                for (name, method) in p.methods.sorted(by: { $0.key < $1.key }) {
+                    guard case .func(let f) = symbols[method], f.receiverMode != .sink, !f.isStatic else { continue }
+                    let why: String
+                    if !f.genericParams.isEmpty {
+                        why = "has generic parameters of its own"
+                    } else if (f.params.map(\.type) + [f.returnType]).contains(where: { mentions(sym, in: $0) }) {
+                        why = "mentions `Self` outside its receiver"
+                    } else {
+                        continue
+                    }
+                    if reported.insert(use.span).inserted {
+                        diagnostics.error(.typeMismatch, "`\(p.name)` cannot be used as `dyn` or as a capability: `\(name)` \(why) (§7.3)", at: use.span)
+                    }
+                }
+            }
+        }
+    }
+
+    private func mentions(_ symbol: SymbolID, in type: TypeID) -> Bool {
+        switch types[type] {
+        case .nominal(let sym, let args):
+            return sym == symbol || args.contains { if case .type(let t) = $0 { return mentions(symbol, in: t) }; return false }
+        case .optional(let inner), .array(let inner, _):
+            return mentions(symbol, in: inner)
+        case .tuple(let elements):
+            return elements.contains { mentions(symbol, in: $0) }
+        case .function(_, _, _, _, let params, _, _, let result):
+            return params.contains { mentions(symbol, in: $0.type) } || mentions(symbol, in: result)
+        default:
+            return false
         }
     }
 
