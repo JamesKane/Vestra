@@ -588,7 +588,7 @@ public struct SemaRules {
         let next = visited.union([typeID])
         func parts() -> Bool { directHeldTypes(of: typeID).allSatisfy { isCopyable($0, visited: next) } }
         switch types[typeID] {
-        case .optional, .tuple, .array: return parts()
+        case .optional, .tuple, .array, .errorSet: return parts()
         case .primitive(.str), .dynBound: return true
         case .nominal(let sym, _):
             if sym == symbols.spanSym { return true }

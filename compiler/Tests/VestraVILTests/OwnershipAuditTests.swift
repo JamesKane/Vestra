@@ -372,4 +372,9 @@ struct OwnershipAuditTests {
         #expect(!accepted("func f(_ a: [3]MutSpan[Int]) { a[1][0] = 1 }"))
         #expect(!accepted("func f(_ x: sink MutSpan[Int]) { let a: [1]MutSpan[Int] = [x]\n a[0][0] = 1 }"))
     }
+
+    @Test("A `Result` over an error set copies when its parts do")
+    func copyResultOfSet() {
+        #expect(accepted("nonescaping struct V { var at: Span[Int] }\nfunc f(_ r: Result[Unit, Int | V]) { let s = copy r\n _ = s }"))
+    }
 }
