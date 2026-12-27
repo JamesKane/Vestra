@@ -8,6 +8,16 @@ public struct SemaRules {
     public let types: TypeTable
     public let symbols: SymbolTable
     public let target: TargetConfig
+    /// What a `where` clause says of an associated member of a parameter (§7.2).
+    public var projectionBounds: [TypeID: [TypeID]] = [:]
+
+    /// Whether such a clause gives `type` this protocol.
+    func assumes(_ type: TypeID, _ protoSym: SymbolID) -> Bool {
+        projectionBounds[type]?.contains { bound in
+            if case .nominal(let sym, _) = types[bound] { return sym == protoSym || protocolInherits(sym, from: protoSym) }
+            return false
+        } ?? false
+    }
 
     public init(types: TypeTable, symbols: SymbolTable, target: TargetConfig = .macOSArm64) {
         self.types = types
@@ -260,7 +270,7 @@ public struct SemaRules {
         to protoSym: SymbolID,
         typeParamBounds: [SymbolID: [TypeID]] = [:]
     ) -> Bool {
-        if typeID == types.errorType { return true }
+        if typeID == types.errorType || assumes(typeID, protoSym) { return true }
 
         // Check explicit bounds on a generic type parameter FIRST (so `[M: Discardable]` or `[T: Trivial]` works!).
         if case .typeParam(let tpSym) = types[typeID], let bounds = typeParamBounds[tpSym] {
@@ -485,6 +495,7 @@ public struct SemaRules {
     public func isDiscardable(
         _ typeID: TypeID, typeParamBounds: [SymbolID: [TypeID]] = [:], visited: Set<TypeID> = []
     ) -> Bool {
+        if assumes(typeID, symbols.discardableProtoSym) { return true }
         if visited.contains(typeID) { return true }
         var nextVisited = visited
         nextVisited.insert(typeID)
@@ -563,6 +574,7 @@ public struct SemaRules {
     }
 
     public func isEscapable(_ typeID: TypeID, visited: Set<TypeID> = []) -> Bool {
+        if assumes(typeID, symbols.escapableProtoSym) { return true }
         if visited.contains(typeID) { return true }
         var nextVisited = visited
         nextVisited.insert(typeID)
@@ -630,6 +642,7 @@ public struct SemaRules {
     }
 
     private func isThreadSafe(_ key: ThreadSafetyKey, seen: inout Set<ThreadSafetyKey>) -> Bool {
+        if assumes(key.type, key.asShared ? symbols.shareableProtoSym : symbols.sendableProtoSym) { return true }
         let typeID = key.type
         // A function type says which markers it has, escaping or not (§7.3).
         if case .function = types[typeID] {} else if !isEscapable(typeID) && !isBuiltinView(typeID) { return false }

@@ -8,7 +8,7 @@ public final class TypeChecker {
     let target: TargetConfig
     let types = TypeTable()
     let symbols: SymbolTable
-    let rules: SemaRules
+    var rules: SemaRules
 
     var allASTs: [FileID: SourceFileAST] = [:]
     var fileModules: [FileID: ModuleID] = [:]
@@ -122,6 +122,7 @@ public final class TypeChecker {
     /// Whether an error-set parameter may be named here.
     var allowsErrorSetParam = false
     var allowsRowProjection = false
+    var whereRequirements: [SymbolID: [WhereRequirement]] = [:]
     var elementAccessors: [ElementAccessorKey: SymbolID] = [:]
     /// Inside a `defer` block: how many loops enclose it (§5.5).
     var deferLoopBase: Int? = nil

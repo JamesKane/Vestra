@@ -317,6 +317,15 @@ extension TypeChecker {
             diagnostics.error(.noMember, "type parameter `\(symbols.name(of: tpSym))` has no member `\(name)`", at: span)
             return types.errorType
 
+        case .assocType(_, let protoSym, let member):
+            var bounds = rules.projectionBounds[baseTy] ?? []
+            if case .protocol(let p) = symbols[protoSym] { bounds += p.assocTypes[member] ?? [] }
+            if let methodTy = lookupProtocolMethod(in: bounds, selfType: baseTy, name: name, exprID: exprID, at: span) {
+                return methodTy
+            }
+            diagnostics.error(.noMember, "type `\(types.format(baseTy, symbols: symbols))` has no member `\(name)`", at: span)
+            return types.errorType
+
         case .someBound(let bounds), .dynBound(let bounds):
             if let methodTy = lookupProtocolMethod(in: bounds, selfType: baseTy, name: name, exprID: exprID, at: span) {
                 return methodTy

@@ -406,6 +406,7 @@ extension TypeChecker {
 
     func verifyGenericBounds(params: [GenericParamInfo], subst: [SymbolID: TypeArg], at span: SourceSpan) {
         for p in params {
+            checkWhereRequirements(of: p.symbol, subst: subst, at: span)
             if case .errorSet(let bounds) = p.kind, case .errors(let members) = subst[p.symbol] {
                 for b in bounds {
                     guard case .nominal(let protoSym, _) = types[b] else { continue }

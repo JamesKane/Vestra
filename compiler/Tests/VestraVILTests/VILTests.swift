@@ -783,3 +783,25 @@ extension VILTests {
         #expect(checkVIL(prelude + "func f(_ g: nonescaping () -> Unit) { take(g) }").2.hasErrors)
     }
 }
+
+extension VILTests {
+    @Test func whereBoundsOnAssociatedMembers() {
+        let prelude = """
+        module m
+        protocol Item { type V }
+        protocol Show { func show() -> Int }
+        struct A {}
+        extension A: Show { func show() -> Int { 1 } }
+        struct B {}
+        struct Has {}
+        extension Has: Item { type V = A }
+        struct Not {}
+        extension Not: Item { type V = B }
+        func f[T: Item](_ x: T, _ v: T.V) -> Int where T.V: Show { v.show() }
+
+        """
+        #expect(!checkVIL(prelude + "func g() -> Int { f(Has(), A()) }").2.hasErrors)
+        #expect(checkVIL(prelude + "func g() -> Int { f(Not(), B()) }").2.hasErrors)
+        #expect(checkVIL(prelude + "func g[T: Item](_ x: T, _ v: T.V) -> Int { f(x, v) }").2.hasErrors)
+    }
+}
