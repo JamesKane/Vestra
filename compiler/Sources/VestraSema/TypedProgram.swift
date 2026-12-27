@@ -87,6 +87,7 @@ public final class TypedProgram {
     public let constantNames: [FileID: [ExprID: Int64]]
     public let constantOrderings: [FileID: Set<ExprID>]
     public let staticNames: [FileID: Set<ExprID>]
+    public let iteratorLoops: [FileID: [ExprID: TypeID]]
     public let declaredTypes: [FileID: [StmtID: TypeID]]
     /// The type of the error each `catch` pattern matches.
     public let catchTypes: [FileID: [PatternID: TypeID]]
@@ -119,6 +120,7 @@ public final class TypedProgram {
         constantNames: [FileID: [ExprID: Int64]],
         constantOrderings: [FileID: Set<ExprID>],
         staticNames: [FileID: Set<ExprID>],
+        iteratorLoops: [FileID: [ExprID: TypeID]],
         declaredTypes: [FileID: [StmtID: TypeID]],
         catchTypes: [FileID: [PatternID: TypeID]] = [:],
         calleeFuncSymbols: [FileID: [ExprID: SymbolID]],
@@ -146,6 +148,7 @@ public final class TypedProgram {
         self.constantNames = constantNames
         self.constantOrderings = constantOrderings
         self.staticNames = staticNames
+        self.iteratorLoops = iteratorLoops
         self.declaredTypes = declaredTypes
         self.catchTypes = catchTypes
         self.calleeFuncSymbols = calleeFuncSymbols

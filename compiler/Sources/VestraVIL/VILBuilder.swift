@@ -1050,7 +1050,9 @@ private final class FnLowerCtx {
 
     private func lowerFor(label: String?, pattern patID: PatternID, isSink: Bool, iterable iterExpr: ExprID, body: Block, span: SourceSpan) {
         let iterVal = lowerExpr(iterExpr, mode: isSink ? .sink : .read)
-        let elemTy = elementTypeOfIterable(iterVal.type)
+        // An `Iterator` is changed by each step, and what it yields is owned.
+        let yielded = builder.program.iteratorLoops[fileID]?[iterExpr]
+        let elemTy = yielded ?? elementTypeOfIterable(iterVal.type)
 
         if isSink, let p = iterVal.place {
             emit(.consumingLoopBegin(place: p, span: span))
@@ -1059,7 +1061,7 @@ private final class FnLowerCtx {
         var sequence: LocalID? = nil
         if !isSink, let p = iterVal.place {
             let held = makeTemp(type: iterVal.type, span: span)
-            emit(.loanBorrow(dest: held, place: p, mode: isInoutBinding(patID) ? .inoutMut : .read, span: ast.arena[iterExpr].span))
+            emit(.loanBorrow(dest: held, place: p, mode: yielded != nil || isInoutBinding(patID) ? .inoutMut : .read, span: ast.arena[iterExpr].span))
             sequence = held
         }
 
@@ -1079,7 +1081,7 @@ private final class FnLowerCtx {
         let elemLocal = makeTemp(type: elemTy, span: span)
         let elemVal = LoweredValue(operand: .local(elemLocal), type: elemTy, localID: elemLocal)
         derive(elemLocal, from: [iterVal], span: span)
-        bindPattern(patID, value: elemVal, isMutable: false, isBorrowed: !isSink, borrowSource: iterVal.place, span: span,
+        bindPattern(patID, value: elemVal, isMutable: false, isBorrowed: !isSink && yielded == nil, borrowSource: yielded == nil ? iterVal.place : nil, span: span,
                     holder: isInoutBinding(patID) ? sequence : nil)
         loopStack.append(LoopTargets(label: label, headerBlock: headerBB, exitBlock: exitBB, scopeDepth: scopeDepth, isConsuming: isSink))
         _ = lowerBlock(body, expectedResult: false)

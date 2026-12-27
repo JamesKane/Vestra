@@ -598,6 +598,11 @@ extension TypeChecker {
             default:
                 if case .binary(let op, _, _) = currentAST.arena[iterExpr].kind, op == .rangeClosed || op == .rangeHalfOpen {
                     elemTy = iterTy
+                } else if let element = iteratorElement(iterTy, at: currentAST.arena[iterExpr].span) {
+                    elemTy = element
+                    iteratorLoops[currentFile, default: [:]][iterExpr] = element
+                    // `next` takes the iterator `inout`.
+                    if isPlaceExpr(iterExpr) { checkMutableLValue(iterExpr, at: currentAST.arena[iterExpr].span) }
                 } else {
                     if iterTy != types.errorType {
                         diagnostics.error(.typeMismatch, "`\(types.format(iterTy, symbols: symbols))` cannot be iterated (§7.5)", at: currentAST.arena[iterExpr].span)

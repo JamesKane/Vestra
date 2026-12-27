@@ -25,6 +25,23 @@ extension TypeChecker {
         return nil
     }
 
+    /// What a `for` over a value of `type` binds, if it is an `Iterator` (§7.5).
+    func iteratorElement(_ type: TypeID, at span: SourceSpan) -> TypeID? {
+        let iterator = symbols.iteratorProtoSym
+        switch types[type] {
+        case .typeParam(let param):
+            guard protocolDeclaring("Element", in: typeParamBounds[param] ?? []) == iterator else { return nil }
+            return projection(of: type, protocolSym: iterator, name: "Element", at: span)
+        case .someBound(let bounds), .dynBound(let bounds):
+            guard protocolDeclaring("Element", in: bounds) == iterator else { return nil }
+            return rules.resolveAssocType(on: type, protocolSym: iterator, name: "Element")
+                ?? types.intern(.assocType(base: type, protocolSym: iterator, name: "Element"))
+        default:
+            guard rules.conforms(type, to: iterator, typeParamBounds: typeParamBounds) else { return nil }
+            return rules.resolveAssocType(on: type, protocolSym: iterator, name: "Element")
+        }
+    }
+
     /// The type that names a member of `base`, where its kind is allowed to be written.
     func projection(of base: TypeID, protocolSym: SymbolID, name: String, at span: SourceSpan) -> TypeID {
         if case .protocol(let p) = symbols[protocolSym] {

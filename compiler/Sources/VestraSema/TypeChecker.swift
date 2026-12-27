@@ -49,6 +49,8 @@ public final class TypeChecker {
     var constantOrderings: [FileID: Set<ExprID>] = [:]
     /// The names that stand for a `static`, which nothing can be moved out of.
     var staticNames: [FileID: Set<ExprID>] = [:]
+    /// The iterables of `for` loops that go over an `Iterator`, by what each yields.
+    var iteratorLoops: [FileID: [ExprID: TypeID]] = [:]
     /// The values of `const` parameters while a `where` predicate is evaluated.
     var constBindings: [SymbolID: ConstArgValue] = [:]
     /// Names that are read as types: a callee, or the base of a static member.
@@ -262,6 +264,7 @@ public final class TypeChecker {
             constantNames: constantNames,
             constantOrderings: constantOrderings,
             staticNames: staticNames,
+            iteratorLoops: iteratorLoops,
             declaredTypes: declaredTypes,
             catchTypes: catchTypes,
             calleeFuncSymbols: allCalleeFuncSymbols,

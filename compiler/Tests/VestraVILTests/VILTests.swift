@@ -706,3 +706,17 @@ extension VILTests {
         #expect(checkVIL(prelude + "struct S {}\nfunc f() { let g: fn(S) -> S = id }").2.hasErrors)
     }
 }
+
+extension VILTests {
+    @Test func forGoesOverAnIterator() {
+        let prelude = """
+        module m
+        struct C { var n: Int }
+        extension C: Iterator { type Element = Int
+         inout func next() -> Int? { nil } }
+
+        """
+        #expect(!checkVIL(prelude + "func f() { var c = C(n: 0)\n for x in c { let y: Int = x } }").2.hasErrors)
+        #expect(checkVIL(prelude + "func f() { let c = C(n: 0)\n for x in c {} }").2.hasErrors)
+    }
+}

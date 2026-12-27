@@ -333,6 +333,7 @@ public final class SymbolTable {
     public let hashProtoSym: SymbolID
     public let cloneProtoSym: SymbolID
     public let ordProtoSym: SymbolID
+    public let iteratorProtoSym: SymbolID
 
     // Built-in capabilities
     public private(set) var builtinCapabilities: [String: SymbolID] = [:]
@@ -468,6 +469,23 @@ public final class SymbolTable {
         let hashProtoSym = addBuiltinProto("Hash")
         let cloneProtoSym = addBuiltinProto("Clone")
         let ordProtoSym = addBuiltinProto("Ord")
+
+        // `protocol Iterator { type Element; inout func next() -> Element? }` (§7.5).
+        let iteratorProtoSym = addBuiltinProto("Iterator")
+        let iteratorSelf = types.intern(.nominal(iteratorProtoSym, []))
+        var nextFn = FuncSymbol(
+            name: "next", visibility: .public, attributes: [], isComptime: false, isStatic: false, receiverMode: .inout,
+            declFileID: dummyFile, declModuleID: coreMod, ownerType: iteratorProtoSym, span: dummySpan,
+            returnType: types.optional(types.intern(.assocType(base: iteratorSelf, protocolSym: iteratorProtoSym, name: "Element"))))
+        nextFn.params = []
+        let nextSym = addSym(.func(nextFn))
+        if case .protocol(var iterator) = syms[Int(iteratorProtoSym.rawValue)] {
+            // Conformances to it are checked like those to any other protocol.
+            iterator.isBuiltin = false
+            iterator.assocTypes = ["Element": []]
+            iterator.methods = ["next": nextSym]
+            syms[Int(iteratorProtoSym.rawValue)] = .protocol(iterator)
+        }
 
         // Built-in capabilities
         for capName in ["RawMemory", "Mmio", "Asm", "Extern", "Alloc", "Io", "Clock", "Suspend"] {
@@ -674,6 +692,7 @@ public final class SymbolTable {
         self.hashProtoSym = hashProtoSym
         self.cloneProtoSym = cloneProtoSym
         self.ordProtoSym = ordProtoSym
+        self.iteratorProtoSym = iteratorProtoSym
         self.builtinCapabilities = caps
         self.volatileLoadSym = volatileLoadSym
         self.volatileStoreSym = volatileStoreSym
