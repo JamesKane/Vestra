@@ -55,6 +55,34 @@ struct ComptimeTests {
         #expect(diags.hasErrors)
     }
 
+    @Test("`where` predicates that call, or that are fixed through another generic")
+    func wherePredicates() {
+        let src = """
+        module m
+        comptime func even(_ n: Int) -> Bool { n % 2 == 0 }
+        func e[const N: Int]() where even(N) {}
+        func p[const N: Int]() where N > 0 {}
+        func outer[const N: Int]() { p[N]() }
+        struct S[const N: Int] where even(N) { let x: [N]UInt8 }
+        func a() { e[3]() }
+        func b() { outer[0]() }
+        func c(s: S[5]) {}
+        """
+        let (_, _, diags) = checkAndRun(sources: [("m.vst", src)])
+        #expect(diags.diagnostics.count == 3)
+    }
+
+    @Test("`@when` chooses by `cfg`")
+    func whenChoosesByConfiguration() {
+        let src = """
+        module m
+        @when(cfg.arch == .aarch64 && !cfg.has("x")) func f() -> Int { 1 }
+        @when(cfg.arch == .riscv64) func f() -> Int { true }
+        """
+        let (_, _, diags) = checkAndRun(sources: [("m.vst", src)])
+        #expect(!diags.hasErrors)
+    }
+
     // MARK: - TargetLayout Tests (§6.3, §9, §12.1)
 
     @Test("C ABI layout vs default reordering on aarch64 and x86_64")

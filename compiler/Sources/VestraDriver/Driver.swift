@@ -19,8 +19,10 @@ public struct DriverOptions: Sendable {
     public var command: Command
     public var libFiles: [String]
     public var inputFiles: [String]
+    public var build: BuildInputs
 
-    public init(command: Command, libFiles: [String] = [], inputFiles: [String] = []) {
+    public init(command: Command, libFiles: [String] = [], inputFiles: [String] = [], build: BuildInputs = BuildInputs()) {
+        self.build = build
         self.command = command
         self.libFiles = libFiles
         self.inputFiles = inputFiles
@@ -53,6 +55,7 @@ public enum Driver {
     private static func parseFileCommand(_ cmd: DriverOptions.Command, args: [String]) -> DriverOptions {
         var libs: [String] = []
         var inputs: [String] = []
+        var build = BuildInputs()
         var i = 0
         while i < args.count {
             let arg = args[i]
@@ -62,6 +65,24 @@ public enum Driver {
                 }
                 libs.append(args[i + 1])
                 i += 2
+            } else if arg == "--release" {
+                build.profile = "release"
+                i += 1
+            } else if ["--feature", "--option", "--package-root"].contains(arg) {
+                guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
+                    return DriverOptions(command: .error("`\(arg)` requires an argument"))
+                }
+                let value = args[i + 1]
+                if arg == "--feature" {
+                    build.features.insert(value)
+                } else if arg == "--package-root" {
+                    build.packageRoot = value
+                } else if let eq = value.firstIndex(of: "=") {
+                    build.options[String(value[..<eq])] = String(value[value.index(after: eq)...])
+                } else {
+                    return DriverOptions(command: .error("`--option` takes `key=value`"))
+                }
+                i += 2
             } else if arg.hasPrefix("-") {
                 return DriverOptions(command: .error("unknown option '\(arg)'"))
             } else {
@@ -69,7 +90,11 @@ public enum Driver {
                 i += 1
             }
         }
-        return DriverOptions(command: cmd, libFiles: libs, inputFiles: inputs)
+        if build.packageRoot == nil, let first = inputs.first {
+            build.packageRoot = (first as NSString).deletingLastPathComponent
+            if build.packageRoot == "" { build.packageRoot = "." }
+        }
+        return DriverOptions(command: cmd, libFiles: libs, inputFiles: inputs, build: build)
     }
 
     /// Executes the requested CLI command and returns a process exit code.
@@ -102,6 +127,12 @@ public enum Driver {
           dump-ast [--lib <file.vst>]... <file.vst>...  Parse and print AST for Vestra sources
           dump-vil [--lib <file.vst>]... <file.vst>...  Lower and print VIL CFG for Vestra sources
           version                                       Print compiler version
+
+        Build inputs, until there is a package manifest:
+          --feature <name>     Turn on `cfg.has(name)`
+          --option <key=value> Give `cfg.option(key)` a value
+          --release            Build the `release` profile
+          --package-root <dir> What `embedBytes` paths are relative to (default: the first file's folder)
         """
 
     private static func loadAndParse(
@@ -172,7 +203,7 @@ public enum Driver {
             return 1
         }
 
-        let status = analyze(libASTs: libASTs, inputASTs: inputASTs, diagnostics: diagnostics)
+        let status = analyze(libASTs: libASTs, inputASTs: inputASTs, build: options.build, diagnostics: diagnostics)
         Attributes.reportUnknown(in: libASTs + inputASTs, to: diagnostics)
         diagnostics.flushDeferred()
 
@@ -189,8 +220,9 @@ public enum Driver {
     }
 
     /// The passes after parsing. Each runs only if the ones before it found no error.
-    private static func analyze(libASTs: [SourceFileAST], inputASTs: [SourceFileAST], diagnostics: DiagnosticEngine) -> Int32 {
+    private static func analyze(libASTs: [SourceFileAST], inputASTs: [SourceFileAST], build: BuildInputs, diagnostics: DiagnosticEngine) -> Int32 {
         let checker = TypeChecker(diagnostics: diagnostics)
+        checker.build = build
         let typed = checker.check(libFiles: libASTs, sourceFiles: inputASTs)
         if diagnostics.hasErrors { return 1 }
 
@@ -223,6 +255,7 @@ public enum Driver {
         }
 
         let checker = TypeChecker(diagnostics: diagnostics)
+        checker.build = options.build
         let typed = checker.check(libFiles: libASTs, sourceFiles: inputASTs)
         if diagnostics.hasErrors {
             fputs(diagnostics.renderAll(using: sources) + "\n", stderr)

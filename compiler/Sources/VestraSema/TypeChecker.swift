@@ -124,6 +124,10 @@ public final class TypeChecker {
     var errorSetParams: Set<SymbolID> = []
     /// Whether an error-set parameter may be named here.
     var allowsErrorSetParam = false
+    /// What the build is given besides its sources.
+    public var build = BuildInputs()
+    var embedded: [String: [UInt8]] = [:]
+    var predicateObligations: [PredicateObligation] = []
     var allowsRowProjection = false
     /// The constraints a method or an extension's method adds to parameters declared
     /// further out, by method.
@@ -194,6 +198,12 @@ public final class TypeChecker {
     }
 
     public func check(libFiles: [SourceFileAST], sourceFiles: [SourceFileAST]) -> TypedProgram {
+        for file in libFiles + sourceFiles {
+            currentFile = file.fileID
+            currentAST = file
+            readEmbeddedFiles(file)
+        }
+
         // A declaration whose `@when` is false is not there.
         var libFiles = libFiles, sourceFiles = sourceFiles
         var gated: [FileID: [[Attribute]]] = [:]
@@ -206,7 +216,7 @@ public final class TypeChecker {
                 let gates = (arena.gates[decl] ?? []) + arena[decl].kind.attributes.filter { $0.name == "when" }
                 if gates.isEmpty { return false }
                 gated[currentFile, default: []].append(gates)
-                return gates.contains { $0.args.count == 1 && evalConstExpr($0.args[0].expr) == .bool(false) }
+                return gates.contains { $0.args.count == 1 && evalGate($0.args[0].expr) == false }
             }
         }
         for index in libFiles.indices { prune(&libFiles[index]) }
@@ -299,6 +309,9 @@ public final class TypeChecker {
             deriveSites: deriveSites,
             protocolComptimeChecks: protocolComptimeChecks
         )
+        program.build = build
+        program.predicateObligations = predicateObligations
+        program.embedded = embedded
         program.boundCapabilities = boundCapabilities
         return program
     }

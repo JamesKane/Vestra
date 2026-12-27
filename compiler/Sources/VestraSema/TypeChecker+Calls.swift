@@ -44,6 +44,12 @@ extension TypeChecker {
             return types.errorType
         }
 
+        if calleeFuncSymbol[calleeExpr] == symbols.embedBytesSym {
+            for a in args { _ = checkExpr(a.expr, expected: types.strConstType) }
+            guard let size = embeddedSize(args) else { return types.errorType }
+            return types.array(element: types.uint8Type, count: .int(Int64(size)))
+        }
+
         // Special built-in calls
         if let special = pendingBuiltinCalls[calleeExpr] {
             switch special {

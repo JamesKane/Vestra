@@ -332,6 +332,7 @@ public final class SymbolTable {
     public let cfgOsSym: SymbolID
     public let cfgEndianSym: SymbolID
     public let cfgProfileSym: SymbolID
+    public let embedBytesSym: SymbolID
 
     // Built-in marker protocols
     public let primitiveProtoSym: SymbolID
@@ -672,6 +673,19 @@ public final class SymbolTable {
         ]
         let assertSym = addSym(.func(assertFn))
         mods[0].members["assert"] = assertSym
+
+        // §10: `embedBytes(path)` and `embedSize(path)`. The first is typed at the call.
+        var embedded: [SymbolID] = []
+        for name in ["embedBytes", "embedSize"] {
+            var fn = FuncSymbol(
+                name: name, visibility: .public, attributes: [], isComptime: true, isStatic: false, receiverMode: nil,
+                declFileID: dummyFile, declModuleID: coreMod, ownerType: nil, span: dummySpan, returnType: types.intType,
+                isBuiltin: true)
+            fn.params = [FuncParamInfo(label: nil, name: "path", mode: .read, type: types.strConstType, hasDefault: false)]
+            embedded.append(addSym(.func(fn)))
+            mods[0].members[name] = embedded.last
+        }
+        embedBytesSym = embedded[0]
 
         self.modules = mods
         self.moduleByName = modByName

@@ -419,6 +419,9 @@ extension TypeChecker {
                 return c.value
             }
             return nil
+        case .call(let callee, let args):
+            if case .ident("embedSize") = currentAST.arena[callee].kind { return embeddedSize(args).map { .int(Int64($0)) } }
+            return nil
         case .arrayLiteral(let elements):
             let values = elements.compactMap { evalConstExpr($0) }
             return values.count == elements.count ? .list(values) : nil

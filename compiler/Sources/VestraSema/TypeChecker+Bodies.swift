@@ -64,6 +64,7 @@ extension TypeChecker {
             let savedGen = pushGenericScope(sSym.genericParams)
             let savedSelf = currentSelfType
             currentSelfType = nominalSelfType(symID: symID, genericParams: sSym.genericParams)
+            checkPredicateTypes(sSym.wherePredicates)
             for m in s.members {
                 switch m {
                 case .decl(let mDeclID):
@@ -87,6 +88,7 @@ extension TypeChecker {
             let savedGen = pushGenericScope(eSym.genericParams)
             let savedSelf = currentSelfType
             currentSelfType = nominalSelfType(symID: symID, genericParams: eSym.genericParams)
+            checkPredicateTypes(eSym.wherePredicates)
             for m in e.members {
                 if case .deinit(_, _, let body, let span) = m {
                     checkDeinitBody(body, owner: e.name, at: span)
@@ -317,6 +319,7 @@ extension TypeChecker {
         reportedFloat = false
         for type in fSym.params.map(\.type) + [fSym.returnType] { requireNoFloat(type, at: fn.span) }
         isInComptimeContext = fn.isComptime || savedComptime
+        checkPredicateTypes(fSym.wherePredicates)
         currentReceiverMode = fn.receiverMode
         loopStack = []
         inferredRow = nil

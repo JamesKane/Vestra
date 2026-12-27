@@ -109,17 +109,17 @@ public final class ComptimeEvaluator {
         program: TypedProgram,
         diagnostics: DiagnosticEngine,
         stepBudget: Int = 1_000_000,
-        cfgProfile: String = "debug",
-        cfgFeatures: Set<String> = [],
-        cfgOptions: [String: String] = [:]
+        cfgProfile: String? = nil,
+        cfgFeatures: Set<String>? = nil,
+        cfgOptions: [String: String]? = nil
     ) {
         self.program = program
         self.layout = TargetLayout(program: program)
         self.diagnostics = diagnostics
         self.stepBudget = stepBudget
-        self.cfgProfile = cfgProfile
-        self.cfgFeatures = cfgFeatures
-        self.cfgOptions = cfgOptions
+        self.cfgProfile = cfgProfile ?? program.build.profile
+        self.cfgFeatures = cfgFeatures ?? program.build.features
+        self.cfgOptions = cfgOptions ?? program.build.options
     }
 
     /// Runs all Phase 4 compile-time checks, layout validations, assertions, and derive expansions.
@@ -168,6 +168,11 @@ public final class ComptimeEvaluator {
             }
         }
 
+        for obligation in program.predicateObligations {
+            checkPredicates([obligation.predicate], in: obligation.file,
+                            typeSubst: obligation.values.mapValues { .const($0) }, at: obligation.span)
+        }
+
         // 5. Evaluate `comptime { ... }` blocks inside every concrete generic instantiation (e.g., E11, E14).
         var seenInstantiations: Set<String> = []
         // A generic body instantiates what it calls with its own arguments, so those follow.
@@ -200,6 +205,7 @@ public final class ComptimeEvaluator {
                 }
             }
             subst.merge(program.rules.buildSubstitution(params: fSym.genericParams, args: inst.typeArgs)) { _, n in n }
+            checkPredicates(fSym.wherePredicates, in: declFileID, typeSubst: subst, at: inst.span)
 
             // The bound stops a function that instantiates itself at ever larger types.
             if depth < 32 {
@@ -372,6 +378,25 @@ public final class ComptimeEvaluator {
             for c in catches { found.append(contentsOf: collectComptimeBlocks(in: c.body, ast: ast)) }
         default:
             break
+        }
+    }
+
+    /// `where` predicates, for one instantiation (§7.2).
+    private func checkPredicates(_ predicates: [ExprID], in file: FileID, typeSubst: [SymbolID: TypeArg], at span: SourceSpan) {
+        guard !predicates.isEmpty, let ast = program.asts[file], let moduleID = program.fileModules[file] else { return }
+        for predicate in predicates {
+            steps = 0
+            let frame = EvalFrame(
+                fileID: file, ast: ast, moduleID: moduleID, typeSubst: typeSubst, selfType: nil, instantiationLabel: nil)
+            do {
+                guard case .bool(false) = try evalExpr(predicate, frame: frame, expectedType: program.types.boolType),
+                      !diagnostics.diagnostics.contains(where: { $0.primarySpan == span }) else { continue }
+                diagnostics.error(.typeMismatch, "these arguments do not satisfy the `where` clause (§7.2)", at: span)
+            } catch EvalSignal.fail(let tag, let message, let inner) {
+                diagnostics.error(tag, message, at: span, labels: [DiagnosticLabel(span: inner, message: "evaluated here")])
+            } catch {
+                // Unexpected control flow in a predicate
+            }
         }
     }
 
@@ -1230,26 +1255,13 @@ public final class ComptimeEvaluator {
     }
 
     private func evalCfgMember(name: String, span: SourceSpan) throws -> ComptimeValue {
-        let triple = layout.target.triple
         switch name {
         case "arch":
-            let archCase: String
-            if triple.hasPrefix("arm64") || triple.hasPrefix("aarch64") { archCase = "aarch64" }
-            else if triple.hasPrefix("x86_64") { archCase = "x86_64" }
-            else if triple.hasPrefix("riscv64") { archCase = "riscv64" }
-            else if triple.hasPrefix("wasm32") { archCase = "wasm32" }
-            else { archCase = "arm" }
-            return .enum(typeID: program.types.intern(.nominal(program.symbols.cfgArchSym, [])), caseName: archCase, payloads: [])
+            return .enum(typeID: program.types.intern(.nominal(program.symbols.cfgArchSym, [])), caseName: layout.target.archName, payloads: [])
         case "os":
-            let osCase: String
-            if triple.contains("macosx") || triple.contains("darwin") { osCase = "macos" }
-            else if triple.contains("linux") { osCase = "linux" }
-            else if triple.contains("windows") { osCase = "windows" }
-            else { osCase = "freestanding" }
-            return .enum(typeID: program.types.intern(.nominal(program.symbols.cfgOsSym, [])), caseName: osCase, payloads: [])
+            return .enum(typeID: program.types.intern(.nominal(program.symbols.cfgOsSym, [])), caseName: layout.target.osName, payloads: [])
         case "endian":
-            let eCase = layout.target.endianness == .little ? "little" : "big"
-            return .enum(typeID: program.types.intern(.nominal(program.symbols.cfgEndianSym, [])), caseName: eCase, payloads: [])
+            return .enum(typeID: program.types.intern(.nominal(program.symbols.cfgEndianSym, [])), caseName: layout.target.endianness.rawValue, payloads: [])
         case "pointerBits":
             return .int(TargetInt(signed: Int64(layout.target.pointerBits), kind: .int, pointerBits: layout.target.pointerBits))
         case "profile":
@@ -1297,6 +1309,17 @@ public final class ComptimeEvaluator {
         expectedType: TypeID?,
         span: SourceSpan
     ) throws -> ComptimeValue {
+        // `embedBytes(path)` and `embedSize(path)` (§10).
+        if case .ident(let name) = frame.ast.arena[calleeExpr].kind, name == "embedBytes" || name == "embedSize",
+           args.count == 1, case .string(let path) = try evalExpr(args[0].expr, frame: frame, expectedType: program.types.strConstType),
+           let bytes = program.embedded[path] {
+            let bits = layout.target.pointerBits
+            if name == "embedSize" { return .int(TargetInt(signed: Int64(bytes.count), kind: .int, pointerBits: bits)) }
+            return .array(
+                elementType: program.types.uint8Type,
+                elements: bytes.map { .int(TargetInt(unsigned: UInt64($0), kind: .uint8, pointerBits: bits)) })
+        }
+
         // 1. Built-in `assert(cond, msg?)`
         if case .ident("assert") = frame.ast.arena[calleeExpr].kind {
             guard !args.isEmpty else {

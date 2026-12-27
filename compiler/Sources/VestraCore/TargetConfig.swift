@@ -53,3 +53,30 @@ public struct TargetConfig: Hashable, Sendable {
         endianness: .little
     )
 }
+
+extension TargetConfig {
+    /// `cfg.arch`, `cfg.os` and `cfg.endian`, as the names of their cases.
+    public var archName: String {
+        for (prefix, name) in [("arm64", "aarch64"), ("aarch64", "aarch64"), ("x86_64", "x86_64"), ("riscv64", "riscv64"), ("wasm32", "wasm32")]
+        where triple.hasPrefix(prefix) { return name }
+        return "arm"
+    }
+
+    public var osName: String {
+        if triple.contains("macosx") || triple.contains("darwin") { return "macos" }
+        if triple.contains("linux") { return "linux" }
+        if triple.contains("windows") { return "windows" }
+        return "freestanding"
+    }
+}
+
+/// What a build is given besides its sources. A package manifest is to state these.
+public struct BuildInputs: Sendable {
+    public var profile = "debug"
+    public var features: Set<String> = []
+    public var options: [String: String] = [:]
+    /// What `embedBytes` paths are relative to.
+    public var packageRoot: String? = nil
+
+    public init() {}
+}

@@ -276,6 +276,18 @@ extension TypeChecker {
         }
     }
 
+    /// A predicate is a `Bool` over the `const` parameters, evaluated like the
+    /// inside of a `comptime` block.
+    func checkPredicateTypes(_ predicates: [ExprID]) {
+        let saved = isInComptimeContext
+        isInComptimeContext = true
+        defer { isInComptimeContext = saved }
+        for predicate in predicates {
+            checkAssignable(
+                from: checkExpr(predicate, expected: types.boolType), to: types.boolType, at: currentAST.arena[predicate].span)
+        }
+    }
+
     /// Checks `where N > 0` for the arguments of one instantiation.
     func checkPredicates(
         _ predicates: [ExprID], in file: FileID, params: [GenericParamInfo], subst: [SymbolID: TypeArg], at span: SourceSpan
@@ -307,7 +319,8 @@ extension TypeChecker {
             case .bool(false):
                 diagnostics.error(.typeMismatch, "these arguments do not satisfy the `where` clause (§7.2)", at: span)
             default:
-                unimplemented("this `where` predicate", at: ast.arena[predicate].span)
+                // A call, or anything else sema does not fold: the evaluator's.
+                predicateObligations.append(PredicateObligation(predicate: predicate, file: file, values: values, span: span))
             }
         }
     }
@@ -319,6 +332,14 @@ struct WhereRequirement {
     let kind: Kind
     let bounds: [TypeID]
     var equals: TypeID? = nil
+}
+
+/// A predicate to be evaluated for one instantiation.
+public struct PredicateObligation: Sendable {
+    public let predicate: ExprID
+    public let file: FileID
+    public let values: [SymbolID: ConstArgValue]
+    public let span: SourceSpan
 }
 
 /// What a `where` clause says of parameters declared further out.
