@@ -422,4 +422,14 @@ struct OwnershipAuditTests {
         #expect(accepted(base + "func need[T: Copyable & Discardable & Escapable](_ x: T) {}\nfunc f[T: Copyable & Discardable & Escapable](_ x: T) { need(Box(v: copy x)) }"))
         #expect(!accepted(base + "func need[T: Trivial](_ x: T) {}\nfunc f[T: Discardable & Escapable](_ x: sink T) { need(Box(v: x)) }"))
     }
+
+    @Test("Only `true` and `false` cover a `Bool`, and a repeated alternative is unreachable")
+    func boolCoverage() {
+        let base = "const ON: Bool = true\nconst OFF: Bool = false\n"
+        #expect(accepted(base + "func f(_ b: Bool) { match b {\n case true: {}\n case false: {} } }"))
+        #expect(!accepted(base + "func f(_ b: Bool) { match b {\n case ON: {}\n case OFF: {} } }"))
+        #expect(!accepted(base + "func f(_ b: Bool) { match b {\n case true: {}\n case false: {}\n case ON: {} } }"))
+        #expect(!accepted("func f(_ n: Int) { match n {\n case 1 | 1: {}\n default: {} } }"))
+        #expect(accepted("func f(_ n: Int) { match n {\n case 1 | 2: {}\n default: {} } }"))
+    }
 }

@@ -513,7 +513,6 @@ extension TypeChecker {
         switch c.value {
         case .int(let value): return .literal("\(value)")
         case .uint(let value): return .literal("\(value)")
-        case .bool(let value): return constructor(value ? "true" : "false", [])
         default: return .literal("c\(sym.rawValue)")
         }
     }
@@ -562,6 +561,8 @@ extension TypeChecker {
             let rows = arm.isDefault ? [[PatternShape.any]] : arm.patterns.map { [shape(of: $0, type: scrutineeType)] }
             if !rows.isEmpty, rows.allSatisfy({ !matchesMore($0, than: before, [scrutineeType]) }) {
                 diagnostics.error(.unreachable, "the arms above cover this one, so it can never be taken (§6.2)", at: arm.span)
+            } else if rows.indices.contains(where: { !matchesMore(rows[$0], than: Array(rows[..<$0]), [scrutineeType]) }) {
+                diagnostics.error(.unreachable, "an alternative before this one covers it (§6.2)", at: arm.span)
             }
             if arm.guardExpr == nil { before += rows }
         }
@@ -590,6 +591,8 @@ extension TypeChecker {
             guard let found = cases?.first(where: { $0.name == name }) else { return true }
             return matchesMore(fields + tail, than: under(name, fields.count), found.fields + rest)
         case .literal(let key):
+            // A constant adds nothing where the rows cover every value.
+            if cases != nil, !matchesMore([.any] + tail, than: rows, column) { return false }
             let same = rows.compactMap { other -> [PatternShape]? in
                 switch other[0] {
                 case .literal(key), .any: return Array(other.dropFirst())
