@@ -383,6 +383,7 @@ extension TypeChecker {
             case .deinit(let attributes, _, _, _):
                 hasDeinit = true
                 sym.isDeinitNoPanic = attributes.contains { $0.name == "nopanic" }
+                sym.deinitWithout = resolveWithout(attributes)
             case .decl(let mDeclID):
                 switch currentAST.arena[mDeclID].kind {
                 case .function(let fn):
@@ -479,6 +480,7 @@ extension TypeChecker {
             case .deinit(let attributes, _, _, _):
                 sym.hasDeinit = true
                 sym.isDeinitNoPanic = attributes.contains { $0.name == "nopanic" }
+                sym.deinitWithout = resolveWithout(attributes)
                 checkNoLinearDeinit(sym.modifiers, hasDeinit: true, at: e.span)
             case .decl(let mDeclID):
                 switch currentAST.arena[mDeclID].kind {

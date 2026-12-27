@@ -287,7 +287,6 @@ extension TypeChecker {
         inferredRow = nil
         inferredErrors = nil
         currentWithout = fSym.without
-        reportedWithoutDrop = false
         activeCapabilities = Dictionary(fSym.capabilities.map { ($0.cap, $0.isInout) }, uniquingKeysWith: { $0 || $1 })
 
         let savedNode = currentNode, savedFunctions = localFunctions

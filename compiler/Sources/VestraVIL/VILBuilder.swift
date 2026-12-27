@@ -200,6 +200,7 @@ public final class VILBuilder {
             boundedEntries: bounded,
             span: fn.span
         )
+        vilFn.without = fSym.without
 
         var typeParamBounds: [SymbolID: [TypeID]] = [:]
         func bind(_ generics: [GenericParamInfo]) {
@@ -705,6 +706,9 @@ private final class FnLowerCtx {
     /// The value built from `values`: it views what they view, and if none of them
     /// can hold a view, it is tied to the scope that built it (§5.4).
     func build(_ dest: LocalID, from values: [LoweredValue], span: SourceSpan) {
+        for value in values {
+            if case .local(let id) = value.operand, fn.locals[id.rawValue].kind == .temp { fn.consumedTemps.insert(id) }
+        }
         guard fn.locals[dest.rawValue].isNonescaping else { return }
         if values.contains(where: { builder.isNonescapingType($0.type, typeParamBounds: typeParamBounds) }) {
             derive(dest, from: values, span: span)
@@ -798,6 +802,12 @@ private final class FnLowerCtx {
         switch node.kind {
         case .binding(let isMut, let patID, _, let valExpr):
             let val = lowerExpr(valExpr, mode: .sink)
+            // `let _ = e` ends a temporary here.
+            if case .wildcard = ast.arena[patID].kind, val.place == nil, let lid = val.localID,
+               fn.locals[lid.rawValue].kind == .temp, !builder.isLinearType(val.type, typeParamBounds: typeParamBounds) {
+                emit(.discardValue(lid, type: val.type, span: node.span))
+                fn.consumedTemps.insert(lid)
+            }
             bindPattern(patID, value: val, isMutable: isMut, isBorrowed: false, borrowSource: nil, span: node.span)
             return nil
 
@@ -1262,6 +1272,7 @@ private final class FnLowerCtx {
             pendingLinear = held
             let tmp = makeTemp(type: ty, span: node.span)
             build(tmp, from: values, span: node.span)
+            emit(.initPlace(Place(root: tmp), value: .unit, isNilInit: false, span: node.span))
             return LoweredValue(operand: .local(tmp), type: ty, localID: tmp)
 
         case .arrayLiteral(let elems):
@@ -1590,6 +1601,7 @@ private final class FnLowerCtx {
             let values = args.map { lowerExpr($0.expr, mode: .sink) }
             let tmp = makeTemp(type: resultType, span: span)
             build(tmp, from: values, span: span)
+            emit(.initPlace(Place(root: tmp), value: .unit, isNilInit: false, span: span))
             return LoweredValue(operand: .local(tmp), type: resultType, localID: tmp)
         }
 
@@ -1979,6 +1991,7 @@ private final class FnLowerCtx {
             throwsType: throwsTy,
             span: span
         )
+        closureFn.without = fn.without
 
         // Snapshot current lexical scopes for capture resolution
         var outerSnap: [[String: (type: TypeID, isMutable: Bool)]] = []

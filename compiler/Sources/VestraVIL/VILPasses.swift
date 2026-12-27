@@ -753,10 +753,11 @@ public final class VILVerifier {
 
     /// §9.1: destroying a value runs its `deinit` and those of what it holds, at
     /// scope exit, of a temporary, or by assignment over a live value.
-    private func checkNoPanicDestruction(_ fn: VILFunction, stateAtInst: Pass1Result) {
+    /// `without` is the capability of `@without`, or nil for `@nopanic`.
+    private func checkDestruction(_ fn: VILFunction, stateAtInst: Pass1Result, without: TypeID?) {
         var reported: Set<SourceSpan> = []
         // A temporary whose value went somewhere else has nothing left to destroy.
-        var handedOn: Set<LocalID> = []
+        var handedOn = fn.consumedTemps
         func note(_ operand: VILOperand?) {
             if case .local(let id) = operand, fn.locals[id.rawValue].kind == .temp { handedOn.insert(id) }
         }
@@ -785,8 +786,13 @@ public final class VILVerifier {
                     }
                 }
                 func check(_ type: TypeID, at span: SourceSpan) {
-                    guard destructionMayPanic(type, in: fn), reported.insert(span).inserted else { return }
-                    diagnostics.error(.noPanicViolation, "destroying a `\(program.types.format(type, symbols: program.symbols))` here can panic, which `@nopanic` function `\(fn.name)` must not (§9.1)", at: span)
+                    guard destructionMayBreak(type, in: fn, without: without), reported.insert(span).inserted else { return }
+                    let name = program.types.format(type, symbols: program.symbols)
+                    if let without {
+                        diagnostics.error(.forbiddenCapability, "destroying a `\(name)` here may use `\(program.types.format(without, symbols: program.symbols))`, which `\(fn.name)` is `@without` (§8.5)", at: span)
+                    } else {
+                        diagnostics.error(.noPanicViolation, "destroying a `\(name)` here can panic, which `@nopanic` function `\(fn.name)` must not (§9.1)", at: span)
+                    }
                 }
                 switch inst {
                 case .assignPlace(let place, _, _, let span) where isLive(place):
@@ -808,24 +814,31 @@ public final class VILVerifier {
         }
     }
 
-    private func destructionMayPanic(_ type: TypeID, in fn: VILFunction, _ seen: Set<TypeID> = []) -> Bool {
+    private func destructionMayBreak(_ type: TypeID, in fn: VILFunction, without: TypeID?, _ seen: Set<TypeID> = []) -> Bool {
         if seen.contains(type) { return false }
         switch program.types[type] {
-        case .typeParam:
+        case .typeParam, .assocType, .someBound, .dynBound:
             return !program.rules.conforms(type, to: program.symbols.trivialProtoSym, typeParamBounds: fn.typeParamBounds)
         case .nominal(let sym, _):
-            if case .struct(let s) = program.symbols[sym], s.hasDeinit, !s.isDeinitNoPanic { return true }
-            if case .enum(let e) = program.symbols[sym], e.hasDeinit, !e.isDeinitNoPanic { return true }
+            if case .struct(let s) = program.symbols[sym], s.hasDeinit,
+               !(without.map { s.deinitWithout.contains($0) } ?? s.isDeinitNoPanic) { return true }
+            if case .enum(let e) = program.symbols[sym], e.hasDeinit,
+               !(without.map { e.deinitWithout.contains($0) } ?? e.isDeinitNoPanic) { return true }
         default:
             break
         }
-        return program.rules.directHeldTypes(of: type).contains { destructionMayPanic($0, in: fn, seen.union([type])) }
+        return program.rules.directHeldTypes(of: type).contains {
+            destructionMayBreak($0, in: fn, without: without, seen.union([type]))
+        }
     }
 
     private func runPass5NoPanicAndDeinit(_ fn: VILFunction, stateAtInst: Pass1Result) {
+        // `@without` covers what destruction runs (§8.5).
+        for capability in fn.without { checkDestruction(fn, stateAtInst: stateAtInst, without: capability) }
+
         // 5a. `@nopanic` verification (§9.1)
         if fn.isNoPanic {
-            checkNoPanicDestruction(fn, stateAtInst: stateAtInst)
+            checkDestruction(fn, stateAtInst: stateAtInst, without: nil)
             for bb in fn.blocks {
                 for inst in bb.instructions {
                     switch inst {

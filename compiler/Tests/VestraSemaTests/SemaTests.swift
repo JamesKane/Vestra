@@ -757,7 +757,6 @@ struct Guard { var n: Int
         "@without(Alloc) func f(_ g: nonescaping () -> Unit) { g() }",
         "@without(Alloc) func f() using Alloc {}",
         "@without(Alloc) func f(_ a: sink Arena) { with Alloc = a {} }",
-        "@without(Alloc) func f(_ g: sink Guard) {}\n@without(Alloc) func h() { let g = Guard(n: 1) }",
         "func f(_ g: nonescaping @without(Alloc) () -> Unit) {}",
     ] {
         let (_, diag, _) = checkSources(files: [("bad.vst", "module bad\n" + withoutFixture + bad)])

@@ -634,3 +634,14 @@ extension VILTests {
         }
     }
 }
+
+extension VILTests {
+    @Test func droppedTemporariesAndSinkParametersAreDestroyed() {
+        let prelude = "module m\nstruct D { let n: Int\n deinit {} }\nstruct Box { let d: D }\n"
+        for use in ["@nopanic func f() { let _ = D(n: 1) }", "@without(Alloc) func f(_ x: sink D) {}",
+                    "@without(Alloc) func f() { let d = D(n: 1) }"] {
+            #expect(checkVIL(prelude + use).2.hasErrors, "\(use)")
+        }
+        #expect(!checkVIL(prelude + "@nopanic func f() -> Box { Box(d: D(n: 1)) }").2.hasErrors)
+    }
+}

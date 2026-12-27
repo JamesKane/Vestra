@@ -107,7 +107,6 @@ public final class TypeChecker {
     /// Signatures to hold to the rule for results that can write, once types are known.
     var pendingWritableResults: [(SymbolID, FuncDecl, FileID)] = []
     /// Set once the body has a value whose destruction cannot be checked against them.
-    var reportedWithoutDrop = false
     var errorSetParams: Set<SymbolID> = []
     /// Whether an error-set parameter may be named here.
     var allowsErrorSetParam = false
