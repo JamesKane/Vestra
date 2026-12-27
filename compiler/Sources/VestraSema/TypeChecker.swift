@@ -165,6 +165,9 @@ public final class TypeChecker {
         for ast in allFiles {
             resolveDeclarations(in: ast)
         }
+        for ast in allFiles {
+            checkDeclarationRules(in: ast)
+        }
 
         // Pass 3: Type-check all function/method/extension/comptime bodies.
         for ast in allFiles {

@@ -129,6 +129,7 @@ private func checkSources(libs: [(String, String)] = [], files: [(String, String
     public linear struct MustUse { public let x: UInt32 }
     public struct CellWrap { public var c: RawCell[UInt32] }
     public struct SafeMutex { public var c: RawCell[UInt32] }
+    // Safety: the cell is only reached under the lock.
     @asserted extension SafeMutex: Sendable {}
     """)])
     #expect(!diag.hasErrors, "\(diag.renderAll(using: sm))")
@@ -1043,6 +1044,20 @@ struct Guard { var n: Int
         "func f(e: E) { match e { case .a(let x) | .b: {} } }",
     ] {
         let (_, diag, _) = checkSources(files: [("bad.vst", head + bad)])
+        #expect(diag.hasErrors, "\(bad)")
+    }
+}
+
+@Test func declarationRulesAreChecked() {
+    for bad in [
+        "struct S { let a: Int\n let a: Int }",
+        "struct S { var s: S? }",
+        "enum E { case a, a }",
+        "enum E: UInt8 { case a = 255, b }",
+        "struct S {}\nextension S: Trivial {}",
+        "struct S {}\nextension S { func f() {} }\nextension S { func f() {} }",
+    ] {
+        let (_, diag, _) = checkSources(files: [("bad.vst", "module bad\n" + bad)])
         #expect(diag.hasErrors, "\(bad)")
     }
 }

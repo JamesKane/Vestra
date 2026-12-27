@@ -420,6 +420,17 @@ extension TypeChecker {
     }
 
     /// A `linear` type is consumed explicitly and has no `deinit` (§5.5).
+    func hasMember(_ name: String, of symbol: SymbolID) -> Bool {
+        switch symbols[symbol] {
+        case .struct(let s):
+            return s.methods[name] != nil || s.staticMethods[name] != nil || s.consts[name] != nil || s.fields.contains { $0.name == name }
+        case .enum(let e):
+            return e.methods[name] != nil || e.staticMethods[name] != nil || e.consts[name] != nil || e.cases.contains { $0.name == name }
+        default:
+            return false
+        }
+    }
+
     func checkNoLinearDeinit(_ modifiers: [StructModifier], hasDeinit: Bool, at span: SourceSpan) {
         if hasDeinit && modifiers.contains(.linear) {
             diagnostics.error(.typeMismatch, "a `linear` type has no `deinit` (§5.5)", at: span)
@@ -602,6 +613,23 @@ extension TypeChecker {
             }
             return nil
         })
+        if isAsserted && ext.safetyComment == nil {
+            diagnostics.error(.forbiddenCapability, "an `@asserted` conformance requires a `// Safety:` comment (§7.3)", at: ext.span)
+        }
+        // Only `Sendable` and `Shareable` are written, and only as assertions (§7.3).
+        for confExpr in ext.conformances {
+            guard case .named(let path, _) = currentAST.arena[confExpr].kind, path.parts.count == 1 else { continue }
+            let at = currentAST.arena[confExpr].span
+            if ["Copyable", "Trivial", "Primitive", "Discardable", "Escapable"].contains(path.joined) {
+                diagnostics.error(.typeMismatch, "`\(path.joined)` follows from a type's structure and is not declared (§7.3)", at: at)
+            } else if !isAsserted && (path.joined == "Sendable" || path.joined == "Shareable") {
+                diagnostics.error(.typeMismatch, "a conformance to `\(path.joined)` is written `@asserted` (§7.3)", at: at)
+            }
+        }
+        if let targetSym = ownerSym, case .struct(let s) = symbols[targetSym], s.declModuleID != currentModule,
+           s.attributes.contains(where: { $0.name == "sealed" }) {
+            diagnostics.error(.typeMismatch, "`\(s.name)` is `@sealed`: only its own module extends it (§7.3)", at: ext.span)
+        }
         if isAsserted && !assertedMarkers.isEmpty && rules.isThreadbound(targetTy) {
             diagnostics.error(.typeMismatch, "a `@threadbound` type cannot be asserted `Sendable` or `Shareable` (§12.7)", at: ext.span)
         }
@@ -645,6 +673,10 @@ extension TypeChecker {
                 if case .function(let fn) = currentAST.arena[mDeclID].kind {
                     let mSymID = createAndResolveMethod(fn, ownerType: ownerSym ?? symbols.typeSym)
                     declSymbols[currentFile]?[mDeclID] = mSymID
+                    if !fn.attributes.contains(where: { $0.name == "when" }), let targetSym = ownerSym,
+                       hasMember(fn.name, of: targetSym) {
+                        diagnostics.error(.typeMismatch, "a second member named `\(fn.name)`: there is no overloading", at: fn.span)
+                    }
                     extMethods[fn.name] = mSymID
                     if let targetSym = ownerSym {
                         symbols.updateSymbol(targetSym) { kind in
