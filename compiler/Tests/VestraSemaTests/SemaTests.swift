@@ -1349,3 +1349,11 @@ struct Guard { var n: Int
         #expect(bad.hasErrors, "\(use)")
     }
 }
+
+@Test func conformanceDoesNotWidenTheViewBound() {
+    let prelude = "module m\nprotocol P { @bounded(by: self) func get(_ other: Str) -> Str }\nstruct S { let n: Int }\n"
+    let (_, ok, _) = checkSources(files: [("ok.vst", prelude + "extension S: P { @bounded(by: self) func get(_ other: Str) -> Str { \"\" } }")])
+    #expect(!ok.hasErrors)
+    let (_, bad, _) = checkSources(files: [("bad.vst", prelude + "extension S: P { func get(_ other: Str) -> Str { other } }")])
+    #expect(bad.hasErrors)
+}

@@ -1252,6 +1252,7 @@ extension TypeChecker {
         for cap in reqFn.without where !implFn.without.contains(cap) {
             diagnostics.error(.forbiddenCapability, "`\(implFn.name)` must be `@without(\(types.format(cap, symbols: symbols)))`, as its requirement is", at: implFn.span)
         }
+        checkViewBoundNoWider(reqFn: reqFn, implFn: implFn, protoSelf: protoSelf, targetTy: targetTy, protoName: protoName)
         if reqFn.attributes.contains(where: { $0.name == "disjoint" }) && !implFn.attributes.contains(where: { $0.name == "disjoint" }) {
             diagnostics.error(.needsDisjoint, "`\(implFn.name)` must be `@disjoint`, as its requirement is", at: implFn.span)
         }
@@ -1374,6 +1375,50 @@ extension TypeChecker {
             for attribute in file.allAttributes where attribute.name == "disjoint" && seen.insert(attribute.span).inserted {
                 unimplemented("`@disjoint` here", at: attribute.span)
             }
+        }
+    }
+
+    /// An implementation contributes no source to its result or error that the
+    /// requirement does not (§5.4, §7.3).
+    private func checkViewBoundNoWider(
+        reqFn: FuncSymbol, implFn: FuncSymbol, protoSelf: TypeID, targetTy: TypeID, protoName: String
+    ) {
+        let results = [implFn.returnType] + (implFn.throwsType.map { [$0] } ?? [])
+        if results.allSatisfy({ rules.isEscapable($0) }) { return }
+
+        /// The sources of a signature, `self` being at -1, and whether each is `through:`.
+        func sources(of f: FuncSymbol) -> [Int: Bool] {
+            let listed = f.attributes.filter { $0.name == "bounded" }.flatMap(\.args).compactMap { argument -> (Int, Bool)? in
+                let position: Int?
+                switch allASTs[f.declFileID]?.arena[argument.expr].kind {
+                case .ident(let name): position = f.params.firstIndex { $0.name == name }
+                case .selfLower: position = -1
+                default: position = nil
+                }
+                return position.map { ($0, argument.label == "through") }
+            }
+            if !listed.isEmpty { return Dictionary(listed, uniquingKeysWith: { $0 && $1 }) }
+            var found: [Int: Bool] = [:]
+            func add(_ position: Int, _ mode: ParamMode, _ type: TypeID) {
+                switch mode {
+                case .inout: break
+                case .sink: if rules.isEscapable(type) { return }
+                case .read: if isExemptFromViewBound(type) { return }
+                }
+                found[position] = false
+            }
+            if !f.isStatic { add(-1, f.receiverMode ?? .read, targetTy) }
+            for (position, param) in f.params.enumerated() {
+                add(position, param.mode, f.ownerType == implFn.ownerType ? param.type : replaceProtocolSelf(param.type, protoSelf: protoSelf, with: targetTy))
+            }
+            return found
+        }
+
+        let allowed = sources(of: reqFn)
+        for (position, isThrough) in sources(of: implFn).sorted(by: { $0.key < $1.key }) {
+            if let requiredThrough = allowed[position], isThrough || !requiredThrough { continue }
+            let name = position < 0 ? "self" : implFn.params[position].name
+            diagnostics.error(.viewEscapes, "`\(implFn.name)` may bound its result by `\(name)`, which its requirement in `\(protoName)` does not (§5.4)", at: implFn.span)
         }
     }
 
