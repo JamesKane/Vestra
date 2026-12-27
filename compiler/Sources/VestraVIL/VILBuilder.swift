@@ -946,6 +946,7 @@ private final class FnLowerCtx {
     func lowerExpr(_ exprID: ExprID, mode: ParamMode) -> LoweredValue {
         let node = ast.arena[exprID]
         let ty = exprType(exprID)
+        if builder.program.trappingStores.contains(node.span) { emit(.bitsStore(span: node.span)) }
 
         switch node.kind {
         case .unitLiteral:
@@ -1041,7 +1042,9 @@ private final class FnLowerCtx {
         case .binary(let op, let lhs, let rhs):
             _ = lowerExpr(lhs, mode: .read)
             _ = lowerExpr(rhs, mode: .read)
-            emitBinaryArithInst(op: op, type: exprType(lhs), span: node.span)
+            if !isShiftInRange(op, by: rhs, of: exprType(lhs)) {
+                emitBinaryArithInst(op: op, type: exprType(lhs), span: node.span)
+            }
             return LoweredValue(operand: .constant("binop"), type: ty)
 
         case .bitCast(let inner, _):
@@ -1992,6 +1995,13 @@ private final class FnLowerCtx {
     }
 
     // MARK: - Helpers
+
+    /// §9.1: a shift by a constant in `0..<T.bitWidth` cannot trap.
+    private func isShiftInRange(_ op: BinaryOp, by amount: ExprID, of type: TypeID) -> Bool {
+        guard op == .shl || op == .shr, case .intLiteral(let text) = ast.arena[amount].kind, let n = Int(text),
+              let layout = builder.program.rules.layout(of: type) else { return false }
+        return n < layout.size * 8
+    }
 
     private func emitBinaryArithInst(op: BinaryOp, type: TypeID, span: SourceSpan) {
         switch op {

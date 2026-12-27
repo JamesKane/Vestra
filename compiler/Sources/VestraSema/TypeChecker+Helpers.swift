@@ -284,6 +284,12 @@ extension TypeChecker {
         subst[unknown[0]] = .errors(concrete.filter { !known.contains($0) })
     }
 
+    /// The error of a `Result` may be a set (§9).
+    private func isResultParameter(_ param: SymbolID) -> Bool {
+        guard case .enum(let e) = symbols[symbols.resultSym] else { return false }
+        return e.genericParams.contains { $0.symbol == param }
+    }
+
     func verifyGenericBounds(params: [GenericParamInfo], subst: [SymbolID: TypeArg], at span: SourceSpan) {
         for p in params {
             if case .errorSet(let bounds) = p.kind, case .errors(let members) = subst[p.symbol] {
@@ -296,6 +302,9 @@ extension TypeChecker {
             }
             if case .capabilityRow = p.kind, case .row(let row) = subst[p.symbol] {
                 checkRowArgument(row, of: p, at: span)
+            }
+            if case .type = p.kind, !isResultParameter(p.symbol), case .type(let argument) = subst[p.symbol], case .errorSet = types[argument] {
+                diagnostics.error(.typeMismatch, "an error set, `\(types.format(argument, symbols: symbols))`, cannot fill an ordinary type parameter (§9)", at: span)
             }
             guard case .type(let bounds) = p.kind, !bounds.isEmpty else { continue }
             guard case .type(let argTy) = subst[p.symbol] else { continue }

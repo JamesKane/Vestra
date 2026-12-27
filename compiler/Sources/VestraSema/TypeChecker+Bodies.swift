@@ -375,6 +375,13 @@ extension TypeChecker {
                 }
             }
             checkAssignable(from: valTy, to: targetTy, at: currentAST.arena[value].span)
+            if let (_, info) = field(target) {
+                if op == .assign {
+                    checkBitsStore(value, into: info)
+                } else if bitWidth(of: info) != nil {
+                    trappingStores.insert(currentAST.arena[value].span)
+                }
+            }
             // Brand escape check (§7.4): cannot write a branded value to a place declared outside the closure.
             if !activeSkolems.isEmpty && typeContainsAnySymbol(valTy, in: activeSkolems),
                let outerDepth = scopeDepthAtClosure.last,

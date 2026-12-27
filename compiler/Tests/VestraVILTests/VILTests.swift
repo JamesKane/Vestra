@@ -25,6 +25,42 @@ struct VILTests {
         return (fns, typed, diags)
     }
 
+    @Test("@nopanic covers destructors, @bits stores and borrows of packed fields")
+    func noPanicDestructionAndPackedFields() {
+        let prelude = """
+        module np
+        unique struct Loud { let n: Int
+            deinit { if self.n == 0 { panic("zero") } } }
+        @repr(packed) struct Wire { var tag: UInt8
+            var length: UInt32
+            @bits(4) var low: UInt8
+            @bits(4) var high: UInt8 }
+        func bump(_ n: inout UInt32) {}
+        func forget[T: Discardable](_ x: sink T) {}
+
+        """
+        let good = [
+            "@nopanic func f(_ v: sink Loud) -> Loud { let w = v\n w }",
+            "@nopanic func f(_ w: inout Wire, _ v: UInt8) { w.low = v & 0xF\n w.high = v >> 4 }",
+            "func f(_ w: Wire) -> UInt32 { w.length }",
+        ]
+        let bad: [(String, DiagnosticTag)] = [
+            ("@nopanic func f(_ v: sink Loud) {}", .noPanicViolation),
+            ("@nopanic func f(_ slot: inout Loud, _ v: sink Loud) { slot = v }", .noPanicViolation),
+            ("@nopanic func f(_ w: inout Wire, _ v: UInt8) { w.low = v }", .noPanicViolation),
+            ("func f(_ w: inout Wire) { w.low = 16 }", .typeMismatch),
+            ("func f(_ w: inout Wire) { bump(&w.length) }", .misalignedBorrow),
+        ]
+        for body in good {
+            let (_, _, diags) = checkVIL(prelude + body)
+            #expect(!diags.hasErrors, "\(body): \(diags.diagnostics.map(\.message))")
+        }
+        for (body, tag) in bad {
+            let (_, _, diags) = checkVIL(prelude + body)
+            #expect(diags.diagnostics.contains { $0.tag == tag }, "\(body)")
+        }
+    }
+
     @Test("A stack budget rejects what no build could fit in it")
     func stackBudgetLowerBound() {
         let prelude = """

@@ -363,8 +363,9 @@ extension TypeChecker {
                     declModuleID: currentModule,
                     span: f.span
                 ))
-            case .deinit:
+            case .deinit(let attributes, _, _, _):
                 hasDeinit = true
+                sym.isDeinitNoPanic = attributes.contains { $0.name == "nopanic" }
             case .decl(let mDeclID):
                 switch currentAST.arena[mDeclID].kind {
                 case .function(let fn):

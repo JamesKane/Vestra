@@ -113,6 +113,7 @@ public struct StructSymbol: Sendable {
     public var staticMethods: [String: SymbolID] = [:]
     public var consts: [String: SymbolID] = [:]
     public var hasDeinit: Bool = false
+    public var isDeinitNoPanic: Bool = false
     public var isAssertedSendable: Bool = false
     public var isAssertedShareable: Bool = false
     public var assertedSendableNeeds: [AssertedNeed] = []

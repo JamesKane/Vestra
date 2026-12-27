@@ -93,6 +93,8 @@ public final class TypedProgram {
     /// Calls whose row has a row parameter, which may hold it.
     public let maybeSuspendingCalls: Set<SourceSpan>
     public let genericCalls: [GenericCall]
+    /// Values stored into a `@bits` field that are checked when the program runs.
+    public let trappingStores: Set<SourceSpan>
     public let suspendCallees: [SourceSpan: SuspendCallee]
     public let budgetObligations: [BudgetObligation]
     public let deriveSites: [DeriveSite]
@@ -116,6 +118,7 @@ public final class TypedProgram {
         suspendingCalls: Set<SourceSpan> = [],
         maybeSuspendingCalls: Set<SourceSpan> = [],
         genericCalls: [GenericCall] = [],
+        trappingStores: Set<SourceSpan> = [],
         suspendCallees: [SourceSpan: SuspendCallee] = [:],
         budgetObligations: [BudgetObligation] = [],
         deriveSites: [DeriveSite],
@@ -138,6 +141,7 @@ public final class TypedProgram {
         self.suspendingCalls = suspendingCalls
         self.maybeSuspendingCalls = maybeSuspendingCalls
         self.genericCalls = genericCalls
+        self.trappingStores = trappingStores
         self.suspendCallees = suspendCallees
         self.budgetObligations = budgetObligations
         self.deriveSites = deriveSites

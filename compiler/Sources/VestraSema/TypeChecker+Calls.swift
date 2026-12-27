@@ -315,6 +315,7 @@ extension TypeChecker {
         }
         requireRow(calleeRow, at: span)
         noteSuspension(calleeRow, at: span)
+        requireBorrowableArguments(calleeExpr, args)
         noteFlow(calleeExpr, calleeTy, args, at: span)
 
         // A call of a `throws(E)` function yields `Result[T, E]` (§9).
@@ -524,6 +525,7 @@ extension TypeChecker {
                     }
                     let argTy = checkExpr(arg.expr, expected: fieldTy)
                     checkAssignable(from: argTy, to: fieldTy, at: arg.span)
+                    checkBitsStore(arg.expr, into: field)
                 } else {
                     _ = checkExpr(arg.expr, expected: nil)
                     if let lbl = arg.label {
@@ -759,6 +761,16 @@ extension TypeChecker {
         }
     }
 
+    /// What is passed `&` or viewed is borrowed where it is.
+    private func requireBorrowableArguments(_ calleeExpr: ExprID, _ args: [CallArg]) {
+        for arg in args where arg.isInout { requireBorrowable(arg.expr) }
+        guard case .member(let receiver, let name) = currentAST.arena[calleeExpr].kind else { return }
+        if name == "span" || name == "mutSpan" { requireBorrowable(receiver) }
+        if name == "of", case .ident(let base) = currentAST.arena[receiver].kind, base == "Span" || base == "MutSpan" {
+            for arg in args { requireBorrowable(arg.expr) }
+        }
+    }
+
     /// Records a call that suspends, or may. A thread-bound capability is held
     /// across any that does (§12.7).
     private func noteSuspension(_ row: [CapEntry], at span: SourceSpan) {
@@ -793,6 +805,7 @@ extension TypeChecker {
             }
         }
         checkMutableLValue(recv, at: currentAST.arena[recv].span)
+        requireBorrowable(recv)
     }
 
     func isPlaceExpr(_ expr: ExprID) -> Bool {

@@ -683,9 +683,80 @@ public final class VILVerifier {
 
     // MARK: - Pass 5: `@nopanic` Verification & Reverse-Order `deinit` Lowering (§9.1, §5.5)
 
+    /// §9.1: destroying a value runs its `deinit` and those of what it holds, at
+    /// scope exit, of a temporary, or by assignment over a live value.
+    private func checkNoPanicDestruction(_ fn: VILFunction, stateAtInst: Pass1Result) {
+        var reported: Set<SourceSpan> = []
+        // A temporary whose value went somewhere else has nothing left to destroy.
+        var handedOn: Set<LocalID> = []
+        func note(_ operand: VILOperand?) {
+            if case .local(let id) = operand, fn.locals[id.rawValue].kind == .temp { handedOn.insert(id) }
+        }
+        for block in fn.blocks {
+            for inst in block.instructions {
+                switch inst {
+                case .initPlace(_, let value, _, _), .assignPlace(_, let value, _, _),
+                     .optPut(_, let value, _), .optReplace(_, let value, _, _):
+                    note(value)
+                case .call(_, _, _, _, let args, _, _):
+                    for arg in args where arg.mode == .sink { note(arg.operand) }
+                default:
+                    break
+                }
+            }
+            if case .returnValue(let value, _) = block.terminator { note(value) }
+            if case .throwErr(let value, _) = block.terminator { note(value) }
+        }
+        for block in fn.blocks {
+            guard let states = stateAtInst.stateBefore[block.id] else { continue }
+            for (index, inst) in block.instructions.enumerated() where index < states.count {
+                func isLive(_ place: Place) -> Bool {
+                    switch states[index].initState(of: place) {
+                    case .initialized, .maybeInit: return true
+                    case .uninit, .moved: return false
+                    }
+                }
+                func check(_ type: TypeID, at span: SourceSpan) {
+                    guard destructionMayPanic(type, in: fn), reported.insert(span).inserted else { return }
+                    diagnostics.error(.noPanicViolation, "destroying a `\(program.types.format(type, symbols: program.symbols))` here can panic, which `@nopanic` function `\(fn.name)` must not (§9.1)", at: span)
+                }
+                switch inst {
+                case .assignPlace(let place, _, _, let span) where isLive(place):
+                    check(resolvePlaceType(place, in: fn), at: span)
+                case .scopeExit(let locals, let span), .tempEnd(let locals, let span):
+                    for id in locals where !handedOn.contains(id) {
+                        switch fn.locals[id.rawValue].kind {
+                        case .borrowedPattern, .closureCapture, .dropFlag, .param(mode: .read), .param(mode: .inout): continue
+                        default: break
+                        }
+                        if isLive(Place(root: id)) { check(fn.locals[id.rawValue].type, at: span) }
+                    }
+                case .discardValue(_, let type, let span):
+                    check(type, at: span)
+                default:
+                    break
+                }
+            }
+        }
+    }
+
+    private func destructionMayPanic(_ type: TypeID, in fn: VILFunction, _ seen: Set<TypeID> = []) -> Bool {
+        if seen.contains(type) { return false }
+        switch program.types[type] {
+        case .typeParam:
+            return !program.rules.conforms(type, to: program.symbols.trivialProtoSym, typeParamBounds: fn.typeParamBounds)
+        case .nominal(let sym, _):
+            if case .struct(let s) = program.symbols[sym], s.hasDeinit, !s.isDeinitNoPanic { return true }
+        default:
+            break
+        }
+        return program.rules.directHeldTypes(of: type).contains { destructionMayPanic($0, in: fn, seen.union([type])) }
+    }
+
     private func runPass5NoPanicAndDeinit(_ fn: VILFunction, stateAtInst: Pass1Result) {
         // 5a. `@nopanic` verification (§9.1)
         if fn.isNoPanic {
+            checkNoPanicDestruction(fn, stateAtInst: stateAtInst)
             for bb in fn.blocks {
                 for inst in bb.instructions {
                     switch inst {
@@ -707,6 +778,8 @@ public final class VILVerifier {
                         diagnostics.error(.noPanicViolation, "trapping `.put(...)` is forbidden in `@nopanic` function `\(fn.name)` (§9.1)", at: span)
                     case .atomicOp(let isDyn, let span) where isDyn:
                         diagnostics.error(.noPanicViolation, "dynamic `MemoryOrder` in `Atomic` op can trap and is forbidden in `@nopanic` function `\(fn.name)` (§9.1)", at: span)
+                    case .bitsStore(let span):
+                        diagnostics.error(.noPanicViolation, "storing a value not seen to fit a `@bits` field can trap and is forbidden in `@nopanic` function `\(fn.name)` (§9.1)", at: span)
                     case .panicCall(let span):
                         diagnostics.error(.noPanicViolation, "`panic` cannot be called from `@nopanic` function `\(fn.name)` (§9.1)", at: span)
                     case .call(_, let calleeName, let isNP, _, _, _, let span) where !isNP:

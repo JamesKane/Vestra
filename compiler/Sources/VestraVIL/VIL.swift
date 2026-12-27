@@ -291,6 +291,7 @@ public enum VILInstruction: Sendable {
     case checkedUnaryNeg(span: SourceSpan)
     case wrappingArith(op: BinaryOp, span: SourceSpan)
     case checkedCast(span: SourceSpan)
+    case bitsStore(span: SourceSpan)
     case boundsCheck(span: SourceSpan)
     case forceUnwrap(span: SourceSpan)
     case tryForce(span: SourceSpan)
@@ -480,6 +481,7 @@ public enum VILPrinter {
         case .checkedUnaryNeg: return "checked_neg"
         case .wrappingArith(let op, _): return "wrapping_arith \(op.rawValue)"
         case .checkedCast: return "checked_cast"
+        case .bitsStore: return "bits_store"
         case .boundsCheck: return "bounds_check"
         case .forceUnwrap: return "force_unwrap"
         case .tryForce: return "try_force"
