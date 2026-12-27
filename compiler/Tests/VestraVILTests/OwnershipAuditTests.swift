@@ -318,4 +318,11 @@ struct OwnershipAuditTests {
         #expect(accepted("protocol W: Discardable { comptime sink func close() { } }"))
         #expect(accepted("protocol W { comptime func look() { } }"))
     }
+
+    @Test("A string constant covers the literal of its value")
+    func stringConstantArm() {
+        let head = "const A: StrConst = \"a\"\nfunc f(_ s: StrConst) -> Int { match s {\n"
+        #expect(!accepted(head + "case A: 1\ncase \"a\": 2\ndefault: 0 } }"))
+        #expect(accepted(head + "case A: 1\ncase \"b\": 2\ndefault: 0 } }"))
+    }
 }

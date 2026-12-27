@@ -509,6 +509,7 @@ extension TypeChecker {
         _ sym: SymbolID?, _ constructor: (String, [PatternID]) -> PatternShape
     ) -> PatternShape? {
         guard let sym, case .const(let c) = symbols[sym] else { return nil }
+        if let raw = stringConstants[sym] { return .literal("s\(literalBytes(raw))") }
         switch c.value {
         case .int(let value): return .literal("\(value)")
         case .uint(let value): return .literal("\(value)")

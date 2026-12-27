@@ -329,6 +329,7 @@ extension TypeChecker {
                let symID = declSymbols[ast.fileID]?[declID] {
                 let annotated = c.type.map { resolveType($0) }
                 let val = evalConstExpr(c.value)
+                if case .stringLiteral(let raw) = currentAST.arena[c.value].kind { stringConstants[symID] = raw }
                 // A call or a construction has a type only once the signatures do.
                 let isLate = annotated == nil && !isReadableAlone(c.value)
                 let ty = annotated ?? (isLate ? types.errorType : types.defaultLiteralType(checkExpr(c.value, expected: nil)))
@@ -533,6 +534,7 @@ extension TypeChecker {
                         type: ty,
                         value: val
                     )))
+                    if case .stringLiteral(let raw) = currentAST.arena[c.value].kind { stringConstants[cSym] = raw }
                     consts[c.name] = cSym
                 default:
                     break

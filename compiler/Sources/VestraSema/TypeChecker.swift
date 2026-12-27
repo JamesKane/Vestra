@@ -28,6 +28,8 @@ public final class TypeChecker {
     var maybeSuspendingCalls: Set<SourceSpan> = []
     var genericCalls: [GenericCall] = []
     var opaqueArguments: [OpaqueArgument] = []
+    /// The literal each string constant is written as.
+    var stringConstants: [SymbolID: String] = [:]
     var closureArguments: [SourceSpan: [SourceSpan]] = [:]
     /// The labels of the case that a callee `E.name` builds.
     var caseLabels: [ExprID: [String?]] = [:]
