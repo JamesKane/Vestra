@@ -59,7 +59,17 @@ public final class TypeChecker {
         case rawMemoryOp(params: [FnParamType], returnType: TypeID, opName: String)
         case volatileLoad(explicitType: TypeID?)
         case volatileStore(explicitType: TypeID?)
+        case ptrCast(ptrSym: SymbolID)
+        /// `Span.of(place)` / `MutSpan.of(&place)`.
+        case viewOf(isMutable: Bool)
+        case atomicOp(name: String, params: [AtomicParam], returnType: TypeID)
     }
+    struct AtomicParam {
+        let label: String?
+        let type: TypeID
+        let required: Bool
+    }
+
     var pendingBuiltinCalls: [ExprID: PendingBuiltinCall] = [:]
     var pendingGenericFunc: [ExprID: (SymbolID, [TypeArg])] = [:]
     var calleeFuncSymbol: [ExprID: SymbolID] = [:]

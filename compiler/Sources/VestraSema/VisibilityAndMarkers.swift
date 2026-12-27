@@ -187,7 +187,8 @@ public struct SemaRules {
         // Check explicit bounds on a generic type parameter FIRST (so `[M: Discardable]` or `[T: Trivial]` works!).
         if case .typeParam(let tpSym) = types[typeID], let bounds = typeParamBounds[tpSym] {
             let isMarker = (protoSym == symbols.discardableProtoSym || protoSym == symbols.escapableProtoSym
-                || protoSym == symbols.copyableProtoSym || protoSym == symbols.sendableProtoSym)
+                || protoSym == symbols.copyableProtoSym || protoSym == symbols.sendableProtoSym
+                || protoSym == symbols.shareableProtoSym)
             if bounds.contains(where: { boundTy in
                 if case .nominal(let bSym, _) = types[boundTy] {
                     if bSym == protoSym || protocolInherits(bSym, from: protoSym) { return true }
@@ -206,6 +207,7 @@ public struct SemaRules {
         if protoSym == symbols.discardableProtoSym { return isDiscardable(typeID) }
         if protoSym == symbols.escapableProtoSym { return isEscapable(typeID) }
         if protoSym == symbols.sendableProtoSym { return isSendable(typeID) }
+        if protoSym == symbols.shareableProtoSym { return isShareable(typeID) }
 
         // Standard derivable protocols (§10)
         if protoSym == symbols.eqProtoSym || protoSym == symbols.hashProtoSym
@@ -434,31 +436,61 @@ public struct SemaRules {
         return protocolInherits(bSym, from: marker)
     }
 
+    /// May be moved to another thread or core (SPEC §7.3).
     public func isSendable(_ typeID: TypeID, visited: Set<TypeID> = []) -> Bool {
-        if !isEscapable(typeID) { return false }
-        if visited.contains(typeID) { return true }
-        var nextVisited = visited
-        nextVisited.insert(typeID)
+        isThreadSafe(typeID, asShared: false, visited: visited)
+    }
+
+    /// May be read concurrently by several threads or cores (SPEC §7.3).
+    public func isShareable(_ typeID: TypeID, visited: Set<TypeID> = []) -> Bool {
+        isThreadSafe(typeID, asShared: true, visited: visited)
+    }
+
+    private struct ThreadSafetyKey: Hashable { let type: TypeID; let asShared: Bool }
+
+    private func isThreadSafe(_ typeID: TypeID, asShared: Bool, visited: Set<TypeID>) -> Bool {
+        var seen: Set<ThreadSafetyKey> = Set(visited.map { ThreadSafetyKey(type: $0, asShared: asShared) })
+        return isThreadSafe(ThreadSafetyKey(type: typeID, asShared: asShared), seen: &seen)
+    }
+
+    private func isThreadSafe(_ key: ThreadSafetyKey, seen: inout Set<ThreadSafetyKey>) -> Bool {
+        let typeID = key.type
+        if !isEscapable(typeID) && !isBuiltinView(typeID) { return false }
+        // A type that refers back to itself is judged by its other parts.
+        if !seen.insert(key).inserted { return true }
+        func holds(_ parts: [TypeID], _ asShared: Bool, _ seen: inout Set<ThreadSafetyKey>) -> Bool {
+            parts.allSatisfy { isThreadSafe(ThreadSafetyKey(type: $0, asShared: asShared), seen: &seen) }
+        }
         switch types[typeID] {
         case .error, .primitive, .intLiteral, .floatLiteral, .metatype, .module:
             return true
         case .function(let sendable, _, _, _, _, _, _, _):
             return sendable
-        case .nominal(let sym, _):
-            if sym == symbols.rawCellSym { return false }
-            if sym == symbols.ptrSym || sym == symbols.mutPtrSym { return true }
+        case .nominal(let sym, let args):
+            let typeArgs: [TypeID] = args.compactMap { if case .type(let t) = $0 { return t } else { return nil } }
+            if sym == symbols.ptrSym || sym == symbols.mutPtrSym { return false }
+            if sym == symbols.rawCellSym { return !key.asShared && holds(typeArgs, false, &seen) }
+            if sym == symbols.atomicSym { return holds(typeArgs, false, &seen) }
+            if sym == symbols.spanSym { return holds(typeArgs, true, &seen) }
+            if sym == symbols.mutSpanSym { return holds(typeArgs, key.asShared, &seen) }
             switch symbols[sym] {
             case .struct(let s):
-                if s.isAssertedSendable { return true }
+                if key.asShared ? s.isAssertedShareable : s.isAssertedSendable { return true }
             case .enum(let e):
-                if e.isAssertedSendable { return true }
+                if key.asShared ? e.isAssertedShareable : e.isAssertedSendable { return true }
             default:
                 break
             }
-            return directHeldTypes(of: typeID).allSatisfy { isSendable($0, visited: nextVisited) }
+            // §5.8: for these markers a generic type also holds its type arguments.
+            return holds(directHeldTypes(of: typeID), key.asShared, &seen) && holds(typeArgs, key.asShared, &seen)
         default:
-            return directHeldTypes(of: typeID).allSatisfy { isSendable($0, visited: nextVisited) }
+            return holds(directHeldTypes(of: typeID), key.asShared, &seen)
         }
+    }
+
+    private func isBuiltinView(_ typeID: TypeID) -> Bool {
+        if case .nominal(let sym, _) = types[typeID] { return sym == symbols.spanSym || sym == symbols.mutSpanSym }
+        return false
     }
 
     // MARK: - Basic Layout (Phase 2; extended with @repr/@bits in Phase 4)
@@ -670,7 +702,17 @@ public struct SemaRules {
             return
         }
 
-        // Rules 2 & 4: Identical compile-time size & alignment, and source has no padding bytes.
+        // Rule 2: a layout the specification fixes. Alignments may differ.
+        for side in [source, targetTy] where !hasFixedLayout(side) {
+            diagnostics.error(
+                .invalidCast,
+                "`as` needs a layout the specification fixes, and `\(types.format(side, symbols: symbols))` has none: its parts may be reordered (§6.3)",
+                at: span
+            )
+            return
+        }
+
+        // Rules 2 & 4: Identical compile-time size, and source has no padding bytes.
         guard let srcLayout = layout(of: source), let dstLayout = layout(of: targetTy) else {
             diagnostics.error(
                 .invalidCast,
@@ -679,7 +721,7 @@ public struct SemaRules {
             )
             return
         }
-        if srcLayout.size != dstLayout.size || srcLayout.align != dstLayout.align {
+        if srcLayout.size != dstLayout.size {
             diagnostics.error(
                 .invalidCast,
                 "cannot bit-cast `\(types.format(source, symbols: symbols))` (size \(srcLayout.size), align \(srcLayout.align)) to `\(types.format(targetTy, symbols: symbols))` (size \(dstLayout.size), align \(dstLayout.align))",
@@ -694,6 +736,32 @@ public struct SemaRules {
                 at: span
             )
             return
+        }
+    }
+
+    /// No tuple of two or more elements, no enum without a raw type, and no struct of
+    /// two or more fields unless it is `@repr(C)` or `@repr(packed)`, at any depth.
+    private func hasFixedLayout(_ typeID: TypeID) -> Bool {
+        switch types[typeID] {
+        case .tuple(let elems):
+            return elems.count < 2 && elems.allSatisfy { hasFixedLayout($0) }
+        case .optional:
+            return false
+        case .array(let elem, _):
+            return hasFixedLayout(elem)
+        case .nominal(let sym, _):
+            switch symbols[sym] {
+            case .struct(let s):
+                let ordered = s.attributes.contains { $0.name == "repr" }
+                if s.fields.count >= 2 && !ordered { return false }
+                return directHeldTypes(of: typeID).allSatisfy { hasFixedLayout($0) }
+            case .enum(let e):
+                return e.rawType != nil
+            default:
+                return true
+            }
+        default:
+            return true
         }
     }
 

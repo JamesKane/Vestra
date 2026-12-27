@@ -113,6 +113,7 @@ public struct StructSymbol: Sendable {
     public var consts: [String: SymbolID] = [:]
     public var hasDeinit: Bool = false
     public var isAssertedSendable: Bool = false
+    public var isAssertedShareable: Bool = false
     public var isBuiltin: Bool = false
 }
 
@@ -131,6 +132,7 @@ public struct EnumSymbol: Sendable {
     public var staticMethods: [String: SymbolID] = [:]
     public var consts: [String: SymbolID] = [:]
     public var isAssertedSendable: Bool = false
+    public var isAssertedShareable: Bool = false
     public var isBuiltin: Bool = false
 }
 
@@ -250,6 +252,7 @@ public final class SymbolTable {
     public let discardableProtoSym: SymbolID
     public let escapableProtoSym: SymbolID
     public let sendableProtoSym: SymbolID
+    public let shareableProtoSym: SymbolID
 
     // Built-in standard derivable protocols (§10)
     public let eqProtoSym: SymbolID
@@ -377,6 +380,7 @@ public final class SymbolTable {
         let discardableProtoSym = addBuiltinProto("Discardable")
         let escapableProtoSym = addBuiltinProto("Escapable")
         let sendableProtoSym = addBuiltinProto("Sendable")
+        let shareableProtoSym = addBuiltinProto("Shareable")
 
         // Standard derivable protocols (§10)
         let eqProtoSym = addBuiltinProto("Eq")
@@ -439,6 +443,23 @@ public final class SymbolTable {
         let volatileStoreSym = addSym(.func(vStore))
         mods[0].members["volatileStore"] = volatileStoreSym
 
+        var panicFn = FuncSymbol(
+            name: "panic",
+            visibility: .public,
+            attributes: [],
+            isComptime: false,
+            isStatic: false,
+            receiverMode: nil,
+            declFileID: dummyFile,
+            declModuleID: coreMod,
+            ownerType: nil,
+            span: dummySpan,
+            returnType: types.neverType,
+            isBuiltin: true
+        )
+        panicFn.params = [FuncParamInfo(label: nil, name: "msg", mode: .read, type: types.strConstType, hasDefault: false)]
+        mods[0].members["panic"] = addSym(.func(panicFn))
+
         var assertFn = FuncSymbol(
             name: "assert",
             visibility: .public,
@@ -487,6 +508,7 @@ public final class SymbolTable {
         self.discardableProtoSym = discardableProtoSym
         self.escapableProtoSym = escapableProtoSym
         self.sendableProtoSym = sendableProtoSym
+        self.shareableProtoSym = shareableProtoSym
         self.eqProtoSym = eqProtoSym
         self.hashProtoSym = hashProtoSym
         self.cloneProtoSym = cloneProtoSym

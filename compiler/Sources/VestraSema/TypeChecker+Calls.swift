@@ -35,6 +35,14 @@ extension TypeChecker {
                     if let exp { checkAssignable(from: got, to: exp, at: arg.span) }
                 }
                 return retTy
+            case .ptrCast:
+                diagnostics.error(.typeMismatch, "`cast` needs a type argument: `p.cast[U]()`", at: span)
+                return types.errorType
+            case .viewOf(let isMutable):
+                return checkViewOf(isMutable: isMutable, args: args, expected: expected, at: span)
+            case .atomicOp(let name, let params, let returnType):
+                checkAtomicOp(name: name, params: params, args: args, at: span)
+                return returnType
             case .volatileLoad:
                 requireBuiltinCapability(["Mmio"], operation: "`volatileLoad`", at: span)
                 if let arg = args.first {
@@ -307,6 +315,9 @@ extension TypeChecker {
                 let valTy = args.first.map { types.defaultLiteralType(checkExpr($0.expr, expected: elemExp)) } ?? types.errorType
                 return types.intern(.nominal(symbols.rawCellSym, [.type(elemExp ?? valTy)]))
             }
+            if sym == symbols.atomicSym {
+                return checkAtomicConstruction(typeArgs: typeArgs, args: args, expected: expected, at: span)
+            }
             guard case .struct(let s) = symbols[sym] else {
                 diagnostics.error(.typeMismatch, "type `\(types.format(constructedTy, symbols: symbols))` cannot be constructed by call", at: span)
                 return types.errorType
@@ -372,6 +383,115 @@ extension TypeChecker {
         default:
             diagnostics.error(.typeMismatch, "type `\(types.format(constructedTy, symbols: symbols))` cannot be constructed by call", at: span)
             return types.errorType
+        }
+    }
+
+    /// `Span.of(place)` / `MutSpan.of(&place)`: a one-element view of a place (SPEC §5.3).
+    private func checkViewOf(isMutable: Bool, args: [CallArg], expected: TypeID?, at span: SourceSpan) -> TypeID {
+        let viewSym = isMutable ? symbols.mutSpanSym : symbols.spanSym
+        let name = isMutable ? "MutSpan.of" : "Span.of"
+        guard args.count == 1, args[0].label == nil else {
+            diagnostics.error(.typeMismatch, "`\(name)` takes one place", at: span)
+            for a in args { _ = checkExpr(a.expr, expected: nil) }
+            return types.errorType
+        }
+        var elemExpected: TypeID? = nil
+        if let expected, case .nominal(let sym, let targs) = types[expected], sym == viewSym, case .type(let t) = targs.first {
+            elemExpected = t
+        }
+        let elem = types.defaultLiteralType(checkExpr(args[0].expr, expected: elemExpected))
+        switch currentAST.arena[args[0].expr].kind {
+        case .ident, .selfLower, .member, .bracketApply:
+            break
+        default:
+            diagnostics.error(.typeMismatch, "`\(name)` borrows a place, not a temporary value", at: args[0].span)
+        }
+        if isMutable != args[0].isInout {
+            diagnostics.error(.typeMismatch, isMutable ? "`MutSpan.of` borrows its place `inout`: write `&`" : "`Span.of` borrows its place `read`", at: args[0].span)
+        } else if isMutable {
+            checkMutableLValue(args[0].expr, at: args[0].span)
+        }
+        return types.intern(.nominal(viewSym, [.type(elem)]))
+    }
+
+    private func checkAtomicOp(name: String, params: [AtomicParam], args: [CallArg], at span: SourceSpan) {
+        var next = 0
+        var orders: [String: String] = [:]
+        for arg in args {
+            while next < params.count && params[next].label != arg.label && !params[next].required { next += 1 }
+            guard next < params.count, params[next].label == arg.label else {
+                diagnostics.error(.typeMismatch, "unexpected argument to atomic `\(name)`", at: arg.span)
+                _ = checkExpr(arg.expr, expected: nil)
+                continue
+            }
+            let param = params[next]
+            let got = checkExpr(arg.expr, expected: param.type)
+            checkAssignable(from: got, to: param.type, at: arg.span)
+            if let label = param.label, case .implicitMember(let order) = currentAST.arena[arg.expr].kind {
+                orders[label] = order
+            }
+            next += 1
+        }
+        if params[min(next, params.count)...].contains(where: \.required) {
+            diagnostics.error(.typeMismatch, "missing argument to atomic `\(name)`", at: span)
+        }
+        checkOrderings(name: name, orders: orders, at: span)
+    }
+
+    /// Orderings written as literals that the operation does not allow (SPEC §12.2).
+    private func checkOrderings(name: String, orders: [String: String], at span: SourceSpan) {
+        func invalid(_ message: String) {
+            diagnostics.error(.typeMismatch, message, at: span)
+        }
+        if name == "load", let o = orders["order"], o == "release" || o == "acqRel" {
+            invalid("`load` cannot take `.\(o)`")
+        }
+        if name == "store", let o = orders["order"], o == "acquire" || o == "acqRel" {
+            invalid("`store` cannot take `.\(o)`")
+        }
+        if let failure = orders["failure"] {
+            let strength = ["relaxed": 0, "acquire": 1, "release": 1, "acqRel": 2, "seqCst": 3]
+            if failure == "release" || failure == "acqRel" {
+                invalid("a failed compare-exchange cannot take `.\(failure)`")
+            } else if (strength[failure] ?? 0) > (strength[orders["success"] ?? "seqCst"] ?? 3) {
+                invalid("the failure ordering is stronger than the success ordering")
+            }
+        }
+    }
+
+    private func checkAtomicConstruction(typeArgs: [TypeArg], args: [CallArg], expected: TypeID?, at span: SourceSpan) -> TypeID {
+        var elemExpected: TypeID? = typeArgs.first.flatMap { if case .type(let t) = $0 { return t } else { return nil } }
+        if elemExpected == nil, let expected, case .nominal(let sym, let targs) = types[expected],
+           sym == symbols.atomicSym, case .type(let t) = targs.first {
+            elemExpected = t
+        }
+        guard args.count == 1 else {
+            diagnostics.error(.typeMismatch, "`Atomic` takes one value", at: span)
+            return types.errorType
+        }
+        let got = checkExpr(args[0].expr, expected: elemExpected)
+        if let elemExpected { checkAssignable(from: got, to: elemExpected, at: args[0].span) }
+        let elem = elemExpected ?? types.defaultLiteralType(got)
+        if elem != types.errorType && !isAtomicElement(elem) {
+            diagnostics.error(.typeMismatch, "`Atomic` cannot hold `\(types.format(elem, symbols: symbols))` (§12.2)", at: span)
+        }
+        return types.intern(.nominal(symbols.atomicSym, [.type(elem)]))
+    }
+
+    private func isAtomicElement(_ ty: TypeID) -> Bool {
+        switch types[ty] {
+        case .primitive(let p):
+            return p.isInteger && !p.rawValue.hasSuffix("128") || ty == types.boolType
+        case .nominal(let sym, _):
+            return sym == symbols.ptrSym || sym == symbols.mutPtrSym
+        case .optional(let inner):
+            if case .nominal(let sym, _) = types[inner] { return sym == symbols.ptrSym || sym == symbols.mutPtrSym }
+            return false
+        case .array(let elem, let count):
+            if case .int(2) = count { return elem == types.uintType }
+            return false
+        default:
+            return false
         }
     }
 }

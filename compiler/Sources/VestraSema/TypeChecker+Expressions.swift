@@ -141,8 +141,14 @@ extension TypeChecker {
                 }
                 let elseTy: TypeID
                 switch eb {
-                case .block(let b): elseTy = checkBlock(b, expected: expected ?? thenTy)
-                case .expr(let e): elseTy = checkExpr(e, expected: expected ?? thenTy)
+                case .block(let b): elseTy = checkBlock(b, expected: expected ?? nonLiteral(thenTy))
+                case .expr(let e): elseTy = checkExpr(e, expected: expected ?? nonLiteral(thenTy))
+                }
+                // A literal in the first branch takes its type from the second.
+                if expected == nil && (thenTy == types.intLiteralType || thenTy == types.floatLiteralType)
+                    && elseTy != types.neverType && elseTy != thenTy {
+                    checkAssignable(from: thenTy, to: elseTy, at: thenBlock.span)
+                    return elseTy
                 }
                 if thenTy == types.neverType { return elseTy }
                 if elseTy == types.neverType { return thenTy }
@@ -190,11 +196,13 @@ extension TypeChecker {
             var expectedParamTypes: [TypeID] = []
             var expectedRet: TypeID? = nil
             var isExpectedSendable = false
+            var isExpectedNonescaping = false
             var freshSkolems: [SymbolID] = []
 
             if let exp = expected,
-               case .function(let expSendable, _, _, let expBrands, let fnParams, _, _, let ret) = types[exp] {
+               case .function(let expSendable, _, let expNonescaping, let expBrands, let fnParams, _, _, let ret) = types[exp] {
                 isExpectedSendable = expSendable
+                isExpectedNonescaping = expNonescaping
                 let brandNames = !closureBrands.isEmpty ? closureBrands : expBrands
                 if !expBrands.isEmpty {
                     // Create fresh, unique skolem SymbolIDs for this rank-2 closure invocation (§7.4).
@@ -249,8 +257,17 @@ extension TypeChecker {
 
             // Check `@sendable` closure captures (§7.3, §7.4).
             if isExpectedSendable {
+                // A `nonescaping` closure captures by borrow, so another thread reaches
+                // the value where it is: it must be `Shareable`. Otherwise the value
+                // moves into the closure and must be `Sendable` (§7.3).
                 for (capName, capInfo) in captures {
-                    if !rules.isSendable(capInfo.type) {
+                    if isExpectedNonescaping && !rules.isShareable(capInfo.type) {
+                        diagnostics.error(
+                            .notShareable,
+                            "`@sendable` closure borrows `\(capName)`, whose type `\(types.format(capInfo.type, symbols: symbols))` is not `Shareable`",
+                            at: capInfo.span
+                        )
+                    } else if !isExpectedNonescaping && !rules.isSendable(capInfo.type) {
                         diagnostics.error(
                             .typeMismatch,
                             "`@sendable` closure cannot capture non-`Sendable` value `\(capName)` of type `\(types.format(capInfo.type, symbols: symbols))`",
@@ -519,5 +536,9 @@ extension TypeChecker {
 
         let memberTy = lookupMember(on: baseTy, name: name, exprID: exprID, at: span)
         return isOptionalChain ? types.optional(memberTy) : memberTy
+    }
+
+    private func nonLiteral(_ ty: TypeID) -> TypeID? {
+        ty == types.intLiteralType || ty == types.floatLiteralType ? nil : ty
     }
 }

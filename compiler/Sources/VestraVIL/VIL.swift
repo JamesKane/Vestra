@@ -335,6 +335,8 @@ public final class VILFunction {
     public var locals: [LocalInfo] = []
     public var blocks: [BasicBlock] = []
     public var nestedClosures: [VILFunction] = []
+    /// Bounds of the generic parameters in scope, for marker questions about them.
+    public var typeParamBounds: [SymbolID: [TypeID]] = [:]
 
     /// Records outer places borrowed by this closure (if `isClosure == true`) so caller can emit borrows!
     public var capturedOuterAccesses: [(outerName: String, mode: BorrowMode, isMoved: Bool, span: SourceSpan)] = []

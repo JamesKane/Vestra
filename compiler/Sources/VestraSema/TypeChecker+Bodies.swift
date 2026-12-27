@@ -125,10 +125,11 @@ extension TypeChecker {
                     at: st.span
                 )
             }
-            if !rules.isSendable(expected) {
+            let isThreadLocal = st.attributes.contains { $0.name == "thread_local" }
+            if !isThreadLocal && !rules.isShareable(expected) {
                 diagnostics.error(
-                    .typeMismatch,
-                    "`static` `\(st.name)` must have a `Sendable` type, found `\(types.format(expected, symbols: symbols))`",
+                    .notShareable,
+                    "`static` `\(st.name)` must have a `Shareable` type, found `\(types.format(expected, symbols: symbols))`",
                     at: st.span
                 )
             }

@@ -76,7 +76,7 @@ private func checkSources(libs: [(String, String)] = [], files: [(String, String
         }
     }
     """)])
-    #expect(diag.diagnostics.contains { $0.tag == .typeMismatch && $0.message.contains(".blue") })
+    #expect(diag.diagnostics.contains { $0.tag == .nonExhaustive && $0.message.contains(".blue") })
 }
 
 @Test func bitCastSixRulesValidation() {
@@ -142,7 +142,8 @@ private func checkSources(libs: [(String, String)] = [], files: [(String, String
     #expect(program.rules.isTrivial(ty("Owned")) == false)
     #expect(program.rules.isDiscardable(ty("Owned")) == true)
     #expect(program.rules.isDiscardable(ty("MustUse")) == false)
-    #expect(program.rules.isSendable(ty("CellWrap")) == false)
+    #expect(program.rules.isSendable(ty("CellWrap")) == true)
+    #expect(program.rules.isShareable(ty("CellWrap")) == false)
     #expect(program.rules.isSendable(ty("SafeMutex")) == true)
 }
 
@@ -369,7 +370,7 @@ private func checkSources(libs: [(String, String)] = [], files: [(String, String
     let (_, diag, _) = checkSources(files: [("send.vst", """
     module send
     struct CellHolder { public var c: RawCell[UInt32] }
-    func spawn(_ f: @sendable () -> Unit) { f() }
+    func spawn(_ f: @sendable nonescaping () -> Unit) { f() }
     func test() {
         let ok = 42
         spawn({ let _ = ok })
@@ -377,7 +378,7 @@ private func checkSources(libs: [(String, String)] = [], files: [(String, String
         spawn({ let _ = bad })
     }
     """)])
-    #expect(diag.diagnostics.filter { $0.tag == .typeMismatch }.count == 1)
+    #expect(diag.diagnostics.filter { $0.tag == .notShareable }.count == 1)
 }
 
 @Test func latestSpecStoredAuthorityMatchStmtsAndMutSpanDowngrade() {
@@ -471,4 +472,52 @@ private func checkSources(libs: [(String, String)] = [], files: [(String, String
     // Expected: bad @when predicate, forbid RawMemory on fn type, row-poly missing Mmio,
     // CopyBox[Owned] bound failure, Sub missing Base + wrong return type on b(), and brand -> dyn Tag.
     #expect(badDiag.diagnostics.count >= 7)
+}
+
+@Test func builtInViewsPointersAndAtomics() {
+    let (_, ok, okSm) = checkSources(files: [("ok.vst", """
+    module ok
+    struct Slot { let owner: Atomic[UInt64] }
+    static one: Atomic[UInt32] = Atomic(0)
+    @nopanic
+    func quotient(_ a: UInt64, _ b: UInt64) -> UInt64 { a.dividingChecked(b) ?? 0 }
+    func f() {
+        let old = one.fetchAdd(1, order: .relaxed)
+        let (done, found) = one.compareExchange(expected: old, desired: 2, success: .acqRel, failure: .acquire)
+        var n: UInt8 = 0
+        var w = MutSpan.of(&n)
+        w[0] = 1
+    }
+    """)])
+    #expect(!ok.hasErrors, "\(ok.renderAll(using: okSm))")
+
+    let (_, bad, _) = checkSources(files: [("bad.vst", """
+    module bad
+    static one: Atomic[UInt32] = Atomic(0)
+    func f() {
+        one.store(1, order: .acquire)
+        let x = one.load(order: .release)
+        let y = one.compareExchange(expected: 0, desired: 1, success: .relaxed, failure: .seqCst)
+        let n: UInt8 = 0
+        let w = MutSpan.of(&n)
+        let s = Span.of(1)
+    }
+    """)])
+    #expect(bad.diagnostics.count >= 5)
+}
+
+@Test func asNeedsAFixedLayoutButNotEqualAlignment() {
+    let (_, ok, okSm) = checkSources(files: [("ok.vst", """
+    module ok
+    @repr(C) struct Pair { let a: UInt32; let b: UInt32 }
+    func f(_ bytes: [8]UInt8) -> Pair { bytes as Pair }
+    """)])
+    #expect(!ok.hasErrors, "\(ok.renderAll(using: okSm))")
+
+    let (_, bad, _) = checkSources(files: [("bad.vst", """
+    module bad
+    struct Pair { let a: UInt32; let b: UInt32 }
+    func f(_ bytes: [8]UInt8) -> Pair { bytes as Pair }
+    """)])
+    #expect(bad.diagnostics.contains { $0.tag == .invalidCast })
 }

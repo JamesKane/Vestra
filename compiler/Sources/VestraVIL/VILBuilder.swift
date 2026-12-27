@@ -374,6 +374,7 @@ private final class FnLowerCtx {
         self.fileID = fileID
         self.moduleID = moduleID
         self.typeParamBounds = typeParamBounds
+        fn.typeParamBounds = typeParamBounds
         self.outerScopes = outerScopes
         self.currentBlock = fn.addBlock(label: "entry")
     }
@@ -840,7 +841,7 @@ private final class FnLowerCtx {
                 return LoweredValue(operand: .local(dst), type: ty, localID: dst, viewSources: srcs)
             }
             let inner = lowerExpr(innerExpr, mode: .read)
-            if !builder.program.rules.isCopyable(inner.type) {
+            if !builder.program.rules.conforms(inner.type, to: builder.program.symbols.copyableProtoSym, typeParamBounds: typeParamBounds) {
                 builder.diagnostics.error(.copyOfMoveOnly, "cannot `copy` move-only type `\(builder.program.types.format(inner.type, symbols: builder.program.symbols))` (§5.2)", at: node.span)
             }
             return inner
@@ -1107,6 +1108,20 @@ private final class FnLowerCtx {
                 localViewSources[dst] = [.staticData]
                 emit(.mintView(dest: dst, sources: [.staticData], isWritable: false, isSplitPiece: false, splitGroupID: nil, span: span))
                 return LoweredValue(operand: .local(dst), type: resultType, localID: dst, viewSources: [.staticData])
+            }
+
+            // `Span.of(place)` / `MutSpan.of(&place)`: a view of the place, like `.span()`
+            if mName == "of", args.count == 1, case .metatype(let inner) = builder.program.types[recvTy],
+               case .nominal(let sym, _) = builder.program.types[inner],
+               (sym == builder.program.symbols.spanSym || sym == builder.program.symbols.mutSpanSym)
+            {
+                let isMut = sym == builder.program.symbols.mutSpanSym
+                let argVal = lowerExpr(args[0].expr, mode: isMut ? .inout : .read)
+                let dst = makeTemp(type: resultType, span: span)
+                let srcs: [ViewSource] = argVal.place.map { [.place($0, mode: isMut ? .inoutMut : .read)] } ?? [.scope(scopeDepth)]
+                localViewSources[dst] = srcs
+                emit(.mintView(dest: dst, sources: srcs, isWritable: isMut, isSplitPiece: false, splitGroupID: nil, span: span))
+                return LoweredValue(operand: .local(dst), type: resultType, localID: dst, viewSources: srcs)
             }
 
             // `Span.raw` / `MutSpan.raw` -> tied to enclosing `with` discharge block

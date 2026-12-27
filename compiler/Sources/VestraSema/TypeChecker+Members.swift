@@ -28,12 +28,21 @@ extension TypeChecker {
             if p.isInteger {
                 if name == "addingChecked" || name == "subtractingChecked" || name == "multiplyingChecked" {
                     return types.function(
+                        isNoPanic: true,
                         params: [FnParamType(mode: .read, type: baseTy)],
                         returnType: types.intern(.tuple([baseTy, types.boolType]))
                     )
                 }
+                if name == "dividingChecked" || name == "remainderChecked" {
+                    return types.function(
+                        isNoPanic: true,
+                        params: [FnParamType(mode: .read, type: baseTy)],
+                        returnType: types.optional(baseTy)
+                    )
+                }
                 if name == "shiftedWrapping" {
                     return types.function(
+                        isNoPanic: true,
                         params: [FnParamType(mode: .read, type: types.intType)],
                         returnType: baseTy
                     )
@@ -127,8 +136,14 @@ extension TypeChecker {
                 if name == "address" {
                     return types.uintType
                 }
-                if name == "offset" {
-                    return types.function(params: [FnParamType(mode: .read, type: types.intType)], returnType: baseTy)
+                if name == "offset" || name == "byteOffset" {
+                    let ps = [FnParamType(mode: .read, type: types.intType)]
+                    pendingBuiltinCalls[exprID] = .rawMemoryOp(params: ps, returnType: baseTy, opName: "`\(name)`")
+                    return types.function(params: ps, returnType: baseTy)
+                }
+                if name == "cast" {
+                    pendingBuiltinCalls[exprID] = .ptrCast(ptrSym: sym)
+                    return types.function(returnType: types.errorType)
                 }
                 if name == "load" {
                     pendingBuiltinCalls[exprID] = .rawMemoryOp(params: [], returnType: elemTy, opName: "`load`")
@@ -155,8 +170,12 @@ extension TypeChecker {
                 let elemTy = args.first.flatMap { if case .type(let t) = $0 { return t } else { return nil } } ?? types.errorType
                 if name == "count" { return types.intType }
                 if name == "baseAddress" { return types.uintType }
+                if name == "pointer" {
+                    let ptrSym = sym == symbols.mutSpanSym ? symbols.mutPtrSym : symbols.ptrSym
+                    return types.intern(.nominal(ptrSym, [.type(elemTy)]))
+                }
                 if name == "get" {
-                    return types.function(params: [FnParamType(mode: .read, type: types.intType)], returnType: types.optional(elemTy))
+                    return types.function(isNoPanic: true, params: [FnParamType(mode: .read, type: types.intType)], returnType: types.optional(elemTy))
                 }
                 if name == "split" {
                     return types.function(params: [FnParamType(mode: .read, type: types.intType)], returnType: types.intern(.tuple([baseTy, baseTy])))
@@ -169,9 +188,13 @@ extension TypeChecker {
                 if name == "unwrap" {
                     return types.function(returnType: inner)
                 }
-                if name == "get" {
+                if name == "ptr" {
                     return types.function(returnType: types.intern(.nominal(symbols.mutPtrSym, [.type(inner)])))
                 }
+            }
+            if sym == symbols.atomicSym, case .type(let inner) = args.first,
+               let opTy = lookupAtomicOp(on: inner, name: name, exprID: exprID) {
+                return opTy
             }
 
             switch symbols[sym] {
@@ -316,6 +339,10 @@ extension TypeChecker {
                 pendingBuiltinCalls[exprID] = .rawMemoryOp(params: ps, returnType: ret, opName: "`\(sym == symbols.mutSpanSym ? "MutSpan" : "Span").raw`")
                 return types.function(params: ps, returnType: ret)
             }
+            if (sym == symbols.spanSym || sym == symbols.mutSpanSym) && name == "of" {
+                pendingBuiltinCalls[exprID] = .viewOf(isMutable: sym == symbols.mutSpanSym)
+                return types.function(returnType: types.errorType)
+            }
             if sym == symbols.typeSym && name == "of" {
                 pendingBuiltinCalls[exprID] = .typeOf
                 return types.function(returnType: types.intern(.nominal(symbols.typeSym, [])))
@@ -394,5 +421,43 @@ extension TypeChecker {
             diagnostics.error(.noMember, "type `\(types.format(inner, symbols: symbols))` has no static member `\(name)`", at: span)
             return types.errorType
         }
+    }
+
+    /// The operations of `Atomic[T]` (SPEC §12.2). `nil` if `T` has no such operation.
+    private func lookupAtomicOp(on elem: TypeID, name: String, exprID: ExprID) -> TypeID? {
+        let order = types.intern(.nominal(symbols.memoryOrderSym, []))
+        let isInteger: Bool
+        if case .primitive(let p) = types[elem] { isInteger = p.isInteger } else { isInteger = false }
+        let isBool = elem == types.boolType
+        let value = AtomicParam(label: nil, type: elem, required: true)
+        let ordering = AtomicParam(label: "order", type: order, required: false)
+        let params: [AtomicParam]
+        let result: TypeID
+        switch name {
+        case "load":
+            (params, result) = ([ordering], elem)
+        case "store":
+            (params, result) = ([value, ordering], types.unitType)
+        case "exchange":
+            (params, result) = ([value, ordering], elem)
+        case "fetchAdd", "fetchSub":
+            guard isInteger else { return nil }
+            (params, result) = ([value, ordering], elem)
+        case "fetchAnd", "fetchOr", "fetchXor":
+            guard isInteger || isBool else { return nil }
+            (params, result) = ([value, ordering], elem)
+        case "compareExchange", "compareExchangeWeak":
+            params = [
+                AtomicParam(label: "expected", type: elem, required: true),
+                AtomicParam(label: "desired", type: elem, required: true),
+                AtomicParam(label: "success", type: order, required: false),
+                AtomicParam(label: "failure", type: order, required: false),
+            ]
+            result = types.intern(.tuple([types.boolType, elem]))
+        default:
+            return nil
+        }
+        pendingBuiltinCalls[exprID] = .atomicOp(name: name, params: params, returnType: result)
+        return types.function(returnType: result)
     }
 }

@@ -147,7 +147,7 @@ extension TypeChecker {
                 }
             }
             if !sawTrue || !sawFalse {
-                diagnostics.error(.typeMismatch, "non-exhaustive `match` on `Bool`", at: span)
+                diagnostics.error(.nonExhaustive, "non-exhaustive `match` on `Bool`", at: span)
             }
 
         case .optional:
@@ -165,7 +165,7 @@ extension TypeChecker {
                 }
             }
             if !sawNil || !sawSome {
-                diagnostics.error(.typeMismatch, "non-exhaustive `match` on Optional type `\(types.format(scrutineeType, symbols: symbols))`", at: span)
+                diagnostics.error(.nonExhaustive, "non-exhaustive `match` on Optional type `\(types.format(scrutineeType, symbols: symbols))`", at: span)
             }
 
         case .nominal(let sym, _):
@@ -181,17 +181,17 @@ extension TypeChecker {
                 let missing = e.cases.map(\.name).filter { !covered.contains($0) }
                 if !missing.isEmpty {
                     diagnostics.error(
-                        .typeMismatch,
+                        .nonExhaustive,
                         "non-exhaustive `match` on enum `\(e.name)`: missing case(s) \(missing.map { ".\($0)" }.joined(separator: ", "))",
                         at: span
                     )
                 }
             } else {
-                diagnostics.error(.typeMismatch, "non-exhaustive `match` on `\(types.format(scrutineeType, symbols: symbols))`; add a `default:` arm", at: span)
+                diagnostics.error(.nonExhaustive, "non-exhaustive `match` on `\(types.format(scrutineeType, symbols: symbols))`; add a `default:` arm", at: span)
             }
 
         default:
-            diagnostics.error(.typeMismatch, "non-exhaustive `match` on `\(types.format(scrutineeType, symbols: symbols))`; add a `default:` arm", at: span)
+            diagnostics.error(.nonExhaustive, "non-exhaustive `match` on `\(types.format(scrutineeType, symbols: symbols))`; add a `default:` arm", at: span)
         }
     }
 }

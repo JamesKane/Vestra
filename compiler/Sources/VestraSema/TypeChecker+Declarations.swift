@@ -526,25 +526,32 @@ extension TypeChecker {
 
         let isAsserted = ext.attributes.contains { $0.name == "asserted" }
         let isRetroactive = ext.attributes.contains { $0.name == "retroactive" }
-        let conformsSendable = ext.conformances.contains { confExpr in
-            if case .named(let path, _) = currentAST.arena[confExpr].kind {
-                return path.joined == "Sendable"
+        let assertedMarkers: Set<String> = Set(ext.conformances.compactMap { confExpr in
+            if case .named(let path, _) = currentAST.arena[confExpr].kind,
+               path.joined == "Sendable" || path.joined == "Shareable" {
+                return path.joined
             }
-            return false
-        }
-        if isAsserted && conformsSendable, let targetSym = ownerSym {
+            return nil
+        })
+        if isAsserted && !assertedMarkers.isEmpty, let targetSym = ownerSym {
             if let rawMemSym = symbols.builtinCapabilities["RawMemory"],
                isCapabilityForbidden(types.intern(.nominal(rawMemSym, []))) {
                 diagnostics.error(
                     .forbiddenCapability,
-                    "`@asserted extension ...: Sendable` is forbidden in this module (`forbid RawMemory`)",
+                    "an `@asserted` `Sendable` or `Shareable` conformance is forbidden in this module (`forbid RawMemory`)",
                     at: ext.span
                 )
             }
             symbols.updateSymbol(targetSym) { kind in
                 switch kind {
-                case .struct(var s): s.isAssertedSendable = true; kind = .struct(s)
-                case .enum(var e): e.isAssertedSendable = true; kind = .enum(e)
+                case .struct(var s):
+                    if assertedMarkers.contains("Sendable") { s.isAssertedSendable = true }
+                    if assertedMarkers.contains("Shareable") { s.isAssertedShareable = true }
+                    kind = .struct(s)
+                case .enum(var e):
+                    if assertedMarkers.contains("Sendable") { e.isAssertedSendable = true }
+                    if assertedMarkers.contains("Shareable") { e.isAssertedShareable = true }
+                    kind = .enum(e)
                 default: break
                 }
             }

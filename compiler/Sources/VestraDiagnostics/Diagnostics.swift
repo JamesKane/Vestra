@@ -29,6 +29,8 @@ public enum DiagnosticTag: String, Sendable, CaseIterable {
     case slotNotEmpty = "slot-not-empty"
     case viewEscapes = "view-escapes"
     case unimplemented = "unimplemented"
+    case notShareable = "not-shareable"
+    case nonExhaustive = "non-exhaustive"
 }
 
 public struct DiagnosticLabel: Sendable, Hashable {

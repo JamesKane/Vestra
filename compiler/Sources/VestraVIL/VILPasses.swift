@@ -314,7 +314,7 @@ public final class VILVerifier {
                 checkPlaceInitialized(p, state: state, fn: fn, at: span)
                 if explicit {
                     let pTy = resolvePlaceType(p, in: fn)
-                    if !program.rules.isCopyable(pTy) {
+                    if !program.rules.conforms(pTy, to: program.symbols.copyableProtoSym, typeParamBounds: fn.typeParamBounds) {
                         diagnostics.error(
                             .copyOfMoveOnly,
                             "cannot `copy` move-only value `\(formatPlace(p, in: fn))` of type `\(program.types.format(pTy, symbols: program.symbols))` (§5.2)",

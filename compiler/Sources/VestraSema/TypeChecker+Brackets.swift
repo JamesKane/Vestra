@@ -17,6 +17,14 @@ extension TypeChecker {
             return types.function(returnType: targetTy)
         }
 
+        // `p.cast[U]()`
+        if case .ptrCast(let ptrSym) = pendingBuiltinCalls[baseExpr] {
+            let elemTy = args.first.map { resolveBracketArgAsType($0) } ?? types.errorType
+            let result = types.intern(.nominal(ptrSym, [.type(elemTy)]))
+            pendingBuiltinCalls[exprID] = .rawMemoryOp(params: [], returnType: result, opName: "`cast`")
+            return types.function(returnType: result)
+        }
+
         // 2. Generic nominal type instantiation: `Ptr[UInt32]`, `RwReg[GPU_RCSU + 0x218]`
         if case .metatype(let inner) = types[baseTy], case .nominal(let sym, _) = types[inner] {
             let resolvedArgs = args.map { resolveBracketArgAsTypeArg($0) }
