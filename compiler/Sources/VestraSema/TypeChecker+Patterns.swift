@@ -39,6 +39,7 @@ extension TypeChecker {
             }
         case .ident(let name), .letBinding(let name):
             bindLocal(name, type: type, isMutable: isMutable)
+            localFunctions[name] = nil
         case .tuple(let subpats):
             if case .tuple(let elemTys) = types[type] {
                 if subpats.count != elemTys.count {

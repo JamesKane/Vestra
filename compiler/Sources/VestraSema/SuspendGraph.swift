@@ -1,0 +1,144 @@
+import VestraCore
+import VestraDiagnostics
+import VestraSyntax
+
+// §12.7: recursion among suspending functions is an error, since the stack they
+// need would have no bound. That includes recursion through a closure.
+//
+// Sema records what each body calls and which function values go where; this
+// works out which parameters are called on the caller's stack and looks for a
+// cycle of suspending calls. A call through a budget, whose body is unknown, adds
+// no edge: the budget is checked instead.
+
+/// A body that runs on a stack.
+enum SuspendNode: Hashable {
+    case function(SymbolID)
+    case closure(FileID, ExprID)
+}
+
+/// A function value, where it can be told which.
+enum FlowValue: Hashable {
+    case body(SuspendNode)
+    case parameter(SymbolID, Int)
+}
+
+struct FlowEvent {
+    enum Kind {
+        case call(SymbolID)
+        case invoke(FlowValue)
+        case pass(to: SymbolID, index: Int, value: FlowValue)
+    }
+    let from: SuspendNode
+    let kind: Kind
+    let span: SourceSpan
+}
+
+extension TypeChecker {
+    /// What an expression is, as a function value.
+    func flowValue(_ expr: ExprID) -> FlowValue? {
+        switch currentAST.arena[expr].kind {
+        case .closure:
+            return .body(.closure(currentFile, expr))
+        case .ident(let name):
+            if lookupLocal(name) != nil { return localFunctions[name] }
+            if let sym = calleeFuncSymbol[expr] { return .body(.function(sym)) }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    func noteFlow(_ calleeExpr: ExprID, _ args: [CallArg], at span: SourceSpan) {
+        guard let from = currentNode else { return }
+        func add(_ kind: FlowEvent.Kind) { flowEvents.append(FlowEvent(from: from, kind: kind, span: span)) }
+        if let callee = calleeFuncSymbol[calleeExpr] {
+            add(.call(callee))
+            for (i, arg) in args.enumerated() {
+                if let value = flowValue(arg.expr) { add(.pass(to: callee, index: i, value: value)) }
+            }
+        } else {
+            // A function value, or a field or `dyn` method: what it is given may be called.
+            if let value = flowValue(calleeExpr) { add(.invoke(value)) }
+            for arg in args {
+                if let value = flowValue(arg.expr) { add(.invoke(value)) }
+            }
+        }
+    }
+
+    func checkSuspendingRecursion() {
+        // The parameters each node calls on its own stack, its closures included.
+        var called: [SuspendNode: Set<FlowValue>] = [:]
+        func invokes(_ function: SymbolID, _ index: Int) -> Bool {
+            // No built-in calls a function it is given on the caller's stack:
+            // `Fiber.start` gives it one of its own and `stackSize` only measures it.
+            if case .func(let f) = symbols[function], f.isBuiltin { return false }
+            // Without a body, what it is given is taken to be called.
+            if !functionsWithBody.contains(function) { return true }
+            return called[.function(function), default: []].contains(.parameter(function, index))
+        }
+        /// What a call or a value leads to on the same stack.
+        func target(_ event: FlowEvent) -> FlowValue? {
+            switch event.kind {
+            case .call(let callee): return .body(.function(callee))
+            case .invoke(let value): return value
+            case .pass(let callee, let index, let value): return invokes(callee, index) ? value : nil
+            }
+        }
+        var changed = true
+        while changed {
+            changed = false
+            for event in flowEvents {
+                var found: Set<FlowValue> = []
+                switch target(event) {
+                case .parameter(let f, let i): found = [.parameter(f, i)]
+                case .body(.closure(let file, let expr)): found = called[.closure(file, expr)] ?? []
+                default: break
+                }
+                for value in found where called[event.from, default: []].insert(value).inserted {
+                    changed = true
+                }
+            }
+        }
+
+        var edges: [SuspendNode: [(to: SuspendNode, span: SourceSpan)]] = [:]
+        var order: [SuspendNode] = []
+        for event in flowEvents {
+            guard suspendingCalls.contains(event.span) || maybeSuspendingCalls.contains(event.span),
+                  case .body(let to) = target(event) else { continue }
+            if edges[event.from] == nil { order.append(event.from) }
+            edges[event.from, default: []].append((to, event.span))
+        }
+
+        func describe(_ node: SuspendNode) -> String {
+            if case .function(let sym) = node, case .func(let f) = symbols[sym] { return "`\(f.name)`" }
+            return "a closure"
+        }
+        var done: Set<SuspendNode> = []
+        var path: [(node: SuspendNode, span: SourceSpan?)] = []
+        var reported: Set<SourceSpan> = []
+        func visit(_ node: SuspendNode, via span: SourceSpan?) {
+            path.append((node, span))
+            for edge in edges[node] ?? [] {
+                if let start = path.firstIndex(where: { $0.node == edge.to }) {
+                    guard reported.insert(edge.span).inserted else { continue }
+                    let chain = (path[start...].map { describe($0.node) } + [describe(edge.to)]).joined(separator: " → ")
+                    let spans = path[(start + 1)...].compactMap(\.span) + [edge.span]
+                    if spans.allSatisfy({ suspendingCalls.contains($0) }) {
+                        diagnostics.error(.suspendingRecursion, "suspending functions may not recurse: \(chain) (§12.7)", at: edge.span)
+                    } else {
+                        diagnostics.error(.unimplemented, "recursion that may suspend, \(chain), is not yet checked at each instantiation by this compiler", at: edge.span)
+                    }
+                } else if !done.contains(edge.to) {
+                    visit(edge.to, via: edge.span)
+                }
+            }
+            path.removeLast()
+            done.insert(node)
+        }
+        // Functions first, in the order they call, so that the report is stable.
+        for node in order where !done.contains(node) {
+            if case .function = node { visit(node, via: nil) }
+        }
+        for node in order where !done.contains(node) { visit(node, via: nil) }
+    }
+}

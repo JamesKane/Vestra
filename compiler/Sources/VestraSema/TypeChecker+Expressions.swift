@@ -274,6 +274,9 @@ extension TypeChecker {
             scopeDepthAtClosure.append(scopes.count)
             pushScope()
             var paramFnTypes: [FnParamType] = []
+            let savedNode = currentNode, savedFunctions = localFunctions
+            currentNode = .closure(currentFile, exprID)
+            for name in params { localFunctions[name] = nil }
             for (i, pName) in params.enumerated() {
                 var pTy = i < expectedParamTypes.count ? expectedParamTypes[i] : types.errorType
                 var mode: ParamMode = i < expectedModes.count ? expectedModes[i] : .read
@@ -351,6 +354,8 @@ extension TypeChecker {
             shownInErrorSet = savedShown
             deferLoopBase = savedDeferBase
             activeCapabilities = savedCaps
+            currentNode = savedNode
+            localFunctions = savedFunctions
             popScope()
             _ = scopeDepthAtClosure.popLast()
             let captures = captureStack.popLast() ?? [:]

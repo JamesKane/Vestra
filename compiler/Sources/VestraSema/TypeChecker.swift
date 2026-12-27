@@ -62,6 +62,11 @@ public final class TypeChecker {
     var handledStack: Set<SourceSpan> = []
     /// The `asm` blocks of the closure being checked (§12.7).
     var asmHere: [SourceSpan] = []
+    /// What `SuspendGraph` is built from.
+    var flowEvents: [FlowEvent] = []
+    var currentNode: SuspendNode? = nil
+    var localFunctions: [String: FlowValue] = [:]
+    var functionsWithBody: Set<SymbolID> = []
     /// Where a protocol is used as `dyn P` or as a capability (§7.3).
     var dynamicUses: [(protocolSym: SymbolID, span: SourceSpan)] = []
     var handledDisjoint: Set<SourceSpan> = []
@@ -167,6 +172,7 @@ public final class TypeChecker {
         checkThreadboundPlacement(libFiles + sourceFiles)
         checkWritableResults(libFiles + sourceFiles)
         checkSuspendingRequirementsHaveBudgets()
+        checkSuspendingRecursion()
 
         return TypedProgram(
             target: target,

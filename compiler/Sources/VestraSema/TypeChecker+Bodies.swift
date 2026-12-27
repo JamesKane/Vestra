@@ -212,9 +212,16 @@ extension TypeChecker {
         reportedWithoutDrop = false
         activeCapabilities = Dictionary(fSym.capabilities.map { ($0.cap, $0.isInout) }, uniquingKeysWith: { $0 || $1 })
 
+        let savedNode = currentNode, savedFunctions = localFunctions
+        currentNode = .function(symID)
+        localFunctions = [:]
+        functionsWithBody.insert(symID)
+        defer { currentNode = savedNode; localFunctions = savedFunctions }
+
         pushScope()
-        for p in fSym.params {
+        for (i, p) in fSym.params.enumerated() {
             bindLocal(p.name, type: p.type, isMutable: p.mode == .inout)
+            localFunctions[p.name] = .parameter(symID, i)
         }
         asmHere = []
         let bodyTy = checkBlock(body, expected: fSym.returnType)
@@ -337,7 +344,12 @@ extension TypeChecker {
                 checkAssignable(from: rawValTy, to: annotated, at: currentAST.arena[valExpr].span)
                 checkFunctionValueViewBounds(exprID: valExpr, targetType: annotated, at: currentAST.arena[valExpr].span)
             }
+            let value = flowValue(valExpr)
             bindPattern(pat, type: finalTy, isMutable: isMut)
+            switch currentAST.arena[pat].kind {
+            case .ident(let name), .letBinding(let name): localFunctions[name] = value
+            default: break
+            }
             return types.unitType
 
         case .discard(let expr):

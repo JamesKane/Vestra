@@ -315,6 +315,7 @@ extension TypeChecker {
         }
         requireRow(calleeRow, at: span)
         noteSuspension(calleeRow, at: span)
+        noteFlow(calleeExpr, args, at: span)
 
         // A call of a `throws(E)` function yields `Result[T, E]` (§9).
         let calleeThrows = fnThrowsTy.flatMap { types.errorSet([rules.substitute($0, with: inferredSubst)]) }

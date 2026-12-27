@@ -953,3 +953,34 @@ struct Guard { var n: Int
         #expect(diags.diagnostics.contains { $0.tag == tag }, "\(body)")
     }
 }
+
+@Test func suspendingFunctionsMayNotRecurse() {
+    let prelude = """
+    module s5
+    func tick() using Suspend { Fiber.pause() }
+    func run(_ f: nonescaping () using Suspend -> Unit) using Suspend { f() }
+    func pass(_ f: nonescaping () using Suspend -> Unit) using Suspend { run(f) }
+    func drop(_ f: nonescaping () using Suspend -> Unit) using Suspend { tick() }
+
+    """
+    let good = [
+        "func a(_ n: Int) { if n > 0 { a(n - 1) } }",
+        "func a() using Suspend { run({ tick() }) }",
+        "func a() using Suspend { drop({ a() }) }",
+    ]
+    let bad = [
+        "func a() using Suspend { a() }",
+        "func a() using Suspend { b() }\nfunc b() using Suspend { a() }",
+        "func a() using Suspend { pass({ a() }) }",
+        "func a() using Suspend { run(a) }",
+        "func a() using Suspend { let g: nonescaping () using Suspend -> Unit = { a() }\n run(g) }",
+    ]
+    for body in good {
+        let (_, diags, sm) = checkSources(files: [("s5.vst", prelude + body)])
+        #expect(!diags.hasErrors, "\(body): \(diags.renderAll(using: sm))")
+    }
+    for body in bad {
+        let (_, diags, _) = checkSources(files: [("s5.vst", prelude + body)])
+        #expect(diags.diagnostics.contains { $0.tag == .suspendingRecursion }, "\(body)")
+    }
+}
