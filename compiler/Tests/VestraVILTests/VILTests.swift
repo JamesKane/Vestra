@@ -805,3 +805,21 @@ extension VILTests {
         #expect(checkVIL(prelude + "func g[T: Item](_ x: T, _ v: T.V) -> Int { f(x, v) }").2.hasErrors)
     }
 }
+
+extension VILTests {
+    @Test func asmBehindARowIsCheckedWhereItSuspends() {
+        let prelude = """
+        module m
+        func inner[using C](_ f: nonescaping () using C -> Unit) using C {
+          // Safety: test
+          with Asm { asm { "nop" } }
+          f()
+        }
+        func outer[using C](_ f: nonescaping () using C -> Unit) using C { inner(f) }
+        func wait() using Suspend {}
+
+        """
+        #expect(!checkVIL(prelude + "func plain() { outer({ }) }").2.hasErrors)
+        #expect(checkVIL(prelude + "func bad() using Suspend { outer({ wait() }) }").2.hasErrors)
+    }
+}

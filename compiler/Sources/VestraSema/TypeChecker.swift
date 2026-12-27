@@ -122,6 +122,8 @@ public final class TypeChecker {
     /// Whether an error-set parameter may be named here.
     var allowsErrorSetParam = false
     var allowsRowProjection = false
+    /// The `asm` of a body that suspends only for some instantiations (§12.7).
+    var conditionalAsm: [SuspendNode: SourceSpan] = [:]
     var whereRequirements: [SymbolID: [WhereRequirement]] = [:]
     var elementAccessors: [ElementAccessorKey: SymbolID] = [:]
     /// Inside a `defer` block: how many loops enclose it (§5.5).

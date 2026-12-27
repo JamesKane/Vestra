@@ -101,6 +101,28 @@ extension TypeChecker {
         }
     }
 
+    /// A body whose row has a variable may hold `asm`, itself or through what it
+    /// calls, and then no instantiation of it may suspend.
+    private func checkConditionalAsm(_ target: (FlowEvent) -> FlowValue?) {
+        var holds = conditionalAsm
+        var changed = true
+        while changed {
+            changed = false
+            for event in flowEvents where maybeSuspendingCalls.contains(event.span) && holds[event.from] == nil {
+                if case .body(let to) = target(event), let asm = holds[to] {
+                    holds[event.from] = asm
+                    changed = true
+                }
+            }
+        }
+        var reported: Set<SourceSpan> = []
+        for event in flowEvents where suspendingCalls.contains(event.span) {
+            if case .body(let to) = target(event), holds[to] != nil, reported.insert(event.span).inserted {
+                diagnostics.error(.asmInSuspending, "this call suspends, into a function that holds an `asm` block (§12.7)", at: event.span)
+            }
+        }
+    }
+
     func checkSuspendingRecursion() {
         // The parameters each node calls on its own stack, its closures included.
         var called: [SuspendNode: Set<FlowValue>] = [:]
@@ -120,6 +142,7 @@ extension TypeChecker {
             case .pass(let callee, let index, let value): return invokes(callee, index) ? value : nil
             }
         }
+        defer { checkConditionalAsm(target) }
         var changed = true
         while changed {
             changed = false

@@ -355,8 +355,8 @@ extension TypeChecker {
         for span in asmHere {
             if isSuspending {
                 diagnostics.error(.asmInSuspending, "an `asm` block may not be in a suspending function: put it in an ordinary one (§12.7)", at: span)
-            } else if row.contains(where: { if isAbstractMember($0.cap) { return true }; return false }) {
-                unimplemented("`asm` in a function that may suspend, checked at each instantiation", at: span)
+            } else if row.contains(where: { isAbstractMember($0.cap) }), let node = currentNode {
+                conditionalAsm[node] = span
             }
         }
         asmHere = []
