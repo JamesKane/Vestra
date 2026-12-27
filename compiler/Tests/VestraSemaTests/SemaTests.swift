@@ -1123,3 +1123,18 @@ struct Guard { var n: Int
     """)])
     #expect(!ok.hasErrors, "\(ok.renderAll(using: sm))")
 }
+
+@Test func typeAliasesAreTransparent() {
+    let (_, ok, sm) = checkSources(files: [("ok.vst", """
+    module ok
+    typealias Two[T] = (T, T)
+    typealias P = Point
+    struct Point { let x: Int }
+    func f(_ b: Two[UInt8]) -> (UInt8, UInt8) { b }
+    func g() -> Int { let p: P = P(x: 1)
+     p.x }
+    """)])
+    #expect(!ok.hasErrors, "\(ok.renderAll(using: sm))")
+    let (_, bad, _) = checkSources(files: [("bad.vst", "module bad\ntypealias L = L\nfunc k(_ a: L) {}")])
+    #expect(bad.hasErrors)
+}

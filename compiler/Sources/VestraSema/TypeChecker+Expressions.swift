@@ -675,6 +675,8 @@ extension TypeChecker {
             return funcType(of: f, subst: [:])
         case .const(let c):
             return c.type
+        case .typeAlias(let a) where a.genericParams.isEmpty:
+            return types.intern(.metatype(expandAlias(sym, [], at: currentAST.arena[exprID].span)))
         case .staticVar(let s):
             if s.isThreadLocal {
                 diagnostics.error(.typeMismatch, "a `@thread_local static` is reached only by `\(s.name).access(f)` (§4.3)", at: currentAST.arena[exprID].span)

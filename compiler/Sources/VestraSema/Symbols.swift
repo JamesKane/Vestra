@@ -219,7 +219,17 @@ public struct StaticSymbol: Sendable {
     public var isExtern: Bool = false
 }
 
+public struct TypeAliasSymbol: Sendable {
+    public let name: String
+    public let visibility: Visibility
+    public let declFileID: FileID
+    public let declModuleID: ModuleID
+    public let decl: TypeAliasDecl
+    public var genericParams: [GenericParamInfo] = []
+}
+
 public enum SymbolKind: Sendable {
+    case typeAlias(TypeAliasSymbol)
     case `struct`(StructSymbol)
     case `enum`(EnumSymbol)
     case `protocol`(ProtocolSymbol)
@@ -678,6 +688,7 @@ public final class SymbolTable {
 
     public func name(of id: SymbolID) -> String {
         switch symbols[Int(id.rawValue)] {
+        case .typeAlias(let a): return a.name
         case .struct(let s): return s.name
         case .enum(let e): return e.name
         case .protocol(let p): return p.name
@@ -693,6 +704,7 @@ public final class SymbolTable {
 
     public func visibilityAndOrigin(of id: SymbolID) -> (Visibility, FileID, ModuleID)? {
         switch symbols[Int(id.rawValue)] {
+        case .typeAlias(let a): return (a.visibility, a.declFileID, a.declModuleID)
         case .struct(let s): return (s.visibility, s.declFileID, s.declModuleID)
         case .enum(let e): return (e.visibility, e.declFileID, e.declModuleID)
         case .protocol(let p): return (p.visibility, p.declFileID, p.declModuleID)

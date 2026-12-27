@@ -41,6 +41,8 @@ public final class TypeChecker {
     var isInComptimeContext: Bool = false
     var isInReflectiveDefault: Bool = false
     var currentReturnType: TypeID
+    /// The aliases being expanded, to catch one defined in terms of itself.
+    var expandingAliases: Set<SymbolID> = []
     /// The literal about to be negated, and the place about to be assigned.
     var negatedLiteral: ExprID?
     var assignedPlace: ExprID?

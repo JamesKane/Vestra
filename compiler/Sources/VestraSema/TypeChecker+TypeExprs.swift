@@ -44,6 +44,16 @@ extension TypeChecker {
             guard let symID = resolveTypeSymbol(path: path, span: node.span) else {
                 return types.errorType
             }
+            if case .typeAlias = symbols[symID] {
+                let arguments: [TypeArg] = gargs.compactMap { garg in
+                    switch garg.kind {
+                    case .type(let t): return .type(resolveType(t))
+                    case .expr(let e): return evalConstExpr(e).map { .const($0) }
+                    default: return nil
+                    }
+                }
+                return expandAlias(symID, arguments, at: node.span)
+            }
             if symID == symbols.atomicSym, gargs.count == 1, case .type(let inner) = gargs[0].kind {
                 checkAtomicElement(resolveType(inner), at: node.span)
             }
@@ -313,7 +323,7 @@ extension TypeChecker {
         }
 
         switch symbols[sym] {
-        case .struct, .enum, .protocol, .builtinCapability, .genericTypeParam, .capabilityRowParam:
+        case .struct, .enum, .protocol, .builtinCapability, .genericTypeParam, .capabilityRowParam, .typeAlias:
             return sym
         default:
             diagnostics.error(.typeMismatch, "`\(displayName)` is not a type", at: span)

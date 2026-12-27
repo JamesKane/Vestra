@@ -64,8 +64,13 @@ extension TypeChecker {
     func collectTopLevelDecl(_ declID: DeclID, in ast: SourceFileAST, moduleID: ModuleID) {
         let node = ast.arena[declID]
         switch node.kind {
-        case .typeAlias:
-            unimplemented("`typealias`", at: node.span)
+        case .typeAlias(let alias):
+            var sym = TypeAliasSymbol(
+                name: alias.name, visibility: alias.visibility, declFileID: ast.fileID, declModuleID: moduleID, decl: alias)
+            sym.genericParams = collectGenericParamSymbols(alias.generics)
+            let id = symbols.addSymbol(.typeAlias(sym))
+            registerTopLevel(id, named: alias.name, in: moduleID, attrs: alias.attributes, at: alias.span)
+            declSymbols[ast.fileID]?[declID] = id
 
         case .moduleAsm:
             unimplemented("module-level `asm`", at: node.span)
