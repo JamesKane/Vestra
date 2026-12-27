@@ -1167,6 +1167,10 @@ private final class FnLowerCtx {
         switchToBlock(headerBB)
         let loopID = nextLoopID; nextLoopID += 1
         emit(.loopHead(id: loopID, span: span))
+        // A temporary iterator is used again by each step (§7.5).
+        if yielded != nil, iterVal.place == nil, let iterator = iterVal.localID {
+            emit(.readPlace(Place(root: iterator), span: span))
+        }
         terminate(.condBr(thenBlock: bodyBB, elseBlock: exitBB))
 
         switchToBlock(bodyBB)
