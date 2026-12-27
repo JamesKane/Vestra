@@ -518,11 +518,24 @@ public struct SemaRules {
             if sym == symbols.atomicSym { return holds(typeArgs, false, &seen) }
             if sym == symbols.spanSym { return holds(typeArgs, true, &seen) }
             if sym == symbols.mutSpanSym { return holds(typeArgs, key.asShared, &seen) }
+            // A failed test must leave nothing marked as visited.
+            func meets(_ needs: [AssertedNeed], _ visited: Set<ThreadSafetyKey>) -> Bool {
+                var seen = visited
+                return needs.allSatisfy { need in
+                    guard need.argument < typeArgs.count else { return false }
+                    let argument = typeArgs[need.argument]
+                    if need.marker == symbols.sendableProtoSym { return holds([argument], false, &seen) }
+                    if need.marker == symbols.shareableProtoSym { return holds([argument], true, &seen) }
+                    return conforms(argument, to: need.marker)
+                }
+            }
             switch symbols[sym] {
             case .struct(let s):
-                if key.asShared ? s.isAssertedShareable : s.isAssertedSendable { return true }
+                if (key.asShared ? s.isAssertedShareable : s.isAssertedSendable),
+                   meets(key.asShared ? s.assertedShareableNeeds : s.assertedSendableNeeds, seen) { return true }
             case .enum(let e):
-                if key.asShared ? e.isAssertedShareable : e.isAssertedSendable { return true }
+                if (key.asShared ? e.isAssertedShareable : e.isAssertedSendable),
+                   meets(key.asShared ? e.assertedShareableNeeds : e.assertedSendableNeeds, seen) { return true }
             default:
                 break
             }

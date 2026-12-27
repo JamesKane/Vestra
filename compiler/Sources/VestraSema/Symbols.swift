@@ -115,7 +115,15 @@ public struct StructSymbol: Sendable {
     public var hasDeinit: Bool = false
     public var isAssertedSendable: Bool = false
     public var isAssertedShareable: Bool = false
+    public var assertedSendableNeeds: [AssertedNeed] = []
+    public var assertedShareableNeeds: [AssertedNeed] = []
     public var isBuiltin: Bool = false
+}
+
+/// A bound an `@asserted` conformance puts on one of the type's arguments (§7.3).
+public struct AssertedNeed: Sendable {
+    public let argument: Int
+    public let marker: SymbolID
 }
 
 public struct EnumSymbol: Sendable {
@@ -134,6 +142,8 @@ public struct EnumSymbol: Sendable {
     public var consts: [String: SymbolID] = [:]
     public var isAssertedSendable: Bool = false
     public var isAssertedShareable: Bool = false
+    public var assertedSendableNeeds: [AssertedNeed] = []
+    public var assertedShareableNeeds: [AssertedNeed] = []
     public var isBuiltin: Bool = false
 }
 

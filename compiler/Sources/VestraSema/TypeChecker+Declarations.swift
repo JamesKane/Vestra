@@ -516,8 +516,30 @@ extension TypeChecker {
         symbols.updateSymbol(symID) { $0 = .protocol(sym) }
     }
 
+    /// The bounds a generic extension states, against the arguments of its target.
+    private func assertedNeeds(of ext: ExtensionDecl) -> [AssertedNeed] {
+        guard case .named(_, let targetArgs) = currentAST.arena[ext.targetType].kind else { return [] }
+        var needs: [AssertedNeed] = []
+        for generic in ext.generics {
+            guard case .type(let name, let bound) = generic.kind,
+                  let position = targetArgs.firstIndex(where: { arg in
+                      guard case .type(let t) = arg.kind, case .named(let path, _) = currentAST.arena[t].kind else { return false }
+                      return path.joined == name
+                  })
+            else {
+                unimplemented("a generic `extension` whose parameters are not the target's arguments", at: ext.span)
+                continue
+            }
+            for marker in resolveBounds(bound) {
+                if case .nominal(let sym, _) = types[marker] { needs.append(AssertedNeed(argument: position, marker: sym)) }
+            }
+        }
+        return needs
+    }
+
     func resolveExtensionDecl(_ ext: ExtensionDecl) {
-        if !ext.generics.isEmpty {
+        // Of generic extensions, only an `@asserted` marker conformance is checked.
+        if !ext.generics.isEmpty && !(ext.members.isEmpty && ext.attributes.contains { $0.name == "asserted" }) {
             unimplemented("a generic `extension`", at: ext.span)
         }
         let savedGen = pushExtensionGenericScope(for: ext.targetType)
@@ -559,15 +581,16 @@ extension TypeChecker {
                     at: ext.span
                 )
             }
+            let needs = assertedNeeds(of: ext)
             symbols.updateSymbol(targetSym) { kind in
                 switch kind {
                 case .struct(var s):
-                    if assertedMarkers.contains("Sendable") { s.isAssertedSendable = true }
-                    if assertedMarkers.contains("Shareable") { s.isAssertedShareable = true }
+                    if assertedMarkers.contains("Sendable") { s.isAssertedSendable = true; s.assertedSendableNeeds = needs }
+                    if assertedMarkers.contains("Shareable") { s.isAssertedShareable = true; s.assertedShareableNeeds = needs }
                     kind = .struct(s)
                 case .enum(var e):
-                    if assertedMarkers.contains("Sendable") { e.isAssertedSendable = true }
-                    if assertedMarkers.contains("Shareable") { e.isAssertedShareable = true }
+                    if assertedMarkers.contains("Sendable") { e.isAssertedSendable = true; e.assertedSendableNeeds = needs }
+                    if assertedMarkers.contains("Shareable") { e.isAssertedShareable = true; e.assertedShareableNeeds = needs }
                     kind = .enum(e)
                 default: break
                 }

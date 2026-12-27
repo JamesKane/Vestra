@@ -872,3 +872,20 @@ struct Guard { var n: Int
     let (_, bad, _) = checkSources(files: [("m.vst", prelude + "do { return try body() }\n catch Stop(let c) { throw Other(n: 1) }\n catch { }\n try body() }")])
     #expect(bad.hasErrors)
 }
+
+@Test func anAssertedExtensionKeepsItsBounds() {
+    let prelude = """
+    module m
+    struct Raw { let p: MutPtr[Int] }
+    struct Box[T] { let p: MutPtr[Int]
+        let v: T? }
+    // Safety: nothing is ever read through `p`.
+    @asserted extension[T: Shareable] Box[T]: Shareable {}
+    func need[V: Shareable](_ v: V) {}
+
+    """
+    let (_, diags, sm) = checkSources(files: [("m.vst", prelude + "func f(_ b: Box[Int]) { need(b) }")])
+    #expect(!diags.hasErrors, "\(diags.renderAll(using: sm))")
+    let (_, bad, _) = checkSources(files: [("m.vst", prelude + "func f(_ b: Box[Raw]) { need(b) }")])
+    #expect(bad.hasErrors)
+}
