@@ -113,4 +113,18 @@ struct OwnershipAuditTests {
         let same = "protocol Same { comptime func same(_ o: Self) -> Bool { for f in Type.of(Self).fields { if self[f] != o[f] { return false } }\n true } }\n"
         #expect(accepted(same + "struct P { let a: Int; let b: Bool }\nderive(Same) for P"))
     }
+
+    @Test("An arm the unguarded arms above it cover is rejected")
+    func coveredArm() {
+        func f(_ arms: String, _ type: String = "Int") -> Bool {
+            accepted("func f(_ x: \(type), _ c: Bool) -> Int { match x {\n\(arms)\n} }")
+        }
+        #expect(f("case 1: 1\ncase 1 | 2: 2\ndefault: 0"))
+        #expect(!f("case 1: 1\ncase 0x1: 2\ndefault: 0"))
+        #expect(f("case 1 where c: 1\ncase 1: 2\ndefault: 0"))
+        #expect(!f("case let y: y\ndefault: 0"))
+        #expect(!f("case true: 1\ncase false: 2\ndefault: 0", "Bool"))
+        #expect(!f("case (true, _): 1\ncase (false, _): 2\ncase (_, true): 3", "(Bool, Bool)"))
+        #expect(f("case (true, _): 1\ncase (_, true): 2\ncase (false, false): 3", "(Bool, Bool)"))
+    }
 }

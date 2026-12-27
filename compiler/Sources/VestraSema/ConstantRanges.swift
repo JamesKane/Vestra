@@ -74,7 +74,7 @@ extension TypeChecker {
     /// A constant index names an element the array has.
     func checkConstantIndex(_ index: ExprID, of count: Int) {
         guard !isInComptimeContext, let value = exactValue(index), value < 0 || value >= Decimal(count) else { return }
-        diagnostics.error(.typeMismatch, "index \(value) is out of bounds for an array of \(count) (§4.1)", at: currentAST.arena[index].span)
+        diagnostics.error(.comptimeAssert, "index \(value) is out of bounds for an array of \(count) (§11)", at: currentAST.arena[index].span)
     }
 
     /// The amount of a shift, where it is constant.

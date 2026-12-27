@@ -329,6 +329,7 @@ extension TypeChecker {
     }
 
     func checkMatchExhaustiveness(scrutineeType: TypeID, arms: [MatchArm], at span: SourceSpan) {
+        checkReachableArms(scrutineeType: scrutineeType, arms: arms)
         let hasCatchAll = arms.contains { $0.isDefault }
         if hasCatchAll { return }
         let patterns = arms.filter { $0.guardExpr == nil }.flatMap(\.patterns)
@@ -368,8 +369,9 @@ extension TypeChecker {
     private indirect enum PatternShape {
         case any
         case constructor(String, [PatternShape])
-        /// A literal or a constant, which covers one value of many.
-        case literal
+        /// A literal or a constant, which covers one value of many. Two with the
+        /// same key cover the same value.
+        case literal(String)
     }
 
     /// The constructors of a type, with the types each holds; `nil` if it has no
@@ -400,9 +402,10 @@ extension TypeChecker {
     }
 
     private func shape(of patID: PatternID, type: TypeID) -> PatternShape {
+        let unlike = PatternShape.literal("#\(patID.rawValue)")
         let cases = constructors(of: type)
         func constructor(_ name: String, _ subpatterns: [PatternID]) -> PatternShape {
-            guard let found = cases?.first(where: { $0.name == name }) else { return .literal }
+            guard let found = cases?.first(where: { $0.name == name }) else { return unlike }
             return .constructor(name, found.fields.enumerated().map { index, field in
                 index < subpatterns.count ? shape(of: subpatterns[index], type: field) : .any
             })
@@ -417,7 +420,7 @@ extension TypeChecker {
         case .ident, .letBinding:
             return .any
         case .optionalSome(let inner):
-            guard case .optional(let wrapped) = types[type] else { return .literal }
+            guard case .optional(let wrapped) = types[type] else { return unlike }
             return .constructor("some", [shape(of: inner, type: wrapped)])
         case .inoutBinding(let inner):
             if case .ident = currentAST.arena[inner].kind { return .any }
@@ -429,22 +432,90 @@ extension TypeChecker {
         case .enumCase(let name, let subpatterns):
             return constructor(name, subpatterns)
         case .typedMember(_, _, let sub):
-            guard let member = catchTypes[currentFile]?[patID] else { return .literal }
+            guard let member = catchTypes[currentFile]?[patID] else { return unlike }
             // Over a single error type the set has no other members.
             if member == type { return shape(of: sub, type: type) }
             return constructor(types.format(member, symbols: symbols), [sub])
         case .path(let path):
-            return path.parts.last.map { constructor($0, []) } ?? .literal
+            return path.parts.last.map { constructor($0, []) } ?? unlike
         case .tuple(let subpatterns):
             return constructor("(", subpatterns)
         case .structPattern(_, let fields, _):
             guard case .nominal(let sym, _) = types[type], case .struct(let s) = symbols[sym],
-                  let found = cases?.first else { return .literal }
+                  let found = cases?.first else { return unlike }
             return .constructor("{", zip(s.fields, found.fields).map { info, fieldType in
                 fields.first { $0.name == info.name }.map { shape(of: $0.pattern, type: fieldType) } ?? .any
             })
+        case .intLiteral(let text, let isNegative):
+            let digits = text.filter { $0 != "_" }
+            var value: UInt64? = UInt64(digits)
+            for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] where digits.hasPrefix(prefix) {
+                value = UInt64(digits.dropFirst(2), radix: radix)
+            }
+            return value.map { .literal("\(isNegative && $0 != 0 ? "-" : "")\($0)") } ?? unlike
+        case .floatLiteral(let text):
+            return Double(text.filter { $0 != "_" }).map { .literal("f\($0)") } ?? unlike
+        case .stringLiteral(let text), .byteCharLiteral(let text):
+            return .literal(text)
         default:
-            return .literal
+            return unlike
+        }
+    }
+
+    /// An arm that the unguarded arms before it cover can never be taken (§6.2).
+    private func checkReachableArms(scrutineeType: TypeID, arms: [MatchArm]) {
+        if scrutineeType == types.errorType { return }
+        var before: [[PatternShape]] = []
+        for arm in arms {
+            let rows = arm.isDefault ? [[PatternShape.any]] : arm.patterns.map { [shape(of: $0, type: scrutineeType)] }
+            if !rows.isEmpty, rows.allSatisfy({ !matchesMore($0, than: before, [scrutineeType]) }) {
+                diagnostics.error(.unreachable, "the arms above cover this one, so it can never be taken (§6.2)", at: arm.span)
+            }
+            if arm.guardExpr == nil { before += rows }
+        }
+    }
+
+    /// Whether some value matches `row` and none of `rows`.
+    private func matchesMore(_ row: [PatternShape], than rows: [[PatternShape]], _ column: [TypeID]) -> Bool {
+        guard let type = column.first, let head = row.first else { return rows.isEmpty }
+        let rest = Array(column.dropFirst()), tail = Array(row.dropFirst())
+        let cases = constructors(of: type)
+        func under(_ name: String, _ count: Int) -> [[PatternShape]] {
+            rows.compactMap { other in
+                switch other[0] {
+                case .constructor(name, let fields): return fields + other.dropFirst()
+                case .any: return Array(repeating: .any, count: count) + other.dropFirst()
+                default: return nil
+                }
+            }
+        }
+        let anyRows = rows.compactMap { other -> [PatternShape]? in
+            if case .any = other[0] { return Array(other.dropFirst()) }
+            return nil
+        }
+        switch head {
+        case .constructor(let name, let fields):
+            guard let found = cases?.first(where: { $0.name == name }) else { return true }
+            return matchesMore(fields + tail, than: under(name, fields.count), found.fields + rest)
+        case .literal(let key):
+            let same = rows.compactMap { other -> [PatternShape]? in
+                switch other[0] {
+                case .literal(key), .any: return Array(other.dropFirst())
+                default: return nil
+                }
+            }
+            return matchesMore(tail, than: same, rest)
+        case .any:
+            let heads = Set(rows.compactMap { other -> String? in
+                if case .constructor(let name, _) = other[0] { return name }
+                return nil
+            })
+            if let cases, cases.allSatisfy({ heads.contains($0.name) }) {
+                return cases.contains { c in
+                    matchesMore(Array(repeating: .any, count: c.fields.count) + tail, than: under(c.name, c.fields.count), c.fields + rest)
+                }
+            }
+            return matchesMore(tail, than: anyRows, rest)
         }
     }
 

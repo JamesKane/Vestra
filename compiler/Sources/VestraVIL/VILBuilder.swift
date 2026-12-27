@@ -1899,6 +1899,12 @@ private final class FnLowerCtx {
             let tmp = makeTemp(type: resultType, span: span)
             build(tmp, from: values, span: span)
             emit(.initPlace(Place(root: tmp), value: .unit, isNilInit: false, span: span))
+            // A field given `nil` is known to hold nothing (§5.7).
+            for (arg, value) in zip(args, values) where value.isNilLiteral {
+                if let label = arg.label {
+                    emit(.assumeKnownNil(Place(root: tmp).appending(.field(name: label, index: fieldIndex(of: label, on: resultType))), span: span))
+                }
+            }
             return LoweredValue(operand: .local(tmp), type: resultType, localID: tmp)
         }
 

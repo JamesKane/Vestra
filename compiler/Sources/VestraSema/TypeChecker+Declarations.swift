@@ -1104,7 +1104,7 @@ extension TypeChecker {
                 )
                 if !symbols.registerConformance(key: key, info: info) {
                     diagnostics.error(
-                        .typeMismatch,
+                        .duplicateConformance,
                         "duplicate conformance of `\(types.format(targetTy, symbols: symbols))` to protocol `\(proto.name)`",
                         at: currentAST.arena[confExpr].span
                     )
@@ -1374,7 +1374,7 @@ extension TypeChecker {
                 )
                 if !symbols.registerConformance(key: key, info: info) {
                     diagnostics.error(
-                        .typeMismatch,
+                        .duplicateConformance,
                         "duplicate conformance of `\(types.format(targetTy, symbols: symbols))` to protocol `\(proto.name)`",
                         at: currentAST.arena[protoExpr].span
                     )
