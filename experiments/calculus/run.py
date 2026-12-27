@@ -442,9 +442,10 @@ def temps_program(self):
     return self.prog + [m] if m else None
 Gen.temps_program = temps_program
 
-def slots_program(self):
+def slots_program(self, deep=False):
     """An array of slots that view different variables, a call, and then a change: H8 for arrays."""
     r = self.rng; WR = View("w", R); t = r.choice([Arr(WR), Arr(WR), Slice("w", WR), Slice("w", R)]); self.types = [t, R, WR, INT]; self.calls = .4
+    if deep: t = r.choice([View("w", View("r", WR)), Slice("w", View("r", WR)), View("w", View("r", R))]); self.types = [t, t[2] if t[2][0] != "seg" else t[2][1], WR, R, INT]
     for i in range(r.choice([1, 1, 2])):
         f = self.function(f"f{i}", [(f"a{i}", r.choice(["inout", "sink"]), t)] + ([(f"b{i}", r.choice(["sink", "read"]), R)] if r.random() < .3 else []), INT, r.choice([1, 2, 4]))
         if f: self.prog.append(f)
@@ -453,9 +454,14 @@ def slots_program(self):
     def let(x, u, e): b.append(("let", x, e)); self.env.append((x, u))
     for x in "ijk": let(x, INT, ("int",))
     for x, y in zip(("s", "t", "u"), "ijk"): let(x, R, ("borrow", "r", (y,)))
-    if t == Slice("w", R): let("a", Arr(R), ("array", [("move", (x,)) for x in "stu"]))
+    if deep:
+        e = self.types[1]
+        for x, y in zip(("p", "q", "o"), "stu"): let(x, e, ("borrow", "r", (y,))) if e[2] == R else (let(x + "0", WR, ("borrow", "w", (y,))), let(x, e, ("borrow", "r", (x + "0",))))
+        if t[2][0] == "seg": let("a", Arr(e), ("array", [("copy", (x,)) for x in "pqo"]))
+        else: let("m", t, ("borrow", "w", ("p",)))
+    elif t == Slice("w", R): let("a", Arr(R), ("array", [("move", (x,)) for x in "stu"]))
     else: let("a", Arr(WR), ("array", [("borrow", "w", (x,)) for x in "stu"]))
-    if t[0] == "view": let("m", t, ("span", "w", ("a",)))
+    if t[0] == "view" and t[2][0] == "seg": let("m", t, ("span", "w", ("a",)))
     for _ in range(8):
         f = r.choice(self.prog); a = self.args(f.params)
         if not a: continue
@@ -495,7 +501,7 @@ def pieces_program(self):
 def arrays_program(self):
     """An array to begin with, spans and pieces of it, and functions that are given those."""
     how = self.rng.random()
-    if how < .4: return slots_program(self) if how < .15 else pieces_program(self)
+    if how < .4: return slots_program(self, how < .07) if how < .15 else pieces_program(self)
     r = self.rng; self.types = r.choice(ARRAY_WORLDS) + [INT]; self.calls = .25; self.closures = F0 in self.types
     rets = [t for t in self.types if t[0] == "view" or t[0] == "st"]
     for i in range(r.choice([0, 0, 1, 1, 2])):

@@ -13,6 +13,7 @@ python3 compare_joined.py --moves 20000
 python3 compare_closures.py 20000
 python3 compare_errors.py 15000
 python3 compare_arrays.py 15000
+python3 compare_ended.py 10000
 ```
 
 ## Step 1, straight-line code: proved
@@ -293,7 +294,41 @@ The price is that a program is written out once for each length that its spans m
 length of it. That this writing out is right is tested, not proved. An index is chosen anew at each use. Not here: a span that has another
 length in each round of a loop, which SPEC.md allows only for `chunks`.
 
+## Step 12, storage that ends: proved
+
+`Vestra/StoresLapse.lean`, `Vestra/Ended.lean`. **A temporary `MutSpan`** that was lent to a call may end while the result lives, if the result type can
+hold no view of something `nonescaping` (`lapse_ok`; §5.4, M8). An example shows that this condition is needed. Lean also refuses a result that may hold a function value.
+
+**The captures of a closure** are a struct in the frame that wrote it. That a function cannot return such a closure (M18) follows from the older rules, and an example shows it.
+
+**Raw storage** still never ends in the machine. An allocation is now written out as a pair, a `Span` of its arena and the view, and to use it is to read the
+arena first. A conflicting access to the arena removes the tag of that `Span` (`touch_ends`), and the next use is then stuck. So `sound` covers any program written this way: none that is accepted uses an allocation that is gone.
+That the usual mistakes are refused is shown by examples only: a use after a `reset`, an allocation returned from a function that owns the arena, and one stored where a caller sees it. Nothing forces a program to use the pair, and a bare raw view is still taken to live for ever. That real raw code behaves like the pair is its author's promise.
+
+**`defer`** is its block, written after the drops of what is declared below it. With that order the older rules refuse a view of a later local that is used in the block (M19), and a returned view
+that the block would disturb. With the block first, the same program would be fine, so SPEC.md has to state the order. These are examples; no program with a `defer` was compared.
+
+## Step 13, views of what is in an optional: proved
+
+`Vestra/Payload.lean`, and `bind` in `Vestra/Stores.lean`. `if let`, `if inout` and `match inout` over a place borrow the payload (§5.6). To the checker that is
+a borrow of the whole optional place, so whatever could remove the payload conflicts with it. `core.py` cannot form such a view, so this step rests on the proof
+and the examples, without a comparison. An enum is written as a struct of optionals, so Lean lets the other case be set while a payload is viewed. A real enum has no place for it, and
+assigns the whole.
+
+## Step 14, `through`, and what is written out in terms of the rest: proved
+
+`Vestra/Through.lean`. A result listed by `@bounded(through: p)` is made from what `p`'s slots held, and the caller may change or drop those slots while it lives.
+This is for an `inout` parameter that `moves` (step 10), so what the slots hold can be copied and has no `MutSpan`, as §5.4 asks. A function that returns a view of
+the slots themselves is refused, and its caller would get stuck.
+
+No proof was needed for these, only examples: `for`, `for inout` and `for ... in sink` over an array; `replace`, which is a `take` and a `put`; and an ordinary
+closure for a `linear` parameter, which a `linear` closure owns and calls once (M6). That is one example, and the value stays in the block that converts it.
+
 ## Do these prove the rules we test?
+
+`compare_ended.py` compares temporaries and allocations with `core.py`. On 10,000 programs, 7,776 accepted and 2,224 refused, of which 1,685 get stuck, there was no
+difference. Each of three rules broken on purpose shows: the correction of M8 (35 of 800 programs), a `@disjoint` function that lists nothing (691) and a
+temporary that always counts as a source (44).
 
 `compare_arrays.py` compares the statement at which each checker first refuses a program with arrays, spans, `split`, `chunks` and `next`. The
 two work differently: `core.py` by which paths overlap, Lean by a branch for each element and a version for each length. On 20,000 programs,
@@ -305,8 +340,10 @@ does not hold what its sequence does) and 34 (`a[i]` overlaps only itself). With
 one way through an `if` only, which Lean wants dropped by hand (step 5). Such programs are no longer generated. All arrays are in `main`; that a span is given to a function is in
 the examples only.
 
-`compare_joined.py --moves` lets functions rearrange, and sets `core.py` to the full rule of SPEC.md. Lean is stricter,
-so the two do not agree everywhere, and what counts is the other direction. On 20,000
+`compare_joined.py --moves` lets functions rearrange, and declare `through`. Of 10,000 programs, 20,060 functions were accepted; 8,448 of them rearrange, 2,997 have `through`, and 400 call one that has. No accepted program got stuck. Lean refused 1,242 functions that `core.py` accepts, all for the reasons listed in step 10. `core.py` refused one that Lean accepts: the slot lent for `through` was itself reached through a `MutSpan`, and `core.py` keeps the way to that slot busy too, which is stricter than it has to be. With either half of the rule for `through` broken in Lean, the proof fails.
+
+It sets `core.py` to the full rule of SPEC.md. Lean is stricter,
+so the two do not agree everywhere, and what counts is the other direction. Before `through` was added, on 20,000
 programs, 60,009 functions, Lean refused 2,662 that `core.py` accepts, and accepted none that `core.py` refuses. It accepted
 12,134 functions that may rearrange and 2,076 that call one. None of the 4,827 programs accepted as a whole got stuck.
 
@@ -376,6 +413,7 @@ checkers are compared, not the two machines.
 
 ## What it does not show
 
+- `deinit`, generics, `dyn P`, enums as such, moving out one field by itself, and stores into slots more than one view behind a parameter (step 10).
 - Escaping closures, and that a compiler finds the captures of a closure correctly.
 - All the stores of views through a parameter that §5.4 allows (see step 10 for what is left out).
 - That the model says what SPEC.md says. A person has to judge that.

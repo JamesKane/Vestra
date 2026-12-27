@@ -65,6 +65,11 @@ theorem step_next {s s' : St} {q} (h : step s q = .ok s') : s.next ≤ s'.next :
   | borrow x k y p =>
     obtain ⟨a, h1, h2⟩ := ok_bind h
     have := at_next h1; have := bind_next h2; (try simp only at *); omega
+  | bind x k y p =>
+    obtain ⟨a, h1, h2⟩ := ok_bind h
+    try simp only at h2
+    split at h2 <;> try simp at h2
+    have := at_next h1; have := bind_next h2; (try simp only at *); omega
   | copy x y p =>
     obtain ⟨a, h1, h2⟩ := ok_bind h
     have := at_next h1; have := bind_next h2; (try simp only at *); omega
@@ -366,14 +371,14 @@ structure Mixed (ps : List Param) (c : Env) (es : List Ent) (c' : Env) (es' : Li
     | _, _ => False
 
 theorem mix_ok {ps : List Param} {c : Env} {es c' es'} (h : mix ps c es = some (c', es')) (hl : es.length = ps.length) :
-    ∃ w k, Mixed ps c es c' es' w k := by
+    ∃ w k, Mixed ps c es c' es' w k ∧ ∀ b ∈ k, b ∈ heldAt c (aims ps es) := by
   simp only [mix] at h
   split at h
   · rename_i hn
     simp only [Option.some.injEq, Prod.mk.injEq] at h
     obtain ⟨rfl, rfl⟩ := h
     simp only [List.all_eq_true, Bool.not_eq_true'] at hn
-    refine ⟨[], [], ?_, by simp, by simp, by simp, ?_, ?_⟩
+    refine ⟨[], [], ⟨?_, by simp, by simp, by simp, ?_, ?_⟩, by simp⟩
     · intro i e p _ h1 h2; rw [hn p (List.mem_of_getElem? h1)] at h2; cases h2
     · intro z; cases c z <;> simp
     · intro i; cases es[i]? <;> simp
@@ -383,11 +388,11 @@ theorem mix_ok {ps : List Param} {c : Env} {es c' es'} (h : mix ps c es = some (
     simp only [Option.some.injEq, Prod.mk.injEq] at h
     obtain ⟨rfl, rfl⟩ := h
     simp only [List.all_eq_true, Bool.and_eq_true] at hw
-    generalize hW : ((es.zip ps).flatMap fun q => if q.2.moves then q.1.bound.filter (·.2 == .w) else []) = w at hw ⊢
-    generalize hK : (w.flatMap fun b => if b.1.1.1 = 0 then [inside b.1.1.2] else match c b.1.1 with
-      | some f => if f.ty.spans then f.bound.map down else []
-      | none => []) = k at hw ⊢
-    refine ⟨w, k, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    generalize hW : aims ps es = w at hw ⊢
+    generalize hK : heldAt c w = k at hw ⊢
+    simp only [aims] at hW
+    simp only [heldAt] at hK
+    refine ⟨w, k, ⟨?_, ?_, ?_, ?_, ?_, ?_⟩, fun b hb => hb⟩
     · intro i e p h1 h2 h3 b hb hm
       rw [← hW]
       exact List.mem_flatMap.2 ⟨(e, p), List.mem_of_getElem? (i := i) (by simp [List.getElem?_zip_eq_some, h1, h2]), by simp [h3, hb, hm]⟩
@@ -444,14 +449,15 @@ def came (ps : List Param) (G1 : Env) (K : List (Src × Mode)) (d : Nat) : Came 
   else if p = [] then bnd G1 (d + 1, i) else []
 
 /-- What is known when the function starts, besides `Entered`. -/
-structure Ready (d : Nat) (σ : Came) (ps : List Param) (es : List Ent) (G1 : Env) (K : List (Src × Mode)) : Prop where
+structure Ready (d : Nat) (σ : Came) (ps : List Param) (es : List Ent) (G1 : Env) (K : List (Src × Mode)) (kk : List (Src × Mode)) : Prop where
+  kept : ∀ b ∈ K, Img d σ kk b
   slots : Slots (came ps G1 K d) G1
   gives : ∀ (i : Nat) p, ∀ s ∈ came ps G1 K d i p, ∃ e, es[i]? = some e ∧ Img d σ e.bound s
   still : ∀ i g, G1 (d + 1, i) = some g → g.ty.still = true → ∀ b ∈ g.bound, b.2 = .r
 
 theorem prep_ok {c1 es n G1 s1 c2 es2} {F : Fn} (E : Entered d σ G0 c1 es n G1 s1) (ht : Typed F d G1)
     (hm : mix F.params c1 es = some (c2, es2)) :
-    ∃ G2 K, Entered d σ G0 c2 es2 n G2 s1 ∧ Typed F d G2 ∧ Ready d σ F.params es2 G2 K := by
+    ∃ G2 K, Entered d σ G0 c2 es2 n G2 s1 ∧ Typed F d G2 ∧ Ready d σ F.params es2 G2 K (heldAt c1 (aims F.params es)) := by
   have S := E.sim
   have pp := S.pos
   -- there are as many arguments as parameters
@@ -464,7 +470,7 @@ theorem prep_ok {c1 es n G1 s1 c2 es2} {F : Fn} (E : Entered d σ G0 c1 es n G1 
     have a := same es.length
     have b := same F.params.length
     simp at a b; omega
-  obtain ⟨w, k, M⟩ := mix_ok hm hl
+  obtain ⟨w, k, M, Mk⟩ := mix_ok hm hl
   -- what the arguments really lead to, and what is held there
   let W : Src × Mode → Prop := fun b => ∃ i p g, F.params[i]? = some p ∧ p.moves = true ∧ G1 (d + 1, i) = some g ∧
     b ∈ g.bound ∧ b.2 = .w
@@ -791,7 +797,7 @@ theorem prep_ok {c1 es n G1 s1 c2 es2} {F : Fn} (E : Entered d σ G0 c1 es n G1 
     · omega
     · rw [h'] at h; simp at h
     · have := S.below _ _ _ h'; simp only [h] at this; omega
-  refine ⟨G2, K, E2, T2, ⟨?_, ?_, ?_⟩, ?_, ?_⟩
+  refine ⟨G2, K, E2, T2, fun b hb => (Kimg b hb).mono Mk, ⟨?_, ?_, ?_⟩, ?_, ?_⟩
   · intro i b hb
     simp only [came] at hb
     split at hb
@@ -862,8 +868,8 @@ theorem prep_ok {c1 es n G1 s1 c2 es2} {F : Fn} (E : Entered d σ G0 c1 es n G1 
     rw [ite_eq_left (by exact hs)] at hb
     obtain ⟨b, _, rfl⟩ := List.mem_map.1 hb; rfl
 
-theorem start_ok {c1 es n G1 s1 K} {F : Fn} (E : Entered d σ G0 c1 es n G1 s1)
-    (ht : Typed F d G1) (Y : Ready d σ F.params es G1 K) :
+theorem start_ok {c1 es n G1 s1 K kk} {F : Fn} (E : Entered d σ G0 c1 es n G1 s1)
+    (ht : Typed F d G1) (Y : Ready d σ F.params es G1 K kk) :
     Sim (d + 1) (came F.params G1 K d) G1 (fun _ => True) s1.next F.start G1 := by
   have S := E.sim
   have p := S.pos
@@ -956,7 +962,7 @@ structure Leaving (d : Nat) (x : Nat) (F : Fn) (σ1 : Came) (G1 : Env) (n : Nat)
   out : ∀ z : Var, z.1 ≤ d → z ≠ (d, x) → Grown z (G1 z) (G z)
   low : ∀ (z : Var) g, z.1 ≤ d → z ≠ (d, x) → G z = some g → g.spoiled = false → ∀ b ∈ g.bound, b.1.1.1 ≤ d
   res : ∃ g, G (d, x) = some g ∧ Conc F.ret g.ty ∧ g.spoiled = false ∧ (F.ret.views = false → g.bound = []) ∧
-    ∀ b ∈ g.bound, b.1.1.1 = 0 ∨ (∃ i ∈ F.by_, ∃ p m, (b.1, m) ∈ σ1 i p ∧ (b.2 = .w → m = .w)) ∨ (b.1.1.1 = d + 1 ∧ b.1.2.contains .star = true)
+    ∀ b ∈ g.bound, b.1.1.1 = 0 ∨ (∃ i p, (i ∈ F.by_ ∨ F.thru.isEmpty = false ∧ p = [.star]) ∧ ∃ m, (b.1, m) ∈ σ1 i p ∧ (b.2 = .w → m = .w)) ∨ (b.1.1.1 = d + 1 ∧ b.1.2.contains .star = true)
   here : ∀ y g, G (d + 1, y) = some g → y ∈ ys ∧ consumed g.nils [] g.ty = true
   up : ∀ z : Var, z.1 > d + 1 → G z = none
   ghost : ∀ m g, G (0, m) = some g → g.ty = .int ∧ m < s.next ∧ g.bound = []
@@ -1076,6 +1082,11 @@ theorem adds_step {c c' : Env} {q} (h : Stores.check c (inFrame 1 q) = some c') 
   | borrow x k y p =>
     simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
     obtain ⟨_, _, h⟩ := h
+    exact adds_access.trans (adds_fresh h)
+  | bind x k y p =>
+    simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨⟨_, t⟩, _, h⟩ := h
+    cases t <;> simp only [reduceCtorEq] at h
     exact adds_access.trans (adds_fresh h)
   | copy x y p =>
     simp only [inFrame, Stores.check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
@@ -1327,6 +1338,20 @@ theorem adds_check {P : Prog} {ns q} : ∀ {c L}, check P ns c q = some L → Ad
   | claim k y p =>
     intro c L h; simp only [check, Option.some.injEq] at h; subst h
     exact adds_one fun z hz => .inl (by simpa [access] using hz)
+  | lapse x t =>
+    intro c L h
+    simp only [check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨e, he, f, _, ⟨c1, f'⟩, h1, h⟩ := h
+    split at h <;> simp only [Option.some.injEq, reduceCtorEq] at h
+    subst h
+    refine adds_one fun z hz => .inl ?_
+    obtain ⟨_, _, _, _, rfl⟩ := moveOut_inv h1
+    by_cases hx : z = x
+    · subst hx; simp [he]
+    · rw [set_ne _ _ (by simpa using hx)] at hz
+      by_cases ht : z = t
+      · subst ht; simp at hz
+      · rw [set_ne _ _ (by simpa using ht)] at hz; simpa [access] using hz
   | exit k =>
     intro c L h j d hd
     simp only [check, Option.some.injEq] at h; subst h
@@ -1466,10 +1491,13 @@ theorem finish_ok {P : Prog} {F : Fn} {σ1 : Came} {c1 es n G1 s1 c2 G2 s2 x} (E
         have := hg _ _ _ _ h'
         simp only [Fn.gives, Bool.and_eq_true] at this
         exact this.2
-      · refine .inr (.inl ⟨a.1.1.2, ?_, _, m, h', fun k => (hm k).1⟩)
+      · refine .inr (.inl ⟨a.1.1.2, a.1.2, ?_, m, h', fun k => (hm k).1⟩)
         have := hg _ _ _ _ h
-        simp only [Fn.gives, h0] at this
-        simpa using this
+        simp only [Fn.gives, h0, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at this
+        refine this.imp (by simp) fun h => ⟨?_, h.2⟩
+        cases ht : F.thru with
+        | nil => rw [ht] at h; simp at h
+        | cons => rfl
   · intro y g' h
     rw [set_ne _ _ (by simp)] at h
     have hl := S3.loc y
@@ -1492,10 +1520,10 @@ theorem finish_ok {P : Prog} {F : Fn} {σ1 : Came} {c1 es n G1 s1 c2 G2 s2 x} (E
     exact ⟨this.1, by omega, this.2.2⟩
 
 /-- What the caller's checker says of a call is right once the function has returned. -/
-theorem back_ok {F : Fn} {K c1 es n G1 s1 x G' s'} (E : Entered d σ G0 c1 es n G1 s1) (Y : Ready d σ F.params es G1 K)
+theorem back_ok {F : Fn} {K kk c1 es n G1 s1 x G' s'} (E : Entered d σ G0 c1 es n G1 s1) (Y : Ready d σ F.params es G1 K kk)
     (L : Leaving d x F (came F.params G1 K d) G1 s1.next [] G' s') :
     Sim d σ G0 (fun _ => True) s'.next
-      (set c1 (1, x) (some { ty := F.ret, bound := inner F.ret (gather F.by_ es) })) G' := by
+      (set c1 (1, x) (some { ty := F.ret, bound := inner F.ret (gather F.by_ es ++ if F.thru.isEmpty then [] else kk) })) G' := by
   have S := E.sim
   have p := S.pos
   have gone : ∀ y, G' (d + 1, y) = none := by
@@ -1515,7 +1543,7 @@ theorem back_ok {F : Fn} {K c1 es n G1 s1 x G' s'} (E : Entered d σ G0 c1 es n 
         | true => rfl
         | false => rw [b3 h] at hb; cases hb
       simp only [inner, hv, ite_true]
-      rcases b4 b hb with h | ⟨i, hi, p, m, h, hm⟩ | ⟨h, _⟩
+      rcases b4 b hb with h | ⟨i, p, hi | ⟨ht, rfl⟩, m, h, hm⟩ | ⟨h, _⟩
       · exact .inl h
       · obtain ⟨e, he, k⟩ := Y.gives i p _ h
         have k : Img d σ e.bound b := by
@@ -1523,8 +1551,21 @@ theorem back_ok {F : Fn} {K c1 es n G1 s1 x G' s'} (E : Entered d σ G0 c1 es n 
           · exact .inl k
           · exact .inr (.inl ⟨y, m', k1, k2, fun h => k3 (hm h)⟩)
           · exact .inr (.inr ⟨a, k1, k2, m', k3, fun h => k4 (hm h)⟩)
-        refine k.mono fun a ha => List.mem_flatMap.2 ⟨i, hi, ?_⟩
+        refine k.mono fun a ha => List.mem_append_left _ (List.mem_flatMap.2 ⟨i, hi, ?_⟩)
         simp only [he]; exact ha
+      · have hK : (b.1, m) ∈ K := by
+          simp only [came] at h
+          split at h
+          · simpa using h
+          · simp at h
+        have k := Y.kept _ hK
+        have k : Img d σ kk b := by
+          rcases k with k | ⟨y, m', k1, k2, k3⟩ | ⟨a, k1, k2, m', k3, k4⟩
+          · exact .inl k
+          · exact .inr (.inl ⟨y, m', k1, k2, fun h => k3 (hm h)⟩)
+          · exact .inr (.inr ⟨a, k1, k2, m', k3, fun h => k4 (hm h)⟩)
+        refine k.mono fun a ha => List.mem_append_right _ ?_
+        rw [ht]; exact ha
       · have := (L.inv.src _ g b a b2 hb).2
         rw [show b.1.1 = (d + 1, b.1.1.2) from Prod.ext h rfl, gone] at this
         cases this
@@ -1598,7 +1639,7 @@ def CallOk (P : Prog) (cf : Callee) : Prop :=
   ∀ {d σ G0 c1 es n G1 s1 F f x}, P f = some F → Entered d σ G0 c1 es n G1 s1 →
     Typed F d G1 → ∀ {c2 es2}, mix F.params c1 es = some (c2, es2) → c2 (1, x) = none →
     Safe (Post d σ G0 (fun _ => True) s1.next
-      (set c2 (1, x) (some { ty := F.ret, bound := inner F.ret (gather F.by_ es2) }))) (cf (d + 1) s1 f (d, x))
+      (set c2 (1, x) (some { ty := F.ret, bound := inner F.ret (yields F c1 es es2) }))) (cf (d + 1) s1 f (d, x))
 
 /-- A statement ended in one of the ways its checker foresaw. -/
 def Posts (d : Nat) (σ : Came) (G0 : Env) (n : Nat) (L : Outs) (r : Nat × St) : Prop :=
@@ -1668,7 +1709,7 @@ theorem held_inv {how : Option Mode} {o k v} (h : Conc (held how (.obj o k)) v) 
     exact ⟨t, w, a, b, rfl, .view b⟩
 
 theorem closes_inv {P : Prog} {o k t} (h : P.closes o k t = true) : ∃ Z g u F q, P.sig k = some Z ∧ t = .pair (.code g) u ∧
-    P g = some F ∧ F.params = q :: Z.params ∧ q.ty = held Z.how t ∧ F.ret = Z.ret ∧ F.by_ = Z.by_.map (· + 1) ∧ F.params.all (!·.moves) = true := by
+    P g = some F ∧ F.params = q :: Z.params ∧ q.ty = held Z.how t ∧ F.ret = Z.ret ∧ F.by_ = Z.by_.map (· + 1) ∧ F.params.all (!·.moves) = true ∧ F.thru.isEmpty = true := by
   simp only [Prog.closes] at h
   split at h
   · rename_i Z g u hZ
@@ -1679,8 +1720,8 @@ theorem closes_inv {P : Prog} {o k t} (h : P.closes o k t = true) : ∃ Z g u F 
       split at h
       · rename_i q ps hp
         simp only [Bool.and_eq_true, beq_iff_eq] at h
-        refine ⟨Z, g, u, F, q, hZ, rfl, hF, by rw [hp, h.1.1.2], h.1.1.1.2, h.1.2, h.2, ?_⟩
-        rw [hp, List.all_cons, h.1.1.1.1.2, h.1.1.1.1.1]; rfl
+        refine ⟨Z, g, u, F, q, hZ, rfl, hF, by rw [hp, h.1.1.2], h.1.1.1.2, h.1.2, h.2, ?_, h.1.1.1.1.1.1⟩
+        rw [hp, List.all_cons, h.1.1.1.1.2, h.1.1.1.1.1.2]; rfl
       · cases h
     · cases h
   · cases h
@@ -1718,7 +1759,7 @@ theorem Entered.calm {c1 es n G1 s1} (E : Entered d σ G0 c1 es n G1 s1) (i p) :
 theorem code_ok {P : Prog} (A : Agree P) {Z : Sig} {k o c1 es n G1 s1} (hZ : P.sig k = some Z) (E : Entered d σ G0 c1 es n G1 s1)
     (ho : Z.how.isNone = o) (ht : es.map (·.ty) = held Z.how (.obj o k) :: Z.params.map (·.ty)) :
     ∃ F g s2 l t, P g = some F ∧ at_ s1 (d + 1, 0) (if o then [.fst] else [.star, .fst]) .r = .ok (s2, l, t, .code g) ∧
-      s2.next = s1.next ∧ Entered d σ G0 c1 es n G1 s2 ∧ Typed F d G1 ∧ F.ret = Z.ret ∧ F.by_ = Z.by_.map (· + 1) ∧ F.params.all (!·.moves) = true := by
+      s2.next = s1.next ∧ Entered d σ G0 c1 es n G1 s2 ∧ Typed F d G1 ∧ F.ret = Z.ret ∧ F.by_ = Z.by_.map (· + 1) ∧ F.params.all (!·.moves) = true ∧ F.thru.isEmpty = true := by
   obtain ⟨e, es', rfl⟩ : ∃ e es', es = e :: es' := by cases es with | nil => cases ht | cons e es => exact ⟨e, es, rfl⟩
   simp only [List.map_cons, List.cons.injEq] at ht
   obtain ⟨he, ht⟩ := ht
@@ -1778,6 +1819,15 @@ theorem typed_call {F : Fn} {d σ G0 c1 es n G1 s1} (E : Entered d σ G0 c1 es n
     | none => rw [h] at hk; simp at hk
     | some q => rw [h] at hk; simp at hk; rw [hg]; simp only; rw [← hk]; exact R.ty
 
+theorem Conc.flat {t u} (h : Conc t u) : t.flat = true → u.flat = true := by
+  induction h with
+  | int | lin | code => intro _; rfl
+  | view h _ =>
+    simp only [Ty.flat, Bool.not_eq_true', ← Bool.not_eq_true]; exact fun a b => a (h.views b)
+  | opt _ ih => exact ih
+  | pair _ _ iha ihb => simp only [Ty.flat, Bool.and_eq_true]; exact fun h => ⟨iha h.1, ihb h.2⟩
+  | hidden => intro h; cases h
+
 theorem forgetNils_le {c : Env} (y : Nat) (p : Path) : ∀ z, LeO (c (1, z)) (forgetNils c (1, y) p (1, z)) := by
   intro z
   unfold forgetNils
@@ -1815,6 +1865,37 @@ theorem exec_ok {P : Prog} {cf : Callee} (A : Agree P) (H : CallOk P cf) {ns n q
     intro c G s c' _ _ I S h
     simp only [check, Option.some.injEq] at h; subst h
     exact ⟨_, rfl, G, I, S.forget (fun z => access_le c (1, y) p k (1, z)), Nat.le_refl _⟩
+  | lapse x t =>
+    intro c G s c' _ _ I S h
+    simp only [check, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨e, he, f, hf, ⟨c1, f'⟩, h1, h⟩ := h
+    split at h <;> simp only [Option.some.injEq, reduceCtorEq] at h
+    rename_i hh
+    obtain ⟨hxt, hs, hfl, _, hv⟩ := hh
+    subst h
+    obtain ⟨G1, g1, m1, _, S1, _⟩ := S.moveOut h1
+    have le := S.loc x; rw [he] at le
+    obtain ⟨g, hg, R⟩ := le.left
+    have lf := S.loc t; rw [hf] at lf
+    obtain ⟨k, hk, R'⟩ := lf.left
+    obtain ⟨m, A, hA⟩ : ∃ m A, f.ty = .view m A := by
+      cases hh : f.ty <;> rw [hh] at hv <;> simp [Ty.at_] at hv
+      exact ⟨_, _, rfl⟩
+    have hc := R'.ty; rw [hA] at hc
+    obtain ⟨A', hk', _⟩ := hc.view_inv
+    obtain ⟨s', a1, a2, a3⟩ := lapse_ok I hg (R.fine hs) (R.ty.flat hfl) hk hk' (by simpa using hxt) m1
+    simp only [exec, a1, Res.bind]
+    refine ⟨_, rfl, _, a3, ?_, Nat.le_of_eq a2.symm⟩
+    rw [a2]
+    refine S1.set x ⟨R.ty, R.nils, fun _ => R.fine hs, fun b hb => ?_⟩
+    obtain ⟨b1, b2⟩ := List.mem_filter.1 hb
+    have b2 : b.1.1 ≠ (d, t) := by simpa using b2
+    rcases R.img b b1 with h | ⟨y, m, c1, c2, c3⟩ | ⟨a, c1, c2, c3⟩
+    · exact .inl h
+    · refine .inr (.inl ⟨y, m, c1, List.mem_filter.2 ⟨c2, ?_⟩, c3⟩)
+      simp only [bne_iff_ne, ne_eq, Prod.mk.injEq, true_and]; intro h; exact b2 (by rw [c1, h])
+    · refine .inr (.inr ⟨a, List.mem_filter.2 ⟨c1, ?_⟩, c2, c3⟩)
+      simp only [bne_iff_ne, ne_eq]; intro h; rw [h] at c2; simp at c2
   | exit k =>
     intro c G s c' _ _ I S h
     simp only [check, Option.some.injEq] at h; subst h
@@ -1963,7 +2044,9 @@ theorem exec_ok {P : Prog} {cf : Callee} (A : Agree P) (H : CallOk P cf) {ns n q
     obtain ⟨F, g, s2, l, t, hF, r2, m2, E2, hT, hr, hb, hn⟩ := code_ok A hZ E ht.1 ht.2
     simp only [r2, Res.bind]
     rw [← hr, ← hb]
-    refine (H hF E2 hT (mix_none hn) hx).imp ?_
+    have := H hF E2 hT (mix_none hn.1) hx
+    simp only [yields, hn.2, ite_true, List.append_nil] at this
+    refine this.imp ?_
     rintro s' ⟨G', I', S', n2⟩
     exact ⟨G', I', S', Nat.le_trans n1 (m2 ▸ n2)⟩
 
@@ -2014,7 +2097,7 @@ theorem core_sound (P : Prog) (H : ∀ f F, P f = some F → F.core P = true) {f
   have S : Sim 1 (fun _ _ => []) .empty (fun _ => True) St.empty.next .empty .empty :=
     ⟨Nat.le_refl _, by simp, ⟨by simp, by simp, by simp⟩, fun _ => trivial, fun _ _ => trivial, fun _ _ _ h => by simp [Env.empty] at h,
       fun _ _ h => by simp [Env.empty] at h, fun _ _ _ => rfl⟩
-  have h : check P [0] .empty (.call 0 f []) = some [some (set Env.empty (1, 0) (some { ty := F.ret, bound := inner F.ret (gather F.by_ []) }))] := by
+  have h : check P [0] .empty (.call 0 f []) = some [some (set Env.empty (1, 0) (some { ty := F.ret, bound := inner F.ret (yields F .empty [] []) }))] := by
     simp [check, hF, args, mix, hp, fresh, Env.empty]
   have := (exec_ok A (callFn_ok A H n) (n := n) (by simp [sets]) (by intro y h; simp [Env.empty] at h) (inv_picks inv_empty picks) S h).bind (Q' := fun _ => True) (f := fun r => .ok r.2) fun _ _ _ => trivial
   intro hs

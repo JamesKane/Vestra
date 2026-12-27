@@ -43,7 +43,7 @@ def lty(t):
     if pair(t): return "(.pair {} {})".format(*map(lty, pair(t)))
     return {INT: ".int", ARENA: ".int", L: ".lin"}[t]
 def size(t): return 1 + sum(map(size, pair(t) or t[1:2] if t[0] in ("opt", "st") and t != L else t[2:3]))
-ALLOC = "(⟨[⟨.view .r .int, true, false⟩], .view .w .int, [0], true, .raw 1 .w, 1⟩, [.raw 1 .w])"
+ALLOC = "(⟨[⟨.view .r .int, true, false⟩], .view .w .int, [0], [], true, .raw 1 .w, 1⟩, [.raw 1 .w])"
 
 class Within(Checker):
     """Also checks the start of a branch, where a place is known to be nil."""
@@ -330,20 +330,21 @@ def attempt(r, i, earlier, pool):
     by, dis = None, False
     if nonescaping(ret) and can and r.random() < .3: by = r.sample(can, r.randrange(1, len(can) + 1))
     use = can if by is None else by
+    thru = [j for j in use if MOVES and by is not None and ps[j][1] == "inout" and may_move("inout", ps[j][2]) and copyable(ret) and r.random() < .7]
     if nonescaping(ret) and use and all(ps[j][1] == "read" for j in use): dis = r.random() < .6
     elif i is not None and r.random() < .05: dis = True                 # a wrong one: M5 of docs/06
-    fn = Fn("main" if main else f"f{i}", ps, ret, py, None if by is None else [("by", f"v{j}") for j in by], dis)
-    b = lambda x: "true" if x else "false"; mv = needs_moves(fn, {**BUILTIN, **FNS}) or any(h.get("moves") and goes_to(lean, h) for h in earlier)
+    fn = Fn("main" if main else f"f{i}", ps, ret, py, None if by is None else [("through" if j in thru else "by", f"v{j}") for j in by], dis)
+    b = lambda x: "true" if x else "false"; mv = thru or needs_moves(fn, {**BUILTIN, **FNS}) or any(h.get("moves") and goes_to(lean, h) for h in earlier)
     params = ", ".join(f"⟨{lty(t if m == 'sink' else View('r' if m == 'read' else 'w', t))}, {b(m != 'sink')}, {b(mv and may_move(m, t))}⟩" for _, m, t in ps)
-    text = f"⟨[{params}], {lty(ret)}, {use if nonescaping(ret) else []}, {b(dis)}, {'.scope (block body)' if returned[0] else 'block body'}, {R if returned[0] else y}⟩"
+    text = f"⟨[{params}], {lty(ret)}, {[j for j in use if j not in thru] if nonescaping(ret) else []}, {thru if nonescaping(ret) else []}, {b(dis)}, {'.scope (block body)' if returned[0] else 'block body'}, {R if returned[0] else y}⟩"
     text = f"(let body : List Stmt := [{', '.join(lean)}]; ({text}, body))"
-    return {"fn": fn, "lean": text, "where": where, "params": [(m, t) for _, m, t in ps], "ret": ret, "name": fn.name, "index": i, "early": returned[0], "good": not MOVES or not refused_at({**BUILTIN, **FNS}, fn)[0], "moves": mv and any(may_move(m, t) for _, m, t in ps)}
+    return {"fn": fn, "lean": text, "where": where, "params": [(m, t) for _, m, t in ps], "ret": ret, "name": fn.name, "index": i, "early": returned[0], "good": not MOVES or not refused_at({**BUILTIN, **FNS}, fn)[0], "thru": thru, "moves": bool(mv) and any(may_move(m, t) for _, m, t in ps)}
 
 def program(r):
     pool = [some_type(r) for _ in range(r.choice([1, 2, 2, 3]))] + r.choice([[], [R1], [W1], [W1, View("w", W1)], [View("w", R1), R1], [Opt(L), View("w", Opt(L))]])
     if MOVES: pool = (pool if r.random() < .2 else []) + r.choice([[Pair(R1, R1), R1], [View("w", Pair(R1, R1)), R1], [View("w", R1), R1], [Pair(INT, R1), R1]])
     pool += [t[2] for t in pool if t[0] == "view"]
-    fs = [{"params": [("read", ARENA)], "ret": W1, "name": "alloc", "index": 0}]
+    fs = [{"params": [("read", ARENA)], "ret": W1, "name": "alloc", "index": 0, "thru": []}]
     for i in range(1, r.randrange(2, 5)): fs.append(function(r, i, fs, pool + [INT]))
     return fs[1:] + [function(r, None, fs, pool)]
 
@@ -390,7 +391,7 @@ def main():
             if p.returncode: sys.exit(p.stdout[:3000] + p.stderr[:2000])
             out += [l[l.index(" ; ") + 3:] for l in p.stdout.splitlines() if "#" in l and ";" in l]
     assert len(out) == count, (len(out), count)
-    alone = {}; moved = used = 0; functions = accepted = differ = stuck = whole = calls = flow = exits = trap = unsound = 0
+    alone = {}; moved = used = thr = thr_used = 0; functions = accepted = differ = stuck = whole = calls = flow = exits = trap = unsound = 0
     for p, line in zip(progs, out):
         line, ran = line.rsplit(" # ", 1); fns = {**BUILTIN, **{g["name"]: g["fn"] for g in p}}; every = True
         for g, got in zip(p, line.split(" ; ")):
@@ -400,7 +401,7 @@ def main():
             functions += 1; accepted += a == 0; every &= a == 0
             calls += a == 0 and ".call" in g["lean"]; flow += a == 0 and "(block [" in g["lean"]
             exits += a == 0 and (".exit" in g["lean"])
-            moved += a == 0 and g["moves"]; used += a == 0 and any(h["moves"] and goes_to(g["lean"], h) for h in p[:-1])
+            moved += a == 0 and g["moves"]; thr += a == 0 and bool(g["thru"]); thr_used += a == 0 and any(h["thru"] and goes_to(g["lean"], h) for h in p[:-1]); used += a == 0 and any(h["moves"] and goes_to(g["lean"], h) for h in p[:-1])
             if MOVES:
                 if bool(a) != bool(b): k = ("only Lean refuses, " + ("a call of one that rearranges" if any(h["moves"] and goes_to(g["lean"], h) for h in p[:-1])
                     else "one that rearranges" if g["moves"] else "one that has no parameter it could rearrange in Lean" if needs_moves(g["fn"], fns) else "other") if a else "only Python refuses: " + why.split(":")[0]); alone.setdefault(k, []).append(g)
@@ -411,7 +412,7 @@ def main():
         if every and "stuck" in ran: unsound += 1; print("ACCEPTED AND STUCK\n" + show([g["fn"] for g in p]))
     print(f"{count} programs, {functions} functions: {accepted} accepted ({calls} with calls, {flow} with branches or loops, {exits} with early exits), {functions - accepted} refused; the checkers differ on {differ}")
     if MOVES:
-        print(f"{moved} accepted functions rearrange the views behind a parameter, {used} call one that may")
+        print(f"{moved} accepted functions rearrange the views behind a parameter, {used} call one that may; {thr} have `through`, {thr_used} call one that has")
         for k, gs in alone.items(): print(f"  {k}: {len(gs)}")
         if "-v" in sys.argv:
             for k, gs in alone.items():

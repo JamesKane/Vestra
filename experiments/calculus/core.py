@@ -65,8 +65,8 @@ def outer_views(t):
     """The views and function values a value holds itself, not those behind a view."""
     return [t] if t[0] in ("view", "fun") else [u for p in parts(t) for u in outer_views(p)] * (2 if t[0] == "arr" else 1)      # an array holds several
 def plants(t):
-    """Something that holds a view can be stored through it."""
-    return any(u[0] == "view" and (u[1] == "w" and nonescaping(u[2]) or plants(u[2])) for u in outer_views(t))
+    """It holds a `MutSpan` of what holds a view. One behind a `Span` does not count: nothing is stored through that (M4)."""
+    return any(u[0] == "view" and u[1] == "w" and nonescaping(u[2]) for u in outer_views(t))
 def views_a_view(t):
     """A value of this type may hold a view of a place that holds a view."""
     return any(u[0] == "view" and (nonescaping(u[2]) or views_a_view(u[2])) for u in outer_views(t))

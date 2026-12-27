@@ -28,7 +28,7 @@ def callv(f): return ("eval", ("callv", (f,), []))
 # The callees, in both forms. `n` is lent; `f` and `g` are function values.
 def ask(k, x, f): return [f".base (.borrow {x} .{k} {f} [.star])", f".callv false {SIG[k]} {x + 1} {x} []"]
 def lean_fn(params, body, result=99):
-    return f"⟨[{', '.join(params)}], .int, [], false, block [{', '.join(body + [f'.base (.int {result})'])}], {result}⟩"
+    return f"⟨[{', '.join(params)}], .int, [], [], false, block [{', '.join(body + [f'.base (.int {result})'])}], {result}⟩"
 def P(k): return f"⟨{FT[k]}, false, false⟩"
 def N(k): return f"⟨.view .{k} .int, true, false⟩"
 CALLEES = [
