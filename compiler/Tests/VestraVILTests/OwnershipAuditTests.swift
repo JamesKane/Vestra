@@ -377,4 +377,9 @@ struct OwnershipAuditTests {
     func copyResultOfSet() {
         #expect(accepted("nonescaping struct V { var at: Span[Int] }\nfunc f(_ r: Result[Unit, Int | V]) { let s = copy r\n _ = s }"))
     }
+
+    @Test("Read-only views nested in a `MutSpan` move between its elements")
+    func nestedReadOnlyElements() {
+        #expect(accepted("func f(_ a: inout MutSpan[Span[MutSpan[Span[Int]]]]) { a[0] = copy a[1] }"))
+    }
 }

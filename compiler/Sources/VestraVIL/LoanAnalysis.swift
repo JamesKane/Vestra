@@ -359,7 +359,8 @@ struct LoanAnalysis {
         return outerViews(type).contains { view in
             guard case .nominal(_, let args) = program.types[view], case .type(let element) = args.first else { return false }
             if isMutSpan(view) && !program.rules.isEscapable(element) { return true }
-            return (isSpan(view) || isMutSpan(view)) && plants(element, seen.union([type]))
+            // Nothing is stored through what is reached through a `Span` (§5.3 rule 3).
+            return isMutSpan(view) && plants(element, seen.union([type]))
         }
     }
 
