@@ -215,6 +215,11 @@ public final class TypeChecker {
     /// read, so that the order declarations are written in does not matter (§13).
     var deferredChecks: [() -> Void] = []
     var isResolvingDeclarations = false
+    /// The constants whose types wait for the signatures they are written with.
+    var pendingConstTypes: [SymbolID: () -> Void] = [:]
+    var constOrder: [SymbolID] = []
+    var typingConsts: Set<SymbolID> = []
+    var constCycles: [(symbol: SymbolID, span: SourceSpan)] = []
     var calleeFuncSymbol: [ExprID: SymbolID] = [:]
 
     public init(diagnostics: DiagnosticEngine, target: TargetConfig = .macOSArm64) {
@@ -295,6 +300,12 @@ public final class TypeChecker {
         }
         breakProtocolCycles()
         isResolvingDeclarations = false
+        for constant in constOrder where pendingConstTypes[constant] != nil {
+            if case .const(let c) = symbols[constant] { resolvePendingConst(constant, at: c.span) }
+        }
+        for (symbol, span) in constCycles {
+            diagnostics.error(.typeMismatch, "`\(symbols.name(of: symbol))` is defined in terms of itself", at: span)
+        }
         while !deferredChecks.isEmpty {
             let checks = deferredChecks
             deferredChecks = []

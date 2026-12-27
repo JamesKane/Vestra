@@ -274,6 +274,32 @@ extension TypeChecker {
         }
     }
 
+    /// Literals, operators and names of constants already typed.
+    private func isReadableAlone(_ expr: ExprID) -> Bool {
+        switch currentAST.arena[expr].kind {
+        case .intLiteral, .floatLiteral, .boolLiteral, .stringLiteral: return true
+        case .unary(_, let operand): return isReadableAlone(operand)
+        case .binary(_, let lhs, let rhs): return isReadableAlone(lhs) && isReadableAlone(rhs)
+        case .ident(let name):
+            guard let sym = symbols[currentModule].members[name], case .const(let c) = symbols[sym] else { return false }
+            return c.type != types.errorType && pendingConstTypes[sym] == nil
+        default: return false
+        }
+    }
+
+    /// The type of a constant that was left until signatures were known.
+    func resolvePendingConst(_ symbol: SymbolID, at span: SourceSpan) {
+        if typingConsts.contains(symbol) {
+            constCycles.append((symbol, span))
+            return
+        }
+        guard let resolve = pendingConstTypes[symbol] else { return }
+        typingConsts.insert(symbol)
+        resolve()
+        typingConsts.remove(symbol)
+        pendingConstTypes[symbol] = nil
+    }
+
     func resolveDeclarations(in ast: SourceFileAST) {
         currentFile = ast.fileID
         currentModule = fileModules[ast.fileID]!
@@ -286,13 +312,37 @@ extension TypeChecker {
                let symID = declSymbols[ast.fileID]?[declID] {
                 let annotated = c.type.map { resolveType($0) }
                 let val = evalConstExpr(c.value)
-                let ty = annotated ?? types.defaultLiteralType(checkExpr(c.value, expected: nil))
+                // A call or a construction has a type only once the signatures do.
+                let isLate = annotated == nil && !isReadableAlone(c.value)
+                let ty = annotated ?? (isLate ? types.errorType : types.defaultLiteralType(checkExpr(c.value, expected: nil)))
                 symbols.updateSymbol(symID) { kind in
                     if case .const(var cs) = kind {
                         cs.type = ty
                         cs.value = val
                         kind = .const(cs)
                     }
+                }
+                if isLate {
+                    let value = c.value, file = currentFile, module = currentModule, ast = ast
+                    pendingConstTypes[symID] = { [unowned self] in
+                        let outer = (currentFile, currentModule, currentAST, currentSelfType, genericScope, scopes)
+                        defer { (currentFile, currentModule, currentAST, currentSelfType, genericScope, scopes) = outer }
+                        (currentFile, currentModule, currentAST, currentSelfType, genericScope, scopes) = (file, module, ast, nil, [:], [])
+                        let wasComptime = isInComptimeContext
+                        isInComptimeContext = true
+                        defer { isInComptimeContext = wasComptime }
+                        // The body pass checks the value again, and reports on it.
+                        let reported = diagnostics.diagnostics.count
+                        let found = types.defaultLiteralType(checkExpr(value, expected: nil))
+                        diagnostics.truncate(to: reported)
+                        symbols.updateSymbol(symID) { kind in
+                            if case .const(var cs) = kind {
+                                cs.type = found
+                                kind = .const(cs)
+                            }
+                        }
+                    }
+                    constOrder.append(symID)
                 }
             }
         }

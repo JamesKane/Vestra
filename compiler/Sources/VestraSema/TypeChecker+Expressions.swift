@@ -813,7 +813,9 @@ extension TypeChecker {
                 pendingGenericFunc[exprID] = (sym, [])
             }
             return funcType(of: f, subst: [:])
-        case .const(let c):
+        case .const:
+            resolvePendingConst(sym, at: currentAST.arena[exprID].span)
+            guard case .const(let c) = symbols[sym] else { return types.errorType }
             if case .int(let value) = c.value { constantNames[currentFile, default: [:]][exprID] = value }
             return c.type
         case .typeAlias(let a) where a.genericParams.isEmpty:
