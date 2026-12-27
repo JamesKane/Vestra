@@ -140,6 +140,10 @@ extension TypeChecker {
         if src == dst || src == types.errorType || dst == types.errorType || src == types.neverType {
             return true
         }
+        // A member goes into a `Result` whose set contains it (§9).
+        if case .errorSet(let members) = types[dst] {
+            return types.errorMembers(src).allSatisfy { members.contains($0) }
+        }
         // `dyn P` / `some P` existential & opaque coercion (§7.3)
         if case .dynBound(let bounds) = types[dst] {
             // Branded values cannot be erased into `dyn P` (§7.4).

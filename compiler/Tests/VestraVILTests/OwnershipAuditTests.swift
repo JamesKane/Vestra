@@ -401,4 +401,11 @@ struct OwnershipAuditTests {
         #expect(accepted("func f() throws(L) {}\nfunc g() { try! f() }"))
         #expect(!accepted("func f() throws(L) {}\nfunc g() { _ = try? f() }"))
     }
+
+    @Test("A member of an error set goes into a `Result` over the set")
+    func memberIntoSet() {
+        let base = "struct A {}\nstruct B {}\nfunc take(_ x: sink Result[Int, A | B]) {}\n"
+        #expect(accepted(base + "func f() { take(.err(A()))\n let r: Result[Int, A | B] = .err(B())\n take(r) }"))
+        #expect(!accepted(base + "func f() { take(.err(1)) }"))
+    }
 }
