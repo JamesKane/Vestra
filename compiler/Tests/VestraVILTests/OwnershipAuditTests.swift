@@ -414,4 +414,12 @@ struct OwnershipAuditTests {
         let base = "nonescaping struct V { var at: Span[Int] }\nfunc f(_ m: sink MutSpan[Int]) throws(Int) -> Int { 1 }\n"
         #expect(accepted(base + "func g() throws(Int | V) { var y: [2]Int = [1, 2]\n let z = try f(y.mutSpan())\n _ = z }"))
     }
+
+    @Test("A generic struct of a bounded parameter has the marker the bound states")
+    func markerThroughStruct() {
+        let base = "struct Box[T] { let v: T }\n"
+        #expect(accepted(base + "func need[T: Trivial](_ x: T) {}\nfunc f[T: Trivial](_ x: T) { need(Box(v: copy x)) }"))
+        #expect(accepted(base + "func need[T: Copyable & Discardable & Escapable](_ x: T) {}\nfunc f[T: Copyable & Discardable & Escapable](_ x: T) { need(Box(v: copy x)) }"))
+        #expect(!accepted(base + "func need[T: Trivial](_ x: T) {}\nfunc f[T: Discardable & Escapable](_ x: sink T) { need(Box(v: x)) }"))
+    }
 }

@@ -394,9 +394,14 @@ public struct SemaRules {
         }
 
         // Derived marker protocols (§7.3)
-        if protoSym == symbols.primitiveProtoSym { return isPrimitive(typeID) }
-        if protoSym == symbols.trivialProtoSym { return isTrivial(typeID) }
-        if protoSym == symbols.copyableProtoSym { return isCopyable(typeID) }
+        if protoSym == symbols.primitiveProtoSym || protoSym == symbols.trivialProtoSym || protoSym == symbols.copyableProtoSym {
+            // A part that is a type parameter has what its bounds state.
+            var scoped = self
+            for (param, bounds) in typeParamBounds { scoped.projectionBounds[types.intern(.typeParam(param)), default: []] += bounds }
+            if protoSym == symbols.primitiveProtoSym { return scoped.isPrimitive(typeID) }
+            if protoSym == symbols.trivialProtoSym { return scoped.isTrivial(typeID) }
+            return scoped.isCopyable(typeID)
+        }
         if protoSym == symbols.discardableProtoSym { return isDiscardable(typeID, typeParamBounds: typeParamBounds) }
         if protoSym == symbols.escapableProtoSym {
             // An abstract type has no property its bounds do not state (§5.5).
@@ -550,6 +555,7 @@ public struct SemaRules {
 
     public func isTrivial(_ typeID: TypeID, visited: Set<TypeID> = []) -> Bool {
         if visited.contains(typeID) || someStates(typeID, [symbols.primitiveProtoSym, symbols.trivialProtoSym]) { return true }
+        if assumes(typeID, symbols.primitiveProtoSym) || assumes(typeID, symbols.trivialProtoSym) { return true }
         var nextVisited = visited
         nextVisited.insert(typeID)
         switch types[typeID] {
@@ -583,6 +589,7 @@ public struct SemaRules {
 
     public func isCopyable(_ typeID: TypeID, visited: Set<TypeID> = []) -> Bool {
         if isTrivial(typeID, visited: visited) || someStates(typeID, [symbols.copyableProtoSym]) { return true }
+        if assumes(typeID, symbols.copyableProtoSym) { return true }
         if visited.contains(typeID) { return true }
         // Otherwise a value is copied by `copy` unless it, or a part, is move-only (§5.2).
         let next = visited.union([typeID])
