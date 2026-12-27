@@ -74,7 +74,7 @@ The surface syntax is Swift- and Scala-3-flavoured: `func`, `struct`, `enum`, `p
 - **Brackets after an expression:** `e[...]` parses as one *bracket-application*. It is a generic instantiation when `e` names a type or a generic function, and an index otherwise. The grammar stays context-free; the distinction is made in name resolution.
 - **Comments:** `//` to end of line; `/* ... */` block comments **nest**.
 - **Source encoding:** UTF-8. Identifiers are ASCII letters/digits/`_` (starting with letter or `_`).
-- **Contextual words:** `read`, `type`, `asm`, `volatile`, `out`, `lateout`, `sym`, `options` and `clobbers` are reserved only in the position where the grammar uses them (a parameter mode, a protocol or extension member, an expression or declaration opening with `asm(` or `asm {`, an `asm` argument). Elsewhere they are ordinary identifiers, so a method may be named `read`.
+- **Contextual words:** `read`, `type`, `asm`, `addr`, `volatile`, `out`, `lateout`, `sym`, `options` and `clobbers` are reserved only in the position where the grammar uses them (a parameter mode, a protocol or extension member, an expression or declaration opening with `asm(` or `asm {`, an expression opening with `addr(`, an `asm` argument). Elsewhere they are ordinary identifiers, so a method may be named `read`, and a parameter, field or local `addr`. `addr(x)` always means the address of a symbol (§12.3), so a function of that name can be called only as a member, as in `p.addr()`.
 
 ---
 
@@ -1155,14 +1155,14 @@ COMMENT     ::= '//' (* any scalars up to the line end *)
               | '/*' (* any scalars, with nested comments *) '*/'
               (* trivia: removed before parsing; a line end after or inside one still counts *)
 
-(* Keywords (57) *)
+(* Keywords (56) *)
 (* module import forbid func struct enum protocol extension typealias deinit
    let var const static return if else match case default
    for in while break continue do catch defer throw throws with using where
    comptime copy inout sink nonescaping some dyn linear unique capability fn
-   try as derive true false nil self Self addr
+   try as derive true false nil self Self
    private internal package public *)
-(* Contextual, reserved only where the grammar names them: read type asm volatile out lateout sym options clobbers *)
+(* Contextual, reserved only where the grammar names them: read type asm addr volatile out lateout sym options clobbers *)
 
 (* Compilation unit *)
 file        ::= sep* module sep+ ((forbid-decl | import) sep+)*
@@ -1382,6 +1382,7 @@ For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm
   - A value too wide for a `@bits(N)` field traps (§6.3, §9.1). The text did not say, and could be read as cutting it off.
   - Contradictions: `as` may give a `@bits(1)` `Bool` or an enum without gaps (§4.2), an `asm` `sym:` operand may name an `@interrupt` handler (§12.3), and `asm` is an expression (§14).
   - Gaps filled: conversions that cannot fail in `@nopanic` code (§9.1), the signatures of `Atomic` (§12.2), combinations of `@repr` (§6.3), `@naked` functions and pinned operands (§12.3), dotted constants in patterns (§6.2), shift amounts (§4.1), and unused type parameters (§7.2).
+  - `addr` is a contextual word and no longer a keyword (§3), since it is a common name in kernel code.
 - *Accepted (2026-12-26), from comparing the text with the models rule by rule (`docs/06-model-coverage.md`), not yet reviewed by a person:* three bounds in §5.4 that were too small. A view made through a `Span` has the bound of that `Span`; a temporary `MutSpan` is a source where the result may view it; and a function value is bounded by what it captures, so a callee may keep it in what it returns and its borrows then last as long (§7.4).
 - *Accepted (2026-12-26), from adding closures to the core calculus, not yet independently reviewed:* a `nonescaping` function value that is not `@shareable` cannot be copied (§5.2) or used through a `read` borrow of what holds it (§7.4), and a closure that may run again knows nothing of its captured slots (§5.7). The first two let a closure run inside itself; the third lost a `linear` value.
 - *Accepted (2026-12-26), from joining the proofs, tested by search, not yet independently reviewed:* a callee may not store one part of an argument behind another part (§5.4). The caller could not see that its slot then held a view of something else, and the view could be used after its source had changed.

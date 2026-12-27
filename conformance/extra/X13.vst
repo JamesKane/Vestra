@@ -1,0 +1,17 @@
+// X13: `addr` as a name, beside the address of a symbol
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+static table: [4]UInt64 = [0; 4]
+
+struct Page {
+    let addr: UInt64
+
+    func next(_ addr: UInt64) -> UInt64 { addr &+ self.addr }
+}
+
+public func caseBody() {
+    let addr = addr(table).address
+    let page = Page(addr: 4096)
+    let after = page.next(page.addr)
+}
