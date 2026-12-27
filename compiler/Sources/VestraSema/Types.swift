@@ -154,7 +154,10 @@ public struct FnTraits: OptionSet, Hashable, Sendable {
     public var budget: UInt64? { rawValue >> 24 == 0 ? nil : (rawValue >> 24) - 1 }
     public static func budgeted(_ bytes: UInt64) -> FnTraits { FnTraits(rawValue: (min(bytes, 1 << 39) + 1) << 24) }
     /// Which of the table's `@without` lists is part of the type (§8.5); 0 is none.
-    public var withoutIndex: Int { Int(rawValue >> 8 & 0xffff) }
+    public var withoutIndex: Int { Int(rawValue >> 8 & 0xfff) }
+    /// The calling convention of an `@extern fn` type (§12.3); 0 is Vestra's own.
+    public var convention: Int { Int(rawValue >> 20 & 0xf) }
+    public static func convention(_ index: Int) -> FnTraits { FnTraits(rawValue: UInt64(index) << 20) }
     public static func without(index: Int) -> FnTraits { FnTraits(rawValue: UInt64(index) << 8) }
     public static let sendable = FnTraits(rawValue: 1)
     public static let linear = FnTraits(rawValue: 2)
@@ -425,6 +428,7 @@ public final class TypeTable {
             if traits.contains(.interrupt) { prefix += "@interrupt " }
             if traits.contains(.sendable) { prefix += "@sendable " }
             if traits.contains(.shareable) { prefix += "@shareable " }
+            if traits.convention != 0 { prefix += "@extern " }
             if traits.contains(.nofp) { prefix += "@nofp " }
             for capability in without(of: traits).sorted() { prefix += "@without(\(format(capability, symbols: symbols))) " }
             if nopanic { prefix += "@nopanic " }

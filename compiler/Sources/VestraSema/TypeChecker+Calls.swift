@@ -51,6 +51,9 @@ extension TypeChecker {
                 return targetTy ?? types.errorType
             case .typeOf:
                 return types.intern(.nominal(symbols.typeSym, []))
+            case .asFunction:
+                diagnostics.error(.typeMismatch, "`asFunction` names the function type, as in `asFunction[F]()`", at: span)
+                return types.errorType
             case .loadAs:
                 // Reached only without the type it loads.
                 diagnostics.error(.typeMismatch, "`loadAs` names its type, as in `loadAs[UInt32](at:)`", at: span)

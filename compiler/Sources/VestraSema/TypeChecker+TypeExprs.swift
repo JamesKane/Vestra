@@ -217,6 +217,12 @@ extension TypeChecker {
             let th = resolveThrows(effects.throwsType)
             let retTy = resolveType(ret)
             genericScope = savedGen
+            let convention = conventionIndex(attrs, in: currentAST)
+            if convention != 0 {
+                foreignSignatures.append(ForeignSignature(
+                    params: fnParams.map(\.type), result: retTy, throwsType: th,
+                    row: zip(caps, effects.inoutCapabilities).map { CapEntry(cap: $0, isInout: $1) }, span: node.span))
+            }
             return types.function(
                 traits: ([
                     attrs.contains { $0.name == "sendable" } ? .sendable : [],
@@ -225,7 +231,7 @@ extension TypeChecker {
                     attrs.contains { $0.name == "nofp" } ? .nofp : [],
                     attrs.contains { $0.name == "shareable" } ? .shareable : [],
                     attrs.contains { $0.name == "without" } ? types.withoutTraits(resolveWithout(attrs)) : [],
-                ] as FnTraits).union(stackBudget(attrs, isFnPointer: isFnPointer)),
+                ] as FnTraits).union(stackBudget(attrs, isFnPointer: isFnPointer)).union(.convention(convention)),
                 isNoPanic: attrs.contains { $0.name == "nopanic" },
                 isNonescaping: isNonEsc,
                 brands: brands,

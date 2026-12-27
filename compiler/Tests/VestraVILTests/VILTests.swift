@@ -839,3 +839,19 @@ extension VILTests {
         #expect(checkVIL(prelude + "func bad() using Suspend { rec(3, { wait() }) }").2.hasErrors)
     }
 }
+
+extension VILTests {
+    @Test func foreignFunctionTypesKeepTheirConvention() {
+        let prelude = """
+        module m
+        func plain(_ x: Int32) -> Int32 { x }
+        @extern("C") func cfn(_ x: Int32) -> Int32 { x }
+        func take(_ f: @extern("C") fn(Int32) -> Int32) {}
+        func keep(_ f: fn(Int32) -> Int32) {}
+
+        """
+        #expect(!checkVIL(prelude + "func f() { take(cfn); keep(plain); take({ x => x }) }").2.hasErrors)
+        #expect(checkVIL(prelude + "func f() { take(plain) }").2.hasErrors)
+        #expect(checkVIL(prelude + "func f(_ g: @extern(\"C\") fn(Int32) -> Int32) { keep(g) }").2.hasErrors)
+    }
+}

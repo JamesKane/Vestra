@@ -36,6 +36,10 @@ extension TypeChecker {
             return types.function(params: [FnParamType(mode: .read, type: types.intType)], returnType: types.optional(target))
         }
 
+        if case .asFunction = pendingBuiltinCalls[baseExpr] {
+            return asFunction(args.first.map { resolveBracketArgAsType($0) } ?? types.errorType, at: span)
+        }
+
         // `p.cast[U]()`
         if case .ptrCast(let ptrSym) = pendingBuiltinCalls[baseExpr] {
             let elemTy = args.first.map { resolveBracketArgAsType($0) } ?? types.errorType

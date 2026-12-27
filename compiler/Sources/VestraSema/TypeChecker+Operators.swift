@@ -245,6 +245,9 @@ extension TypeChecker {
             if t2.contains(.nofp) && !t1.contains(.nofp) { return false }
             // A marked function fits where an unmarked one is expected, never the reverse (§8.5).
             if !types.without(of: t2).isSubset(of: types.without(of: t1)) { return false }
+            // A call through an `fn` follows its type's convention. A named function
+            // fits a Vestra `fn` too, as the compiler can adapt it (§12.3).
+            if t1.convention != t2.convention && !(t1.contains(.named) && t2.convention == 0) { return false }
             // A named function and an `fn` pointer capture nothing.
             if t1.isDisjoint(with: [.named, .pointer]) {
                 if t2.contains(.sendable) && !t1.contains(.sendable) { return false }

@@ -119,6 +119,11 @@ extension TypeChecker {
             }
 
         case .nominal(let sym, let args):
+            if name == "asFunction", sym == symbols.ptrSym, case .type(let element) = args.first,
+               element == types.intern(.primitive(.uint8)) {
+                pendingBuiltinCalls[exprID] = .asFunction
+                return types.function(returnType: types.errorType)
+            }
             // Built-in reflection & memory types
             if sym == symbols.typeSym {
                 switch name {

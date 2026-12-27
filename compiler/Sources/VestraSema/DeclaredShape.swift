@@ -5,6 +5,11 @@ import VestraSyntax
 // What a function's attributes ask of the way it is written (§5.4, §12.3).
 extension TypeChecker {
     func checkDeclaredShape(_ fn: FuncDecl, _ sym: FuncSymbol) {
+        if fn.attributes.contains(where: { $0.name == "extern" }) {
+            foreignSignatures.append(ForeignSignature(
+                params: sym.params.map(\.type), result: sym.returnType, throwsType: sym.throwsType,
+                row: sym.capabilities, span: sym.span))
+        }
         let named = Set(fn.attributes.map(\.name))
         if fn.body == nil && !named.contains("extern") {
             diagnostics.error(.typeMismatch, "`\(fn.name)` needs a body, or `@extern` to refer to a foreign one", at: fn.span)

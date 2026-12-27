@@ -124,6 +124,7 @@ public final class TypeChecker {
     /// Whether an error-set parameter may be named here.
     var allowsErrorSetParam = false
     var allowsRowProjection = false
+    var foreignSignatures: [ForeignSignature] = []
     /// The `asm` of a body that suspends only for some instantiations (§12.7).
     var conditionalAsm: [SuspendNode: SourceSpan] = [:]
     var whereRequirements: [SymbolID: [WhereRequirement]] = [:]
@@ -157,6 +158,7 @@ public final class TypeChecker {
         case numericConvert(targetType: TypeID?)
         case typeOf
         case loadAs
+        case asFunction
         case ptrFromAddress(ptrSym: SymbolID, elemType: TypeID)
         case rawMemoryOp(params: [FnParamType], returnType: TypeID, opName: String)
         case volatileLoad(explicitType: TypeID?)
@@ -254,6 +256,7 @@ public final class TypeChecker {
         }
 
         checkUnhandledWithout(allFiles)
+        checkForeignSignatures()
         checkStackPlacement(allFiles)
         checkThreadboundPlacement(allFiles)
         checkWritableResults(allFiles)

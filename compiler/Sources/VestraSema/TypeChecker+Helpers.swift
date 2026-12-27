@@ -119,7 +119,8 @@ extension TypeChecker {
                 return types.errorType
             }
             return types.function(
-                traits: .pointer, isNoPanic: f.attributes.contains { $0.name == "nopanic" },
+                traits: FnTraits.pointer.union(.convention(allASTs[f.declFileID].map { conventionIndex(f.attributes, in: $0) } ?? 0)),
+                isNoPanic: f.attributes.contains { $0.name == "nopanic" },
                 params: f.params.map { FnParamType(mode: $0.mode, type: $0.type) }, capabilities: f.capabilities,
                 throwsType: f.throwsType, returnType: f.returnType)
         default:
@@ -184,6 +185,7 @@ extension TypeChecker {
         }
         var traits: FnTraits = f.isBuiltin || f.attributes.contains { $0.name == "nofp" } ? [.named, .nofp] : .named
         if !f.without.isEmpty { traits.formUnion(types.withoutTraits(f.without)) }
+        if let ast = allASTs[f.declFileID] { traits.formUnion(.convention(conventionIndex(f.attributes, in: ast))) }
         return types.function(
             traits: traits,
             isNoPanic: f.isBuiltin || f.attributes.contains { $0.name == "nopanic" },
