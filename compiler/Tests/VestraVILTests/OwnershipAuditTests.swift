@@ -481,4 +481,13 @@ struct OwnershipAuditTests {
         #expect(accepted(base + "func bytes() -> Box[Box[UInt8]] { Box(v: Box(v: 1)) }"))
         #expect(accepted(base + "func f() { let x = both(1, 2.5)\n let y = both(2.5, 1)\n let s: Float64 = x + y\n _ = s }"))
     }
+
+    @Test("Elements of a local array of views may be copied among themselves (§5.4)")
+    func copyAmongElements() {
+        #expect(accepted("func f() { var a: [2]Str = [\"a\", \"b\"]\n var s = a.mutSpan()\n s[1] = s[0] }"))
+        #expect(accepted("func f() { var x = 1\n var a: [2]Span[Int] = [Span.of(x), Span.of(x)]\n var (l, r) = a.mutSpan().split(at: 1)\n r[0] = l[0] }"))
+        #expect(!accepted("struct H { var bytes: [4]Int\n var slots: [1]Span[Int] }\nfunc f(_ h: inout H) { var s = h.slots.mutSpan()\n s[0] = h.bytes.span() }"))
+        #expect(!accepted("func f(_ out: inout Span[Int]) { var x = 1\n var a: [2]Span[Int] = [Span.of(x), Span.of(x)]\n var s = a.mutSpan()\n s[1] = s[0]\n out = a[1] }"))
+        #expect(!accepted("func f() { var a: [2]Span[Int] = [[1].span(), [1].span()]\n var s = a.mutSpan()\n do { var y = 1\n s[0] = Span.of(y) }\n _ = s[0][0] }"))
+    }
 }

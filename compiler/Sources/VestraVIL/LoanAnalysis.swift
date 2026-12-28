@@ -255,8 +255,14 @@ struct LoanAnalysis {
                         if case .own(let param) = held.source { return param }
                         return nil
                     })
+                    // Nor the very array of such elements that the view is of: it is
+                    // where the value was read from, not what the value views.
+                    let slots = Set((state.locals[dest.root]?.bound ?? []).compactMap { held -> Place? in
+                        if case .place(let q) = held.source, isArray(typeOfPlace(q), of: fn.locals[dest.root.rawValue].type) { return q }
+                        return nil
+                    })
                     bound = bound.filter {
-                        if case .place(let q) = $0.source { return !owned.contains(q.root) }
+                        if case .place(let q) = $0.source { return !owned.contains(q.root) && !slots.contains(q) }
                         return true
                     }
                 }
@@ -314,6 +320,12 @@ struct LoanAnalysis {
             }
         }
         return result
+    }
+
+    private func isArray(_ type: TypeID, of view: TypeID) -> Bool {
+        guard case .array(let element, _) = program.types[type], case .nominal(_, let args) = program.types[view],
+              case .type(let viewed) = args.first else { return false }
+        return element == viewed
     }
 
     /// A string, or a span of something else: it cannot be a view of the elements
