@@ -87,6 +87,12 @@ extension TypeChecker {
                         returnType: types.array(element: types.boolType, count: count))
                 }
                 if ["sum", "min", "max"].contains(name) {
+                    // §11: a least or greatest lane needs a lane, judged at each
+                    // instantiation where the count is a parameter.
+                    if name != "sum" {
+                        if count.asInt == 0 { diagnostics.error(.typeMismatch, "`.\(name)()` needs at least one lane (§11)", at: span) }
+                        if case .param(let parameter) = count { lanesNeeded.insert(parameter) }
+                    }
                     return types.function(returnType: elem)
                 }
                 if name == "shiftedWrapping" && types.isInteger(elem) {

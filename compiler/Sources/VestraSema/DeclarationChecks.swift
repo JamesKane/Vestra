@@ -509,6 +509,12 @@ extension TypeChecker {
             guard !failed, done.count < 5000, done.insert(instance).inserted else { return }
             for call in calls[instance.function] ?? [] where !failed {
                 let arguments = call.arguments.mapValues { rules.substitute(argument: $0, with: instance.arguments) }
+                for (parameter, argument) in arguments where lanesNeeded.contains(parameter) {
+                    if case .const(let count) = argument, count.asInt == 0 {
+                        currentFile = call.span.fileID
+                        diagnostics.error(.typeMismatch, "`\(symbols.name(of: call.callee))` takes the least or greatest lane, and there are none here (§11)", at: call.span)
+                    }
+                }
                 let tooDeep = arguments.values.contains { if case .type(let t) = $0 { return depth(of: t) > 64 } else { return false } }
                 let seen = chain[call.callee]?.contains(arguments) ?? false
                 if tooDeep || (!seen && (chain[call.callee]?.count ?? 0) >= 64) {

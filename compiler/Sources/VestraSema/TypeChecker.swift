@@ -209,6 +209,8 @@ public final class TypeChecker {
     var methodConstraints: [SymbolID: [WhereRequirement]] = [:]
     /// The vector widths a `const` list of lanes is shuffled within.
     var shuffleWidths: [SymbolID: [Int]] = [:]
+    /// The `const` parameters that are the lane count of a `.min()` or `.max()`.
+    var lanesNeeded: Set<SymbolID> = []
     var foreignSignatures: [ForeignSignature] = []
     /// The `asm` of a body that suspends only for some instantiations (§12.7).
     var conditionalAsm: [SuspendNode: SourceSpan] = [:]

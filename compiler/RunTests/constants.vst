@@ -59,7 +59,7 @@ comptime func halves() -> Int { let a: Float64 = 7
     if b > 3 { 1 } else { 2 } }
 
 // §6.2: a case without a raw value has the one after the case before it.
-enum Code: UInt16 { case a = 500; case b; case c = 7; case d }
+enum Code: UInt16 { case a = 500; case b = 501; case c = 7; case d = 8 }
 derive(Eq, Ord) for Code
 comptime func raws() -> Int { Code.b.rawValue.to[Int]() * 1000 + Code.d.rawValue.to[Int]() }
 comptime func order() -> Int { (if Code.b < Code.c { 1 } else { 2 }) + (if Code.d < Code.a { 10 } else { 20 }) }

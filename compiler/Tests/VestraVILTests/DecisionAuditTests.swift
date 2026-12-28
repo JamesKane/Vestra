@@ -97,7 +97,7 @@ struct DecisionAuditTests {
         "comptime func sq(_ x: Int) -> Int { x * x }\nfunc f(_ a: [sq(2)]Int) -> Int { let b: [4]Int = a\n b[0] }",
         "func f(_ a: [Int8.bitWidth]Int) -> Int { let b: [8]Int = a\n b[0] }",
         "struct S { const N: Int = 3\n var a: [S.N]UInt8 }\ncomptime { assert(Type.of(S).size == 3, \"s\") }",
-        "enum E: Int8 { case a = -1, b, c = 10, d }\ncomptime { assert(E.b.rawValue == 0, \"b\") }\ncomptime { assert(E.d.rawValue == 11, \"d\") }",
+        "enum E: Int8 { case a = -1, b = 0, c = 10, d = 11 }\ncomptime { assert(E.b.rawValue == 0, \"b\") }\ncomptime { assert(E.d.rawValue == 11, \"d\") }",
     ])
     func constantLengths(_ program: String) {
         #expect(diagnose(program) == [])
@@ -133,8 +133,8 @@ struct DecisionAuditTests {
         errors + "func f() -> Int { do { try fe() } catch { 0 } catch .a { 1 } }",
         errors + "func f() -> Int { do { 1 } catch { 0 } }",
         "func f() -> StrConst { \"\\xff\" }",
-        "enum E: Int128 { case a = 170141183460469231731687303715884105727, b }",
-        "enum E: UInt128 { case a = 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff, b }",
+        "enum E: Int128 { case a = 170141183460469231731687303715884105727, b = 170141183460469231731687303715884105727 + 1 }",
+        "enum E: UInt128 { case a = 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff, b = 0x1_0000_0000_0000_0000_0000_0000_0000_0000 }",
     ])
     func rejected(_ program: String) {
         #expect(diagnose(program).count == 1)

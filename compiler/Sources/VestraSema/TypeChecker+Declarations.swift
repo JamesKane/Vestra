@@ -639,12 +639,16 @@ extension TypeChecker {
             switch member {
             case .case(let c):
                 let payloads = c.payloads.map { ($0.label, resolveType($0.type)) }
-                // §6.2: a case of a raw type without a value has the one after the case before it.
+                // §6.2: every case of a raw type states its value. One that does not is
+                // still counted on, so that it alone is reported.
                 var rv = c.rawValue.flatMap { evalConstExpr($0, as: sym.rawType) }
                 if let written = c.rawValue, rv == nil, let raw = sym.rawType, !isWide(raw) {
                     diagnostics.error(.typeMismatch, "a raw value is a constant that fits its raw type (§6.2)", at: currentAST.arena[written].span)
                 }
-                if c.rawValue == nil, sym.rawType != nil { rv = nextRawValue }
+                if c.rawValue == nil, sym.rawType != nil {
+                    diagnostics.error(.typeMismatch, "`\(c.name)` states no raw value: every case of an enum with a raw type has one (§6.2)", at: c.span)
+                    rv = nextRawValue
+                }
                 nextRawValue = rv.flatMap {
                     switch $0 {
                     case .int(let v): return v < .max ? .int(v + 1) : .uint(UInt64(v) + 1)

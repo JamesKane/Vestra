@@ -736,6 +736,11 @@ extension TypeChecker {
                 for width in shuffleWidths[p.symbol] ?? [] { for position in positions { checkLane(position, within: width, at: span) } }
             }
             checkWhereRequirements(of: p.symbol, subst: subst, at: span)
+            // §11: `select` takes lanes of a numeric type or `Bool`.
+            if p.symbol == symbols.selectLaneParam, case .type(let lane) = subst[p.symbol],
+               !types.isNumeric(lane), lane != types.boolType, lane != types.errorType {
+                diagnostics.error(.typeMismatch, "`select` takes lanes of a numeric type or `Bool`, not `\(types.format(lane, symbols: symbols))` (§11)", at: span)
+            }
             if let argument = subst[p.symbol] { checkArgumentKind(p, argument, at: span) }
             if case .errorSet(let bounds) = p.kind, case .errors(let members) = subst[p.symbol] {
                 for b in bounds {

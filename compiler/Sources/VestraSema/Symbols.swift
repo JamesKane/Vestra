@@ -340,6 +340,8 @@ public final class SymbolTable {
     /// What `a..<b` and `a..b` make (§7.5). No program can write its name.
     public let rangeSym: SymbolID
     public let fiberSym: SymbolID
+    /// The lane type of `select` (§11).
+    public let selectLaneParam: SymbolID
     public let atomicSym: SymbolID
     public let memoryOrderSym: SymbolID
     public let typeSym: SymbolID
@@ -784,6 +786,7 @@ public final class SymbolTable {
         self.rawCellSym = rawCellSym
         self.rangeSym = rangeSym
         self.fiberSym = fiberSym
+        self.selectLaneParam = tSelect
         self.atomicSym = atomicSym
         self.memoryOrderSym = memoryOrderSym
         self.typeKindSym = typeKindSym
