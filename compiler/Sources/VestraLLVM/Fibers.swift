@@ -123,6 +123,7 @@ extension CodeGenerator {
             let all = (targetFeatures.isEmpty ? [] : [targetFeatures]) + features
             attribute(thunk, functionIndex, "target-features", all.joined(separator: ","))
             attribute(thunk, functionIndex, "noimplicitfloat")
+            attribute(thunk, functionIndex, "no-builtins", "")
         }
         LLVMSetLinkage(thunk, LLVMInternalLinkage)
         LLVMPositionBuilderAtEnd(builder, LLVMAppendBasicBlockInContext(context, thunk, "entry"))
@@ -158,19 +159,91 @@ extension CodeGenerator {
         return LLVMBuildCall2(builder, type, function, &list, UInt32(list.count), "")
     }
 
+    private func isShort(_ length: LLVMValueRef) -> Bool {
+        LLVMIsAConstantInt(length) != nil && LLVMConstIntGetZExtValue(length) <= Self.inlineCopyLimit
+    }
+
+    private func inlineCopy(_ destination: LLVMValueRef, _ source: LLVMValueRef, _ length: LLVMValueRef) {
+        let name = "llvm.memcpy.inline"
+        let id = LLVMLookupIntrinsicID(name, name.utf8.count)
+        var chosen: [LLVMTypeRef?] = [pointerType, pointerType, wordType]
+        let declaration = LLVMGetIntrinsicDeclaration(module.module, id, &chosen, chosen.count)!
+        let type = LLVMIntrinsicGetType(context, id, &chosen, chosen.count)!
+        var arguments: [LLVMValueRef?] = [destination, source, length, constant(intType(1), 0)]
+        LLVMBuildCall2(builder, type, declaration, &arguments, 4, "")
+    }
+
+    /// A copy that calls nothing, for `@nofp` code (§12.3).
+    func expandedCopy(
+        _ destination: LLVMValueRef, _ destinationAlignment: UInt32,
+        _ source: LLVMValueRef, _ sourceAlignment: UInt32, _ length: LLVMValueRef
+    ) {
+        if isShort(length) {
+            inlineCopy(destination, source, length)
+            return
+        }
+        let words = min(destinationAlignment, sourceAlignment) >= 8 && LLVMIsAConstantInt(length) != nil
+            && LLVMConstIntGetZExtValue(length) % 8 == 0
+        let step = words ? 8 : 1
+        let element = intType(step * 8)
+        count(length, by: step) { offset in
+            self.store(self.load(element, self.byte(source, offset), step), self.byte(destination, offset), step)
+            return nil
+        }
+    }
+
+    /// What `memcmp` would say: negative, 0 or positive.
+    func expandedCompare(_ first: LLVMValueRef, _ second: LLVMValueRef, _ length: LLVMValueRef) -> LLVMValueRef {
+        let i32 = intType(32)
+        let result = alloca(4, 4)
+        store(constant(i32, 0), result, 4)
+        count(length, by: 1) { offset in
+            let a = self.load(self.intType(8), self.byte(first, offset), 1)
+            let b = self.load(self.intType(8), self.byte(second, offset), 1)
+            let difference = LLVMBuildSub(
+                self.builder, LLVMBuildZExt(self.builder, a, i32, ""), LLVMBuildZExt(self.builder, b, i32, ""), "")!
+            self.store(difference, result, 4)
+            return LLVMBuildICmp(self.builder, LLVMIntNE, difference, self.constant(i32, 0), "")
+        }
+        return load(i32, result, 4)
+    }
+
+    private func byte(_ base: LLVMValueRef, _ offset: LLVMValueRef) -> LLVMValueRef {
+        var index: [LLVMValueRef?] = [offset]
+        return LLVMBuildGEP2(builder, intType(8), base, &index, 1, "")!
+    }
+
+    /// Runs `body` for the offsets 0, `step`, and so on below `length`, until
+    /// it says to stop.
+    private func count(_ length: LLVMValueRef, by step: Int, _ body: (LLVMValueRef) -> LLVMValueRef?) {
+        let function = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))!
+        let index = alloca(pointerBytes, pointerBytes)
+        store(constant(wordType, 0), index, pointerBytes)
+        let head = LLVMAppendBasicBlockInContext(context, function, "each")!
+        let inside = LLVMAppendBasicBlockInContext(context, function, "one")!
+        let done = LLVMAppendBasicBlockInContext(context, function, "done")!
+        LLVMBuildBr(builder, head)
+        LLVMPositionBuilderAtEnd(builder, head)
+        let offset = load(wordType, index, pointerBytes)
+        LLVMBuildCondBr(builder, LLVMBuildICmp(builder, LLVMIntULT, offset, length, ""), inside, done)
+        LLVMPositionBuilderAtEnd(builder, inside)
+        let stop = body(offset)
+        store(LLVMBuildAdd(builder, offset, constant(wordType, UInt64(step)), ""), index, pointerBytes)
+        if let stop {
+            LLVMBuildCondBr(builder, stop, done, head)
+        } else {
+            LLVMBuildBr(builder, head)
+        }
+        LLVMPositionBuilderAtEnd(builder, done)
+    }
+
     /// A copy in a suspending function calls nothing on the fiber's stack.
     func suspendingCopy(
         _ destination: LLVMValueRef, _ destinationAlignment: UInt32,
         _ source: LLVMValueRef, _ sourceAlignment: UInt32, _ length: LLVMValueRef
     ) {
-        if LLVMIsAConstantInt(length) != nil && LLVMConstIntGetZExtValue(length) <= Self.inlineCopyLimit {
-            let name = "llvm.memcpy.inline"
-            let id = LLVMLookupIntrinsicID(name, name.utf8.count)
-            var chosen: [LLVMTypeRef?] = [pointerType, pointerType, wordType]
-            let declaration = LLVMGetIntrinsicDeclaration(module.module, id, &chosen, chosen.count)!
-            let type = LLVMIntrinsicGetType(context, id, &chosen, chosen.count)!
-            var arguments: [LLVMValueRef?] = [destination, source, length, constant(intType(1), 0)]
-            LLVMBuildCall2(builder, type, declaration, &arguments, 4, "")
+        if isShort(length) {
+            inlineCopy(destination, source, length)
             return
         }
         outline([destination, source, length], []) { values in

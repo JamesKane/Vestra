@@ -1,0 +1,52 @@
+// stdout: 1
+// stdout: 1
+// stdout: 1
+// stdout: 1
+module nofpcopy
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func line(_ ok: Bool) {
+    // Safety: putchar only writes a byte.
+    with Extern {
+        _ = putchar(if ok { 49 } else { 48 })
+        _ = putchar(10)
+    }
+}
+
+struct Small { var words: [8]Int }
+struct Large { var words: [600]Int }
+struct Odd { var bytes: [1001]UInt8 }
+
+// A function named `nf_` is checked to call no `memcpy` or `memcmp` and to use
+// no floating-point or vector register (§12.3).
+@nofp func nf_small(_ a: Small) -> Int {
+    let b = Small(words: copy a.words)
+    b.words[7]
+}
+
+@nofp func nf_large(_ a: Large) -> Int {
+    let b = Large(words: copy a.words)
+    b.words[0] + b.words[599]
+}
+
+@nofp func nf_odd(_ a: Odd) -> Int {
+    let b = Odd(bytes: copy a.bytes)
+    b.bytes[1000].to[Int]()
+}
+
+@nofp func nf_order(_ a: Str, _ b: Str) -> Bool { a < b }
+
+func main() {
+    var small = Small(words: [3; 8])
+    small.words[7] = 9
+    line(nf_small(small) == 9)
+    var large = Large(words: [4; 600])
+    large.words[599] = 5
+    line(nf_large(large) == 9)
+    var odd = Odd(bytes: [1; 1001])
+    odd.bytes[1000] = 200
+    line(nf_odd(odd) == 200)
+    line(nf_order("abc", "abd") && !nf_order("abd", "abc") && nf_order("ab", "abc") && !nf_order("abc", "abc"))
+}

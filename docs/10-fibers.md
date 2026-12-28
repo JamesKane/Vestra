@@ -196,17 +196,18 @@ Worker-stack routing is *not* in MIR: codegen derives it from caller and callee.
 5. Budgets and recursion errors; `audit --stack`.
 6. Freestanding boot tests (from step 2 on for aarch64 and riscv64); then effects programs.
 
-## 11. Spec wording expected to change (fourth spec review, 2026-12-27; not yet approved)
+## 11. The fourth review's corrections (SPEC.md at 5d49c9d, approved 2026-12-27)
 
-Until it is settled, the compiler does the safe thing and does not build the other form.
+SPEC.md §12.7 is the authority. Where it differs from the sections above:
 
-1. Only a parameter, or a local initialized from one, may hold a suspending `nonescaping` function value. Fields, elements, payloads and call results that would hold one are `[unimplemented]`. This replaces "a value held in an aggregate counts the largest" (§5.3).
-2. Budget rules are judged after `using C` is filled with `Suspend` (the checker's).
-3. `resume` always runs on the worker's stack, never within a fiber's reserve, and records the worker's `sp` after that switch, below any red zone. So it does: it is thunked like any ordinary call, and the routine stores `sp` below what it saves.
-4. Storage of an ordinary call inlined into a suspending function must not stay allocated across a suspending call. No ordinary call is inlined into one: each is in a `noinline` thunk.
-5. A thread-local address is computed anew at each `access` and never carried across a suspending call: it is taken inside the function `access` lowers to.
-6. `stackSize(of: f)`: the stack is `[p, p + n)` with `p` lowest and `n` a minimum. Adapters formed at `start` or `startBorrowed` are covered by it, or the call is `[unimplemented]`: `start` and `stackSize` take the need of the same entry, adapter included.
-7. A `@thread_local`'s type will have to be `Sendable`, and `@threadbound` arguments are live until the call returns (the checker's).
+1. Only a parameter, or a local initialized from one, may hold a suspending `nonescaping` function value (§7.4). Not a field, element, payload or call result. This replaces "a value held in an aggregate counts the largest" (§5.3); the checker's part.
+2. `resume` never stays on a fiber's stack, not even within the reserve, and records where the worker's stack stands below any red zone: it is thunked like any ordinary call, and the routine stores `sp` below what it saves.
+3. Storage of an ordinary call inlined into a suspending function must not stay allocated across a suspending call. No ordinary call is inlined into one: each is in a `noinline` thunk.
+4. The red zone counts in the need and in the reserve. Suspending functions are `noredzone`, and the runtime routines use none. An x86_64 port must count one, or keep it off.
+5. A thread-local address is found anew at each `access`: it is taken inside the function `access` lowers to.
+6. `stackSize(of: f)` is a minimum for the bytes from `p` upward, `p` aligned to 16, with the record, the reserve, the adapters that `start` or `startBorrowed` form and alignment above 16. `start` and `stackSize` take the need of the same entry.
+7. `@nofp` code expands its copies and comparisons and calls no `memcpy` or the like, except under a build-wide `nofp` (§12.3). That covers what the compiler generates and `@nofp` code reaches.
+8. On a processor that always pushes onto the current stack, the reserve has room for that frame. No such target is supported yet.
 
 ## 12. Open points
 

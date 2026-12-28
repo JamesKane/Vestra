@@ -128,6 +128,22 @@ def freestanding(vestrac: str, source: pathlib.Path, scratch: str, arch: str = "
     return problems
 
 
+def expanded(disassembly: str) -> list:
+    """A `@nofp` function named `nf_`, and the comparisons made for it, copy and
+    compare by themselves, in the integer registers (SPEC §12.3)."""
+    listed = re.split(r'^(_\S+):\n', disassembly, flags=re.M)
+    problems, seen = [], 0
+    for name, text in zip(listed[1::2], listed[2::2]):
+        if ".nf_" not in name and not name.lstrip("_").startswith("Vcmp."):
+            continue
+        seen += 1
+        if re.search(r'stub for: _mem(cpy|cmp|set|move)', text):
+            problems.append(f"`{name}` calls a memory routine")
+        if re.search(r'\t(ldr|str|ldp|stp|ldur|stur|movi)\t[qdv]\d', text):
+            problems.append(f"`{name}` uses a vector register")
+    return problems if seen else ["no `nf_` function is in the disassembly"]
+
+
 def disassemble(path, *flags) -> str:
     return subprocess.run(
         [LLVM / "llvm-objdump", "-d", "--no-show-raw-insn", *flags, path], capture_output=True, text=True,
@@ -240,6 +256,9 @@ def main() -> int:
             for name in probes:
                 problems += probed(binary, name)
             problems += freestanding(vestrac, source, scratch)
+            if "func nf_" in source.read_text():
+                # `--macho` names what a stub leads to.
+                problems += expanded(disassemble(binary, "--macho"))
             if "using Suspend" in source.read_text():
                 problems += freestanding(vestrac, source, scratch, "riscv64")
                 shown = subprocess.run(

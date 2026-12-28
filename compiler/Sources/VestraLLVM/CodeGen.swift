@@ -22,7 +22,7 @@ public final class CodeGenerator {
         }
     }
 
-    let program: MIRProgram
+    var program: MIRProgram
     let properties: TypeProperties
     let target: TargetConfig
     let module: LLVMModuleContext
@@ -42,6 +42,9 @@ public final class CodeGenerator {
     var fiberRuntime: FiberRuntime?
     /// Whether what is being written runs on a fiber's stack.
     var inSuspending = false
+    /// Whether what is written is part of a `@nofp` function in a build that
+    /// is not all so: it expands its copies and comparisons (§12.3).
+    var expandsCopies = false
     var summary = FiberSummary()
     /// What each suspending function calls, from which its stack need follows.
     public internal(set) var summaries: [InstanceID: FiberSummary] = [:]
@@ -188,6 +191,43 @@ public final class CodeGenerator {
         return ""
     }
 
+    /// What a `@nofp` function reaches is written as it is: what it calls is
+    /// `@nofp` as written, except what the compiler makes, which is then so too.
+    private func spreadNoFloat() {
+        var waiting = program.functions.indices.filter { program.functions[$0].usesNoFloat }
+        while let index = waiting.popLast() {
+            let f = program.functions[index]
+            var reached: [InstanceID] = []
+            for block in f.blocks {
+                for (statement, _) in block.statements {
+                    switch statement {
+                    case .call(let call, _):
+                        reached.append(call.callee)
+                    case .drop(let place):
+                        var type = f.locals[place.localID].type.type
+                        for step in place.path { type = properties.type(of: step, in: type) }
+                        if let glue = program.dropGlue[type] { reached.append(glue) }
+                    case .assign(_, let rvalue):
+                        switch rvalue {
+                        case .functionAddress(let id), .makeFunction(let id, _): reached.append(id)
+                        case .makeDyn(_, let table): reached += program.witnessTables[table].methods
+                        default: break
+                        }
+                    default:
+                        break
+                    }
+                }
+            }
+            for id in reached where !program.functions[id].usesNoFloat && !program.functions[id].blocks.isEmpty {
+                program.functions[id].usesNoFloat = true
+                program.functions[id].features += f.features.filter {
+                    $0.hasPrefix("-") && !program.functions[id].features.contains($0)
+                }
+                waiting.append(id)
+            }
+        }
+    }
+
     public func generate(panicChoice: PanicChoice?, runtimeSymbols: Bool = false) throws {
         if target.triple.hasPrefix("riscv64") {
             let abi = "lp64d"
@@ -195,6 +235,7 @@ public final class CodeGenerator {
                 module.module, LLVMModuleFlagBehaviorError, "target-abi", 10,
                 LLVMMDStringInContext2(context, abi, abi.utf8.count))
         }
+        if !noFloat { spreadNoFloat() }
         for text in program.assembly { LLVMAppendModuleInlineAsm(module.module, text, text.utf8.count) }
         if program.functions.contains(where: { $0.fiber != nil || ($0.suspendLocal != nil && !$0.blocks.isEmpty) }) {
             guard let runtime = FiberRuntime(target: target, noFloat: noFloat) else {
@@ -292,6 +333,8 @@ public final class CodeGenerator {
             attribute(function, functionIndex, "disable-tail-calls", "true")
             attribute(function, functionIndex, "no-builtins", "")
             attribute(function, functionIndex, "nooutline", "")
+            // What lies below the stack pointer is not part of the need (§12.7).
+            attribute(function, functionIndex, "noredzone")
         } else {
             // Frames are touched in order, in steps below the guard size (§9.1),
             // which the target fixes.
@@ -341,7 +384,11 @@ public final class CodeGenerator {
             let features = (targetFeatures.isEmpty ? [] : [targetFeatures]) + f.features
             attribute(function, functionIndex, "target-features", features.joined(separator: ","))
         }
-        if f.usesNoFloat { attribute(function, functionIndex, "noimplicitfloat") }
+        if f.usesNoFloat {
+            attribute(function, functionIndex, "noimplicitfloat")
+            // No loop is turned back into a call of `memcpy`.
+            attribute(function, functionIndex, "no-builtins", "")
+        }
         let suspending = f.suspendLocal != nil
         if f.inline == "always" && !suspending { attribute(function, functionIndex, "alwaysinline") }
         if f.inline == "never" && !suspending { attribute(function, functionIndex, "noinline") }
@@ -501,12 +548,19 @@ public final class CodeGenerator {
         let i32 = intType(32)
         var parameters: [LLVMTypeRef?] = [pointerType, pointerType, wordType]
         let type = LLVMFunctionType(i32, &parameters, 3, 0)!
-        let compare = LLVMGetNamedFunction(module.module, "memcmp") ?? LLVMAddFunction(module.module, "memcmp", type)!
+        let compare = expandsCopies ? nil
+            : LLVMGetNamedFunction(module.module, "memcmp") ?? LLVMAddFunction(module.module, "memcmp", type)!
         let first = load(pointerType, a, pointerBytes), second = load(pointerType, b, pointerBytes)
         let m = load(wordType, gep(a, pointerBytes), pointerBytes), n = load(wordType, gep(b, pointerBytes), pointerBytes)
         let shorter = LLVMBuildICmp(builder, LLVMIntULT, m, n, "")!
-        var arguments: [LLVMValueRef?] = [first, second, LLVMBuildSelect(builder, shorter, m, n, "")]
-        let bytes = LLVMBuildCall2(builder, type, compare, &arguments, 3, "")!
+        let count = LLVMBuildSelect(builder, shorter, m, n, "")!
+        let bytes: LLVMValueRef
+        if expandsCopies {
+            bytes = expandedCompare(first, second, count)
+        } else {
+            var arguments: [LLVMValueRef?] = [first, second, count]
+            bytes = LLVMBuildCall2(builder, type, compare!, &arguments, 3, "")!
+        }
         func sign(_ x: LLVMValueRef, _ y: LLVMValueRef, _ less: LLVMIntPredicate, _ more: LLVMIntPredicate) -> LLVMValueRef {
             let above = LLVMBuildZExt(builder, LLVMBuildICmp(builder, more, x, y, ""), wordType, "")!
             let below = LLVMBuildZExt(builder, LLVMBuildICmp(builder, less, x, y, ""), wordType, "")!
@@ -662,6 +716,10 @@ public final class CodeGenerator {
     ) {
         let to = UInt32(aligned(destination, atMost: Int(destinationAlignment)))
         let from = UInt32(aligned(source, atMost: Int(sourceAlignment)))
+        if expandsCopies {
+            expandedCopy(destination, to, source, from, length)
+            return
+        }
         if inSuspending {
             suspendingCopy(destination, to, source, from, length)
             return
@@ -809,12 +867,14 @@ public final class CodeGenerator {
         LLVMPositionBuilderAtEnd(builder, entry)
         underAligned = [:]
         inSuspending = f.suspendLocal != nil
+        expandsCopies = f.usesNoFloat && !noFloat
         summary = FiberSummary()
         summary.span = f.span
         summary.symbol = symbolName(of: function)
         defer {
             if inSuspending { summaries[index] = summary }
             inSuspending = false
+            expandsCopies = false
         }
         if f.isNaked {
             // The block is the whole body: no frame, and nothing moved (§12.3).
