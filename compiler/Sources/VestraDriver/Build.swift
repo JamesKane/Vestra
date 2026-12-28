@@ -99,7 +99,7 @@ struct Build {
             let object = scratch.appendingPathComponent("\(plan.name).o").path
             let frames = FrameSizes()
             try module.emitObject(
-                to: object, targetTriple: plan.target.triple, features: generator.targetFeatures,
+                to: object, targetTriple: plan.target.triple, cpu: plan.target.cpu ?? "generic", features: generator.targetFeatures,
                 passes: passes, frames: generator.summaries.isEmpty && !reportsStack ? nil : frames)
             var objects = [object]
             if reportsStack {
@@ -182,7 +182,7 @@ struct Build {
         }
         module.defineNeeds(needs)
         let object = scratch.appendingPathComponent("\(plan.name).needs.o").path
-        try module.emitObject(to: object, targetTriple: plan.target.triple, features: generator.targetFeatures)
+        try module.emitObject(to: object, targetTriple: plan.target.triple, cpu: plan.target.cpu ?? "generic", features: generator.targetFeatures)
         return [object]
     }
 
@@ -421,10 +421,6 @@ struct Build {
         }
         guard target.osName == "macos" || target.osName == "freestanding" else {
             fail("programs are built for the host and, as objects, without a system")
-            return nil
-        }
-        if let cpu = target.cpu {
-            diagnostics.error(.unimplemented, "code generation does not yet handle the `cpu` of a target (`\(cpu)`)", at: graph.root.span)
             return nil
         }
         let check = ManifestCheck(
