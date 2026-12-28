@@ -616,6 +616,9 @@ extension TypeChecker {
             if expectedTraits.contains(.pointer) && !captures.isEmpty {
                 diagnostics.error(.typeMismatch, "a closure that captures is not an `fn` (§7.3)", at: node.span)
             }
+            if expectedTraits.contains(.named) {
+                diagnostics.error(.typeMismatch, "a closure is not a named function: give the place it goes to a `fn` or closure type (§7.3)", at: node.span)
+            }
             var expected = expected
             if isResultOpen || isThrowsOpen, let exp = expected,
                case .function(let t, let noPanic, let nonescaping, let brands, let ps, let row, let thrown, let result) = types[exp] {
@@ -747,7 +750,7 @@ extension TypeChecker {
 
         case .arrayLiteral(let elems):
             var elemExpected: TypeID? = nil
-            if let exp = expected, case .array(let e, _) = types[exp] {
+            if let exp = expected, case .array(let e, _) = types[unwrapped(exp)] {
                 elemExpected = e
             }
             var inferredElem = elemExpected
@@ -763,24 +766,74 @@ extension TypeChecker {
 
         case .arrayRepeat(let valExpr, let countExpr):
             var elemExpected: TypeID? = nil
-            if let exp = expected, case .array(let e, _) = types[exp] {
+            if let exp = expected, case .array(let e, _) = types[unwrapped(exp)] {
                 elemExpected = e
             }
             let vTy = types.defaultLiteralType(checkExpr(valExpr, expected: elemExpected))
             _ = checkExpr(countExpr, expected: types.intType)
             let count = arrayLength(countExpr)
-            return types.array(element: vTy, count: count)
+            return types.array(element: placedType(vTy, in: elemExpected), count: count)
 
         case .tuple(let elems):
             var expElems: [TypeID] = []
-            if let exp = expected, case .tuple(let es) = types[exp] {
+            if let exp = expected, case .tuple(let es) = types[unwrapped(exp)] {
                 expElems = es
             }
             let tys = elems.enumerated().map { (i, e) -> TypeID in
                 let exp = i < expElems.count ? expElems[i] : nil
-                return types.defaultLiteralType(checkExpr(e, expected: exp))
+                return placedType(types.defaultLiteralType(checkExpr(e, expected: exp)), in: exp)
             }
             return types.intern(.tuple(tys))
+        }
+    }
+
+    /// The type a value of `type` is wrapped from (§9).
+    private func unwrapped(_ type: TypeID) -> TypeID {
+        if case .optional(let inner) = types[type] { return unwrapped(inner) }
+        return type
+    }
+
+    /// An array or tuple literal written where the type was still to be inferred
+    /// is converted element by element once it is known. Gives its type then.
+    func settleLiteral(_ expr: ExprID, _ type: TypeID, as wanted: TypeID) -> TypeID {
+        func element(_ expr: ExprID, _ type: TypeID, as wanted: TypeID) -> TypeID {
+            let settled = settleLiteral(expr, type, as: wanted)
+            let placed = placedType(settled, in: wanted)
+            if placed != settled { noteConversion(expr, from: settled, to: placed) }
+            return placed
+        }
+        let settled: TypeID
+        switch (currentAST.arena[expr].kind, types[type], types[unwrapped(wanted)]) {
+        case (.tuple(let elems), .tuple(let have), .tuple(let want)) where have.count == want.count && elems.count == want.count:
+            settled = types.intern(.tuple(elems.indices.map { element(elems[$0], have[$0], as: want[$0]) }))
+        case (.arrayLiteral(let elems), .array(let have, let count), .array(let want, _)):
+            let placed = elems.map { element($0, have, as: want) }
+            settled = types.array(element: placed.first ?? have, count: count)
+        case (.arrayRepeat(let value, _), .array(let have, let count), .array(let want, _)):
+            settled = types.array(element: element(value, have, as: want), count: count)
+        default:
+            return type
+        }
+        exprTypes[currentFile]?[expr] = settled
+        return settled
+    }
+
+    /// A value written into an array or tuple is converted where it is written, to
+    /// the type the context gives that place. A `some` there is filled by it.
+    private func placedType(_ type: TypeID, in expected: TypeID?) -> TypeID {
+        guard let expected, type != types.neverType, !typeContainsSome(expected),
+              isAssignable(from: type, to: expected) else { return type }
+        return expected
+    }
+
+    private func typeContainsSome(_ type: TypeID) -> Bool {
+        switch types[type] {
+        case .someBound: return true
+        case .nominal(_, let args):
+            return args.contains { if case .type(let t) = $0 { return typeContainsSome(t) }; return false }
+        case .optional(let inner), .array(let inner, _): return typeContainsSome(inner)
+        case .tuple(let elements): return elements.contains(where: typeContainsSome)
+        default: return false
         }
     }
 

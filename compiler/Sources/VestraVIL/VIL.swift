@@ -230,6 +230,17 @@ public struct LoanArg: Equatable, Sendable {
     public let declaredType: TypeID
     public let isView: Bool
     public let contribution: Contribution
+    public var words = CapabilityWords.none
+}
+
+/// How an argument stands to the two words of a protocol capability, which belong
+/// to the block that bound it (§8.2).
+public enum CapabilityWords: Equatable, Sendable {
+    case none
+    /// The callee takes the words, and may view them where they are.
+    case taken
+    /// A method of the capability, whose receiver is what the words point at.
+    case behind
 }
 
 /// What a nonescaping closure borrows of one place (§7.4).
@@ -365,6 +376,8 @@ public final class VILFunction {
     /// What a `with` binds to a place: the capability is that place, so a view of
     /// it is a view of the place.
     public var capabilityHolders: Set<LocalID> = []
+    /// The locals that are the capabilities of the row.
+    public var rowParams: Set<LocalID> = []
     public let isInterrupt: Bool
     public let returnType: TypeID
     public let throwsType: TypeID?

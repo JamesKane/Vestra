@@ -233,7 +233,8 @@ public final class VILBuilder {
             span: fn.span
         )
         vilFn.without = fSym.without
-        vilFn.isNoFloat = fn.attributes.contains { $0.name == "nofp" }
+        // Where the whole build is `@nofp`, there is nothing to check.
+        vilFn.isNoFloat = !program.types.allNoFloat && fn.attributes.contains { $0.name == "nofp" }
 
         var typeParamBounds: [SymbolID: [TypeID]] = [:]
         func bind(_ generics: [GenericParamInfo]) {
@@ -370,8 +371,9 @@ public final class VILBuilder {
         if visited.contains(ty) { return false }
         var next = visited
         next.insert(ty)
-        if case .nominal(let sym, _) = program.types[ty], case .struct(let s) = program.symbols[sym] {
-            if s.hasDeinit { return true }
+        if case .nominal(let sym, _) = program.types[ty] {
+            if case .struct(let s) = program.symbols[sym], s.hasDeinit { return true }
+            if case .enum(let e) = program.symbols[sym], e.hasDeinit { return true }
         }
         return program.rules.directHeldTypes(of: ty).contains { hasDeinitType($0, visited: next) }
     }
@@ -726,6 +728,12 @@ private final class FnLowerCtx {
             contribution: exempt ? .none : contribution)
     }
 
+    /// Whether `value` is a protocol capability where its block holds it.
+    func isCapabilityWords(_ value: LoweredValue) -> Bool {
+        guard let place = value.place, place.projections.isEmpty, isDynBoundType(value.type) else { return false }
+        return boundCapabilities.contains(place.root) || fn.rowParams.contains(place.root)
+    }
+
     /// A `nonescaping` function value may change what it borrows, so using it is exclusive (§7.4).
     func isExclusiveFunctionValue(_ type: TypeID) -> Bool {
         guard case .function(let traits, _, _, _, _, _, _, _) = builder.program.types[type] else { return false }
@@ -833,6 +841,7 @@ private final class FnLowerCtx {
         for entry in row {
             guard let (name, type) = capabilityValue(entry.cap) else { continue }
             let local = declareLocal(name: name, type: type, isMutable: entry.isInout, kind: .param(mode: entry.isInout ? .inout : .read), span: span)
+            fn.rowParams.insert(local)
             emit(.initPlace(Place(root: local), value: .constant("param"), isNilInit: false, span: span))
         }
     }
@@ -1886,8 +1895,17 @@ private final class FnLowerCtx {
         if case .member(let recvExpr, let mName) = ast.arena[calleeExpr].kind {
             let recvTy = exprType(recvExpr)
 
-            // `a.span()` / `a.mutSpan()`, and the bytes of a `Str`
-            if mName == "span" || mName == "mutSpan" || (mName == "bytes" && recvTy == builder.program.types.strType) {
+            // The bytes of a `Str` are what it views, not the place that holds it,
+            // which may be a parameter passed by value (§5.4, §13).
+            if mName == "bytes" && recvTy == builder.program.types.strType {
+                let recvVal = lowerExpr(recvExpr, mode: .read)
+                let dst = makeTemp(type: resultType, span: span)
+                derive(dst, from: [recvVal], span: span)
+                return LoweredValue(operand: .local(dst), type: resultType, localID: dst)
+            }
+
+            // `a.span()` / `a.mutSpan()`
+            if mName == "span" || mName == "mutSpan" {
                 let isMut = (mName == "mutSpan")
                 let recvVal = lowerExpr(recvExpr, mode: isMut ? .inout : .read)
                 let dst = makeTemp(type: resultType, span: span)
@@ -2143,7 +2161,9 @@ private final class FnLowerCtx {
                 if lent == nil {
                     var selfType = recvTy
                     if isChained, case .optional(let wrapped) = builder.program.types[recvTy] { selfType = wrapped }
-                    loanArgs.append(loanArgument(rv, mode: recvMode, declaredType: selfType, contribution: contribution(of: "self"), span: ast.arena[recvExpr].span))
+                    var lentSelf = loanArgument(rv, mode: recvMode, declaredType: selfType, contribution: contribution(of: "self"), span: ast.arena[recvExpr].span)
+                    if isCapabilityWords(rv) { lentSelf.words = .behind }
+                    loanArgs.append(lentSelf)
                 }
 
             }
@@ -2233,7 +2253,9 @@ private final class FnLowerCtx {
             callArgs.append(VILCallArg(mode: pMode, operand: av.operand, borrowID: bid, span: arg.span))
             let forgotten = bounded.isEmpty && !holdsFunction
                 && builder.program.rules.isFunctionValue(declTy, typeParamBounds: signatureBounds)
-            loanArgs.append(loanArgument(av, mode: pMode, declaredType: declTy, contribution: forgotten ? .none : contribution(of: pName), span: arg.span))
+            var lentArg = loanArgument(av, mode: pMode, declaredType: declTy, contribution: forgotten ? .none : contribution(of: pName), span: arg.span)
+            if pMode == .inout && isCapabilityWords(av) { lentArg.words = .taken }
+            loanArgs.append(lentArg)
 
         }
 
@@ -2247,7 +2269,9 @@ private final class FnLowerCtx {
             activeBorrows.append(borrowID)
             callArgs.append(VILCallArg(mode: mode, operand: .local(local), borrowID: borrowID, span: span))
             let value = LoweredValue(operand: .local(local), type: type, localID: local, place: Place(root: local))
-            loanArgs.append(loanArgument(value, mode: mode, declaredType: type, contribution: contribution(of: name), span: span))
+            var lent = loanArgument(value, mode: mode, declaredType: type, contribution: contribution(of: name), span: span)
+            if isDynBoundType(type) { lent.words = .taken }
+            loanArgs.append(lent)
         }
 
         // Determine @nopanic status

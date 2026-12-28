@@ -1,0 +1,13 @@
+// A131: resume a fiber in a `@nofp` function
+module probe.driver
+forbid Mmio, Asm, Extern
+
+func step(_ fiber: sink Fiber) -> Fiber? { // @ok
+@nofp func step(_ fiber: sink Fiber) -> Fiber? { // @bad
+    // Safety: the caller owns the fiber's stack.
+    with RawMemory {
+        fiber.resume()
+    }
+}
+
+public func caseBody() {}

@@ -14,6 +14,9 @@ public final class VILVerifier {
         self.diagnostics = diagnostics
     }
 
+    /// The `stack-factor` of the profile being built.
+    public var stackFactor: UInt64 = 1
+
     /// Runs the passes on every function (and recursively on every nested closure).
     public func verifyAll(_ functions: [VILFunction]) {
         for fn in functions {
@@ -36,6 +39,10 @@ public final class VILVerifier {
     /// makes a suspending call is at least a byte, and holds what lives across it.
     /// What passes this may still be too large; only generated code can tell.
     private func checkBudgets(_ functions: [VILFunction]) {
+        func scaled(_ budget: UInt64) -> UInt64 {
+            let (bytes, overflow) = budget.multipliedReportingOverflow(by: stackFactor)
+            return overflow ? .max : bytes
+        }
         var known: [SymbolID: (bytes: UInt64, at: SourceSpan?)] = [:]
         var visiting: Set<SymbolID> = []
         /// The deepest of the suspending calls a frame makes, with what it holds there.
@@ -45,7 +52,7 @@ public final class VILVerifier {
                 var callee: UInt64
                 switch program.suspendCallees[span] {
                 case .direct(let sym): callee = need(sym).bytes
-                case .budget(let bytes): callee = bytes
+                case .budget(let bytes): callee = scaled(bytes)
                 case .unknown, nil: callee = 0
                 }
                 // A closure lent to the call is run below it.
@@ -70,10 +77,10 @@ public final class VILVerifier {
             for fn in functions {
                 guard let sym = fn.symbol, case .func(let f) = program.symbols[sym], f.span == obligation.function else { continue }
                 let found = need(sym)
-                guard found.bytes > obligation.bytes, let at = found.at, reported.insert(at).inserted else { continue }
+                guard found.bytes > scaled(obligation.bytes), let at = found.at, reported.insert(at).inserted else { continue }
                 diagnostics.error(
                     .stackBudget,
-                    "`\(f.name)` needs at least \(found.bytes) bytes of stack here, and its budget is \(obligation.bytes) (§12.7)",
+                    "`\(f.name)` needs at least \(found.bytes) bytes of stack here, and its budget is \(scaled(obligation.bytes)) (§12.7)",
                     at: at)
             }
         }
@@ -535,12 +542,19 @@ public final class VILVerifier {
                     )
                 default:
                     if !p.projections.isEmpty {
-                        if rootInfo.hasDeinit {
-                            diagnostics.error(
-                                .useAfterMove,
-                                "cannot partially move out of `\(rootInfo.name)` because its type declares `deinit` (§5.7)",
-                                at: span
-                            )
+                        // No step of the path may be taken into a value that runs
+                        // its own `deinit`. One that only holds such a value may.
+                        var step = Place(root: p.root)
+                        for projection in p.projections {
+                            if declaresDeinit(resolvePlaceType(step, in: fn)) {
+                                diagnostics.error(
+                                    .useAfterMove,
+                                    "cannot partially move out of `\(formatPlace(step, in: fn))` because its type declares `deinit` (§5.7)",
+                                    at: span
+                                )
+                                break
+                            }
+                            step = step.appending(projection)
                         }
                         if p.projections.contains(where: { projection in
                             switch projection {
@@ -811,7 +825,7 @@ public final class VILVerifier {
                 }
                 switch entry.kind {
                 case .by:
-                    allowed.allowedPlaces.insert(param.id)
+                    if !isCopyOfCaller(param, in: fn) { allowed.allowedPlaces.insert(param.id) }
                     allowed.allowedParamBounds.insert(param.id)
                     allowed.allowUnattached = true
                 case .through:
@@ -834,7 +848,7 @@ public final class VILVerifier {
             case .read:
                 let exempt = isDeclaredTypeExempt(local.type)
                 if !exempt {
-                    allowed.allowedPlaces.insert(local.id)
+                    if !isCopyOfCaller(local, in: fn) { allowed.allowedPlaces.insert(local.id) }
                     allowed.allowedParamBounds.insert(local.id)
                     allowed.allowUnattached = true
                 }
@@ -850,6 +864,19 @@ public final class VILVerifier {
             }
         }
         return allowed
+    }
+
+    /// A `read` parameter that is passed by value whatever the result is (§13):
+    /// its place is the callee's own, so only what it views can leave (§5.4).
+    private func isCopyOfCaller(_ param: LocalInfo, in fn: VILFunction) -> Bool {
+        guard case .param(.read) = param.kind, !fn.rowParams.contains(param.id) else { return false }
+        switch program.types[param.type] {
+        case .primitive, .dynBound: return true
+        case .nominal(let sym, _):
+            return sym == program.symbols.spanSym || sym == program.symbols.ptrSym || sym == program.symbols.mutPtrSym
+        case .function(let traits, _, _, _, _, _, _, _): return traits.contains(.pointer)
+        default: return false
+        }
     }
 
     private func isParam(_ kind: LocalKind) -> Bool {
@@ -1078,7 +1105,9 @@ public final class VILVerifier {
         for proj in place.projections {
             switch proj {
             case .field(let name, _):
-                if case .nominal(let sym, let args) = program.types[cur],
+                if case .tuple(let elements) = program.types[cur], let i = Int(name), elements.indices.contains(i) {
+                    cur = elements[i]
+                } else if case .nominal(let sym, let args) = program.types[cur],
                    case .struct(let s) = program.symbols[sym],
                    let f = s.fields.first(where: { $0.name == name })
                 {
@@ -1099,6 +1128,15 @@ public final class VILVerifier {
             }
         }
         return cur
+    }
+
+    private func declaresDeinit(_ type: TypeID) -> Bool {
+        guard case .nominal(let sym, _) = program.types[type] else { return false }
+        switch program.symbols[sym] {
+        case .struct(let s): return s.hasDeinit
+        case .enum(let e): return e.hasDeinit
+        default: return false
+        }
     }
 
     private func formatPlace(_ place: Place, in fn: VILFunction) -> String {

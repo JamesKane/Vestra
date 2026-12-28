@@ -1080,7 +1080,7 @@ struct Guard { var n: Int
     let head = "module m\n@repr(union) struct U { var a: UInt32\n var b: Float32 }\n"
     let (_, ok, sm) = checkSources(files: [("ok.vst", head + """
     func f() { let a: Int8 = -128
-     var u = U(a: 1, b: 2.0)
+     var u = U(a: 1)
      u.a = 2 }
     """)])
     #expect(!ok.hasErrors, "\(ok.renderAll(using: sm))")

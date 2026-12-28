@@ -531,3 +531,45 @@ extension TypeChecker {
         return parts.map { depth(of: $0, level + 1) }.max() ?? level
     }
 }
+
+// §7.3: the standard protocols and the types they use are not declared again.
+extension TypeChecker {
+    func checkReservedNames(in ast: SourceFileAST) {
+        let reserved: Set<String> = ["Eq", "Ord", "Hash", "Clone", "Ordering", "Hasher"]
+        func check(_ name: String, _ kind: String, at span: SourceSpan) {
+            guard reserved.contains(name) else { return }
+            diagnostics.error(.duplicateMember, "`\(name)` is a standard name: no \(kind) is declared under it (§7.3)", at: span)
+        }
+        func check(_ generics: [GenericParam]) {
+            for param in generics {
+                switch param.kind {
+                case .type(let name, _), .capabilityRow(let name, _), .errorSet(let name, _):
+                    check(name, "type parameter", at: param.span)
+                case .constant:
+                    break
+                }
+            }
+        }
+        for node in ast.arena.decls {
+            switch node.kind {
+            case .function(let d): check(d.generics)
+            case .struct(let d):
+                check(d.name, "type", at: node.span)
+                check(d.generics)
+            case .enum(let d):
+                check(d.name, "type", at: node.span)
+                check(d.generics)
+            case .protocol(let d):
+                check(d.name, "protocol", at: node.span)
+                check(d.generics)
+                for case .assocType(let name, _, let span) in d.members { check(name, "type", at: span) }
+            case .typeAlias(let d):
+                check(d.name, "type", at: node.span)
+                check(d.generics)
+            case .extension(let d): check(d.generics)
+            case .derive(let d): check(d.generics)
+            default: break
+            }
+        }
+    }
+}

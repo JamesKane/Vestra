@@ -529,15 +529,18 @@ public struct SemaRules {
         case .optional(let inner):
             return protoSym != symbols.ordProtoSym && conforms(inner, to: protoSym, typeParamBounds: typeParamBounds)
         case .nominal(let sym, _):
-            // Pointers compare with `==` and `!=` alone (§12.1).
+            // A pointer compares and copies, and hashing one would expose its
+            // address (§7.3, §12.1).
             if sym == symbols.ptrSym || sym == symbols.mutPtrSym {
-                return protoSym != symbols.ordProtoSym
+                return protoSym == symbols.eqProtoSym || protoSym == symbols.cloneProtoSym
             }
-            if sym == symbols.spanSym {
+            if sym == symbols.spanSym || sym == symbols.rangeSym {
                 return protoSym == symbols.cloneProtoSym
             }
             // MutSpan is move-only and cannot be cloned (§10)
             return false
+        case .function(let traits, _, _, _, _, _, _, _):
+            return protoSym == symbols.cloneProtoSym && traits.contains(.pointer)
         default:
             return false
         }

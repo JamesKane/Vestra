@@ -4,6 +4,18 @@ import VestraSyntax
 
 // Binary operators and assignability.
 extension TypeChecker {
+    /// A `case` that names a constant compares with `==` (§6.2).
+    func checkConstantComparison(_ type: TypeID, at span: SourceSpan) {
+        if type == types.errorType { return }
+        if case .primitive = types[type] { return }
+        if case .nominal(let sym, _) = types[type], case .enum(let e) = symbols[sym], e.isBuiltin { return }
+        if rules.conforms(type, to: symbols.eqProtoSym, typeParamBounds: typeParamBounds) {
+            checkOperatorCall("eq", on: type, .eq, at: span)
+        } else {
+            diagnostics.error(.typeMismatch, "`\(types.format(type, symbols: symbols))` does not conform to `Eq`, which a constant pattern needs (§6.2)", at: span)
+        }
+    }
+
     private func checkComparable(_ op: BinaryOp, _ type: TypeID, _ lhs: ExprID, _ rhs: ExprID, at span: SourceSpan) {
         if case .nilLiteral = currentAST.arena[lhs].kind { return }
         if case .nilLiteral = currentAST.arena[rhs].kind { return }
@@ -31,7 +43,7 @@ extension TypeChecker {
 
     /// §7.3: on a type that is not built in, an operator counts as a call of its
     /// method, and is held to what the body promises.
-    private func checkOperatorCall(_ method: String, on type: TypeID, _ op: BinaryOp, at span: SourceSpan) {
+    func checkOperatorCall(_ method: String, on type: TypeID, _ op: BinaryOp, at span: SourceSpan) {
         let (called, usesFloats) = standardCalls(method, on: type)
         func all(_ keeps: (FuncSymbol) -> Bool) -> Bool {
             called.allSatisfy { $0.map { $0.isBuiltin || keeps($0) } ?? false }
@@ -43,7 +55,7 @@ extension TypeChecker {
         for cap in currentWithout where !all({ $0.without.contains(cap) }) {
             diagnostics.error(.forbiddenCapability, "\(what) `@without(\(types.format(cap, symbols: symbols)))` (§8.5)", at: span)
         }
-        if isInNoFloatFunction && (usesFloats || !all({ $0.attributes.contains { $0.name == "nofp" } })) {
+        if isInNoFloatFunction && !build.noFloat && (usesFloats || !all({ $0.attributes.contains { $0.name == "nofp" } })) {
             diagnostics.error(.typeMismatch, "\(what) `@nofp` (§12.3)", at: span)
         }
     }
@@ -157,10 +169,8 @@ extension TypeChecker {
     }
 
     /// Whether `src` is `dst` as it is stored, with no conversion. A literal has
-    /// yet to take its type, so it is that of any type it can take. With
-    /// `anyCount`, a count still named by a parameter matches any other.
-    func isSameType(_ src: TypeID, _ dst: TypeID, anyCount: Bool = true) -> Bool {
-        func isSameType(_ a: TypeID, _ b: TypeID) -> Bool { self.isSameType(a, b, anyCount: anyCount) }
+    /// yet to take its type, so it is that of any type it can take.
+    func isSameType(_ src: TypeID, _ dst: TypeID) -> Bool {
         if src == dst || src == types.errorType || dst == types.errorType || src == types.neverType {
             return true
         }
@@ -168,16 +178,11 @@ extension TypeChecker {
         if src == types.floatLiteralType { return types.isFloat(dst) }
         if src == types.strConstType { return dst == types.strType }
         func sameErrors(_ a: [TypeID], _ b: [TypeID]) -> Bool { Set(a) == Set(b) }
-        func sameCount(_ a: ConstArgValue, _ b: ConstArgValue) -> Bool {
-            if anyCount, case .param = a { return true }
-            if anyCount, case .param = b { return true }
-            return a == b
-        }
         switch (types[src], types[dst]) {
         case (.optional(let a), .optional(let b)):
             return a == types.errorType || isSameType(a, b)
         case (.array(let a, let m), .array(let b, let n)):
-            return sameCount(m, n) && isSameType(a, b)
+            return m == n && isSameType(a, b)
         case (.tuple(let a), .tuple(let b)):
             return a.count == b.count && zip(a, b).allSatisfy { isSameType($0, $1) }
         case (.errorSet(let a), .errorSet(let b)):
@@ -186,7 +191,7 @@ extension TypeChecker {
             return s == t && a.count == b.count && zip(a, b).allSatisfy { x, y in
                 switch (x, y) {
                 case (.type(let from), .type(let to)): return isSameType(from, to)
-                case (.const(let m), .const(let n)): return sameCount(m, n)
+                case (.const(let m), .const(let n)): return m == n
                 case (.errors(let m), .errors(let n)): return sameErrors(m, n)
                 default: return x == y
                 }
@@ -208,7 +213,7 @@ extension TypeChecker {
     func isLendable(_ src: TypeID, asInout dst: TypeID) -> Bool {
         if case .dynBound = types[dst] { return isAssignable(from: src, to: dst) }
         if isOpenSome(dst) || holdsOpenSome(dst) { return isAssignable(from: src, to: dst) }
-        return isSameType(src, dst, anyCount: false)
+        return isSameType(src, dst)
     }
 
     func isAssignable(from src: TypeID, to dst: TypeID) -> Bool {
@@ -296,8 +301,6 @@ extension TypeChecker {
                     if case .errorSet = types[t2] { return isAssignable(from: t1, to: t2) }
                     return isSameType(t1, t2)
                 case (.const(let c1), .const(let c2)):
-                    if case .param = c1 { return true }
-                    if case .param = c2 { return true }
                     return c1 == c2
                 default: return false
                 }
@@ -305,16 +308,11 @@ extension TypeChecker {
         }
         // Array compatibility
         if case .array(let e1, let c1) = types[src], case .array(let e2, let c2) = types[dst] {
-            let countOk: Bool
-            switch (c1, c2) {
-            case (.param, _), (_, .param): countOk = true
-            default: countOk = (c1 == c2)
-            }
-            return countOk && isAssignable(from: e1, to: e2)
+            return c1 == c2 && isSameType(e1, e2)
         }
         // Tuple compatibility
         if case .tuple(let e1) = types[src], case .tuple(let e2) = types[dst], e1.count == e2.count {
-            return zip(e1, e2).allSatisfy { isAssignable(from: $0, to: $1) }
+            return zip(e1, e2).allSatisfy { isSameType($0, $1) }
         }
         // Function compatibility (§8.2, §9).
         if case .closure(let index) = types[src] {
@@ -342,6 +340,9 @@ extension TypeChecker {
            p1.count == p2.count {
             if t1.contains(.linear) && !t2.contains(.linear) { return false }
             if t2.contains(.nofp) && !t1.contains(.nofp) { return false }
+            // What is declared to be a named function takes no other value: it can
+            // convert to what a closure or an `fn` value cannot (§8.2, §12.3).
+            if t2.contains(.named) && !t1.contains(.named) { return false }
             // A marked function fits where an unmarked one is expected, never the reverse (§8.5).
             if !types.without(of: t2).isSubset(of: types.without(of: t1)) { return false }
             // The convention is part of an `fn` type, and two different ones never match

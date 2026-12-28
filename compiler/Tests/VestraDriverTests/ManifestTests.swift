@@ -49,6 +49,23 @@ struct ManifestTests {
         }
     }
 
+    @Test func stackFactorMultipliesEveryBudget() throws {
+        let source = """
+        protocol Store { @stack(max: 8) func save() using Suspend }
+        struct D {}
+        func tick() using Suspend { Fiber.pause() }
+        extension D: Store { func save() using Suspend { var b: [64]UInt8 = [0; 64]
+         tick()
+         _ = b[0] } }
+        """
+        #expect(try check(package(source)) == 1)
+        let factor = manifest + "\n[profile.debug]\nstack-factor = 1024"
+        #expect(try check(package(source, manifest: factor)) == 0)
+        let release = manifest + "\n[profile.release]\nstack-factor = 1024"
+        #expect(try check(package(source, manifest: release)) == 1)
+        #expect(try check(package(source, manifest: release), ["--release"]) == 0)
+    }
+
     @Test func theManifestIsChecked() throws {
         #expect(try check(package("", manifest: manifest + "\nextra = 1")) == 1)
         #expect(try check(package("", manifest: manifest.replacingOccurrences(of: "[\"trace\"]", with: "[\"trace\", \"trace\"]"))) == 1)

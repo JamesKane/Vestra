@@ -630,8 +630,12 @@ extension TypeChecker {
               let found = lookupProtocolMethod(in: [types.intern(.nominal(proto, []))], selfType: type, name: name, exprID: exprID, at: span),
               case .function(var traits, _, let nonescaping, let brands, let params, let row, let thrown, let result) = types[found]
         else { return nil }
-        // `hash` calls the hasher, which promises nothing.
-        let (called, comparesFloats) = name == "hash" ? ([nil], false) : standardCalls(name, on: type)
+        var (called, comparesFloats) = standardCalls(name, on: type)
+        // `hash` calls the hasher too, which is known only at the call.
+        if name == "hash" {
+            hashReceivers[exprID] = called
+            called.append(nil)
+        }
         standardCallees[currentFile, default: [:]][exprID] = called
         if !comparesFloats, called.allSatisfy({ $0.map { $0.isBuiltin || $0.attributes.contains { $0.name == "nofp" } } ?? false }) {
             traits.insert(.nofp)
@@ -640,6 +644,34 @@ extension TypeChecker {
         return types.function(
             traits: traits, isNoPanic: isNoPanic, isNonescaping: nonescaping, brands: brands, params: params,
             capabilities: row, throwsType: thrown, returnType: result)
+    }
+
+    /// A provided `hash` carries the promises that the parts it feeds and the
+    /// `write` of its hasher allow (§7.3). Gives the callee's type at this hasher.
+    func judgeProvidedHash(_ callee: ExprID, parts: [FuncSymbol?], hasher: TypeID, type: TypeID) -> TypeID {
+        var write: FuncSymbol?
+        if case .nominal(let sym, _) = types[hasher] {
+            let written: SymbolID?
+            switch symbols[sym] {
+            case .struct(let s): written = s.methods["write"]
+            case .enum(let e): written = e.methods["write"]
+            default: written = nil
+            }
+            if let written, case .func(let f) = symbols[written] { write = f }
+        }
+        let called = parts + [write]
+        standardCallees[currentFile, default: [:]][callee] = called
+        guard case .function(var traits, _, let nonescaping, let brands, let params, let row, let thrown, let result) = types[type]
+        else { return type }
+        func all(_ name: String) -> Bool {
+            called.allSatisfy { $0.map { $0.isBuiltin || $0.attributes.contains { $0.name == name } } ?? false }
+        }
+        if all("nofp") { traits.insert(.nofp) }
+        let judged = types.function(
+            traits: traits, isNoPanic: all("nopanic"), isNonescaping: nonescaping, brands: brands, params: params,
+            capabilities: row, throwsType: thrown, returnType: result)
+        exprTypes[currentFile]?[callee] = judged
+        return judged
     }
 
     /// The written methods that `eq`, `compare` or `clone` on a value of `type`
