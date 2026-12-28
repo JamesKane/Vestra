@@ -558,7 +558,12 @@ extension TypeChecker {
         if let f = funcInfo, !f.isBuiltin {
             // A reflective default is written as a `comptime func` but runs when
             // the program does, and may call what is not `comptime`.
-            if isInComptimeContext && !f.isComptime && !isInReflectiveDefault {
+            // A requirement of a standard protocol is judged by what runs: the
+            // type it is evaluated with may provide it or write it `comptime` (§10).
+            let isStandard = f.ownerType.map {
+                [symbols.eqProtoSym, symbols.ordProtoSym, symbols.cloneProtoSym, symbols.hashProtoSym].contains($0)
+            } ?? false
+            if isInComptimeContext && !f.isComptime && !isInReflectiveDefault && !isStandard {
                 diagnostics.error(
                     .typeMismatch,
                     "cannot call non-`comptime` function `\(f.name)` from a `comptime` context (§10)",

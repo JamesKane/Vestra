@@ -43,6 +43,35 @@ struct ComptimeTests {
         return nil
     }
 
+    @Test("`==` in `comptime` calls `eq`, patterns included (§7.3, §10)")
+    func writtenEquality() {
+        func errors(_ mode: String) -> Bool {
+            let source = """
+            module m
+            struct P { let n: Int }
+            extension P: Eq { \(mode)func eq(_ o: P) -> Bool { self.n % 2 == o.n % 2 } }
+            struct Q { let p: P }
+            derive(Eq) for Q
+            const ONE: P = P(n: 1)
+            comptime func same[T: Eq](_ a: T, _ b: T) -> Bool { a == b }
+            comptime func odd(_ p: P) -> Bool {
+                match p {
+                case ONE: true
+                case _: false
+                }
+            }
+            comptime {
+                assert(Q(p: P(n: 1)) == Q(p: P(n: 3)), "derived over written")
+                assert(same(P(n: 2), P(n: 4)), "generic")
+                assert(odd(P(n: 7)) && !odd(P(n: 8)), "pattern")
+            }
+            """
+            return checkAndRun(sources: [("m.vst", source)]).2.hasErrors
+        }
+        #expect(!errors("comptime "))
+        #expect(errors(""))
+    }
+
     @Test("`comptime` evaluation runs an adopted reflective constructor")
     func adoptedConstructor() {
         func failed(_ expected: Int) -> Bool {
