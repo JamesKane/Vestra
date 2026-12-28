@@ -52,6 +52,8 @@ public final class CodeGenerator {
     /// is not all so: it expands its copies and comparisons (§12.3).
     var expandsCopies = false
     var summary = FiberSummary()
+    /// The pack that the thunks of an optimized suspending function share.
+    var pack: (value: LLVMValueRef, count: Int)? = nil
     /// What each suspending function calls, from which its stack need follows.
     public internal(set) var summaries: [InstanceID: FiberSummary] = [:]
     /// The functions whose need the object loads.
@@ -958,6 +960,7 @@ public final class CodeGenerator {
         inSuspending = f.suspendLocal != nil
         expandsCopies = f.usesNoFloat && !noFloat
         summary = FiberSummary()
+        pack = nil
         summary.span = f.span
         summary.symbol = symbolName(of: function)
         defer {

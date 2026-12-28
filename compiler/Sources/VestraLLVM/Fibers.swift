@@ -123,7 +123,7 @@ extension CodeGenerator {
     ) {
         let current = LLVMGetInsertBlock(builder)!
         let caller = LLVMGetBasicBlockParent(current)!
-        let pack = alloca(max(1, values.count) * pointerBytes, pointerBytes)
+        let pack = threadPack(values.count)
         for (i, value) in values.enumerated() { store(value, gep(pack, i * pointerBytes), pointerBytes) }
         var parameters: [LLVMTypeRef?] = [pointerType]
         let type = LLVMFunctionType(LLVMVoidTypeInContext(context), &parameters, 1, 0)!
@@ -150,6 +150,22 @@ extension CodeGenerator {
         summary.usesWorker = true
         call(FiberRuntime.onWorkerName, nil, [pack, thunk, record(of: caller)])
         if noReturn { LLVMBuildUnreachable(builder) }
+    }
+
+    /// Where the arguments of a thunk are put. A thunk has returned before the
+    /// next is called, so an optimized function has one for all of them. A
+    /// thunk that takes nothing is given no pack.
+    private func threadPack(_ count: Int) -> LLVMValueRef {
+        if optimizing && count == 0 { return LLVMConstNull(pointerType) }
+        if !optimizing { return alloca(max(1, count) * pointerBytes, pointerBytes) }
+        if let pack, count <= pack.count { return pack.value }
+        let made = alloca(count * pointerBytes, pointerBytes)
+        if let pack {
+            LLVMReplaceAllUsesWith(pack.value, made)
+            LLVMInstructionEraseFromParent(pack.value)
+        }
+        pack = (made, count)
+        return made
     }
 
     /// The `Suspend` word of the function being written, its last parameter.

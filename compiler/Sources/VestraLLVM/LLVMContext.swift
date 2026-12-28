@@ -100,6 +100,7 @@ public final class LLVMModuleContext {
         features: String = "",
         optLevel: LLVMCodeGenOptLevel = LLVMCodeGenLevelDefault,
         passes: String? = nil,
+        refine: [String] = [],
         frames: FrameSizes? = nil,
         inspect: ((String) throws -> Void)? = nil,
         assembly: String? = nil,
@@ -147,6 +148,15 @@ public final class LLVMModuleContext {
                 let message = LLVMGetErrorMessage(error)!
                 defer { LLVMDisposeErrorMessage(message) }
                 throw LLVMBackendError.emissionFailed(String(cString: message))
+            }
+            // The pipeline has left the suspending functions as they were
+            // written, `optnone`. The code generator may now optimize them.
+            let optnone = LLVMGetEnumAttributeKindForName("optnone", 7)
+            for name in refine {
+                guard let function = LLVMGetNamedFunction(module, name) else {
+                    throw LLVMBackendError.emissionFailed("internal error: `\(name)` is gone")
+                }
+                LLVMRemoveEnumAttributeAtIndex(function, LLVMAttributeIndex(bitPattern: -1), optnone)
             }
             try verify()
         }

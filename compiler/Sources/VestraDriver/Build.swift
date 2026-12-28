@@ -104,7 +104,7 @@ struct Build {
             let frames = FrameSizes()
             try module.emitObject(
                 to: object, targetTriple: plan.target.triple, cpu: plan.target.cpu ?? "generic", features: generator.targetFeatures,
-                passes: passes, frames: generator.summaries.isEmpty && !reportsStack ? nil : frames,
+                passes: passes, refine: passes == nil ? [] : generator.summaries.values.map(\.symbol), frames: generator.summaries.isEmpty && !reportsStack ? nil : frames,
                 inspect: generator.summaries.isEmpty ? nil : generator.checkSuspending,
                 assembly: options.emitAssembly ? "\(options.output ?? plan.name).s" : nil,
                 bitcode: options.emitBitcode ? "\(options.output ?? plan.name).bc" : nil)
