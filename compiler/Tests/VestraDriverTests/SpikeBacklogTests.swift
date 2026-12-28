@@ -153,6 +153,39 @@ struct SpikeBacklogTests {
         #expect(DriverTestRunner.run(["check", "--package", dir.path]) != 0)
     }
 
+    // MARK: - Reproducible builds
+
+    @Test("the same source gives the same object file")
+    func buildsAreReproducible() throws {
+        // Enough `static`s that an order taken from a dictionary would show.
+        let statics = (0..<24).map { "static S\($0): Atomic[Int] = Atomic(\($0))" }.joined(separator: "\n")
+        let sum = (0..<24).map { "S\($0).load()" }.joined(separator: " &+ ")
+        let dir = try makeTempPackage(
+            manifest: """
+            [package]
+            name = "same"
+
+            [modules]
+            "same" = ["main.vst"]
+
+            [[image]]
+            name = "app"
+            kind = "program"
+            main = "same.main"
+            panic = "abort"
+            """,
+            files: ["main.vst": "module same\n\(statics)\npublic func main() -> Int32 { (\(sum)).toWrapping[Int32]() }\n"]
+        )
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let built = try (0..<3).map { turn in
+            let out = dir.appendingPathComponent("app\(turn).o")
+            #expect(DriverTestRunner.run(["build", "--package", dir.path, "--emit-object", "-o", out.path]) == 0)
+            return try Data(contentsOf: out)
+        }
+        #expect(built[0] == built[1])
+        #expect(built[0] == built[2])
+    }
+
     // MARK: - `sym:` operands
 
     @Test("`sym:` takes the dotted names that `addr(...)` does", arguments: [

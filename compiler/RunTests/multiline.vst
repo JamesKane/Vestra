@@ -1,5 +1,6 @@
 // Multi-line string literals (§4.4), in values and in `asm` templates.
 // exit: 0
+// no-x86_64: its template and registers are `aarch64` ones
 module multiline
 
 const HELP: StrConst = """
@@ -22,7 +23,6 @@ func main() -> Int32 {
     0
 }
 
-@when(cfg.arch == .aarch64)
 func fromAsm() -> UInt64 {
     var x: UInt64 = 0
     // Safety: moves a constant through registers.
@@ -38,6 +38,3 @@ func fromAsm() -> UInt64 {
     }
     x
 }
-
-@when(cfg.arch != .aarch64)
-func fromAsm() -> UInt64 { 42 }

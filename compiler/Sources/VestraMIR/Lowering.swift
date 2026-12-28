@@ -121,7 +121,7 @@ public final class MIRLowering {
             if f.attributes.contains(where: { $0.name == "panic_handler" }) { out.panicHandler = id }
         }
         for file in files {
-            for (declID, symbol) in program.declSymbols[file] ?? [:] {
+            for (declID, symbol) in (program.declSymbols[file] ?? [:]).sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
                 guard let ast = program.asts[file], case .static(let decl) = ast.arena.decls[Int(declID.rawValue)].kind else { continue }
                 do {
                     _ = try staticID(symbol, span: decl.span)

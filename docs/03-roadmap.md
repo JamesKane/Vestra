@@ -22,6 +22,10 @@ This roadmap sequences `vestrac` into **8 incremental phases**. A core goal is t
 | **Language not yet supported**, reported as such | At compile time: `match inout`, `if`/`while inout`, `Result` values, values with a `deinit`, method calls through `?.`, nested optionals. Elsewhere: a closure value that captures a suspending function value, an escaping closure that captures `self`, repeat literals of more than 1024 values that are not copied. |
 | **Dynamic linking** (§13.1, §13.3–§13.5) | Specified, not started. **It waits for the owner's go-ahead.** |
 
+### Before a release candidate
+
+- **Reproducible builds.** The same source, compiler and target must give the same bytes. They did not until 2026-12-28: `static`s were made in the order of a dictionary, which differs from run to run. That is fixed, and `swift test` builds one program three times. Checked by hand then: `program` images and their `.o`, `.s`, `.bc` and printed IR from two directories on macOS, and objects for `aarch64` and `riscv64` freestanding, and `x86_64` and `aarch64` Linux and macOS. **Not checked:** two host machines, linked Linux programs, a compiler rebuilt from the same sources, and the images of §13, which are not built. Nothing yet stops a later pass from iterating a dictionary where the order reaches the output. On macOS the signature of a program holds its file name, so compare outputs of the same name.
+
 ### What is open in the specification
 
 - **Listed in SPEC §16:** which built-in names are reserved, and the operands of `asm`, are the newest there.
