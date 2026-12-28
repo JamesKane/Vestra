@@ -1,0 +1,86 @@
+// stdout: 44
+// stdout: 2
+// stdout: 2
+// stdout: 2
+// stdout: -1
+// stdout: -1
+// stdout: 44
+// stdout: 44
+// stdout: 44
+// stdout: 44
+// stdout: 44
+// stdout: 44
+// stdout: 1
+// stdout: 1
+// stdout: 2
+// stdout: 2
+// stdout: 501008
+// stdout: 501008
+// stdout: 12
+// stdout: 12
+// stdout: 2
+// stdout: 1
+// stdout: 2
+// A constant computes in its type, as the program does when it runs (§4.1, §10).
+module constants
+
+// Safety: C's `putchar` takes any value.
+@extern("C") func putchar(_ c: Int32) -> Int32
+func put(_ c: Int) {
+    // Safety: it only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+func line(_ n: Int) {
+    if n < 0 { put(45); digits(0 - n) } else { digits(n) }
+    put(10)
+}
+
+const A: UInt8 = 200
+const K: Int8 = (100 &+ 100) / 40
+func viaIf() -> Int { comptime if A &+ 100 > 250 { 1 } else { 2 } }
+func viaValue() -> Int { if comptime { A &+ 100 > 250 } { 1 } else { 2 } }
+func atRun() -> Int { let a: UInt8 = A
+    if a &+ 100 > 250 { 1 } else { 2 } }
+func count[const N: Int]() -> Int { N }
+
+struct Two[T] { var a: T; var b: T }
+comptime func idt[T](_ x: sink T) -> T { x }
+comptime func generic() -> Int { let u: UInt8 = 1
+    let b = Two(a: u, b: 200 &+ 100)
+    b.b.to[Int]() }
+comptime func argument() -> Int { let v: UInt8 = idt[UInt8](200 &+ 100)
+    v.to[Int]() }
+comptime func halves() -> Int { let a: Float64 = 7
+    let b = a / 2
+    if b > 3 { 1 } else { 2 } }
+
+// §6.2: a case without a raw value has the one after the case before it.
+enum Code: UInt16 { case a = 500; case b; case c = 7; case d }
+derive(Eq, Ord) for Code
+comptime func raws() -> Int { Code.b.rawValue.to[Int]() * 1000 + Code.d.rawValue.to[Int]() }
+comptime func order() -> Int { (if Code.b < Code.c { 1 } else { 2 }) + (if Code.d < Code.a { 10 } else { 20 }) }
+
+struct Plain { var a: Int8 }
+extension Plain { func size() -> Int { comptime if Type.of(Self).size > 2 { 1 } else { 2 } } }
+struct Box[T] { var v: T }
+extension[T] Box[T] { func size() -> Int { comptime if Type.of(Self).size > 2 { 1 } else { 2 } } }
+
+func main() {
+    let a: [A &+ 100]UInt8 = [0; A &+ 100]
+    line(a.count)
+    line(viaIf()); line(viaValue()); line(atRun())
+    line(K.to[Int]()); line(comptime K.to[Int]())
+    line(count[A &+ 100]()); line(Type.of([A &+ 100]UInt8).size)
+    line(generic()); line(comptime generic())
+    line(argument()); line(comptime argument())
+    line(halves()); line(comptime halves())
+    line((K &+ 3).to[Int]()); line(comptime (K &+ 3).to[Int]())
+    line(raws()); line(comptime raws())
+    line(order()); line(comptime order())
+    line(Plain(a: 1).size())
+    line(Box[Int](v: 1).size()); line(Box[Int8](v: 1).size())
+}

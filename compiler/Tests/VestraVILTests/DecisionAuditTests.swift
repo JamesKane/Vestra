@@ -406,3 +406,23 @@ struct DecisionAuditTests {
         #expect(diagnose("@nofp func g() using Suspend -> UInt { Fiber.stackAddress() }") == [])
     }
 }
+
+@Suite("Constant expressions")
+struct ConstantExpressionTests {
+    private static let a = "const A: UInt8 = 200\n"
+
+    @Test("A constant that overflows the type it computes in is an error (§4.1)", arguments: [
+        "func f() -> Int { let x: [A + 100]UInt8 = [0; 300]\n x.count }",
+        "func n[const N: Int]() -> Int { N }\nfunc f() -> Int { n[A + 100]() }",
+        "struct B[const N: UInt8] {}\nfunc f(_ b: B[A + 100]) {}",
+        "enum E: UInt8 { case a = A + 100 }",
+        "enum E: UInt8 { case a = -1 }",
+        "enum E: Int64 { case a = 9223372036854775807, b }",
+        "const M: Int = -9223372036854775807 - 1\nfunc f() -> Int { comptime if M / -1 > 0 { 1 } else { 2 } }",
+        "const K: Int8 = (100 &+ 100) / 40\nfunc f(_ x: Int8) -> Int8 { x << K }",
+        "const Z: UInt8 = 16 &* 16\n@nopanic func f(_ x: UInt8) -> UInt8 { x / Z }",
+    ])
+    func rejected(_ program: String) {
+        #expect(!diagnose(Self.a + program).isEmpty)
+    }
+}

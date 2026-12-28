@@ -76,14 +76,8 @@ extension TypeChecker {
 
         // 2. Generic nominal type instantiation: `Ptr[UInt32]`, `RwReg[GPU_RCSU + 0x218]`
         if case .metatype(let inner) = types[baseTy], case .nominal(let sym, _) = types[inner] {
-            let resolvedArgs = args.map { resolveBracketArgAsTypeArg($0) }
-            let expectedParams: [GenericParamInfo]
-            switch symbols[sym] {
-            case .struct(let s): expectedParams = s.genericParams
-            case .enum(let e): expectedParams = e.genericParams
-            case .protocol(let p): expectedParams = p.genericParams
-            default: expectedParams = []
-            }
+            let expectedParams = declaredParams(of: sym)
+            let resolvedArgs = resolveBracketArgs(args, for: expectedParams)
             if !expectedParams.isEmpty {
                 if resolvedArgs.count != expectedParams.count {
                     diagnostics.error(
@@ -101,7 +95,7 @@ extension TypeChecker {
 
         // 3. Generic function/method instantiation: `mbox.setWatermark[32]()`
         if let (fnSym, ownerArgs) = pendingGenericFunc[baseExpr], case .func(let f) = symbols[fnSym] {
-            let fnArgs = args.map { resolveBracketArgAsTypeArg($0) }
+            let fnArgs = resolveBracketArgs(args, for: f.genericParams)
             if fnArgs.count != f.genericParams.count {
                 diagnostics.error(
                     .typeMismatch,
@@ -216,7 +210,25 @@ extension TypeChecker {
         return types.errorMembers(types.errorSet(resolved))
     }
 
-    func resolveBracketArgAsTypeArg(_ arg: BracketArg) -> TypeArg {
+    private func declaredParams(of sym: SymbolID) -> [GenericParamInfo] {
+        switch symbols[sym] {
+        case .struct(let s): return s.genericParams
+        case .enum(let e): return e.genericParams
+        case .protocol(let p): return p.genericParams
+        default: return []
+        }
+    }
+
+    /// Each argument, a constant one computed in the type of its parameter.
+    private func resolveBracketArgs(_ args: [BracketArg], for params: [GenericParamInfo]) -> [TypeArg] {
+        args.enumerated().map { index, arg in
+            var expected: TypeID? = nil
+            if index < params.count, case .constant(let type) = params[index].kind { expected = type }
+            return resolveBracketArgAsTypeArg(arg, expected: expected)
+        }
+    }
+
+    func resolveBracketArgAsTypeArg(_ arg: BracketArg, expected: TypeID? = nil) -> TypeArg {
         switch arg.kind {
         case .type(let tyExpr):
             return .type(resolveType(tyExpr))
@@ -230,7 +242,7 @@ extension TypeChecker {
             diagnostics.error(.typeMismatch, "an associated row or set is pinned only in a type, on `dyn P` or a protocol bound (§7.3)", at: arg.span)
             return .type(types.errorType)
         case .arg(let callArg):
-            if let cv = evalConstExpr(callArg.expr) {
+            if let cv = constantArgument(callArg.expr, as: expected) {
                 return .const(cv)
             }
             let ty = resolveExprAsType(callArg.expr)
@@ -267,7 +279,7 @@ extension TypeChecker {
         case .bracketApply(let base, let args):
             // A generic type written with its arguments inside brackets.
             guard case .nominal(let sym, _) = types[resolveExprAsType(base)] else { return types.errorType }
-            return types.intern(.nominal(sym, args.map { resolveBracketArgAsTypeArg($0) }))
+            return types.intern(.nominal(sym, resolveBracketArgs(args, for: declaredParams(of: sym))))
         default:
             return types.errorType
         }

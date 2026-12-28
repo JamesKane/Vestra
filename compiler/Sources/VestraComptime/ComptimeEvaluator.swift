@@ -515,7 +515,9 @@ public final class ComptimeEvaluator {
     private func choice(of expr: ExprID, in fileID: FileID, typeSubst: [SymbolID: TypeArg], selfType: TypeID?) -> Int? {
         guard let ast = program.asts[fileID], let module = program.fileModules[fileID] else { return nil }
         startSteps(in: fileID)
-        let frame = EvalFrame(fileID: fileID, ast: ast, moduleID: module, typeSubst: typeSubst, selfType: selfType)
+        let frame = EvalFrame(
+            fileID: fileID, ast: ast, moduleID: module, typeSubst: typeSubst,
+            selfType: selfType ?? enclosingSelf(at: ast.arena[expr].span, typeSubst: typeSubst))
         func reported(_ head: ExprID, _ expected: TypeID?) -> ComptimeValue? {
             do {
                 return try evalExpr(head, frame: frame, expectedType: expected)
@@ -544,6 +546,26 @@ public final class ComptimeEvaluator {
         }
     }
 
+    /// What `Self` is at `span`: the owner of the method written around it.
+    func enclosingSelf(at span: SourceSpan, typeSubst: [SymbolID: TypeArg]) -> TypeID? {
+        for (symbol, (file, declID)) in program.symbolDecls where file == span.fileID {
+            guard case .func(let f) = program.symbols[symbol], let owner = f.ownerType,
+                  let ast = program.asts[file], case .function(let decl) = ast.arena[declID].kind,
+                  let body = decl.body, body.span.start <= span.start, span.end <= body.span.end else { continue }
+            let params: [GenericParamInfo]
+            switch program.symbols[owner] {
+            case .struct(let s): params = s.genericParams
+            case .enum(let e): params = e.genericParams
+            default:
+                return PrimitiveKind(rawValue: program.symbols.name(of: owner)).map { program.types.primitive($0) }
+            }
+            let args = params.compactMap { typeSubst[$0.symbol] }
+            guard args.count == params.count else { return nil }
+            return program.types.intern(.nominal(owner, args))
+        }
+        return nil
+    }
+
     /// The value of an integer expression written in a file, such as an array length.
     public func evaluateInteger(_ expr: ExprID, in fileID: FileID) -> Int64? {
         withRoom { integer(expr, in: fileID) }
@@ -570,7 +592,9 @@ public final class ComptimeEvaluator {
     ) -> ComptimeValue? {
         guard let ast = program.asts[fileID], let module = program.fileModules[fileID] else { return nil }
         startSteps(in: fileID)
-        let frame = EvalFrame(fileID: fileID, ast: ast, moduleID: module, typeSubst: typeSubst)
+        let frame = EvalFrame(
+            fileID: fileID, ast: ast, moduleID: module, typeSubst: typeSubst,
+            selfType: enclosingSelf(at: ast.arena[expr].span, typeSubst: typeSubst))
         do {
             let value = try evalExpr(expr, frame: frame, expectedType: expected)
             try checkDestroyed(value, at: ast.arena[expr].span)
@@ -1049,7 +1073,9 @@ public final class ComptimeEvaluator {
         try tick(at: node.span, frame: frame)
 
         let exprTy = staticType(of: exprID, frame: frame)
-        var targetTy = expectedType ?? exprTy
+        // A parameter's type that says less than the checker found is not the one wanted.
+        let wanted = expectedType.flatMap { program.rules.isFixed(.type($0)) ? $0 : nil }
+        var targetTy = wanted ?? exprTy ?? expectedType
         if let t = targetTy, case .optional(let inner) = program.types[t], case .optional = program.types[inner] {
             throw unsupported("an Optional of an Optional", at: node.span)
         }
@@ -1067,6 +1093,8 @@ public final class ComptimeEvaluator {
             return .optional(innerType: inner, value: nil)
 
         case .intLiteral(let text):
+            // A literal of a float type is a float (§4.1).
+            if let float = floatKind(targetTy) { return try parseFloat(text, float, negated: false, span: node.span) }
             let kind = resolveIntKind(from: targetTy)
             return try parseTargetInt(text, kind: kind, span: node.span)
 
@@ -1122,6 +1150,7 @@ public final class ComptimeEvaluator {
         case .unary(let op, let operand):
             // Special case: negated int literal like `-128` for Int8!
             if op == .negate, case .intLiteral(let text) = frame.ast.arena[operand].kind {
+                if let float = floatKind(targetTy) { return try parseFloat(text, float, negated: true, span: node.span) }
                 let kind = resolveIntKind(from: targetTy)
                 return try parseTargetInt("-" + text, kind: kind, span: node.span)
             }
@@ -2996,6 +3025,29 @@ public final class ComptimeEvaluator {
             }
             return .type(resolveExprAsType(a.expr, frame: frame))
         }
+    }
+
+    private func floatKind(_ typeID: TypeID?) -> PrimitiveKind? {
+        guard let typeID else { return nil }
+        if case .optional(let inner) = program.types[typeID] { return floatKind(inner) }
+        if case .primitive(let p) = program.types[typeID], p == .float32 || p == .float64 { return p }
+        return nil
+    }
+
+    private func parseFloat(_ text: String, _ kind: PrimitiveKind, negated: Bool, span: SourceSpan) throws -> ComptimeValue {
+        var digits = Substring(text.filter { $0 != "_" })
+        var radix: Int?
+        for (prefix, base) in [("0x", 16), ("0o", 8), ("0b", 2)] where digits.lowercased().hasPrefix(prefix) {
+            radix = base
+            digits = digits.dropFirst(2)
+        }
+        let written = radix.map { base in UInt64(digits, radix: base).map(String.init) } ?? String(digits)
+        let sign = negated ? "-" : ""
+        if let written {
+            if kind == .float32, let f = Float(sign + written) { return .float32(f.bitPattern) }
+            if kind == .float64, let d = Double(sign + written) { return .float64(d.bitPattern) }
+        }
+        throw EvalSignal.fail(tag: .comptimeAssert, message: "invalid \(kind.rawValue) literal `\(text)`", span: span)
     }
 
     private func resolveIntKind(from typeID: TypeID?) -> PrimitiveKind {

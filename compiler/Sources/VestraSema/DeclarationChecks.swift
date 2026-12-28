@@ -108,7 +108,9 @@ extension TypeChecker {
             }
             let low: Int64 = isSigned ? (width == 64 ? .min : -(1 << (width - 1))) : 0
             let high: Int64 = isSigned ? (width == 64 ? .max : (1 << (width - 1)) - 1) : (width == 64 ? .max : (1 << width) - 1)
-            if value < low || value > high {
+            var wrapped = false
+            if isSigned, case .uint = c.rawValue { wrapped = true }
+            if wrapped || value < low || value > high {
                 diagnostics.error(.typeMismatch, "the raw value of `\(c.name)` does not fit `\(name)`", at: c.span)
             }
             if !used.insert(value).inserted {

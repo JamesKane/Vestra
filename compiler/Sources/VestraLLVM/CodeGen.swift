@@ -1528,6 +1528,9 @@ public final class CodeGenerator {
                 tag = shape.tagSize * 8 >= target.pointerBits ? narrow
                     : signed ? LLVMBuildSExt(builder, narrow, wordType, "") : LLVMBuildZExt(builder, narrow, wordType, "")
             }
+            // `rawValue` puts it in the raw type, which may be narrower than a word.
+            let width = UInt32(properties.size(type) * 8)
+            if width < LLVMGetIntTypeWidth(LLVMTypeOf(tag)) { tag = LLVMBuildTrunc(builder, tag, intType(Int(width)), "") }
             put(tag)
         }
     }
