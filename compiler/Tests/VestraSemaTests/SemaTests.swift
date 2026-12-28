@@ -1569,3 +1569,18 @@ func auditAccepted(source: String) {
     #expect(auditErrors(base + "func f() -> Result[Int, Float64 | V] { .err(1.5) }") == [])
     #expect(!auditErrors(base + "func f() -> Result[Int, UInt8 | V] { .err(1) }").isEmpty)
 }
+
+@Test func aComptimeBranchOnAFieldsKindIsTakenForThatFieldAlone() {
+    let base = """
+    protocol Tally { comptime func plain() -> Int {
+        var n = 0
+        for f in Type.of(Self).fields { comptime if f.type.kind == .primitive { n += 1 } else { n += self[f].plain() } }
+        n } }
+    struct A { let x: Int }
+    derive(Tally) for A
+    struct No {}
+
+    """
+    #expect(auditErrors(base + "struct B { let a: A\n let k: Int }\nderive(Tally) for B") == [])
+    #expect(!auditErrors(base + "struct B { let x: No }\nderive(Tally) for B").isEmpty)
+}

@@ -272,6 +272,62 @@ extension TypeChecker {
         walkDepth += 1
     }
 
+    /// Whether `expr` is `f.type.kind`, `f` being the field a walk is at.
+    private func isKindOfWalkField(_ expr: ExprID) -> Bool {
+        guard case .member(let type, "kind") = currentAST.arena[expr].kind,
+              case .member(let field, "type") = currentAST.arena[type].kind else { return false }
+        return isWalkField(field)
+    }
+
+    /// The kind of the field's type, if it is known where the copy is checked.
+    private var walkFieldKind: String? {
+        guard let field = reflectedField else { return nil }
+        switch types[field] {
+        case .typeParam, .assocType, .someBound, .error: return nil
+        default: return symbols.reflectionKind(of: field, in: types)
+        }
+    }
+
+    /// What a `comptime if` on the kind of the walk's field comes to (§10).
+    func decidedByField(_ condition: ExprID) -> Bool? {
+        switch currentAST.arena[condition].kind {
+        case .unary(.logicalNot, let inner):
+            return decidedByField(inner).map { !$0 }
+        case .binary(let op, let lhs, let rhs):
+            if op == .logicalAnd || op == .logicalOr {
+                guard let l = decidedByField(lhs), let r = decidedByField(rhs) else { return nil }
+                return op == .logicalAnd ? l && r : l || r
+            }
+            guard op == .eq || op == .neq, let kind = walkFieldKind else { return nil }
+            for (side, other) in [(lhs, rhs), (rhs, lhs)] where isKindOfWalkField(side) {
+                if case .implicitMember(let name) = currentAST.arena[other].kind {
+                    return (kind == name) == (op == .eq)
+                }
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    /// The arm a `comptime match` on the kind of the walk's field takes.
+    func armDecidedByField(_ scrutinee: ExprID, _ arms: [MatchArm]) -> Int? {
+        guard isKindOfWalkField(scrutinee), let kind = walkFieldKind else { return nil }
+        for (index, arm) in arms.enumerated() {
+            if arm.guardExpr != nil { return nil }
+            if arm.isDefault { return index }
+            for pattern in arm.patterns {
+                switch currentAST.arena[pattern].kind {
+                case .wildcard: return index
+                case .enumCase(let name, let parts) where parts.isEmpty:
+                    if name == kind { return index }
+                default: return nil
+                }
+            }
+        }
+        return nil
+    }
+
     func isWalkField(_ expr: ExprID) -> Bool {
         guard case .ident(let name) = currentAST.arena[expr].kind, let walk, walk.name == name,
               localScopeDepth(of: name) == walk.scope else { return false }

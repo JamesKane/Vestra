@@ -2671,7 +2671,7 @@ private final class FnLowerCtx {
                 }
             }
         }
-        for cap in info?.captures ?? [] where !isOnce && builder.isLinearType(cap.type, typeParamBounds: typeParamBounds) {
+        for cap in info?.captures ?? [] where !isOnce && info?.isLinear != true && builder.isLinearType(cap.type, typeParamBounds: typeParamBounds) {
             builder.diagnostics.error(.linearNotConsumed, "closure cannot capture `linear` value `\(cap.name)` (§5.5)", at: span)
         }
         for cap in closureFn.locals where !isOnce && info == nil && movedByBody.contains(cap.id) {

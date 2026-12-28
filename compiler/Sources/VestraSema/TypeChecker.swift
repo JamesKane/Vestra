@@ -190,6 +190,10 @@ public final class TypeChecker {
     var allowsRowProjection = false
     /// The conditions of `comptime if` and `comptime match`.
     var comptimeHeads: Set<ExprID> = []
+    /// The one branch checked of a `comptime if` or `match` that the type of a
+    /// walk's field decides.
+    var decidedIfs: [ExprID: Bool] = [:]
+    var decidedArms: [ExprID: Int] = [:]
     /// The `@when` guards that `cfg` and literals do not decide.
     var undecidedGuards: Set<SourceSpan> = []
     /// The constraints a method or an extension's method adds to parameters declared

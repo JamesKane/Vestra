@@ -842,3 +842,30 @@ public final class SymbolTable {
         }
     }
 }
+
+extension SymbolTable {
+    /// The case of `TypeKind` that `Type.of(T).kind` is (§10).
+    public func reflectionKind(of typeID: TypeID, in types: TypeTable) -> String {
+        switch types[typeID] {
+        case .primitive(let p):
+            return p == .str || p == .strConst ? "view" : "primitive"
+        case .array: return "array"
+        case .optional: return "optional"
+        case .tuple: return "tuple"
+        case .function, .closure: return "function"
+        case .dynBound: return "existential"
+        case .errorSet: return "errors"
+        case .nominal(let sym, _):
+            if sym == ptrSym || sym == mutPtrSym { return "pointer" }
+            if sym == spanSym || sym == mutSpanSym { return "view" }
+            if sym == fiberSym { return "fiber" }
+            if sym == rawCellSym { return "cell" }
+            if sym == atomicSym { return "atomic" }
+            if sym == resultSym { return "sum" }
+            if case .enum = self[sym] { return "sum" }
+            return "record"
+        default:
+            return "primitive"
+        }
+    }
+}

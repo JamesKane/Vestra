@@ -214,6 +214,23 @@ extension TypeChecker {
             return targetTy
 
         case .if(let cond, let thenBlock, let elseBranch):
+            if case .expr(let c) = cond, let taken = decidedIfs.removeValue(forKey: exprID) {
+                checkAssignable(from: checkExpr(c, expected: types.boolType), to: types.boolType, at: currentAST.arena[c].span)
+                var branchTy = types.unitType
+                if taken {
+                    pushScope()
+                    joinNextBlock()
+                    branchTy = checkBlock(thenBlock, expected: expected)
+                    popScope()
+                } else {
+                    switch elseBranch {
+                    case .block(let b): branchTy = checkBlock(b, expected: expected)
+                    case .expr(let e): branchTy = checkExpr(e, expected: expected)
+                    case nil: break
+                    }
+                }
+                return elseBranch == nil ? types.unitType : branchTy
+            }
             pushScope()
             switch cond {
             case .expr(let c):
@@ -255,7 +272,8 @@ extension TypeChecker {
             var resultTy = expected
             let isInout = currentAST.arena.inoutMatches.contains(exprID)
             if isInout { checkInoutScrutinee(scrut) }
-            for arm in arms {
+            let only = decidedArms.removeValue(forKey: exprID)
+            for (index, arm) in arms.enumerated() where only == nil || only == index {
                 pushScope()
                 let savedInout = inInoutPattern
                 inInoutPattern = isInout
@@ -635,10 +653,12 @@ extension TypeChecker {
                 switch currentAST.arena[current].kind {
                 case .if(.expr(let condition), _, let otherwise):
                     comptimeHeads.insert(condition)
+                    decidedIfs[current] = decidedByField(condition)
                     isBranch = true
                     if case .expr(let chained) = otherwise { head = chained }
-                case .match(_, let scrutinee, _):
+                case .match(_, let scrutinee, let arms):
                     comptimeHeads.insert(scrutinee)
+                    decidedArms[current] = armDecidedByField(scrutinee, arms)
                     isBranch = true
                 default:
                     break
