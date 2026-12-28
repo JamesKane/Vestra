@@ -143,6 +143,10 @@ let package = Package(
             dependencies: ["VestraCore", "VestraDiagnostics", "VestraSyntax", "VestraSema", "VestraComptime"]
         ),
         .testTarget(
+            name: "VestraMIRTests",
+            dependencies: ["VestraCore", "VestraDiagnostics", "VestraSyntax", "VestraSema", "VestraMIR"]
+        ),
+        .testTarget(
             name: "VestraVILTests",
             dependencies: ["VestraCore", "VestraDiagnostics", "VestraSyntax", "VestraSema", "VestraComptime", "VestraVIL"]
         ),

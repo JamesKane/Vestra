@@ -18,7 +18,8 @@ struct Build {
     private struct Plan {
         var typed: TypedProgram
         var files: [FileID]
-        var main: SymbolID
+        /// `nil` without an operating system: only an object is made.
+        var main: SymbolID?
         var target: TargetConfig
         var panic: PanicChoice?
         /// What a panic calls a file (§9).
@@ -63,6 +64,15 @@ struct Build {
             if options.emitLLVM { print(module.printIR()) }
             let object = scratch.appendingPathComponent("\(plan.name).o").path
             try module.emitObject(to: object, targetTriple: plan.target.triple)
+            guard plan.main != nil else {
+                if run {
+                    fputs("error[cli]: a program without an operating system cannot be run here\n", stderr)
+                    return 2
+                }
+                // Until linking is done here (docs/09-backend.md, step 4).
+                try FileManager.default.copyItem(atPath: object, toPath: options.output ?? "\(plan.name).o")
+                return report(0)
+            }
             let output = options.output ?? (run ? scratch.appendingPathComponent(plan.name).path : plan.name)
             let linked = try spawn("/usr/bin/cc", [object, "-o", output])
             if linked != 0 { return report(1) }
@@ -175,8 +185,8 @@ struct Build {
             fail("`\(name)` is not a target that is known (§13.2)")
             return nil
         }
-        guard target.osName == "macos" else {
-            fail("only programs for the host are built so far")
+        guard target.osName == "macos" || target.osName == "freestanding" else {
+            fail("programs are built for the host and, as objects, without a system")
             return nil
         }
         let check = ManifestCheck(
@@ -186,16 +196,19 @@ struct Build {
         Attributes.reportUnknown(in: asts, to: diagnostics)
         diagnostics.flushDeferred()
         guard let typed, !diagnostics.hasErrors else { return nil }
-        guard let image = graph.root.images.first(where: { $0.kind == "program" && ($0.targets?.contains(name) ?? true) }),
-              let written = image.main else {
+        guard let image = graph.root.images.first(where: { $0.kind == "program" && ($0.targets?.contains(name) ?? true) }) else {
             fail("the package lists no program for `\(name)`")
             return nil
         }
-        let parts = written.split(separator: ".").map(String.init)
-        guard let module = typed.symbols.findModule(fullName: parts.dropLast().joined(separator: ".")),
-              let main = typed.symbols[module].members[parts.last!] else {
-            fail("there is no function `\(written)` (§13.2)")
-            return nil
+        var main: SymbolID? = nil
+        if let written = image.main {
+            let parts = written.split(separator: ".").map(String.init)
+            guard let module = typed.symbols.findModule(fullName: parts.dropLast().joined(separator: ".")),
+                  let found = typed.symbols[module].members[parts.last!] else {
+                fail("there is no function `\(written)` (§13.2)")
+                return nil
+            }
+            main = found
         }
         return Plan(
             typed: typed, files: asts.map(\.fileID), main: main, target: target,

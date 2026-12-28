@@ -1,0 +1,60 @@
+// exit: 7
+// probes: large
+module frame
+
+struct A {
+    let f0: Int
+    let f1: Int
+    let f2: Int
+    let f3: Int
+    let f4: Int
+    let f5: Int
+    let f6: Int
+    let f7: Int
+}
+
+struct B {
+    let f0: A
+    let f1: A
+    let f2: A
+    let f3: A
+    let f4: A
+    let f5: A
+    let f6: A
+    let f7: A
+}
+
+struct C {
+    let f0: B
+    let f1: B
+    let f2: B
+    let f3: B
+    let f4: B
+    let f5: B
+    let f6: B
+    let f7: B
+}
+
+struct D {
+    let f0: C
+    let f1: C
+    let f2: C
+    let f3: C
+    let f4: C
+    let f5: C
+    let f6: C
+    let f7: C
+}
+
+func makeA() -> A { A(f0: 7, f1: 7, f2: 7, f3: 7, f4: 7, f5: 7, f6: 7, f7: 7) }
+func makeB() -> B { B(f0: makeA(), f1: makeA(), f2: makeA(), f3: makeA(), f4: makeA(), f5: makeA(), f6: makeA(), f7: makeA()) }
+func makeC() -> C { C(f0: makeB(), f1: makeB(), f2: makeB(), f3: makeB(), f4: makeB(), f5: makeB(), f6: makeB(), f7: makeB()) }
+func makeD() -> D { D(f0: makeC(), f1: makeC(), f2: makeC(), f3: makeC(), f4: makeC(), f5: makeC(), f6: makeC(), f7: makeC()) }
+
+/// Its frame is larger than any guard, so it is probed (§9.1).
+func large() -> Int32 {
+    let d = makeD()
+    d.f7.f7.f7.f7.to[Int32]()
+}
+
+func main() -> Int32 { large() }

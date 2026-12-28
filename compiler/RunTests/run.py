@@ -4,14 +4,64 @@
     // exit: 3              the status, 0 where not given
     // stdout: text         one line of output; several lines, several headers
     // trap: 12             ends by a panic reporting line 12
+    // probes: large        the frame of this function is touched in steps
+
+Each program is also compiled without an operating system, where it may leave
+undefined only what it declares and what SPEC §13 lets the compiler call.
 
 Set VESTRAC to the compiler; names given as arguments select the tests.
 """
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
+
+
+LLVM = pathlib.Path(os.environ.get("LLVM_BIN", "/opt/homebrew/opt/llvm/bin"))
+RUNTIME = {"memcpy", "memmove", "memset", "memcmp"}
+MANIFEST = """[package]
+name = "{name}"
+
+[modules]
+"{name}" = ["{name}.vst"]
+
+[[image]]
+name = "{name}"
+kind = "program"
+targets = ["aarch64-freestanding"]
+entry = "{name}.main"
+panic = "hang"
+"""
+
+
+def freestanding(vestrac: str, source: pathlib.Path, scratch: str) -> list:
+    package = pathlib.Path(scratch, "free-" + source.stem)
+    package.mkdir()
+    text = source.read_text()
+    (package / "Vestra.toml").write_text(MANIFEST.format(name=source.stem))
+    (package / source.name).write_text(text)
+    made = package / "out.o"
+    built = subprocess.run(
+        [vestrac, "build", "--package", str(package), "--target", "aarch64-freestanding", "-o", str(made)],
+        capture_output=True, text=True)
+    if built.returncode != 0:
+        return [f"does not build without a system\n{built.stderr}{built.stdout}"]
+    listed = subprocess.run([LLVM / "llvm-nm", "-u", "-j", made], capture_output=True, text=True, check=True)
+    declared = set(re.findall(r'@extern\("C"\)\s+func\s+(\w+)', text))
+    extra = sorted(set(listed.stdout.split()) - declared - RUNTIME)
+    return [f"undefined without a system: {', '.join(extra)}"] if extra else []
+
+
+def probed(binary: str, name: str) -> list:
+    listed = subprocess.run(
+        [LLVM / "llvm-objdump", "-d", "--no-show-raw-insn", binary], capture_output=True, text=True, check=True)
+    body = re.search(rf"<[^>]*\.{name}>:\n(.*?)\n\n", listed.stdout + "\n\n", re.S)
+    # Each step down is followed by a load before anything else.
+    if body and re.search(r"sub\s+sp, sp, [^\n]*\n[^\n]*ldr\s+xzr, \[sp\]", body.group(1)):
+        return []
+    return [f"the frame of `{name}` is not probed"]
 
 
 def main() -> int:
@@ -24,12 +74,14 @@ def main() -> int:
             if wanted and source.stem not in wanted:
                 continue
             total += 1
-            status, lines, trap = 0, [], None
+            status, lines, trap, probes = 0, [], None, []
             for line in source.read_text().splitlines():
                 if line.startswith("// exit:"):
                     status = int(line.split(":", 1)[1])
                 elif line.startswith("// stdout:"):
                     lines.append(line.split(":", 1)[1].removeprefix(" "))
+                elif line.startswith("// probes:"):
+                    probes.append(line.split(":", 1)[1].strip())
                 elif line.startswith("// trap:"):
                     trap = int(line.split(":", 1)[1])
             binary = os.path.join(scratch, source.stem)
@@ -49,6 +101,9 @@ def main() -> int:
                     problems.append(f"status {ran.returncode} and {ran.stderr!r}, expected an abort and {said!r}")
             if ran.stdout.splitlines() != lines:
                 problems.append(f"output {ran.stdout.splitlines()}\n  expected {lines}")
+            for name in probes:
+                problems += probed(binary, name)
+            problems += freestanding(vestrac, source, scratch)
             if problems:
                 failed += 1
                 print(f"{source.stem}: " + "\n  ".join(problems))

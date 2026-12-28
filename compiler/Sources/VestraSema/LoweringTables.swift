@@ -18,7 +18,8 @@ public enum BindingID: Hashable, Sendable {
     case pattern(PatternID)
     /// A `var x: T` without a value.
     case declaration(StmtID)
-    /// Of the function being checked, the receiver first.
+    /// The index among the declared parameters of the function being checked;
+    /// the receiver is not one.
     case parameter(Int)
     case closureParameter(ExprID, Int)
 }
