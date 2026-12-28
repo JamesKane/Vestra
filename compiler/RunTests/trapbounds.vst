@@ -1,0 +1,15 @@
+// trap: 8
+module trapbounds
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func read(_ a: [4]Int, _ i: Int) -> Int {
+    a[i] // traps
+}
+
+func main() {
+    let a = [1, 2, 3, 4]
+    _ = read(a, 3)
+    _ = read(a, -1)
+}

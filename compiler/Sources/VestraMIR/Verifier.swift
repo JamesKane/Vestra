@@ -48,7 +48,10 @@ public struct MIRVerifier {
                 case .assign(let p, let r):
                     places.append(p)
                     if case .addressOf(let q) = r { places.append(q) }
-                    if case .discriminant(let q) = r { places.append(q) }
+                    switch r {
+                    case .discriminant(let q), .spanData(let q), .length(let q), .makeView(let q, _): places.append(q)
+                    default: break
+                    }
                     if case .use(let value) = r, isValid(p, f), let source = value.place, isValid(source, f),
                        properties.type(of: p, in: f) != properties.type(of: source, in: f) {
                         fail(2, "an assignment between two types")
@@ -153,7 +156,10 @@ public struct MIRVerifier {
                 switch statement {
                 case .assign(let p, let r):
                     if case .addressOf(let q) = r, q.path.isEmpty == false { read(q) }
-                    if case .discriminant(let q) = r { read(q) }
+                    switch r {
+                    case .discriminant(let q), .spanData(let q), .length(let q), .makeView(let q, _): read(q)
+                    default: break
+                    }
                     written(p)
                 case .call(_, let p?):
                     written(p)
@@ -219,6 +225,10 @@ public struct MIRVerifier {
                 guard i < properties.fields(of: type).count else { return false }
             case .payload(let c, let i):
                 guard let cases = properties.cases(of: type), c < cases.count, i < cases[c].count else { return false }
+            case .index(let l):
+                guard properties.array(type) != nil, f.locals.indices.contains(l) else { return false }
+            case .element(let l):
+                guard case .pointee = place.base, f.locals.indices.contains(l) else { return false }
             }
             type = properties.type(of: step, in: type)
         }

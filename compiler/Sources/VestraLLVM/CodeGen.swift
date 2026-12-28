@@ -116,6 +116,15 @@ public final class CodeGenerator {
         case .optional(let inner):
             let offset = properties.layout.enumShape(of: type)?.payloadOffset ?? 0
             return Set(addressOffsets(inner).map { $0 + offset })
+        case .array:
+            guard let (element, count) = properties.array(type) else { return [] }
+            let inner = addressOffsets(element), stride = properties.stride(element)
+            return Set((0..<count).flatMap { i in inner.map { $0 + i * stride } })
+        case .errorSet(let members):
+            let offset = properties.layout.enumShape(of: type)?.payloadOffset ?? 0
+            return Set(members.flatMap { addressOffsets($0).map { $0 + offset } })
+        case .nominal(let sym, _) where sym == symbols.spanSym || sym == symbols.mutSpanSym:
+            return [0]
         case .nominal(let sym, let args):
             if case .struct = symbols[sym], let layout = properties.layout.layout(of: type) {
                 return layout.fields.reduce(into: []) { out, field in
@@ -377,6 +386,8 @@ public final class CodeGenerator {
             guard case .nominal(let sym, let args) = types[type] else { return 0 }
             return properties.layout.enumShape(of: type)!.payloadOffset
                 + properties.layout.enumCaseFields(enumSym: sym, typeArgs: args, caseIndex: c)[i].offset
+        case .index, .element:
+            fatalError("an offset known only when it runs")
         }
     }
 
@@ -388,11 +399,22 @@ public final class CodeGenerator {
         }
         var type = frame.function.locals[place.localID].type.type
         var offset = 0
+        var address = base
         for step in place.path {
-            offset += self.offset(of: step, in: type)
-            type = properties.type(of: step, in: type)
+            let next = properties.type(of: step, in: type)
+            switch step {
+            case .index(let l), .element(let l):
+                let index = load(intType(64), frame.slots[l], 8)
+                let narrow = target.pointerBits == 64 ? index : LLVMBuildTrunc(builder, index, wordType, "")!
+                var bytes: [LLVMValueRef?] = [LLVMBuildMul(builder, narrow, constant(wordType, UInt64(properties.stride(next))), "")]
+                address = LLVMBuildGEP2(builder, byteType, gep(address, offset), &bytes, 1, "")
+                offset = 0
+            default:
+                offset += self.offset(of: step, in: type)
+            }
+            type = next
         }
-        return (gep(base, offset), type)
+        return (gep(address, offset), type)
     }
 
     /// Writes a constant to `destination`.
@@ -408,7 +430,14 @@ public final class CodeGenerator {
             store(self.constant(byteType, value ? 1 : 0), destination, 1)
         case .unit:
             break
-        case .string(let bytes, _):
+        case .string(let bytes, let type):
+            // A byte string is an array of its bytes.
+            if case .array = types[type] {
+                if !bytes.isEmpty {
+                    LLVMBuildMemCpy(builder, destination, 1, global(bytes), 1, self.constant(wordType, UInt64(bytes.count)))
+                }
+                return
+            }
             store(global(bytes.isEmpty ? [0] : bytes), destination, pointerBytes)
             store(self.constant(wordType, UInt64(bytes.count)), gep(destination, pointerBytes), pointerBytes)
         }
@@ -490,6 +519,8 @@ public final class CodeGenerator {
             if case .address = frame.function.locals[place.localID].type, case .local = place.base, place.path.isEmpty {
                 if case .addressOf(let source) = rvalue {
                     store(address(of: source, frame).0, frame.slots[place.localID], pointerBytes)
+                } else if case .spanData(let source) = rvalue {
+                    store(load(pointerType, address(of: source, frame).0, pointerBytes), frame.slots[place.localID], pointerBytes)
                 }
                 return
             }
@@ -659,6 +690,10 @@ public final class CodeGenerator {
                     emit(.use(part), into: gep(destination, offset(of: .payload(case: index, field: i), in: whole)),
                          properties.cases(of: whole)![index][i], frame)
                 }
+            } else if let (element, _) = properties.array(whole) {
+                for (i, part) in parts.enumerated() {
+                    emit(.use(part), into: gep(destination, i * properties.stride(element)), element, frame)
+                }
             } else {
                 let isTuple: Bool
                 if case .tuple = types[whole] { isTuple = true } else { isTuple = false }
@@ -669,6 +704,42 @@ public final class CodeGenerator {
             }
         case .addressOf(let place):
             store(address(of: place, frame).0, destination, pointerBytes)
+        case .repeatElement(let operand, let count):
+            guard count > 0, let (element, _) = properties.array(type) else { return }
+            emit(.use(operand), into: destination, element, frame)
+            guard count > 1 else { return }
+            let stride = properties.stride(element)
+            guard stride > 0 else { return }
+            // Each element is copied from the one before it.
+            let head = LLVMGetInsertBlock(builder)!
+            let loop = LLVMAppendBasicBlockInContext(context, frame.llvm, "repeat")!
+            let done = LLVMAppendBasicBlockInContext(context, frame.llvm, "repeated")!
+            LLVMBuildBr(builder, loop)
+            LLVMPositionBuilderAtEnd(builder, loop)
+            let index = LLVMBuildPhi(builder, wordType, "")!
+            var offset: [LLVMValueRef?] = [LLVMBuildMul(builder, index, constant(wordType, UInt64(stride)), "")]
+            let at = LLVMBuildGEP2(builder, byteType, destination, &offset, 1, "")!
+            copy(destination, to: at, element)
+            let next = LLVMBuildAdd(builder, index, constant(wordType, 1), "")!
+            var values: [LLVMValueRef?] = [constant(wordType, 1), next]
+            var blocks: [LLVMBasicBlockRef?] = [head, loop]
+            LLVMAddIncoming(index, &values, &blocks, 2)
+            LLVMBuildCondBr(builder, LLVMBuildICmp(builder, LLVMIntULT, next, constant(wordType, UInt64(count)), ""), loop, done)
+            LLVMPositionBuilderAtEnd(builder, done)
+        case .reinterpret(let operand, _):
+            let size = properties.size(type)
+            guard size > 0 else { return }
+            let align = UInt32(alignment(self.type(of: operand, frame)))
+            LLVMBuildMemCpy(builder, destination, UInt32(alignment(type)), location(operand, frame), align, constant(wordType, UInt64(size)))
+        case .spanData(let place):
+            store(load(pointerType, address(of: place, frame).0, pointerBytes), destination, pointerBytes)
+        case .length(let place):
+            var length = load(wordType, gep(address(of: place, frame).0, pointerBytes), pointerBytes)
+            if properties.size(type) * 8 > target.pointerBits { length = LLVMBuildZExt(builder, length, intType(properties.size(type) * 8), "")! }
+            put(length)
+        case .makeView(let data, let count):
+            store(address(of: data, frame).0, destination, pointerBytes)
+            store(value(count, frame), gep(destination, pointerBytes), pointerBytes)
         case .discriminant(let place):
             let (base, whole) = address(of: place, frame)
             guard let shape = properties.layout.enumShape(of: whole) else { return }

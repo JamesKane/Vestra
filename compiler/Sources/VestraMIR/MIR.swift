@@ -39,6 +39,10 @@ public enum Projection: Hashable, Sendable {
     case field(Int)
     case tupleElement(Int)
     case payload(case: Int, field: Int)
+    /// An element of a fixed array, at an index checked beforehand.
+    case index(LocalID)
+    /// The element of a span so many after the one `pointee` names.
+    case element(LocalID)
 }
 
 public struct MIRPlace: Hashable, Sendable {
@@ -103,10 +107,20 @@ public enum Rvalue: Sendable {
     case addressOf(MIRPlace)
     /// The case of an enum, as its tag.
     case discriminant(MIRPlace)
+    /// The value written `count` times, as a fixed array.
+    case repeatElement(Operand, count: Int)
+    /// The same bytes as a value of another type of the same layout.
+    case reinterpret(Operand, TypeID)
+    /// The data pointer of a span or `Str`, as an address.
+    case spanData(MIRPlace)
+    /// The second word of a span or `Str`.
+    case length(MIRPlace)
+    /// A span of `count` values from where `data` is.
+    case makeView(data: MIRPlace, count: Operand)
 }
 
 public enum TrapKind: String, Hashable, Sendable {
-    case overflow, divideByZero, shiftRange, conversion, nilUnwrap, occupied
+    case overflow, divideByZero, shiftRange, conversion, nilUnwrap, occupied, bounds, splitRange, tryForce
 }
 
 public struct Call: Sendable {
@@ -210,6 +224,8 @@ public enum MIRPrinter {
                 case .field(let i): out += ".\(i)"
                 case .tupleElement(let i): out += ".t\(i)"
                 case .payload(let c, let i): out += ".case\(c).\(i)"
+                case .index(let l): out += "[_\(l)]"
+                case .element(let l): out += "[+_\(l)]"
                 }
             }
             return out
@@ -233,6 +249,11 @@ public enum MIRPrinter {
                 return "\(types.format(t, symbols: symbols))\(c.map { ".case\($0)" } ?? "")(\(parts.map(operand).joined(separator: ", ")))"
             case .addressOf(let p): return "&\(place(p))"
             case .discriminant(let p): return "discriminant(\(place(p)))"
+            case .repeatElement(let a, let n): return "[\(operand(a)); \(n)]"
+            case .reinterpret(let a, let t): return "\(operand(a)) as \(types.format(t, symbols: symbols))"
+            case .spanData(let p): return "data(\(place(p)))"
+            case .length(let p): return "length(\(place(p)))"
+            case .makeView(let p, let n): return "view(&\(place(p)), \(operand(n)))"
             }
         }
         var out = "func \(f.symbolName) {\n"

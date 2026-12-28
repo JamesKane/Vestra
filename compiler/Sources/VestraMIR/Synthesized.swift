@@ -15,7 +15,7 @@ extension MIRLowering {
     /// Whether `op` can be answered for the type by this file.
     func isCompound(_ type: TypeID) -> Bool {
         switch program.types[type] {
-        case .tuple: return true
+        case .tuple, .array: return true
         case .nominal(let sym, _):
             guard sym != program.symbols.ptrSym, sym != program.symbols.mutPtrSym else { return false }
             switch program.symbols[sym] {
@@ -133,6 +133,22 @@ extension MIRLowering {
             f.blocks[alike].terminator = targets.isEmpty
                 ? .goto(equal) : .switchInt(.copy(.local(tagA)), targets, otherwise: equal)
             current = equal
+        } else if let (element, count) = properties.array(type) {
+            // Arrays have `==` and no order (§11).
+            guard op == .eq else { throw Unlowered(span: span, what: "ordering arrays") }
+            let word = program.types.intern(.primitive(.uint64))
+            let index = local(word), more = local(boolType)
+            emit(.assign(.local(index), .use(.constant(.int(0, word)))))
+            let head = block(), inside = block(), done = block()
+            f.blocks[current].terminator = .goto(head)
+            current = head
+            emit(.assign(.local(more), .binary(.lt, .copy(.local(index)), .constant(.int(UInt64(count), word)), mode: .wrapping)))
+            f.blocks[current].terminator = .branch(.copy(.local(more)), then: inside, else: done)
+            current = inside
+            try part(a.appending(.index(index)), b.appending(.index(index)), element)
+            emit(.assign(.local(index), .binary(.add, .copy(.local(index)), .constant(.int(1, word)), mode: .wrapping)))
+            f.blocks[current].terminator = .goto(head)
+            current = done
         } else {
             let isTuple: Bool
             if case .tuple = program.types[type] { isTuple = true } else { isTuple = false }

@@ -189,8 +189,14 @@ public final class TargetLayout {
             if isNeverNull(inner) { return (0, 0) }
             return (1, alignUp(1, to: max(1, whole.alignment)))
         }
-        guard case .nominal(let sym, _) = types[typeID], case .enum(let e) = symbols[sym],
+        if case .errorSet = types[typeID], let whole = layout(of: typeID) {
+            let align = max(1, whole.alignment)
+            return (1, alignUp(1, to: align))
+        }
+        guard case .nominal(let sym, let args) = types[typeID], case .enum(let e) = symbols[sym],
               let whole = layout(of: typeID) else { return nil }
+        // `Result[T, Never]` is `T`, with no tag (§9).
+        if sym == symbols.resultSym, args.count == 2, case .type(let error) = args[1], error == types.neverType { return (0, 0) }
         let fieldless = e.cases.allSatisfy { $0.payloads.isEmpty }
         if fieldless { return (whole.size, whole.size) }
         let tag = e.cases.count <= 256 ? 1 : (e.cases.count <= 65536 ? 2 : 4)

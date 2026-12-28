@@ -1,0 +1,168 @@
+// stdout: 5
+// stdout: 35
+// stdout: 120
+// stdout: 122
+// stdout: 4
+// stdout: 12
+// stdout: 437
+// stdout: 13
+// stdout: 296
+// stdout: 1
+// stdout: 122
+// stdout: 3
+// stdout: 55
+// stdout: 1000
+// stdout: 42
+// stdout: 11
+// stdout: 1
+// stdout: 0
+// stdout: 3
+// stdout: 8
+// stdout: hi there
+// stdout: literal AB
+// stdout: 3
+// stdout: 121
+// stdout: 1
+// stdout: 100
+// stdout: 15
+// stdout: 5
+// stdout: 12
+// stdout: 2
+// stdout: 4
+// stdout: 3
+// stdout: 101
+// stdout: 102
+// stdout: 102
+// stdout: 8
+// stdout: 9
+// stdout: 103
+// stdout: 7
+// stdout: 6
+module arrays
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+struct Noisy {
+    let n: Int
+    deinit { line(self.n) }
+}
+
+struct Grid {
+    var cells: [6]UInt8
+}
+
+func total(_ a: [4]Int) -> Int {
+    var s = 0
+    for x in a { s += x }
+    s
+}
+
+func bump(_ a: inout [4]Int) {
+    for inout x in a { x += 100 }
+}
+
+func sum(_ s: Span[Int]) -> Int {
+    var t = 0
+    for x in s { t += x }
+    t
+}
+
+func set(_ m: inout MutSpan[Int], _ i: Int, _ v: Int) { m[i] = v }
+
+func text(_ s: Str) {
+    for b in s.bytes() { put(b.to[Int]()) }
+    put(10)
+}
+
+func next(_ i: inout Int) -> Int {
+    i += 1
+    i
+}
+
+func main() {
+    var a = [1, 2, 3, 4]
+    line(a[0] + a[3])
+    a[1] = 20
+    a[2] += 7
+    line(total(a))
+    bump(&a)
+    line(a[1])
+    var i = 0
+    a[next(&i)] += next(&i)
+    line(a[1])
+    line(a.count)
+    let zeros = [7; 5]
+    line(zeros[4] + zeros.count)
+    line(sum(a.span()))
+    var m = a.mutSpan()
+    m[0] = 9
+    line(m[0] + m.count)
+    set(&m, 3, 55)
+    line(sum(m))
+    let (left, right) = m.split(at: 1)
+    line(left.count)
+    line(right[0])
+    line(right.count)
+    let s = a.span()
+    if let v = s.get(3) { line(v) } else { line(1000) }
+    if let v = s.get(4) { line(v) } else { line(1000) }
+    let one = 42
+    line(Span.of(one)[0])
+    var g = Grid(cells: [0; 6])
+    g.cells[5] = 6
+    var j = 0
+    while j < g.cells.count {
+        g.cells[j] = g.cells[j] &+ j.to[UInt8]()
+        j += 1
+    }
+    line(g.cells[5].to[Int]())
+    line(if a == a { 1 } else { 0 })
+    line(if [1, 2, 3] == [1, 2, 4] { 1 } else { 0 })
+    let grid = [[1, 2], [3, 4]]
+    line(grid[1][0])
+    let greeting: StrConst = "hi there"
+    line(greeting.count)
+    text(greeting.str())
+    text("literal \x41\u{42}")
+    let raw = b"xy\n"
+    line(raw.count)
+    line(raw[1].to[Int]())
+    consume()
+    owned()
+}
+
+func makes(_ n: Int) -> Noisy { Noisy(n: n) }
+
+func consume() {
+    var arr = [makes(1), makes(2), makes(3), makes(4)]
+    arr[0] = makes(5)
+    line(100)
+    for x in sink arr {
+        line(x.n + 10)
+        if x.n == 2 { break }
+    }
+    line(101)
+}
+
+func owned() {
+    let kept = [makes(6), makes(7)]
+    for _ in kept { line(102) }
+    for x in sink [makes(8), makes(9)] { continue }
+    line(103)
+}

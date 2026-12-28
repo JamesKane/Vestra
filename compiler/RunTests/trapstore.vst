@@ -1,0 +1,17 @@
+// trap: 16
+module trapstore
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func shrink(_ i: inout Int) -> Int {
+    i += 10
+    1
+}
+
+func main() {
+    var a = [1, 2, 3, 4]
+    var i = 0
+    a[i] = 2
+    a[i + 4] += 1 // traps
+}

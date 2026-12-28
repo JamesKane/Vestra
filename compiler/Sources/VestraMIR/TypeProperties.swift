@@ -58,6 +58,26 @@ public final class TypeProperties {
         }
     }
 
+    /// The element and count of a fixed array.
+    public func array(_ type: TypeID) -> (element: TypeID, count: Int)? {
+        guard case .array(let element, let count) = types[type], let n = count.asInt else { return nil }
+        return (element, n)
+    }
+
+    /// The element of a span, and whether it may be written through.
+    public func span(_ type: TypeID) -> (element: TypeID, isMutable: Bool)? {
+        guard case .nominal(let sym, let args) = types[type], sym == symbols.spanSym || sym == symbols.mutSpanSym,
+              case .type(let element)? = args.first else { return nil }
+        return (element, sym == symbols.mutSpanSym)
+    }
+
+    /// The distance between two elements (§11).
+    public func stride(_ element: TypeID) -> Int {
+        guard let found = layout.layout(of: element) else { return 0 }
+        let align = max(1, found.alignment)
+        return (found.size + align - 1) / align * align
+    }
+
     /// The payload types of each case, or `nil` where the type is not an enum.
     public func cases(of type: TypeID) -> [[TypeID]]? {
         // An Optional is the two cases `nil` and some (§9).
@@ -81,6 +101,8 @@ public final class TypeProperties {
         switch projection {
         case .field(let i), .tupleElement(let i): return fields(of: type)[i]
         case .payload(let c, let i): return cases(of: type)![c][i]
+        case .index: return array(type)!.element
+        case .element: return type
         }
     }
 

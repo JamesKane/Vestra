@@ -8,6 +8,8 @@ struct FunctionBuilder {
         enum Item {
             case local(LocalID)
             case deferred(Block)
+            /// The elements a consuming loop has not reached (§5.5).
+            case remaining(LocalID, LocalID)
         }
         /// A block's locals outlive the statements in it; the rest end with one.
         let isBlock: Bool
@@ -141,6 +143,8 @@ struct FunctionBuilder {
                 switch item {
                 case .local(let local):
                     if case .value = f.locals[local].type { try drop(.local(local), span) }
+                case .remaining(let array, let cursor):
+                    try dropRemaining(array, from: cursor, span)
                 case .deferred(let block):
                     // As if written here, with what was declared before it.
                     let saved = frames
@@ -298,7 +302,12 @@ struct FunctionBuilder {
 
         case .for(let label, let pattern, let isSink, let iterable, let body):
             guard !isSink, case .binary(let op, let low, let high) = ast.arena[iterable].kind,
-                  op == .rangeHalfOpen || op == .rangeClosed else { throw Unlowered(span: span, what: "`for` over other than a range") }
+                  op == .rangeHalfOpen || op == .rangeClosed else {
+                try scoped(block: false, span) {
+                    try $0.lowerElementLoop(label: label, pattern: pattern, isSink: isSink, iterable: iterable, body: body, span: span)
+                }
+                return
+            }
             try scoped(block: false, span) {
                 try $0.lowerRangeLoop(label: label, pattern: pattern, closed: op == .rangeClosed, low: low, high: high, body: body, span: span)
             }
@@ -470,11 +479,13 @@ struct FunctionBuilder {
 
     private mutating func lowerAssign(_ target: ExprID, _ op: AssignOp, _ value: ExprID, _ span: SourceSpan) throws {
         if case .ident("_") = ast.arena[target].kind { throw Unlowered(span: span, what: "this assignment") }
-        guard let place = try place(of: target) else { throw Unlowered(span: span, what: "this assignment target") }
-        let type = properties.type(of: place, in: f)
+        guard let found = try lazyPlace(target) else { throw Unlowered(span: span, what: "this assignment target") }
+        let type = self.type(of: target)
         if op == .assign {
             let local = temporary(type, span)
             try lower(value, into: .local(local))
+            // The place is found at the store (§5.6).
+            let place = try found(&self)
             try drop(place, span)
             emit(.assign(place, .use(consumption(.local(local)))), span)
             return
@@ -494,10 +505,13 @@ struct FunctionBuilder {
         case .assign: return
         }
         let old = scratch(type, span)
-        emit(.assign(.local(old), .use(.copy(place))), span)
+        let read = try found(&self)
+        emit(.assign(.local(old), .use(.copy(read))), span)
         let right = try operand(value)
         let result = scratch(type, span)
         try arithmetic(binary, .copy(.local(old)), right, operand: value, type: type, into: .local(result), span)
+        // Checked again, for what evaluating the right side changed.
+        let place = try found(&self)
         emit(.assign(place, .use(.copy(.local(result)))), span)
     }
 

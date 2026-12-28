@@ -391,7 +391,23 @@ public final class MIRLowering {
                 return (.drop(place), span)
             }
         }
-        if let cases = properties.cases(of: type) {
+        if let (element, count) = properties.array(type) {
+            // Last element first (§5.5).
+            let word = program.types.intern(.primitive(.uint64))
+            let next = f.locals.count, done = f.locals.count + 1
+            f.locals.append(MIRLocal(type: .value(word), kind: .temporary, span: span))
+            f.locals.append(MIRLocal(type: .value(program.types.boolType), kind: .temporary, span: span))
+            _ = glue(element, span: span)
+            f.blocks += [MIRBlock(span: span), MIRBlock(span: span), MIRBlock(span: span)]
+            f.blocks[0].statements.append((.assign(.local(next), .use(.constant(.int(UInt64(count), word)))), span))
+            f.blocks[0].terminator = .goto(1)
+            f.blocks[1].statements.append((.assign(.local(done), .binary(.eq, .copy(.local(next)), .constant(.int(0, word)), mode: .wrapping)), span))
+            f.blocks[1].terminator = .branch(.copy(.local(done)), then: 3, else: 2)
+            f.blocks[2].statements.append((.assign(.local(next), .binary(.sub, .copy(.local(next)), .constant(.int(1, word)), mode: .wrapping)), span))
+            f.blocks[2].statements.append((.drop(value.appending(.index(next))), span))
+            f.blocks[2].terminator = .goto(1)
+            f.blocks[3].terminator = .returnNormally
+        } else if let cases = properties.cases(of: type) {
             if cases.contains(where: { $0.contains { properties.needsDrop($0) } }) {
                 let tag = f.locals.count
                 f.locals.append(MIRLocal(type: .value(program.types.intType), kind: .temporary, span: span))

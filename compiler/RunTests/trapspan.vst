@@ -1,0 +1,14 @@
+// trap: 8
+module trapspan
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func read(_ a: Span[Int], _ i: Int) -> Int {
+    a[i] // traps
+}
+
+func main() {
+    let a = [1, 2, 3, 4]
+    _ = read(a.span(), 4)
+}

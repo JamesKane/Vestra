@@ -27,17 +27,22 @@ extension FunctionBuilder {
     /// How many times a value is wrapped in an Optional where it is used (§9).
     private func wraps(_ expr: ExprID) throws -> Int {
         let steps = program.lowering.conversions[file]?[expr]?.steps ?? []
-        if steps.contains(where: { $0 != .wrapOptional }) {
+        if steps.contains(where: { $0 != .wrapOptional && $0 != .viewMutSpanAsSpan }) {
             throw Unlowered(span: ast.arena[expr].span, what: "this conversion")
         }
-        return steps.count
+        return steps.filter { $0 == .wrapOptional }.count
     }
 
     /// The type a value has once it is wrapped.
     private func wrappedType(of expr: ExprID) throws -> TypeID {
+        if isViewed(expr) { return concrete(program.lowering.conversions[file]![expr]!.target) }
         var result = type(of: expr)
         for _ in 0..<(try wraps(expr)) { result = types.optional(result) }
         return result
+    }
+
+    private func isViewed(_ expr: ExprID) -> Bool {
+        program.lowering.conversions[file]?[expr]?.steps.first == .viewMutSpanAsSpan
     }
 
     private mutating func wrapped(_ expr: ExprID) throws -> MIRPlace {
@@ -50,29 +55,38 @@ extension FunctionBuilder {
 
     /// The place an expression names, or `nil` where it computes a value.
     mutating func place(of expr: ExprID) throws -> MIRPlace? {
+        try lazyPlace(expr)?(&self)
+    }
+
+    mutating func lazyPlace(_ expr: ExprID) throws -> LazyPlace? {
         let node = ast.arena[expr]
+        func found(_ place: MIRPlace) -> LazyPlace { { _ in place } }
         switch node.kind {
         case .ident(let name):
             if program.constantNames[file]?[expr] != nil { return nil }
             guard case .local(let id)? = program.lowering.names[file]?[expr] else { return nil }
             guard let binding = names[id] else { throw Unlowered(span: node.span, what: "the binding `\(name)`") }
-            return MIRPlace(binding.isAddress ? .pointee(binding.local) : .local(binding.local))
+            return found(MIRPlace(binding.isAddress ? .pointee(binding.local) : .local(binding.local)))
         case .selfLower:
             guard let receiver else { return nil }
-            return MIRPlace(receiver.isAddress ? .pointee(receiver.local) : .local(receiver.local))
+            return found(MIRPlace(receiver.isAddress ? .pointee(receiver.local) : .local(receiver.local)))
         case .member(let base, _):
             guard case .field(_, let index)? = program.lowering.members[file]?[expr] else { return nil }
-            return try materialize(base).appending(.field(index))
-        case .forceUnwrap(let inner):
-            guard let optional = try place(of: inner) else { return nil }
-            return try unwrap(optional, node.span)
+            let inner: LazyPlace
+            if let lazy = try lazyPlace(base) { inner = lazy } else { inner = found(try materialize(base)) }
+            return { b in try inner(&b).appending(.field(index)) }
+        case .forceUnwrap(let value):
+            guard let inner = try lazyPlace(value) else { return nil }
+            return { b in try b.unwrap(try inner(&b), node.span) }
+        case .bracketApply(let base, let args):
+            return try element(base, args, node.span)
         default:
             return nil
         }
     }
 
     /// The payload of an Optional, having checked that there is one.
-    private mutating func unwrap(_ optional: MIRPlace, _ span: SourceSpan) throws -> MIRPlace {
+    mutating func unwrap(_ optional: MIRPlace, _ span: SourceSpan) throws -> MIRPlace {
         let tag = scratch(types.intType, span), some = scratch(types.boolType, span)
         emit(.assign(.local(tag), .discriminant(optional)), span)
         emit(.assign(.local(some), .binary(.eq, .copy(.local(tag)), .constant(.int(1, types.intType)), mode: .wrapping)), span)
@@ -91,7 +105,7 @@ extension FunctionBuilder {
 
     /// A place that holds the value: the one named, or a temporary.
     mutating func materialize(_ expr: ExprID) throws -> MIRPlace {
-        if try wraps(expr) > 0 { return try wrapped(expr) }
+        if try wraps(expr) > 0 || isViewed(expr) { return try wrapped(expr) }
         if let place = try place(of: expr) { return place }
         let local = temporary(type(of: expr), ast.arena[expr].span)
         try lower(expr, into: .local(local))
@@ -124,6 +138,8 @@ extension FunctionBuilder {
         case .unitLiteral:
             return .unit
         case .stringLiteral(let text):
+            return .string(bytes(of: text, quote: "\""), type)
+        case .byteStringLiteral(let text):
             return .string(bytes(of: text, quote: "\""), type)
         case .unary(.negate, let inner):
             switch try constant(inner) {
@@ -159,6 +175,19 @@ extension FunctionBuilder {
             case UInt8(ascii: "t"): out.append(9)
             case UInt8(ascii: "r"): out.append(13)
             case UInt8(ascii: "0"): out.append(0)
+            case UInt8(ascii: "x"):
+                let hex = String(decoding: rest.prefix(2), as: UTF8.self)
+                rest = rest.dropFirst(2)
+                out.append(UInt8(hex, radix: 16) ?? 0)
+            case UInt8(ascii: "u"):
+                let hex = rest.dropFirst().prefix { $0 != UInt8(ascii: "}") }
+                rest = rest.dropFirst(hex.count + 2)
+                let scalar = UInt32(String(decoding: hex, as: UTF8.self), radix: 16).flatMap(Unicode.Scalar.init)
+                // A byte literal holds the one byte; a string holds the UTF-8.
+                if let scalar {
+                    if quote == "'" { out.append(UInt8(truncatingIfNeeded: scalar.value)) }
+                    else { out += Array(String(Character(scalar)).utf8) }
+                }
             default: out.append(next)
             }
         }
@@ -167,7 +196,7 @@ extension FunctionBuilder {
 
     /// A value to compute with, taken now: what follows cannot change it.
     mutating func operand(_ expr: ExprID) throws -> Operand {
-        if try wraps(expr) > 0 { return .copy(try wrapped(expr)) }
+        if try wraps(expr) > 0 || isViewed(expr) { return .copy(try wrapped(expr)) }
         if let value = try constant(expr) { return .constant(value) }
         let type = type(of: expr)
         let local = scratch(type, ast.arena[expr].span)
@@ -182,7 +211,7 @@ extension FunctionBuilder {
 
     /// A value handed over: to a `sink` parameter or into an aggregate.
     mutating func consume(_ expr: ExprID) throws -> Operand {
-        if try wraps(expr) > 0 {
+        if try wraps(expr) > 0 || isViewed(expr) {
             let place = try wrapped(expr)
             return consumption(place)
         }
@@ -195,6 +224,30 @@ extension FunctionBuilder {
     // MARK: - Expressions
 
     mutating func lower(_ expr: ExprID, into destination: MIRPlace?) throws {
+        // A `MutSpan` read as a `Span` is the same two words.
+        if let destination, program.lowering.conversions[file]?[expr]?.steps.first == .viewMutSpanAsSpan {
+            let span = ast.arena[expr].span
+            let source: MIRPlace
+            // A view read through is not moved.
+            if let place = try place(of: expr) {
+                source = place
+            } else {
+                source = .local(scratch(type(of: expr), span))
+                try lowerUnwrapped(expr, into: source)
+            }
+            var target = program.lowering.conversions[file]![expr]!.target
+            var wraps: [TypeID] = []
+            while case .optional(let inner) = types[target] { wraps.append(target); target = inner }
+            var value = scratch(concrete(target), span)
+            emit(.assign(.local(value), .reinterpret(.copy(source), concrete(target))), span)
+            for type in wraps.reversed() {
+                let outer = scratch(concrete(type), span)
+                emit(.assign(.local(outer), .aggregate(concrete(type), case: 1, [.copy(.local(value))])), span)
+                value = outer
+            }
+            emit(.assign(destination, .use(.copy(.local(value)))), span)
+            return
+        }
         let count = try wraps(expr)
         if count == 0 || destination == nil { return try lowerUnwrapped(expr, into: destination) }
         let span = ast.arena[expr].span
@@ -230,6 +283,26 @@ extension FunctionBuilder {
 
         case .implicitMember:
             try lowerName(expr, into: destination)
+
+        case .bracketApply:
+            guard let place = try place(of: expr) else { throw Unlowered(span: span, what: "this expression") }
+            if destination != nil { store(.use(consumption(place)), &self) }
+
+        case .arrayLiteral(let elements):
+            let parts = try elements.map { try consume($0) }
+            store(.aggregate(type(of: expr), case: nil, parts), &self)
+
+        case .arrayRepeat(let value, _):
+            guard let array = properties.array(type(of: expr)), properties.isCopyable(array.element),
+                  !properties.needsDrop(array.element) else {
+                throw Unlowered(span: span, what: "repeating a value that is not copied")
+            }
+            let element = try operand(value)
+            store(.repeatElement(element, count: array.count), &self)
+
+        case .bitCast(let value, _):
+            let source = try operand(value)
+            store(.reinterpret(source, type(of: expr)), &self)
 
         case .nilLiteral:
             store(.aggregate(type(of: expr), case: 0, []), &self)
@@ -363,6 +436,9 @@ extension FunctionBuilder {
             emit(.assign(.local(result), .binary(.eq, .copy(.local(tag)), .constant(.int(0, types.intType)), mode: .wrapping)), node.span)
             if let destination { emit(.assign(destination, .use(.copy(.local(result)))), node.span) }
             return
+        case .builtin(.count):
+            guard case .member(let base, _) = node.kind else { break }
+            if try lowerCount(base, into: destination, node.span) { return }
         case .builtin(.rawValue):
             guard case .member(let base, _) = node.kind else { break }
             let value = try materialize(base)
@@ -690,7 +766,7 @@ extension FunctionBuilder {
             if pointer {
                 return .copy(.local(addressTemporary(try materialize(expr), writable: false, span)))
             }
-            if try wraps(expr) > 0 { return .copy(try wrapped(expr)) }
+            if try wraps(expr) > 0 || isViewed(expr) { return .copy(try wrapped(expr)) }
             if let value = try constant(expr) { return .constant(value) }
             let local = scratch(type(of: expr), span)
             emit(.assign(.local(local), .use(.copy(try materialize(expr)))), span)
@@ -715,6 +791,7 @@ extension FunctionBuilder {
     private mutating func lowerBuiltin(_ member: BuiltinMember, _ expr: ExprID, named: ExprID, args: [CallArg], into destination: MIRPlace?) throws {
         let span = ast.arena[expr].span
         guard case .member(let base, _) = ast.arena[named].kind else { throw Unlowered(span: span, what: "`\(member.rawValue)`") }
+        if try lowerViewBuiltin(member, expr, base: base, args: args, into: destination) { return }
         let source = type(of: base)
         let target = type(of: expr)
         func store(_ rvalue: Rvalue, _ builder: inout FunctionBuilder) {

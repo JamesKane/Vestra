@@ -149,6 +149,8 @@ private struct MIRSide {
         /// A temporary moved to another keeps the name of what made it.
         var origin: [Int: SourceSpan] = [:]
         var constants: [Int: Bool] = [:]
+        /// The name of the span whose data an address local holds.
+        var viewed: [Int: String] = [:]
     }
 
     let function: MIRFunction
@@ -203,10 +205,11 @@ private struct MIRSide {
 
     private func isTemporary(_ local: Int) -> Bool { function.locals[local].kind == .temporary }
 
-    private func name(_ place: MIRPlace) -> String? {
+    private func name(_ place: MIRPlace, _ state: State) -> String? {
         let local = function.locals[place.localID]
         var out: String
         switch local.kind {
+        case .temporary where state.viewed[place.localID] != nil: out = state.viewed[place.localID]!
         case .binding(let name): out = name
         case .parameter(let index):
             out = names.indices.contains(index) ? names[index] : "self"
@@ -221,6 +224,7 @@ private struct MIRSide {
                 }
             case .tupleElement(let i): out += ".\(i)"
             case .payload(let c, let i): out += ".case\(c).\(i)"
+            case .index, .element: out += "[]"
             }
             type = properties.type(of: step, in: type)
         }
@@ -248,7 +252,7 @@ private struct MIRSide {
         let type = properties.type(of: place, in: function)
         if isTemporary(place.localID) {
             if !place.path.isEmpty { takenApart.insert(state.origin[place.localID] ?? function.locals[place.localID].span) }
-        } else if EventComparison.relevant(type, properties), let name = name(place) {
+        } else if EventComparison.relevant(type, properties), let name = name(place, state) {
             state.events.append(.move(name))
         }
         state.moved.insert(Path(local: place.localID, path: place.path))
@@ -263,14 +267,17 @@ private struct MIRSide {
         switch statement {
         case .assign(let place, let value):
             switch value {
-            case .use(let a), .unary(_, let a), .fits(let a, _), .convert(let a, _, _):
+            case .use(let a), .unary(_, let a), .fits(let a, _), .convert(let a, _, _),
+                 .repeatElement(let a, _), .reinterpret(let a, _), .makeView(_, let a):
                 use(a, &state)
             case .binary(_, let a, let b, _), .overflows(_, let a, let b):
                 use(a, &state)
                 use(b, &state)
             case .aggregate(_, _, let parts):
                 for part in parts { use(part, &state) }
-            case .addressOf, .discriminant:
+            case .spanData(let view):
+                if case .local(let target) = place.base { state.viewed[target] = name(view, state) }
+            case .addressOf, .discriminant, .length:
                 break
             }
             if place.path.isEmpty, case .local(let target) = place.base {
@@ -293,7 +300,7 @@ private struct MIRSide {
             if present && holds(local, place.path, type, state) {
                 if isTemporary(local) {
                     state.events.append(.dropTemporary(state.origin[local] ?? function.locals[local].span))
-                } else if let name = name(place) {
+                } else if let name = name(place, state) {
                     state.events.append(.drop(name))
                 }
             }
@@ -392,7 +399,12 @@ private struct VILSide {
     private func concrete(_ type: TypeID) -> TypeID { properties.program.rules.substitute(type, with: arguments) }
 
     private func name(_ place: Place) -> String {
-        info(place.root).name + place.projections.map(\.description).joined()
+        info(place.root).name + place.projections.map {
+            switch $0 {
+            case .constIndex, .dynIndex: return "[]"
+            default: return $0.description
+            }
+        }.joined()
     }
 
     private func holds(_ place: Place, _ type: TypeID, _ state: State) -> Bool {
@@ -460,6 +472,9 @@ private struct VILSide {
             }
             state.moved.insert(place)
             if let dest { initialize(Place(root: dest), &state) }
+        // VIL says what an array literal takes only by what it carries over.
+        case .carryKnownNil(let value, let place, _):
+            if case .constIndex? = place.projections.last { hand(value, &state) }
         case .optTake(_, let dest?, _):
             initialize(Place(root: dest), &state)
         case .optPut(_, let value, _):

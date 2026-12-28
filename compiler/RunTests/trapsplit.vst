@@ -1,0 +1,12 @@
+// trap: 11
+module trapsplit
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func main() {
+    var a = [1, 2, 3, 4]
+    var m = a.mutSpan()
+    var n = 5
+    let (x, y) = m.split(at: n) // traps
+}
