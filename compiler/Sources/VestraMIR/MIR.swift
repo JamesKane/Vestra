@@ -127,8 +127,10 @@ public enum Rvalue: Sendable {
     case textOrder(MIRPlace, MIRPlace)
     /// A span of `count` values from where `data` is.
     case makeView(data: MIRPlace, count: Operand)
-    /// A `nonescaping` function value: the code and the address of its captures.
-    case makeFunction(InstanceID, FunctionEnvironment)
+    /// A `nonescaping` function value: the code and the address of its captures,
+    /// and where it suspends the stack a call of it needs. `captured` holds the
+    /// suspending function values that the code reaches through its captures.
+    case makeFunction(InstanceID, FunctionEnvironment, captured: [MIRPlace])
     /// A `dyn P`: the address of a value and the table of its methods.
     case makeDyn(data: MIRPlace, table: Int)
     /// The method at `index` in the table that `table` points to.
@@ -153,6 +155,8 @@ public struct Call: Sendable {
     public var arguments: [Operand]
     /// The address of the code, for a call through a value or a table.
     public var code: Operand? = nil
+    /// The `nonescaping` function value that is called.
+    public var value: MIRPlace? = nil
     /// A `linear` function value that this call runs, and so ends.
     public var consumed: MIRPlace? = nil
 }
@@ -212,7 +216,16 @@ public struct MIRParameter: Sendable {
 
 /// A fiber operation of §12.7, as a call's callee (docs/10-fibers.md).
 public enum FiberOperation: Hashable, Sendable {
-    case start, resume, pause, stackAddress, stackSize
+    case start, startBorrowed, resume, pause, stackAddress, stackSize
+}
+
+/// One thing that the stack need of a call may be; a need is the largest of
+/// several (§12.7).
+public indirect enum NeedTerm: Sendable {
+    /// The need of the function's own source of that number.
+    case source(Int)
+    /// The need of a function, given those of its sources in their order.
+    case of(InstanceID, [[NeedTerm]])
 }
 
 public struct MIRFunction: Sendable {
@@ -248,6 +261,9 @@ public struct MIRFunction: Sendable {
     /// Where the record of the fiber is: the word that `Suspend` is. A function
     /// has one exactly if it may suspend.
     public var suspendLocal: LocalID? = nil
+    /// The locals of a closure's body or an adapter that hold, or are where,
+    /// the suspending function values its captures reach.
+    public var capturedNeeds: [LocalID] = []
     /// Not a function: what code generation does for a call of it.
     public var fiber: FiberOperation? = nil
     /// The code a new fiber runs, whose need `start` and `stackSize` take.
@@ -364,7 +380,7 @@ public enum MIRPrinter {
             case .length(let p): return "length(\(place(p)))"
             case .textOrder(let a, let b): return "textOrder(\(place(a)), \(place(b)))"
             case .makeView(let p, let n): return "view(&\(place(p)), \(operand(n)))"
-            case .makeFunction(let id, let environment):
+            case .makeFunction(let id, let environment, _):
                 switch environment {
                 case .none: return "function #\(id)"
                 case .place(let p): return "function #\(id) over &\(place(p))"
@@ -420,7 +436,7 @@ extension Rvalue {
         var found = operands.compactMap(\.place)
         switch self {
         case .addressOf(let p), .volatileLoad(let p), .loadUnaligned(let p), .discriminant(let p), .spanData(let p),
-             .length(let p), .makeView(let p, _), .makeDyn(let p, _), .makeFunction(_, .place(let p)):
+             .length(let p), .makeView(let p, _), .makeDyn(let p, _), .makeFunction(_, .place(let p), _):
             found.append(p)
         case .textOrder(let a, let b):
             found += [a, b]

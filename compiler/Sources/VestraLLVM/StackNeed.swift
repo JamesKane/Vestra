@@ -46,18 +46,42 @@ public final class FrameSizes {
     }
 }
 
+/// A constant that the link defines.
+public struct NeedSymbol: Hashable, Sendable {
+    public let instance: InstanceID
+    /// 0 for what a function needs by itself, and `n + 1` for what it adds to
+    /// the need of its source `n`.
+    public let term: Int
+    public var name: String { "__vestra_need.\(instance).\(term)" }
+}
+
+/// The need of one function: a constant, or a constant plus the need of one of
+/// its sources, whichever is largest (§12.7).
+public struct Need: Sendable {
+    public var own: Int
+    public var sources: [Int: Int] = [:]
+
+    /// A term that no call of the source gives: below any need.
+    public static let none = -(1 << 40)
+
+    public subscript(term: Int) -> Int { term == 0 ? own : sources[term - 1] ?? Need.none }
+
+    mutating func include(_ source: Int, _ value: Int) { sources[source] = max(sources[source] ?? value, value) }
+}
+
 public struct StackNeeds {
     public enum Failure: Error {
         /// The functions of a cycle, the first repeated at the end.
         case recursion([InstanceID])
-        /// A frame that LLVM did not report, which is a bug in the compiler.
+        /// A function that LLVM did not report the frame of, or that was not
+        /// written, which is a bug in the compiler.
         case noFrame(String)
     }
 
     private let summaries: [InstanceID: FiberSummary]
     private let frames: [String: Int]
     private let savedSize: Int
-    private var known: [InstanceID: Int] = [:]
+    private var known: [InstanceID: Need] = [:]
     private var path: [InstanceID] = []
 
     public init(summaries: [InstanceID: FiberSummary], frames: [String: Int], savedSize: Int) {
@@ -67,25 +91,52 @@ public struct StackNeeds {
     }
 
     /// The need of every suspending function; recursion is an error (§12.7).
-    public mutating func solve() throws -> [InstanceID: Int] {
+    public mutating func solve() throws -> [InstanceID: Need] {
         for id in summaries.keys.sorted() { _ = try need(id) }
         return known
     }
 
-    private mutating func need(_ id: InstanceID) throws -> Int {
+    /// The largest of the terms, as a constant and what it adds to the sources.
+    private mutating func largest(_ terms: [NeedTerm]) throws -> Need {
+        var out = Need(own: Need.none)
+        for term in terms {
+            switch term {
+            case .source(let index):
+                out.include(index, 0)
+            case .of(let callee, let arguments):
+                let called = try need(callee)
+                out.own = max(out.own, called.own)
+                for (index, added) in called.sources.sorted(by: { $0.key < $1.key }) {
+                    guard index < arguments.count else { throw Failure.noFrame("\(callee)") }
+                    let given = try largest(arguments[index])
+                    out.own = max(out.own, given.own + added)
+                    for (source, value) in given.sources { out.include(source, value + added) }
+                }
+            }
+        }
+        return out
+    }
+
+    private mutating func need(_ id: InstanceID) throws -> Need {
         if let found = known[id] { return found }
         if let start = path.firstIndex(of: id) { throw Failure.recursion(Array(path[start...]) + [id]) }
-        guard let summary = summaries[id] else { return 0 }
+        guard let summary = summaries[id] else { throw Failure.noFrame("\(id)") }
         guard var frame = frames[summary.symbol] else { throw Failure.noFrame(summary.symbol) }
         // What realigning the stack takes is not in what LLVM reports.
         if summary.alignment > 16 { frame += summary.alignment - 16 }
         path.append(id)
-        var most = 0
-        if summary.usesWorker { most = FiberRuntime.onWorkerSize }
-        if summary.pauses { most = max(most, savedSize) }
-        for callee in summary.calls { most = max(most, try need(callee)) }
+        var most = Need(own: 0)
+        if summary.usesWorker { most.own = FiberRuntime.onWorkerSize }
+        if summary.pauses { most.own = max(most.own, savedSize) }
+        for call in summary.calls {
+            let found = try largest(call)
+            most.own = max(most.own, found.own)
+            for (source, value) in found.sources { most.include(source, value) }
+        }
         path.removeLast()
-        known[id] = frame + most
-        return frame + most
+        most.own += frame
+        for source in most.sources.keys { most.sources[source]! += frame }
+        known[id] = most
+        return most
     }
 }

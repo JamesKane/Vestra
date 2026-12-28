@@ -145,7 +145,7 @@ extension Rvalue {
         case .addressOf, .volatileLoad, .loadUnaligned, .discriminant, .spanData, .length, .staticAddress, .functionAddress,
              .makeDyn, .textOrder:
             return []
-        case .makeFunction(_, let environment):
+        case .makeFunction(_, let environment, _):
             switch environment {
             case .none, .place: return []
             case .moved(let place): return [.move(place)]

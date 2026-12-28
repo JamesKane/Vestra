@@ -161,7 +161,6 @@ public final class MIRLowering {
                 // A signature has no body.
                 case .shape, .requirement, .fiber: break
                 }
-                requireDirectSuspension(id)
                 requireConcrete(id)
             } catch let error as Unlowered {
                 diagnostics.error(.unimplemented, "code generation does not yet handle \(error.what)", at: error.span)
@@ -169,18 +168,22 @@ public final class MIRLowering {
                 diagnostics.error(.unimplemented, "code generation failed: \(error)")
             }
         }
+        // Once every callee's parameters are known.
+        for function in out.functions { requireKnownNeeds(function) }
         return out
     }
 
-    /// The need of a suspending function reached through a value or a table is
-    /// not computed yet (§12.7).
-    private func requireDirectSuspension(_ id: InstanceID) {
-        for block in out.functions[id].blocks {
+    /// The need of a suspending function reached through a table or an `fn` is
+    /// not computed yet (§12.7), and each other call's need must be told.
+    private func requireKnownNeeds(_ function: MIRFunction) {
+        guard function.suspendLocal != nil else { return }
+        let needs = SuspendingValues(function, functions: out.functions, properties: properties)
+        for block in function.blocks {
             for (statement, span) in block.statements {
-                if case .call(let call, _) = statement, call.code != nil, out.functions[call.callee].suspendLocal != nil {
-                    diagnostics.error(
-                        .unimplemented, "code generation does not yet handle a call of a suspending function value", at: span)
-                }
+                guard case .call(let call, _) = statement, out.functions[call.callee].fiber == nil,
+                      out.functions[call.callee].suspendLocal != nil, needs.need(of: call) == nil else { continue }
+                diagnostics.error(
+                    .unimplemented, "code generation does not yet handle the stack need of this call", at: span)
             }
         }
     }

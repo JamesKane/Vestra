@@ -49,7 +49,7 @@ public final class CodeGenerator {
     /// What each suspending function calls, from which its stack need follows.
     public internal(set) var summaries: [InstanceID: FiberSummary] = [:]
     /// The functions whose need the object loads.
-    public internal(set) var needRequests: Set<InstanceID> = []
+    public internal(set) var needRequests: Set<NeedSymbol> = []
 
     var types: TypeTable { properties.types }
     var symbols: SymbolTable { properties.symbols }
@@ -209,7 +209,7 @@ public final class CodeGenerator {
                         if let glue = program.dropGlue[type] { reached.append(glue) }
                     case .assign(_, let rvalue):
                         switch rvalue {
-                        case .functionAddress(let id), .makeFunction(let id, _): reached.append(id)
+                        case .functionAddress(let id), .makeFunction(let id, _, _): reached.append(id)
                         case .makeDyn(_, let table): reached += program.witnessTables[table].methods
                         default: break
                         }
@@ -672,6 +672,7 @@ public final class CodeGenerator {
         var blocks: [LLVMBasicBlockRef]
         var result: LLVMValueRef?
         var suspending = false
+        var needs: SuspendingValues? = nil
     }
 
     /// Room in the frame. It is made in the first block, whatever asks: made
@@ -896,6 +897,7 @@ public final class CodeGenerator {
         var argument: UInt32 = indirect ? 1 : 0
         let foreign = f.foreign != nil ? foreignValues(of: f).parameters : nil
         frame.suspending = f.suspendLocal != nil
+        if frame.suspending { frame.needs = SuspendingValues(f, in: program, properties: properties) }
         // What moves the other arguments may already need the worker's stack.
         if let record = f.suspendLocal {
             store(LLVMGetParam(function, LLVMCountParams(function) - 1), frame.slots[record], pointerBytes)
@@ -1083,7 +1085,10 @@ public final class CodeGenerator {
             emit(operation, call, into: destination, frame)
             return
         }
-        if frame.suspending && callee.suspendLocal != nil { summary.calls.append(call.callee) }
+        if frame.suspending && callee.suspendLocal != nil {
+            // Lowering has refused what cannot be told.
+            summary.calls.append(frame.needs!.need(of: call)!)
+        }
         if callee.foreign != nil {
             emitForeign(call, callee, into: destination, frame)
             return
@@ -1376,7 +1381,7 @@ public final class CodeGenerator {
             store(functions[id], destination, pointerBytes)
         case .spanData(let place):
             store(load(pointerType, address(of: place, frame).0, pointerBytes), destination, pointerBytes)
-        case .makeFunction(let id, let environment):
+        case .makeFunction(let id, let environment, let captured):
             store(functions[id], destination, pointerBytes)
             let data: LLVMValueRef
             switch environment {
@@ -1385,6 +1390,7 @@ public final class CodeGenerator {
             case .pointer(let operand): data = load(pointerType, location(operand, frame), pointerBytes)
             }
             store(data, gep(destination, pointerBytes), pointerBytes)
+            if program.functions[id].suspendLocal != nil { storeNeed(id, captured, destination, frame) }
         case .makeDyn(let place, let table):
             store(address(of: place, frame).0, destination, pointerBytes)
             store(tables[table], gep(destination, pointerBytes), pointerBytes)

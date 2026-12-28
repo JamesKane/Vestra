@@ -127,7 +127,7 @@ struct Build {
     ) throws -> [String]? {
         var solver = StackNeeds(
             summaries: generator.summaries, frames: frames.sizes, savedSize: generator.savedSize)
-        let found: [InstanceID: Int]
+        let found: [InstanceID: Need]
         do {
             found = try solver.solve()
         } catch StackNeeds.Failure.recursion(let chain) {
@@ -142,7 +142,15 @@ struct Build {
         }
         if generator.needRequests.isEmpty { return [] }
         let module = LLVMModuleContext(name: "\(plan.name).needs", targetTriple: plan.target.triple)
-        module.defineNeeds(found.filter { generator.needRequests.contains($0.key) })
+        var needs: [(NeedSymbol, Int)] = []
+        for symbol in generator.needRequests.sorted(by: { ($0.instance, $0.term) < ($1.instance, $1.term) }) {
+            guard let need = found[symbol.instance] else {
+                fputs("internal error: no stack need for instance \(symbol.instance)\n", stderr)
+                return nil
+            }
+            needs.append((symbol, need[symbol.term]))
+        }
+        module.defineNeeds(needs)
         let object = scratch.appendingPathComponent("\(plan.name).needs.o").path
         try module.emitObject(to: object, targetTriple: plan.target.triple, features: generator.targetFeatures)
         return [object]

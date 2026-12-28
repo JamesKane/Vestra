@@ -17,7 +17,7 @@ struct StackNeedTests {
     private func summary(_ symbol: String, calls: [InstanceID] = [], worker: Bool = false, pauses: Bool = false) -> FiberSummary {
         var made = FiberSummary()
         made.symbol = symbol
-        made.calls = calls
+        made.calls = calls.map { [.of($0, [])] }
         made.usesWorker = worker
         made.pauses = pauses
         return made
@@ -34,9 +34,30 @@ struct StackNeedTests {
             ],
             frames: ["a": 100, "b": 20, "c": 30], savedSize: 160)
         let found = try needs.solve()
-        #expect(found[1] == 20 + 16)
-        #expect(found[2] == 30 + 48 + 160)
-        #expect(found[0] == 100 + 238)
+        #expect(found[1]?.own == 20 + 16)
+        #expect(found[2]?.own == 30 + 48 + 160)
+        #expect(found[0]?.own == 100 + 238)
+    }
+
+    @Test("A constant, or a constant plus the need of a source")
+    func sourceTerms() throws {
+        // `apply` calls what it is given, `keep` does not, `pass` passes its own
+        // second source on, and `main` gives each a closure.
+        var apply = summary("apply")
+        apply.calls = [[.source(0)]]
+        var pass = summary("pass")
+        pass.calls = [[.of(0, [[.source(1)]])]]
+        var main = summary("main")
+        main.calls = [[.of(1, [[], [.of(3, [])]])]]
+        var needs = StackNeeds(
+            summaries: [0: apply, 1: pass, 2: main, 3: summary("closure")],
+            frames: ["apply": 40, "pass": 48, "main": 16, "closure": 100], savedSize: 160)
+        let found = try needs.solve()
+        #expect(found[0]?[0] == 40)
+        #expect(found[0]?[1] == 40)
+        #expect(found[1]?[1] == Need.none)
+        #expect(found[1]?[2] == 88)
+        #expect(found[2]?.own == 16 + 100 + 88)
     }
 
     @Test("Recursion, and a frame that was not reported")

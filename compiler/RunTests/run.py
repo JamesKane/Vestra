@@ -75,6 +75,12 @@ def calls_only(ir: str, disassembly: str, prefix: str = "") -> list:
         if name not in {prefix + f for f in functions}:
             continue
         seen.add(name)
+        # A call through a suspending function value is one through a register,
+        # and the IR says how many there are: any other call through a value is
+        # in a thunk, so a `dyn` or `fn` of the worker's stack shows as one
+        # more (§12.7).
+        indirect = len(re.findall(r'\bcall [^\n@]*%[\w.]+\(', functions[name[len(prefix):]]))
+        through = 0
         targets = set()
         lines = text.splitlines()
         for number, line in enumerate(lines):
@@ -85,7 +91,7 @@ def calls_only(ir: str, disassembly: str, prefix: str = "") -> list:
             found = re.search(r'\t(?:bl|b|jal|j|jalr)\t[^<]*<([^>]+)>', line)
             if not found:
                 if re.search(r'\t(blr|jalr)\t', line):
-                    problems.append(f"`{name}` calls through a register")
+                    through += 1
                 continue
             # A relocation on the next line names what is called; without one
             # the instruction shows it.
@@ -98,6 +104,8 @@ def calls_only(ir: str, disassembly: str, prefix: str = "") -> list:
                 targets.add(shown)
         # riscv64 names what an `auipc` and `jalr` call before the pair.
         targets |= set(re.findall(r'R_RISCV_CALL\w*\s+(\S+)', text))
+        if through > indirect:
+            problems.append(f"`{name}` calls through a register")
         for target in targets - allowed:
             if not target.startswith((".L", "LBB", "Ltmp")):
                 problems.append(f"`{name}` calls `{target}`")

@@ -50,7 +50,7 @@ public struct MIRVerifier {
                     if case .addressOf(let q) = r { places.append(q) }
                     switch r {
                     case .volatileLoad(let q), .loadUnaligned(let q), .discriminant(let q), .spanData(let q), .length(let q), .makeView(let q, _),
-                         .makeDyn(let q, _), .makeFunction(_, .place(let q)), .makeFunction(_, .moved(let q)):
+                         .makeDyn(let q, _), .makeFunction(_, .place(let q), _), .makeFunction(_, .moved(let q), _):
                         places.append(q)
                     case .textOrder(let a, let b):
                         places += [a, b]
@@ -187,7 +187,7 @@ public struct MIRVerifier {
                     if case .addressOf(let q) = r, q.path.isEmpty == false { read(q) }
                     switch r {
                     case .discriminant(let q), .spanData(let q), .length(let q), .makeView(let q, _), .makeDyn(let q, _),
-                         .makeFunction(_, .place(let q)): read(q)
+                         .makeFunction(_, .place(let q), _): read(q)
                     case .textOrder(let a, let b): read(a); read(b)
                     default: break
                     }

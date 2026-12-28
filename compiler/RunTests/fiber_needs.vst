@@ -1,0 +1,179 @@
+// stdout: 1
+// stdout: 7
+// stdout: 2
+// stdout: 107
+// stdout: 2
+// stdout: 107
+// stdout: 2
+// stdout: 107
+// stdout: 2
+// stdout: 107
+// stdout: 2
+// stdout: 107
+// stdout: 2
+// stdout: 7
+// stdout: 107
+// stdout: 3
+// stdout: 107
+// stdout: 107
+// stdout: 3
+// stdout: 7
+// stdout: 1
+// stdout: 1
+// stdout: 1
+module fiber_needs
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+/// A stack with room below it, to see how much of it is used.
+@noinit @repr(align(16)) static MEMORY: [20000]UInt64
+
+/// Fills the memory, so that what a fiber writes shows.
+func paint() {
+    // Safety: the static is this program's alone.
+    with RawMemory {
+        let words = addr(MEMORY[0])
+        for i in 0..<20000 { words.offset(by: i).store(0x5a5a5a5a5a5a5a5a) }
+    }
+}
+
+/// Where a fiber's stack of the tests starts.
+func stack() -> MutPtr[UInt8] {
+    // Safety: room for 4 KiB below and for the fiber above.
+    with RawMemory { addr(MEMORY[512]).cast[UInt8]() }
+}
+
+/// Whether nothing was written below the stack, nor into its reserve of 512
+/// bytes (§12.7).
+func intact() -> Bool {
+    var same = true
+    // Safety: the static is this program's alone.
+    with RawMemory {
+        let words = addr(MEMORY[0])
+        for i in 0..<576 { if words.offset(by: i).load() != 0x5a5a5a5a5a5a5a5a { same = false } }
+    }
+    same
+}
+
+
+/// Resumes until the body returns, and gives the number of resumes.
+func drive(_ first: sink Fiber) -> Int {
+    var next: Fiber? = first
+    var count = 0
+    while let fiber = sink next.take() {
+        // Safety: the stack is larger than the body needs.
+        with RawMemory { next = fiber.resume() }
+        count += 1
+    }
+    count
+}
+
+/// Whether nothing was written from `size` bytes above the stack's start.
+func untouched(from size: Int) -> Bool {
+    var same = true
+    // Safety: the static is this program's alone.
+    with RawMemory {
+        let words = addr(MEMORY[0])
+        for i in (512 + (size + 7) / 8)..<20000 { if words.offset(by: i).load() != 0x5a5a5a5a5a5a5a5a { same = false } }
+    }
+    same
+}
+
+/// Runs `body` on a stack of exactly what it asks for, and says that it wrote
+/// only there, above the reserve; gives the size.
+func measured(_ body: sink nonescaping linear () using Suspend -> Unit) -> Int {
+    paint()
+    let size = stackSize(of: body)
+    // Safety: the stack is `stackSize` bytes, nothing else uses it, and the
+    // fiber ends before this returns.
+    with RawMemory {
+        let made = Fiber.startBorrowed(stack(), body)
+        let resumes = drive(made)
+        line(resumes)
+    }
+    if !intact() || !untouched(from: size) { line(999) }
+    size
+}
+
+func small() using Suspend {
+    Fiber.pause()
+    line(7)
+}
+
+func large(_ n: Int) using Suspend {
+    var words: [300]Int = [n; 300]
+    Fiber.pause()
+    var total = 0
+    for i in 0..<300 { total += words[i] }
+    line(if total == 300 * n { 107 } else { 0 })
+}
+
+/// Calls what it is given.
+func apply(_ f: nonescaping () using Suspend -> Unit) using Suspend { f() }
+
+/// Passes what it is given on, after a frame of its own.
+func pass(_ f: nonescaping () using Suspend -> Unit) using Suspend {
+    var words: [100]Int = [1; 100]
+    apply(f)
+    if words[99] != 1 { line(999) }
+}
+
+/// Calls both, which counts the larger.
+func both(_ f: nonescaping () using Suspend -> Unit, _ g: nonescaping () using Suspend -> Unit) using Suspend {
+    f()
+    g()
+}
+
+/// A closure that calls what the function was given.
+func forward(_ f: nonescaping () using Suspend -> Unit) using Suspend {
+    apply({ f() })
+}
+
+struct Wrong {}
+
+/// A function value of another error set, which takes an adapter.
+func widen(_ f: nonescaping () using Suspend -> Unit) using Suspend {
+    do { try throwing(f) } catch { line(999) }
+}
+
+func throwing(_ f: nonescaping () using Suspend throws(Wrong) -> Unit) using Suspend throws(Wrong) {
+    try f()
+}
+
+func main() {
+    line(1)
+    let seed = 1
+    let bare = measured({ small() })
+    let one = measured({ large(seed) })
+    // Through a parameter, and through two.
+    let applied = measured({ apply({ large(seed) }) })
+    let passed = measured({ pass({ large(seed) }) })
+    let forwarded = measured({ forward({ large(seed) }) })
+    let widened = measured({ widen({ large(seed) }) })
+    let two = measured({ both({ small() }, { large(seed) }) })
+    let kept = measured({ both({ large(seed) }, { large(seed) }) })
+    // A function that does not suspend, given where one that does is asked for.
+    var ordinary = 0
+    let plain = measured({ apply(seven) })
+    // What holds 300 words needs them, however it is reached; one after
+    // another costs no more than one.
+    line(if one >= bare + 2000 && applied > one && passed >= applied + 800 && forwarded > applied { 1 } else { 0 })
+    line(if widened > one && two >= one && kept < one + 512 && plain < one { 1 } else { 0 })
+}
+
+func seven() { line(7) }

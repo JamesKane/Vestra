@@ -1,0 +1,122 @@
+// stdout: 1
+// stdout: 2
+// stdout: 900
+// stdout: 2
+// stdout: 1
+// stdout: 11
+// stdout: 2
+// stdout: 3
+// stdout: 1
+// stdout: 12
+module fiber_borrowed
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+/// A stack with room below it, to see how much of it is used.
+@noinit @repr(align(16)) static MEMORY: [20000]UInt64
+
+/// Fills the memory, so that what a fiber writes shows.
+func paint() {
+    // Safety: the static is this program's alone.
+    with RawMemory {
+        let words = addr(MEMORY[0])
+        for i in 0..<20000 { words.offset(by: i).store(0x5a5a5a5a5a5a5a5a) }
+    }
+}
+
+/// Where a fiber's stack of the tests starts.
+func stack() -> MutPtr[UInt8] {
+    // Safety: room for 4 KiB below and for the fiber above.
+    with RawMemory { addr(MEMORY[512]).cast[UInt8]() }
+}
+
+/// Whether nothing was written below the stack, nor into its reserve of 512
+/// bytes (§12.7).
+func intact() -> Bool {
+    var same = true
+    // Safety: the static is this program's alone.
+    with RawMemory {
+        let words = addr(MEMORY[0])
+        for i in 0..<576 { if words.offset(by: i).load() != 0x5a5a5a5a5a5a5a5a { same = false } }
+    }
+    same
+}
+
+
+/// Resumes until the body returns, and gives the number of resumes.
+func drive(_ first: sink Fiber) -> Int {
+    var next: Fiber? = first
+    var count = 0
+    while let fiber = sink next.take() {
+        // Safety: the stack is larger than the body needs.
+        with RawMemory { next = fiber.resume() }
+        count += 1
+    }
+    count
+}
+
+struct Noisy {
+    let n: Int
+    deinit { line(self.n) }
+}
+
+func keep(_ n: sink Noisy) {}
+
+func run(_ body: sink nonescaping linear () using Suspend -> Unit) {
+    paint()
+    let size = stackSize(of: body)
+    // Safety: the stack is `stackSize` bytes, nothing else uses it, and the
+    // fiber ends before this returns.
+    with RawMemory {
+        let made = Fiber.startBorrowed(stack(), body)
+        // Nothing has run.
+        line(2)
+        line(drive(made))
+    }
+    line(if intact() { 1 } else { 0 })
+}
+
+func consume(_ f: sink nonescaping linear () using Suspend -> Unit) using Suspend { f() }
+
+/// A linear closure that takes a suspending value with it.
+func wrapped(_ f: sink nonescaping linear () using Suspend -> Unit) using Suspend {
+    consume({
+        Fiber.pause()
+        consume(f)
+    })
+}
+
+func main() {
+    var total = 0
+    let noisy = Noisy(n: 900)
+    line(1)
+    run({
+        total += 5
+        Fiber.pause()
+        keep(noisy)
+        total += 6
+    })
+    line(total)
+    run({
+        wrapped({
+            Fiber.pause()
+            total += 1
+        })
+    })
+    line(total)
+}

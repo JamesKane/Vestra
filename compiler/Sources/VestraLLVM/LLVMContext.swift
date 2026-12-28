@@ -81,11 +81,11 @@ public final class LLVMModuleContext {
     }
 
     /// Defines each need as a constant, for the object that loads it.
-    public func defineNeeds(_ needs: [InstanceID: Int]) {
+    public func defineNeeds(_ needs: [(NeedSymbol, Int)]) {
         let word = LLVMInt64TypeInContext(context)
-        for (instance, value) in needs.sorted(by: { $0.key < $1.key }) {
-            let global = LLVMAddGlobal(module, word, CodeGenerator.needSymbol(instance))!
-            LLVMSetInitializer(global, LLVMConstInt(word, UInt64(value), 0))
+        for (symbol, value) in needs {
+            let global = LLVMAddGlobal(module, word, symbol.name)!
+            LLVMSetInitializer(global, LLVMConstInt(word, UInt64(bitPattern: Int64(value)), 0))
             LLVMSetGlobalConstant(global, 1)
             LLVMSetVisibility(global, LLVMHiddenVisibility)
             LLVMSetAlignment(global, 8)

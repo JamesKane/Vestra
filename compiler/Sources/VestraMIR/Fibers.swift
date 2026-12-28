@@ -13,7 +13,7 @@ extension MIRLowering {
         let result: TypeID
         var parameters: [TypeID] = []
         switch operation {
-        case .start: (result, parameters) = (fiber, [recordType, body])
+        case .start, .startBorrowed: (result, parameters) = (fiber, [recordType, body])
         case .resume: (result, parameters) = (program.types.optional(fiber), [fiber])
         case .pause: (result, parameters) = (unit, [recordType])
         case .stackAddress: (result, parameters) = (program.types.uintType, [recordType])
@@ -46,7 +46,7 @@ extension FunctionBuilder {
             case "resume": operation = .resume
             case "pause": operation = .pause
             case "stackAddress": operation = .stackAddress
-            case "startBorrowed": throw Unlowered(span: ast.arena[expr].span, what: "`Fiber.startBorrowed`")
+            case "startBorrowed": operation = .startBorrowed
             default: return false
             }
         } else if function.name == "stackSize" && function.ownerType == nil {
@@ -71,10 +71,19 @@ extension FunctionBuilder {
             entry = try fiberEntry(body, span)
             let held = try unconverted(args[1].expr, body, span)
             operands.append(consumption(held))
+        case .startBorrowed:
+            operands = [try consume(args[0].expr)]
+            // The value is what the code and the captures are found in.
+            guard args.count == 2, function.params.count == 2 else { return false }
+            body = concrete(function.params[1].type)
+            guard properties.isSuspendingValue(body) else {
+                throw Unlowered(span: span, what: "a borrowed fiber whose body is not a function value")
+            }
+            operands.append(try argument(args[1].expr, mode: .sink, byPointer: false, expected: body))
         case .stackSize:
             // Only borrowed.
             body = type(of: args[0].expr)
-            entry = try fiberEntry(body, span)
+            if !properties.isSuspendingValue(body) { entry = try fiberEntry(body, span) }
             operands = [.copy(try unconverted(args[0].expr, body, span))]
         }
         let id = lowering.instance(.fiber(operation, body: body), span: span)

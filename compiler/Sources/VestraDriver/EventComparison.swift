@@ -282,7 +282,7 @@ private struct MIRSide {
             case .addressOf, .discriminant, .length, .volatileLoad, .loadUnaligned, .staticAddress, .functionAddress,
                  .makeDyn, .textOrder:
                 break
-            case .makeFunction(_, let environment):
+            case .makeFunction(_, let environment, _):
                 if case .moved(let place) = environment { use(.move(place), &state) }
                 if case .pointer(let operand) = environment { use(operand, &state) }
             case .tableSlot(let table, _):

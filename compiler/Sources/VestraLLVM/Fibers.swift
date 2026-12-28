@@ -11,8 +11,8 @@ public struct FiberSummary: Sendable {
     /// The name of the function in the object.
     public var symbol = ""
     public var span: SourceSpan? = nil
-    /// The suspending functions it calls, once for each call.
-    public var calls: [InstanceID] = []
+    /// What each of its suspending calls needs is the largest of.
+    public var calls: [[NeedTerm]] = []
     public var usesWorker = false
     public var pauses = false
     /// The largest alignment of anything in the frame.
@@ -275,17 +275,59 @@ extension CodeGenerator {
             store(LLVMBuildZExt(builder, some, intType(shape.tagSize * 8), ""), target, shape.tagSize)
             store(next, gep(target, shape.payloadOffset), pointerBytes)
         case .stackSize:
-            let body = callee.locals[callee.parameters[0].local].type.type
-            put(stackSize(callee.fiberEntry!, body))
+            if let entry = callee.fiberEntry {
+                let body = callee.locals[callee.parameters[0].local].type.type
+                put(stackSize(need(entry), captures(body)))
+            } else {
+                // A function value says what it needs (§7.4).
+                put(stackSize(needWord(location(call.arguments[0], frame)), (0, 16)))
+            }
         case .start:
-            start(callee, argument(0), location(call.arguments[1], frame), put)
+            let body = callee.locals[callee.parameters[1].local].type.type
+            let entry = callee.fiberEntry!
+            let held = captures(body)
+            start(argument(0), stackSize(need(entry), held), functions[entry], held, put) { moved in
+                let size = self.properties.size(body)
+                if size > 0 {
+                    let align = UInt32(self.alignment(body))
+                    self.memcpy(
+                        moved, align, self.location(call.arguments[1], frame), align,
+                        self.constant(self.wordType, UInt64(size)))
+                }
+                return moved
+            }
+        case .startBorrowed:
+            // The captures stay where they are.
+            let value = location(call.arguments[1], frame)
+            let code = load(pointerType, value, pointerBytes)
+            let environment = load(pointerType, gep(value, pointerBytes), pointerBytes)
+            start(argument(0), stackSize(needWord(value), (0, 16)), code, (0, 16), put) { _ in environment }
         }
     }
 
-    /// The need of a function, which the link gives.
-    private func need(_ instance: InstanceID) -> LLVMValueRef {
-        needRequests.insert(instance)
-        let name = Self.needSymbol(instance)
+    /// The third word of a suspending function value.
+    private func needWord(_ value: LLVMValueRef) -> LLVMValueRef {
+        load(wordType, gep(value, 2 * pointerBytes), pointerBytes)
+    }
+
+    /// Writes the third word of a value that is formed: what the code needs of
+    /// itself, or through a capture what that needs and what the code adds.
+    func storeNeed(_ code: InstanceID, _ captured: [MIRPlace], _ value: LLVMValueRef, _ frame: Frame) {
+        var most = need(code)
+        for (index, place) in captured.enumerated() {
+            let added = need(code, index + 1)
+            let through = LLVMBuildAdd(builder, added, needWord(address(of: place, frame).0), "")!
+            let more = LLVMBuildICmp(builder, LLVMIntSGT, through, most, "")!
+            most = LLVMBuildSelect(builder, more, through, most, "")!
+        }
+        store(most, gep(value, 2 * pointerBytes), pointerBytes)
+    }
+
+    /// The need of a function, which the link gives: with `term` 0 what it needs
+    /// by itself, and else what it adds to the need of that captured value.
+    private func need(_ instance: InstanceID, _ term: Int = 0) -> LLVMValueRef {
+        needRequests.insert(NeedSymbol(instance: instance, term: term))
+        let name = NeedSymbol(instance: instance, term: term).name
         let global = LLVMGetNamedGlobal(module.module, name) ?? {
             let made = LLVMAddGlobal(module.module, intType(64), name)!
             LLVMSetVisibility(made, LLVMHiddenVisibility)
@@ -293,8 +335,6 @@ extension CodeGenerator {
         }()
         return load(intType(64), global, 8)
     }
-
-    public static func needSymbol(_ instance: InstanceID) -> String { "__vestra_need.\(instance).0" }
 
     /// Where the captures of a body go below the record, and their alignment.
     private func captures(_ body: TypeID) -> (size: Int, alignment: Int) {
@@ -304,27 +344,28 @@ extension CodeGenerator {
 
     /// The need, the reserve, the record, the captures and what aligning them
     /// may take (§12.7).
-    private func stackSize(_ entry: InstanceID, _ body: TypeID) -> LLVMValueRef {
+    private func stackSize(_ needed: LLVMValueRef, _ held: (size: Int, alignment: Int)) -> LLVMValueRef {
         let word = intType(64)
-        let needed = need(entry)
         // The first context is popped before the frames are made.
         let saved = constant(word, UInt64(fiberRuntime!.savedSize))
         let more = LLVMBuildICmp(builder, LLVMIntUGT, needed, saved, "")!
         let most = LLVMBuildSelect(builder, more, needed, saved, "")!
         let rounded = LLVMBuildAnd(
             builder, LLVMBuildAdd(builder, most, constant(word, 15), ""), constant(word, ~15), "")!
-        let held = captures(body)
         let extra = FiberRuntime.reserve + FiberRuntime.recordSize + held.size
             + (held.alignment > 16 ? held.alignment : 0)
         return LLVMBuildAdd(builder, rounded, constant(word, UInt64(extra)), "")
     }
 
+    /// Builds the record and the first context of a fiber that runs `code`.
+    /// `captures` are given room below the record, which `environment` fills or
+    /// ignores for what the code takes as its environment.
     private func start(
-        _ callee: MIRFunction, _ stack: LLVMValueRef, _ body: LLVMValueRef, _ put: (LLVMValueRef) -> Void
+        _ stack: LLVMValueRef, _ bytes: LLVMValueRef, _ code: LLVMValueRef,
+        _ held: (size: Int, alignment: Int), _ put: (LLVMValueRef) -> Void,
+        environment: (LLVMValueRef) -> LLVMValueRef
     ) {
         let runtime = fiberRuntime!
-        let type = callee.locals[callee.parameters[1].local].type.type
-        let entry = callee.fiberEntry!
         func offset(_ base: LLVMValueRef, _ bytes: LLVMValueRef) -> LLVMValueRef {
             var index: [LLVMValueRef?] = [bytes]
             return LLVMBuildGEP2(builder, byteType, base, &index, 1, "")
@@ -332,24 +373,18 @@ extension CodeGenerator {
         func down(_ base: LLVMValueRef, _ bytes: Int) -> LLVMValueRef {
             offset(base, constant(wordType, UInt64(bitPattern: Int64(-bytes))))
         }
-        let record = down(offset(stack, stackSize(entry, type)), FiberRuntime.recordSize)
-        let held = captures(type)
+        let record = down(offset(stack, bytes), FiberRuntime.recordSize)
         var moved = down(record, held.size)
         if held.alignment > 16 {
             let address = LLVMBuildPtrToInt(builder, moved, wordType, "")!
             let low = LLVMBuildAnd(builder, address, constant(wordType, UInt64(held.alignment - 1)), "")!
             moved = offset(moved, LLVMBuildNeg(builder, low, ""))
         }
-        let size = properties.size(type)
-        if size > 0 {
-            let align = UInt32(alignment(type))
-            memcpy(moved, align, body, align, constant(wordType, UInt64(size)))
-        }
+        let held = environment(moved)
         let area = down(moved, runtime.savedSize)
         for word in stride(from: 0, to: runtime.savedSize, by: pointerBytes) {
             store(constant(wordType, 0), gep(area, word), pointerBytes)
         }
-        let code = functions[entry]
         let registers = runtime.initialRegisters
         let resumeAt = LLVMGetNamedFunction(module.module, FiberRuntime.entryName) ?? {
             var none: [LLVMTypeRef?] = []
@@ -358,12 +393,12 @@ extension CodeGenerator {
         }()
         store(record, gep(area, runtime.offset(of: registers.record)), pointerBytes)
         store(code, gep(area, runtime.offset(of: registers.body)), pointerBytes)
-        store(moved, gep(area, runtime.offset(of: registers.environment)), pointerBytes)
+        store(held, gep(area, runtime.offset(of: registers.environment)), pointerBytes)
         store(resumeAt, gep(area, runtime.offset(of: registers.link)), pointerBytes)
         store(area, record, pointerBytes)
         store(stack, gep(record, FiberRuntime.baseOffset), pointerBytes)
         store(code, gep(record, FiberRuntime.entryOffset), pointerBytes)
-        store(moved, gep(record, FiberRuntime.environmentOffset), pointerBytes)
+        store(held, gep(record, FiberRuntime.environmentOffset), pointerBytes)
         put(record)
     }
 }
