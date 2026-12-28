@@ -16,6 +16,13 @@ extension FunctionBuilder {
             if let target { return concrete(target) }
             return types.intern(.primitive(found == types.intLiteralType ? .int : .float64))
         }
+        // A literal passed to a `nonescaping` parameter is recorded with the
+        // parameter's type as the callee writes it, over its own row and types:
+        // what it is here is what the call expects, whose size counts (§12.7).
+        if case .closure = ast.arena[expr].kind, let expected = expectedTypes[expr],
+           types.closureInfo(concrete(found)) == nil {
+            return expected
+        }
         return concrete(found)
     }
 
@@ -32,7 +39,8 @@ extension FunctionBuilder {
 
     /// The type a value has once it is wrapped.
     private func wrappedType(of expr: ExprID) throws -> TypeID {
-        if isConverted(expr) { return concrete(program.lowering.conversions[file]![expr]!.target) }
+        // As `lowerConverted` makes it: what the call expects, where it says.
+        if isConverted(expr) { return expectedTypes[expr] ?? concrete(program.lowering.conversions[file]![expr]!.target) }
         var result = type(of: expr)
         for _ in 0..<(try wraps(expr)) { result = types.optional(result) }
         return result
@@ -144,7 +152,8 @@ extension FunctionBuilder {
         switch node.kind {
         case .intLiteral(let text):
             if let p = primitive(type), p == .float32 || p == .float64 {
-                return .float(Double(text.filter { $0 != "_" }) ?? 0, type)
+                guard let value = floatValue(text, p) else { throw Unlowered(span: node.span, what: "this literal") }
+                return .float(value, type)
             }
             guard let value = integer(text) else { throw Unlowered(span: node.span, what: "integers of more than 64 bits") }
             return .int(value, type)
@@ -152,7 +161,7 @@ extension FunctionBuilder {
             guard let byte = bytes(of: text, quote: "'").first else { throw Unlowered(span: node.span, what: "this literal") }
             return .int(UInt64(byte), type)
         case .floatLiteral(let text):
-            guard let value = Double(text.filter { $0 != "_" }) else { throw Unlowered(span: node.span, what: "this literal") }
+            guard let value = floatValue(text, primitive(type)) else { throw Unlowered(span: node.span, what: "this literal") }
             return .float(value, type)
         case .boolLiteral(let value):
             return .bool(value)
@@ -171,6 +180,16 @@ extension FunctionBuilder {
         default:
             return nil
         }
+    }
+
+    /// A literal's value, rounded once, to the precision it is held in.
+    func floatValue(_ text: String, _ kind: PrimitiveKind?) -> Double? {
+        let digits = text.filter { $0 != "_" }
+        // An integer in another base, which `Double` does not read.
+        if ["0x", "0o", "0b"].contains(where: digits.hasPrefix), let whole = integer(digits) {
+            return kind == .float32 ? Double(Float(whole)) : Double(whole)
+        }
+        return kind == .float32 ? Float(digits).map(Double.init) : Double(digits)
     }
 
     private func integer(_ text: String) -> UInt64? {

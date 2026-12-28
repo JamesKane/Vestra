@@ -16,6 +16,9 @@ extension CodeGenerator {
         let element = scalar(lane)!
         let bytes = properties.size(lane)
         let float = types.isFloat(lane), signed = isSigned(lane)
+        // A wider vector than 16 bytes, spilled, would realign the stack of a
+        // suspending function (§12.7).
+        let most = inSuspending ? max(1, 16 / max(1, bytes)) : Self.piece
 
         /// Where each operand is, if it is an array.
         let places: [LLVMValueRef?] = arguments.map { argument in
@@ -41,7 +44,7 @@ extension CodeGenerator {
             guard let count else { return body(0, 1) }
             var from = 0
             while from < count {
-                let width = min(Self.piece, count - from)
+                let width = min(most, count - from)
                 body(from, width)
                 from += width
             }

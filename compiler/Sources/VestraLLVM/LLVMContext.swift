@@ -101,6 +101,7 @@ public final class LLVMModuleContext {
         optLevel: LLVMCodeGenOptLevel = LLVMCodeGenLevelDefault,
         passes: String? = nil,
         frames: FrameSizes? = nil,
+        inspect: ((String) throws -> Void)? = nil,
         assembly: String? = nil,
         bitcode: String? = nil
     ) throws {
@@ -165,6 +166,21 @@ public final class LLVMModuleContext {
             let message = failure.map { String(cString: $0) } ?? "failed to emit \(assembly)"
             if let failure { LLVMDisposeMessage(failure) }
             if failed != 0 { throw LLVMBackendError.emissionFailed(message) }
+        }
+
+        if let inspect {
+            let copy = LLVMCloneModule(module)
+            defer { LLVMDisposeModule(copy) }
+            var failure: UnsafeMutablePointer<CChar>? = nil
+            var buffer: LLVMMemoryBufferRef? = nil
+            if LLVMTargetMachineEmitToMemoryBuffer(machine, copy, LLVMAssemblyFile, &failure, &buffer) != 0 {
+                let message = failure.map { String(cString: $0) } ?? "failed to emit assembly"
+                if let failure { LLVMDisposeMessage(failure) }
+                throw LLVMBackendError.emissionFailed(message)
+            }
+            defer { LLVMDisposeMemoryBuffer(buffer) }
+            let bytes = UnsafeRawBufferPointer(start: LLVMGetBufferStart(buffer), count: LLVMGetBufferSize(buffer))
+            try inspect(String(decoding: bytes, as: UTF8.self))
         }
 
         var emitError: UnsafeMutablePointer<CChar>? = nil

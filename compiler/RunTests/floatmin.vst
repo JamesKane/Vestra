@@ -1,0 +1,33 @@
+// The range of a conversion is that of the source's precision (§4.2).
+// stdout: -2147483648
+// stdout: -2147483648
+// stdout: 2147483520
+module floatmin
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    if n < 0 { put(45); digits(0 - n) } else { digits(n) }
+    put(10)
+}
+
+@inline(.never) func least() -> Float32 { -2147483648.0 }
+@inline(.never) func most() -> Float32 { 2147483520.0 }
+@inline(.never) func narrow(_ x: Float32) -> Int32 { x.to[Int32]() }
+@inline(.never) func wide(_ x: Float64) -> Int32 { x.to[Int32]() }
+
+func main() {
+    line(wide(-2147483648.0).to[Int]())
+    line(narrow(least()).to[Int]())
+    line(narrow(most()).to[Int]())
+}

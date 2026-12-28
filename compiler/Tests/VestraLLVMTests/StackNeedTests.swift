@@ -25,18 +25,16 @@ struct StackNeedTests {
 
     @Test("A frame, plus the largest of what it calls")
     func sums() throws {
-        var aligned = summary("c", pauses: true)
-        aligned.alignment = 64
         var needs = StackNeeds(
             summaries: [
                 0: summary("a", calls: [1, 2], worker: true),
-                1: summary("b", worker: true), 2: aligned,
+                1: summary("b", worker: true), 2: summary("c", pauses: true),
             ],
             frames: ["a": 100, "b": 20, "c": 30], savedSize: 160)
         let found = try needs.solve()
         #expect(found[1]?.own == 20 + 16)
-        #expect(found[2]?.own == 30 + 48 + 160)
-        #expect(found[0]?.own == 100 + 238)
+        #expect(found[2]?.own == 30 + 160)
+        #expect(found[0]?.own == 100 + 190)
     }
 
     @Test("A constant, or a constant plus the need of a source")

@@ -48,18 +48,18 @@ The routines are module-level assembly in the object (hidden, per target), emitt
 | Area | 160 bytes | 208 bytes |
 | Under `[build] nofp` | 96 | 112 |
 
-`sp` stays 16-aligned. Darwin's x18 is never touched. FPCR/fcsr are not switched. No unwind tables (`nounwind`); the initial context has x29/s0 = 0 and a zero return address so backtraces end. A switching return uses `br x30` / `jr ra`, not `ret`, since it does not return to its caller.
+`sp` stays 16-aligned. Darwin's x18 is never touched. FPCR/fcsr are not switched. No unwind tables (`nounwind`); the initial context has x29/s0 = 0 and a zero return address so backtraces end. A switching return is `ret` on aarch64 and `jr ra` on riscv64.
 
 aarch64 shapes:
 
 ```
 __vestra_resume(x0 = rec) -> rec | 0
-    save; str sp → rec.callerSP; ldr sp ← rec.fiberSP; restore; br x30   // x0 unchanged
+    save; str sp → rec.callerSP; ldr sp ← rec.fiberSP; restore; ret       // x0 unchanged
 __vestra_pause(x0 = rec)
-    save; str sp → rec.fiberSP; ldr sp ← rec.callerSP; restore; br x30   // returns rec from resume
+    save; str sp → rec.fiberSP; ldr sp ← rec.callerSP; restore; ret       // returns rec from resume
 __vestra_fiber_entry                  // first resume "returns" here; x19 = rec, x20 = thunk
     blr x20 (env, rec)
-    ldr sp ← rec.callerSP; restore; mov x0, #0; br x30                   // resume gives nil
+    ldr sp ← rec.callerSP; restore; mov x0, #0; ret                       // resume gives nil
 __vestra_on_worker(x0 = pack, x1 = thunk, x2 = rec)
     stp x29,x30,[sp,#-16]!; mov x29,sp
     ldr x9 ← rec.callerSP; mov sp,x9; blr x1
@@ -89,16 +89,16 @@ Attributes on suspending functions: `noinline` (one frame per instance); `"disab
 
 `Fiber.pause()` calls `__vestra_pause(rec)` directly, since it must save the fiber stack.
 
-**Checked mechanically** (an exit criterion of step 2, on all three targets):
-- the object is disassembled: a suspending function branches only to suspending functions, `__vestra_on_worker`, `__vestra_pause` and itself;
-- suspending IR holds no `llvm.threadlocal.address`, no non-inline `memcpy`/`memmove`/`memset`, no 128-bit division;
-- MIR verifier: an indirect callee in a suspending function has a suspending type.
+**Checked mechanically**, in every build, by the compiler itself (`VestraLLVM/Gates.swift`); a failure is an internal error and nothing is written:
+- the assembly, made from a copy of the module, is read: a suspending function calls only suspending functions, `__vestra_on_worker` and `__vestra_pause`, calls through a register no more often than it calls a suspending function value, and never realigns `sp`;
+- suspending IR holds no address of thread-local storage and no lifetime marker;
+- in every function, no load or store at a constant offset goes past its stack slot.
 
 ## 5. Frame sizes, needs, budgets, recursion
 
 ### 5.1 Frame sizes
 
-The `prologepilog` analysis remark, enabled once (`LLVMParseCommandLineOptions` with `-pass-remarks-analysis=prologepilog`) and read through `LLVMContextSetDiagnosticHandler`: "`N stack bytes in function 'f'`". It includes callee saves and works on Mach-O and ELF. A unit test pins the parse. A missing remark for a suspending function is an internal error. It **omits realignment**: for a suspending function with a local aligned above 16, add `maxAlign - 16` to its frame. An x86_64 port must add the return address.
+The `prologepilog` analysis remark, enabled once (`LLVMParseCommandLineOptions` with `-pass-remarks-analysis=prologepilog`) and read through `LLVMContextSetDiagnosticHandler`: "`N stack bytes in function 'f'`". It includes callee saves and works on Mach-O and ELF. A unit test pins the parse. A missing remark for a suspending function is an internal error. It **omits realignment**, so a suspending function never realigns: a local aligned above 16 gets a slot `maxAlign - 16` bytes larger, aligned to 16, and its address is rounded up in it. Lane operations there use vectors of at most 16 bytes, so that no spill asks for more. An x86_64 port must add the return address.
 
 ### 5.2 Locals that must count
 
@@ -214,3 +214,14 @@ SPEC.md §12.7 is the authority. Where it differs from the sections above:
 - macOS signal handlers installed by system libraries without `SA_ONSTACK` can overflow a fiber stack; §12.7 accepts that this is undetected, so tests do not rely on signals.
 - `@interrupt` on a fiber: aarch64 and riscv64 enter on the current `sp`; a kernel arranges `SP_EL1` or an `mscratch` trampoline (§12.7 obligation 4). The compiler adds nothing.
 - Dynamic linking (need of opaque and replaceable callees, record fields for reserve and factor) is out of scope. The budget path already matches what those need.
+
+## 13. Optimizing suspending frames (proposed, not built)
+
+Suspending functions are not optimized (§5.2), so they are slow and their frames large (docs/09 §9.12). The proposal, in order:
+
+1. **Classify in MIR** which values are live across a suspension (`pause` or a suspending call). Only those must stay counted in the frame (§12.7).
+2. **A pinned frame block:** put those values in one block of the frame that no pass may split, promote or colour.
+3. **Pass packs by value:** build a thunk's `pack` so that handing it over does not take the address of the caller's locals, which would keep them all in memory.
+4. **A curated pass pipeline** on suspending functions, function passes only, in place of `optnone`. Nothing may inline an ordinary call into one, move a thread-local address across a switch, or add a call (the checks of §4 stay as the guard).
+
+Estimate: 3 to 4 weeks, moderate risk.

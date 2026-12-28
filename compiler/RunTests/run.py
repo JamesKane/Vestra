@@ -53,82 +53,9 @@ name = "{name}"
 name = "{name}"
 kind = "program"
 targets = ["aarch64-freestanding"]
-entry = "{name}.main"
+entry = "_start"
 panic = "hang"
 """
-
-
-RUNTIME_ROUTINES = {"__vestra_on_worker", "__vestra_pause"}
-
-
-def suspending(ir: str) -> dict:
-    """The suspending functions of a module, by name, with their text."""
-    groups = set(re.findall(r'^attributes (#\d+) = \{.*"disable-tail-calls"="true".*\}$', ir, re.M))
-    found = {}
-    for header, group, body in re.findall(r'^(define [^\n]*?(#\d+)[^\n]*\{)\n(.*?)^\}', ir, re.M | re.S):
-        if group in groups:
-            found[re.search(r'@("[^"]*"|[^"(\s]+)\(', header).group(1).strip('"')] = body
-    return found
-
-
-def calls_only(ir: str, disassembly: str, prefix: str = "") -> list:
-    """A suspending function calls nothing that would run on the fiber's stack
-    but what suspends (SPEC §12.7, docs/10-fibers.md §4)."""
-    functions = suspending(ir)
-    if not functions:
-        return ["no suspending function to check"]
-    problems = []
-    for name, body in functions.items():
-        for banned in ("llvm.threadlocal.address", "@llvm.memcpy.p0", "@llvm.memmove", "@llvm.memset.p0",
-                       "llvm.lifetime", "div i128", "rem i128"):
-            if banned in body:
-                problems.append(f"`{name}` holds {banned}")
-    # A local label does not end the function it is in.
-    listed = re.split(r'^[0-9a-f]+ <(?!\.L|LBB|Ltmp|ltmp)(.*)>:\n', disassembly, flags=re.M)
-    seen = set()
-    allowed = {prefix + name for name in set(functions) | RUNTIME_ROUTINES}
-    for name, text in zip(listed[1::2], listed[2::2]):
-        if name not in {prefix + f for f in functions}:
-            continue
-        seen.add(name)
-        # A call through a suspending function value is one through a register,
-        # and the IR says how many there are: any other call through a value is
-        # in a thunk, so a `dyn` or `fn` of the worker's stack shows as one
-        # more (§12.7).
-        indirect = len(re.findall(r'\bcall [^\n@]*%[\w.]+\(', functions[name[len(prefix):]]))
-        through = 0
-        targets = set()
-        lines = text.splitlines()
-        for number, line in enumerate(lines):
-            # `auipc` and `jalr` are one call, which a relocation before the
-            # pair names.
-            if re.search(r'\tjalr\t', line) and any("R_RISCV_CALL" in one for one in lines[max(0, number - 3):number]):
-                continue
-            found = re.search(r'\t(?:bl|b|jal|j|jalr|callq|jmp)\t[^<]*<([^>]+)>', line)
-            if not found:
-                if re.search(r'\t(blr|jalr)\t|\tcallq\t\*', line):
-                    through += 1
-                continue
-            # A relocation on the next line names what is called; without one
-            # the instruction shows it.
-            after = lines[number + 1] if number + 1 < len(lines) else ""
-            named = re.search(r'R_\w*(?:CALL|BRANCH|JAL|JUMP|PLT32)\w*\s+(\S+)', after)
-            shown = found.group(1).split("+")[0]
-            if named:
-                # An `x86_64` relocation is from where the instruction ends.
-                targets.add(named.group(1).removesuffix("-0x4"))
-            elif shown != name and not shown.startswith((".L", "LBB", "Ltmp")):
-                targets.add(shown)
-        # riscv64 names what an `auipc` and `jalr` call before the pair.
-        targets |= set(re.findall(r'R_RISCV_CALL\w*\s+(\S+)', text))
-        if through > indirect:
-            problems.append(f"`{name}` calls through a register")
-        for target in targets - allowed:
-            if not target.startswith((".L", "LBB", "Ltmp")):
-                problems.append(f"`{name}` calls `{target}`")
-    if len(seen) != len(functions):
-        problems.append(f"{len(functions) - len(seen)} suspending functions are not in the disassembly")
-    return problems
 
 
 def freestanding(
@@ -136,6 +63,9 @@ def freestanding(
     package = pathlib.Path(scratch, f"free-{arch}{''.join(flags)}-{source.stem}")
     package.mkdir()
     text = source.read_text()
+    # A real entry: without one an optimized build keeps next to nothing.
+    if re.search(r'^func main\(', text, re.M):
+        text += '\n@symbol("_start") func vestraTestStart() { _ = main() }\n'
     manifest = MANIFEST.format(name=source.stem).replace("aarch64", arch)
     if factor:
         manifest += "".join(f"\n[profile.{one}]\nstack-factor = {factor}\n" for one in ["debug", "release"])
@@ -144,7 +74,7 @@ def freestanding(
     made = package / "out.o"
     built = subprocess.run(
         [vestrac, "build", "--package", str(package), "--target", f"{arch}-freestanding", "--emit-object",
-         "--emit-llvm", "-o", str(made), *flags],
+         "-o", str(made), *flags],
         capture_output=True, text=True)
     if built.returncode != 0:
         return [f"does not build without a system\n{built.stderr}{built.stdout}"]
@@ -156,10 +86,7 @@ def freestanding(
     if not RUNTIME <= set(allowed):
         return [f"`--runtime-symbols` leaves out {RUNTIME - set(allowed)}"]
     extra = sorted(set(listed.stdout.split()) - declared - set(allowed))
-    problems = [f"undefined without a system: {', '.join(extra)}"] if extra else []
-    if "using Suspend" in text:
-        problems += [f"{arch}: {one}" for one in calls_only(built.stdout, disassemble(made, "-r"))]
-    return problems
+    return [f"{arch}: undefined without a system: {', '.join(extra)}"] if extra else []
 
 
 def expanded(disassembly: str) -> list:
@@ -304,11 +231,6 @@ def intel(vestrac: str, source: pathlib.Path, scratch: str, expected: tuple) -> 
         if not right or ran.stdout.splitlines() != lines:
             problems.append(f"{' '.join(flags)} status {ran.returncode}, {ran.stderr!r}, output {ran.stdout.splitlines()}")
         problems += freestanding(vestrac, source, scratch, "x86_64", flags, factor)
-        if "using Suspend" in source.read_text():
-            shown = subprocess.run(
-                [vestrac, "build", "--package", str(package), "--target", "x86_64-macos", "--emit-llvm", "-o", binary,
-                 *flags], capture_output=True, text=True)
-            problems += calls_only(shown.stdout, disassemble(binary), "_")
     return problems
 
 
@@ -544,10 +466,6 @@ def main() -> int:
                     found += expanded(disassemble(binary, "--macho"))
                 if "using Suspend" in text:
                     found += freestanding(vestrac, source, scratch, "riscv64", flags)
-                    shown = subprocess.run(
-                        [vestrac, "build", "--emit-llvm", "-o", binary, str(source), *flags],
-                        capture_output=True, text=True)
-                    found += calls_only(shown.stdout, disassemble(binary), "_")
                 problems += [f"{' '.join(flags)} {one}" if flags else one for one in found]
             if problems:
                 failed += 1

@@ -121,7 +121,7 @@ extension FunctionBuilder {
         case .boolLiteral(let value):
             equals(.bool(value), &self)
         case .floatLiteral(let text):
-            guard let value = Double(text.filter { $0 != "_" && $0 != " " }) else { throw Unlowered(span: span, what: "this literal") }
+            guard let value = floatValue(text.filter { $0 != " " }, primitive(type)) else { throw Unlowered(span: span, what: "this literal") }
             equals(.float(value, type), &self)
         case .byteCharLiteral(let text):
             guard let byte = bytes(of: text, quote: "'").first else { throw Unlowered(span: span, what: "this literal") }

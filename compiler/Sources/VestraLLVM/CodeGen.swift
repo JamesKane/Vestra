@@ -284,6 +284,7 @@ public final class CodeGenerator {
         }
         if optimizing { keepSuspending() }
         try module.verify()
+        try checkAccesses()
     }
 
     struct Signature {
@@ -366,6 +367,10 @@ public final class CodeGenerator {
         }
     }
 
+    /// Without a system, an interrupt is pushed just below the stack pointer of
+    /// `x86_64`, where the red zone would be.
+    var redZoneForbidden: Bool { target.triple.hasPrefix("x86_64") && target.triple.contains("-none-") }
+
     /// What every function defined here carries.
     func decorate(_ function: LLVMValueRef, suspending: Bool = false) {
         attribute(function, functionIndex, "nounwind")
@@ -384,6 +389,7 @@ public final class CodeGenerator {
             let guardSize = target.triple.contains("apple") ? 16384 : 4096
             attribute(function, functionIndex, "probe-stack", "inline-asm")
             attribute(function, functionIndex, "stack-probe-size", String(guardSize / 2))
+            if redZoneForbidden { attribute(function, functionIndex, "noredzone") }
         }
         if optimizing {
             // A suspending function is left as it is written: its frame holds
@@ -526,6 +532,7 @@ public final class CodeGenerator {
             attribute(function, functionIndex, "nounwind")
             // Or the loop is turned back into a call of itself.
             attribute(function, functionIndex, "no-builtins", "")
+            if redZoneForbidden { attribute(function, functionIndex, "noredzone") }
             if !targetFeatures.isEmpty { attribute(function, functionIndex, "target-features", targetFeatures) }
             LLVMSetLinkage(function, LLVMWeakAnyLinkage)
             LLVMSetVisibility(function, LLVMHiddenVisibility)
@@ -750,9 +757,19 @@ public final class CodeGenerator {
             LLVMPositionBuilderAtEnd(builder, entry)
         }
         defer { LLVMPositionBuilderAtEnd(builder, current) }
-        let made = LLVMBuildAlloca(builder, LLVMArrayType2(byteType, UInt64(size)), "")!
-        LLVMSetAlignment(made, UInt32(alignment))
-        if inSuspending { summary.alignment = max(summary.alignment, alignment) }
+        // A suspending function's stack is never realigned: what that takes is
+        // in no report of its frame (§12.7). Room for the alignment is part of
+        // the slot, and the address is rounded up in it.
+        let extra = inSuspending ? max(0, alignment - 16) : 0
+        var made = LLVMBuildAlloca(builder, LLVMArrayType2(byteType, UInt64(size + extra)), "")!
+        LLVMSetAlignment(made, UInt32(alignment - extra))
+        if extra > 0 {
+            var past: [LLVMValueRef?] = [constant(wordType, UInt64(alignment - 1))]
+            let up = LLVMBuildGEP2(builder, byteType, made, &past, 1, "")!
+            made = intrinsic(
+                "llvm.ptrmask", [pointerType, wordType],
+                [up, constant(wordType, UInt64(bitPattern: Int64(-alignment)))])
+        }
         return made
     }
 
@@ -1185,6 +1202,7 @@ public final class CodeGenerator {
         if frame.suspending && callee.suspendLocal != nil {
             // Lowering has refused what cannot be told.
             summary.calls.append(frame.needs!.need(of: call)!)
+            if call.code != nil { summary.indirect += 1 }
         }
         if callee.foreign != nil {
             emitForeign(call, callee, into: destination, frame)
@@ -1514,19 +1532,20 @@ public final class CodeGenerator {
         case .discriminant(let place):
             let (base, whole) = address(of: place, frame)
             guard let shape = properties.layout.enumShape(of: whole) else { return }
-            var tag = constant(wordType, 0)
+            // As wide as what is written: `rawValue` may be narrower than a word.
+            let result = scalar(type)!
+            var tag = constant(result, 0)
             if shape.tagSize == 0, case .optional = types[whole] {
                 let pointer = load(pointerType, base, pointerBytes)
                 let some = LLVMBuildICmp(builder, LLVMIntNE, pointer, LLVMConstNull(pointerType), "")!
-                tag = LLVMBuildZExt(builder, some, wordType, "")
+                tag = LLVMBuildZExt(builder, some, result, "")
             }
             if shape.tagSize > 0 {
                 let narrow = load(intType(shape.tagSize * 8), base, shape.tagSize)
                 // A raw value keeps its sign.
                 var signed = false
                 if case .nominal(let sym, _) = types[whole], case .enum(let e) = symbols[sym], let raw = e.rawType { signed = isSigned(raw) }
-                tag = shape.tagSize * 8 >= target.pointerBits ? narrow
-                    : signed ? LLVMBuildSExt(builder, narrow, wordType, "") : LLVMBuildZExt(builder, narrow, wordType, "")
+                tag = resized(narrow, to: result, signed: signed)
             }
             put(tag)
         }
@@ -1565,8 +1584,11 @@ public final class CodeGenerator {
         case .mul, .wrapMul: return float ? LLVMBuildFMul(builder, a, b, "") : LLVMBuildMul(builder, a, b, "")
         case .div: return float ? LLVMBuildFDiv(builder, a, b, "") : signed ? LLVMBuildSDiv(builder, a, b, "") : LLVMBuildUDiv(builder, a, b, "")
         case .rem: return float ? LLVMBuildFRem(builder, a, b, "") : signed ? LLVMBuildSRem(builder, a, b, "") : LLVMBuildURem(builder, a, b, "")
-        case .shl: return LLVMBuildShl(builder, a, b, "")
-        case .shr: return signed ? LLVMBuildAShr(builder, a, b, "") : LLVMBuildLShr(builder, a, b, "")
+        // The amount may be of another type; it has been seen to be in range.
+        case .shl: return LLVMBuildShl(builder, a, resized(b, to: LLVMTypeOf(a), signed: false), "")
+        case .shr:
+            let amount = resized(b, to: LLVMTypeOf(a), signed: false)
+            return signed ? LLVMBuildAShr(builder, a, amount, "") : LLVMBuildLShr(builder, a, amount, "")
         case .bitAnd: return LLVMBuildAnd(builder, a, b, "")
         case .bitOr: return LLVMBuildOr(builder, a, b, "")
         case .bitXor: return LLVMBuildXor(builder, a, b, "")
@@ -1581,6 +1603,14 @@ public final class CodeGenerator {
         }
     }
 
+    /// An integer as one of type `wanted`.
+    func resized(_ value: LLVMValueRef, to wanted: LLVMTypeRef, signed: Bool) -> LLVMValueRef {
+        let given = LLVMGetIntTypeWidth(LLVMTypeOf(value)), width = LLVMGetIntTypeWidth(wanted)
+        if given == width { return value }
+        if given > width { return LLVMBuildTrunc(builder, value, wanted, "") }
+        return signed ? LLVMBuildSExt(builder, value, wanted, "") : LLVMBuildZExt(builder, value, wanted, "")
+    }
+
     /// Whether the value is in the range of the integer type `target` (§4.2).
     func fits(_ operand: Operand, _ target: TypeID, _ frame: Frame) -> LLVMValueRef {
         let source = type(of: operand, frame)
@@ -1591,7 +1621,10 @@ public final class CodeGenerator {
             let limit = pow(2.0, Double(signed ? bits - 1 : bits))
             let least = signed ? -limit : 0
             // Truncation toward zero takes what is within one below the least.
-            let below = least - 1 == least ? LLVMBuildFCmp(builder, LLVMRealOGE, v, LLVMConstReal(real, least), "")
+            // Both bounds as the source holds them: `Float32` has no -2^31 - 1.
+            let narrow = properties.size(source) == 4
+            let exact = narrow ? Float(least - 1) == Float(least) : least - 1 == least
+            let below = exact ? LLVMBuildFCmp(builder, LLVMRealOGE, v, LLVMConstReal(real, least), "")
                 : LLVMBuildFCmp(builder, LLVMRealOGT, v, LLVMConstReal(real, least - 1), "")
             let above = LLVMBuildFCmp(builder, LLVMRealOLT, v, LLVMConstReal(real, limit), "")
             return LLVMBuildAnd(builder, below, above, "")

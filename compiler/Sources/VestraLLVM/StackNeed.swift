@@ -169,8 +169,7 @@ public struct StackNeeds {
     public func frame(_ id: InstanceID) throws -> Int {
         guard let summary = summaries[id] else { throw Failure.noFrame("\(id)") }
         guard let frame = frames[summary.symbol] else { throw Failure.noFrame(summary.symbol) }
-        // What realigning the stack takes is not in what LLVM reports.
-        return frame + max(0, summary.alignment - 16)
+        return frame
     }
 
     private mutating func need(_ id: InstanceID) throws -> Need {

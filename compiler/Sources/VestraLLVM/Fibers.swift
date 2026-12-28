@@ -15,8 +15,9 @@ public struct FiberSummary: Sendable {
     public var calls: [[NeedTerm]] = []
     public var usesWorker = false
     public var pauses = false
-    /// The largest alignment of anything in the frame.
-    public var alignment = 16
+    /// How many of its suspending calls are through a value: the only calls
+    /// through a register that its code may have.
+    public var indirect = 0
 
     public init() {}
 }
@@ -52,8 +53,12 @@ extension CodeGenerator {
             }
             switch rvalue {
             case .textOrder: return true
-            // Lane-wise division and conversions of 128-bit lanes call one too.
-            case .lanes(_, let operands):
+            // Lane-wise division and conversions of 128-bit lanes call one too,
+            // and `mulAdd` where there is no fused instruction (§11).
+            case .lanes(let op, let operands):
+                if op == .mulAdd && target.archName == "x86_64" && !frame.function.features.contains("+fma") {
+                    return true
+                }
                 return operands.contains { one in
                     let source = self.type(of: one, frame)
                     if case .array(let element, _) = types[source] { return wide(element) }

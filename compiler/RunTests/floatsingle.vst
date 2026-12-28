@@ -1,0 +1,37 @@
+// A `Float32` literal is rounded once, not to `Float64` and then again.
+// stdout: 1
+// stdout: 1
+module floatsingle
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    if n < 0 { put(45); digits(0 - n) } else { digits(n) }
+    put(10)
+}
+
+func bits() -> Int {
+    let f: Float32 = 1.0000000596046447753906250000001
+    ((f as UInt32) & 0xFF).to[Int]()
+}
+func matches(_ f: Float32) -> Int {
+    match f {
+        case 1.0000000596046447753906250000001: 1
+        default: 0
+    }
+}
+
+func main() {
+    line(bits())
+    line(matches(1.0000001192092896))
+}

@@ -161,8 +161,7 @@ public struct FiberRuntime: Sendable {
             line("ldr x9, [x0]")
             line("mov sp, x9")
             restore()
-            // Not `ret`: it does not return to its own caller.
-            line("br x30")
+            line("ret")
             end(Self.resumeName)
             begin(Self.pauseName)
             save()
@@ -171,7 +170,7 @@ public struct FiberRuntime: Sendable {
             line("ldr x9, [x0, #\(Self.callerSPOffset)]")
             line("mov sp, x9")
             restore()
-            line("br x30")
+            line("ret")
             end(Self.pauseName)
             // x19 is the record, x20 the body and x21 its environment.
             begin(Self.entryName)
@@ -182,7 +181,7 @@ public struct FiberRuntime: Sendable {
             line("mov sp, x9")
             restore()
             line("mov x0, #0")
-            line("br x30")
+            line("ret")
             end(Self.entryName)
             begin(Self.onWorkerName)
             line("stp x29, x30, [sp, #-16]!")

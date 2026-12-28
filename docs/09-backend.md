@@ -18,7 +18,7 @@ The cost is two lowerings that can disagree about evaluation order, temporary li
 - `VestraLLVM` depends on `VestraMIR` instead of `VestraVIL`. No LLVM type leaves it.
 - A construct that lowering does not handle yet is a diagnostic `[unimplemented]`, never wrong code.
 
-**Optimization.** A debug build runs no LLVM IR pass. A release build runs `default<O2>`; `-O0` to `-O3` and `-Oz`, or the profile's `optimize`, choose another (LLVM 23 has no `default<Oz>`: `-Oz` is `O2` with `optsize`, and `optsize` is left off without an operating system, where it can make LLVM call a C function the program may not name). A suspending function is `optnone` and `noinline` in every build (docs/10 §5.2), so its frame, and with it a stack budget, is the same in debug and release. A build for no operating system, and `@nofp` code, is `no-builtins`. `--emit-llvm`, `--emit-asm`, `--emit-bitcode` and `--emit-object` write what the backend makes.
+**Optimization.** A debug build runs no LLVM IR pass. A release build runs `default<O2>`; `-O0` to `-O3` and `-Oz`, or the profile's `optimize`, choose another (LLVM 23 has no `default<Oz>`: `-Oz` is `O2` with `optsize`, and `optsize` is left off without an operating system, where it can make LLVM call a C function the program may not name). A suspending function is `noinline` in every build and `optnone` in one that runs a pipeline (docs/10 §5.2). Its frame, and with it the stack a budget must cover, is **not** the same in debug and release: a debug build compiles it with the default code generator, and `optnone` selects the unoptimized one. A build for no operating system, and `@nofp` code, is `no-builtins`. `--emit-llvm`, `--emit-asm`, `--emit-bitcode` and `--emit-object` write what the backend makes.
 
 ## 9.2 Monomorphization (§7.2)
 
@@ -421,7 +421,7 @@ VIL has no drop instruction, so its drops are what these give once the state alo
 // probes: large           this function's frame is touched in steps
 ```
 
-Output is through `@extern("C") putchar`. Every run test is also compiled for `aarch64-freestanding` as a package, where a program has an `entry` and not a `main` (`main` and `panic = "abort"` are errors there, §13.2, so the manifest made for it has `entry` and `panic = "hang"`), and its object may have no undefined symbol beyond those the program declares and the §13 list. Every step keeps `swift test`, the conformance suite, the verifier and the event comparison green.
+Output is through `@extern("C") putchar`. Every run test is also compiled for `aarch64-freestanding` as a package, where a program has an `entry` and not a `main` (`main` and `panic = "abort"` are errors there, §13.2, so the manifest made for it has `panic = "hang"` and names as `entry` a `_start` added to the program, which calls its `main`; without a real entry an optimized build keeps next to nothing), and its object may have no undefined symbol beyond those the program declares and the §13 list. Every step keeps `swift test`, the conformance suite, the verifier and the event comparison green.
 
 | Step | Content | Exit criterion |
 |---|---|---|
@@ -443,7 +443,7 @@ Built and covered by run tests (debug and release): steps 0 to 6 above, lane-wis
 
 What remains:
 
-- **Stack budgets in release.** Suspending functions are not optimized, so a release build needs the stack a debug build does: `conformance/effects` F2 needs 544 bytes where its budget is 512, and R5's accepted variant 448 where 256 is written. The run tests give these a `stack-factor` of 4. Optimizing suspending frames needs a design that keeps §5.2 of docs/10 true.
+- **Stack budgets in release.** Suspending functions are not optimized, so a release build needs about the stack a debug build does, or somewhat more: `conformance/effects` F2 needs 544 bytes where its budget is 512, and R5's accepted variant 448 where 256 is written. The run tests give these a `stack-factor` of 4. Optimizing suspending frames needs a design that keeps §5.2 of docs/10 true (docs/10 §13).
 - **Targets.** Linux programs have not been run, and linking them needs `zig`: the specification names no linker or C library for them. `riscv64-linux`, Windows, `arm` and `wasm32` are not built. `x86_64` without a system has no boot test.
 - **`c-library` images** (§13) are not built.
 - **`@interrupt` entered by the hardware** works on `riscv64` only, and is refused elsewhere, as §12.3 allows.
