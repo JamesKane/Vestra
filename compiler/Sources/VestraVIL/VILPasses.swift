@@ -580,13 +580,13 @@ public final class VILVerifier {
 
         case .optPut(let p, _, let span):
             if emitDiagnostics {
-                checkPlaceInitialized(Place(root: p.root), state: state, fn: fn, at: span)
+                checkPlaceInitialized(p, state: state, fn: fn, at: span)
             }
             state.clearNilOverlapping(p)
 
         case .optReplace(let p, _, let dest, let span):
             if emitDiagnostics {
-                checkPlaceInitialized(Place(root: p.root), state: state, fn: fn, at: span)
+                checkPlaceInitialized(p, state: state, fn: fn, at: span)
             }
             state.clearNilOverlapping(p)
             if let dest {

@@ -593,3 +593,14 @@ extension OwnershipAuditTests {
         #expect(!accepted("func keep[F: () -> Unit](_ f: sink F) { f() }\nfunc see(_ u: U) {}\nfunc f(_ i: Int) { var a: [2]U = [U(n: 1), U(n: 2)]\n keep({ see(a[i]) })\n see(a[0]) }"))
     }
 }
+
+extension OwnershipAuditTests {
+    @Test("`put` into a slot beside a part that was moved (§5.7)")
+    func putBesideAMovedPart() {
+        let base = "unique struct Two { var l: U\n var r: U? }\n"
+        #expect(accepted(base + "func f(_ s: sink Two) { var v = s\n eatU(v.l)\n v.r.put(U(n: 1)) }"))
+        #expect(accepted(base + "func f(_ s: sink Two) { var v = s\n eatU(v.l)\n _ = v.r.replace(U(n: 1)) }"))
+        #expect(!accepted(base + "func f(_ s: sink Two) { var v = s\n let w = v\n v.r.put(U(n: 1)) }"))
+        #expect(!accepted(base + "func f(_ s: sink Two) { var v = s\n if let u = v.r { eatU(u) }\n v.r.put(U(n: 1)) }"))
+    }
+}
