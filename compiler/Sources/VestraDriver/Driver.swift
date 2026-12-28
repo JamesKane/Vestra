@@ -11,6 +11,8 @@ public struct DriverOptions: Sendable {
         case check
         case dumpAST
         case dumpVIL
+        case build
+        case run
         case version
         case help
         case error(String)
@@ -24,6 +26,10 @@ public struct DriverOptions: Sendable {
     public var package: String? = nil
     public var target: String? = nil
     public var allTargets = false
+    public var output: String? = nil
+    public var panic: String? = nil
+    public var emitMIR = false
+    public var emitLLVM = false
 
     public init(command: Command, libFiles: [String] = [], inputFiles: [String] = [], build: BuildInputs = BuildInputs()) {
         self.build = build
@@ -49,6 +55,10 @@ public enum Driver {
             return parseFileCommand(.check, args: Array(args.dropFirst()))
         case "dump-ast":
             return parseFileCommand(.dumpAST, args: Array(args.dropFirst()))
+        case "build":
+            return parseFileCommand(.build, args: Array(args.dropFirst()))
+        case "run":
+            return parseFileCommand(.run, args: Array(args.dropFirst()))
         case "dump-vil":
             return parseFileCommand(.dumpVIL, args: Array(args.dropFirst()))
         default:
@@ -63,6 +73,10 @@ public enum Driver {
         var package: String? = nil
         var target: String? = nil
         var allTargets = false
+        var output: String? = nil
+        var panic: String? = nil
+        var emitMIR = false, emitLLVM = false
+        let builds = cmd == .build || cmd == .run
         var i = 0
         while i < args.count {
             let arg = args[i]
@@ -72,6 +86,18 @@ public enum Driver {
                 }
                 libs.append(args[i + 1])
                 i += 2
+            } else if builds && (arg == "-o" || arg == "--panic") {
+                guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
+                    return DriverOptions(command: .error("`\(arg)` requires an argument"))
+                }
+                if arg == "-o" { output = args[i + 1] } else { panic = args[i + 1] }
+                i += 2
+            } else if builds && arg == "--emit-mir" {
+                emitMIR = true
+                i += 1
+            } else if builds && arg == "--emit-llvm" {
+                emitLLVM = true
+                i += 1
             } else if arg == "--all-targets" {
                 allTargets = true
                 i += 1
@@ -114,8 +140,18 @@ public enum Driver {
         options.package = package
         options.target = target
         options.allTargets = allTargets
-        if package != nil && (cmd != .check || !inputs.isEmpty || !libs.isEmpty || build.packageRoot != nil) {
-            return DriverOptions(command: .error("`--package` goes with `check`, and takes the files from the manifest"))
+        options.output = output
+        options.panic = panic
+        options.emitMIR = emitMIR
+        options.emitLLVM = emitLLVM
+        if let panic, !["abort", "hang", "reset"].contains(panic) {
+            return DriverOptions(command: .error("`--panic` is `abort`, `hang` or `reset`"))
+        }
+        if package != nil && panic != nil {
+            return DriverOptions(command: .error("a manifest chooses `panic`"))
+        }
+        if package != nil && ((cmd != .check && !builds) || !inputs.isEmpty || !libs.isEmpty || build.packageRoot != nil) {
+            return DriverOptions(command: .error("`--package` goes with `check`, `build` and `run`, and takes the files from the manifest"))
         }
         if package == nil && (target != nil || allTargets) {
             return DriverOptions(command: .error("`--target` and `--all-targets` go with `--package`"))
@@ -142,6 +178,10 @@ public enum Driver {
             return runDumpVIL(options: options)
         case .check:
             return runCheck(options: options)
+        case .build:
+            return Build(options: options).execute(run: false)
+        case .run:
+            return Build(options: options).execute(run: true)
         }
     }
 
@@ -152,10 +192,13 @@ public enum Driver {
           check [--lib <file.vst>]... <file.vst>...     Type- and safety-check Vestra sources
           dump-ast [--lib <file.vst>]... <file.vst>...  Parse and print AST for Vestra sources
           dump-vil [--lib <file.vst>]... <file.vst>...  Lower and print VIL CFG for Vestra sources
+          build [-o <path>] [--panic <choice>] <file.vst>  Build a program
+          run [--panic <choice>] <file.vst>             Build a program and run it
           version                                       Print compiler version
 
         A package, from its `Vestra.toml`:
           check --package <dir> [--target <name> | --all-targets]
+          build | run --package <dir> [--target <name>]
 
         Build inputs, which a manifest may also state:
           --feature <name>     Turn on `cfg.has(name)`
@@ -215,7 +258,7 @@ public enum Driver {
         return finish()
     }
 
-    private static func loadAndParse(
+    static func loadAndParse(
         paths: [String],
         sources: SourceManager,
         diagnostics: DiagnosticEngine

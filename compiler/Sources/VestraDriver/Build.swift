@@ -1,0 +1,204 @@
+import Foundation
+import VestraComptime
+import VestraCore
+import VestraDiagnostics
+import VestraLLVM
+import VestraMIR
+import VestraSema
+import VestraSyntax
+import VestraVIL
+
+/// `vestrac build` and `run`: check, lower, emit one object and link it.
+struct Build {
+    let options: DriverOptions
+    let sources = SourceManager()
+    let diagnostics = DiagnosticEngine()
+
+    /// What a checked program starts at and how it is built.
+    private struct Plan {
+        var typed: TypedProgram
+        var files: [FileID]
+        var main: SymbolID
+        var target: TargetConfig
+        var panic: PanicChoice?
+        /// What a panic calls a file (§9).
+        var names: [FileID: String]
+        var name: String
+    }
+
+    /// Runs the command and returns the exit status.
+    func execute(run: Bool) -> Int32 {
+        let plan = options.package.map(packagePlan) ?? loosePlan()
+        guard let plan, !diagnostics.hasErrors else { return report(1) }
+
+        let lowering = MIRLowering(program: plan.typed, diagnostics: diagnostics)
+        var program = lowering.lower(files: plan.files, main: plan.main)
+        if diagnostics.hasErrors { return report(1) }
+        let properties = lowering.properties
+        let violations = MIRVerifier(properties: properties).verify(program)
+        if !violations.isEmpty {
+            for one in violations { fputs("internal error: MIR rule \(one.rule) in \(one.function): \(one.message)\n", stderr) }
+            return report(70)
+        }
+        let elaboration = DropElaboration(properties: properties)
+        program.functions = program.functions.map { $0.blocks.isEmpty ? $0 : elaboration.elaborate($0) }
+        if options.emitMIR {
+            for function in program.functions {
+                print(MIRPrinter.print(function, types: plan.typed.types, symbols: plan.typed.symbols))
+            }
+        }
+
+        let module = LLVMModuleContext(name: plan.name, targetTriple: plan.target.triple)
+        let sources = self.sources
+        let generator = CodeGenerator(program: program, properties: properties, target: plan.target, module: module) { span in
+            CodeGenerator.Location(
+                file: plan.names[span.fileID] ?? "",
+                line: sources.file(for: span.fileID).lineColumn(for: span.start).line)
+        }
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("vestrac-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        do {
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            try generator.generate(panicChoice: plan.panic)
+            if options.emitLLVM { print(module.printIR()) }
+            let object = scratch.appendingPathComponent("\(plan.name).o").path
+            try module.emitObject(to: object, targetTriple: plan.target.triple)
+            let output = options.output ?? (run ? scratch.appendingPathComponent(plan.name).path : plan.name)
+            let linked = try spawn("/usr/bin/cc", [object, "-o", output])
+            if linked != 0 { return report(1) }
+            _ = report(0)
+            if !run { return 0 }
+            fflush(stdout)
+            return try spawn(output, [])
+        } catch {
+            fputs("error[build]: \(error)\n", stderr)
+            return 1
+        }
+    }
+
+    /// The program's own status, or 128 plus the signal that ended it.
+    private func spawn(_ path: String, _ arguments: [String]) throws -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = arguments
+        try process.run()
+        process.waitUntilExit()
+        return process.terminationReason == .uncaughtSignal ? 128 + process.terminationStatus : process.terminationStatus
+    }
+
+    private func report(_ status: Int32) -> Int32 {
+        if !diagnostics.diagnostics.isEmpty { fputs(diagnostics.renderAll(using: sources) + "\n", stderr) }
+        return status
+    }
+
+    private func fail(_ message: String) {
+        diagnostics.error(.typeMismatch, message)
+    }
+
+    /// One file without a manifest, a program for the host (§13.2).
+    private func loosePlan() -> Plan? {
+        guard options.inputFiles.count == 1 else {
+            fail("a build without a manifest takes one file (§13.2)")
+            return nil
+        }
+        let libASTs = Driver.loadAndParse(paths: options.libFiles, sources: sources, diagnostics: diagnostics)
+        let inputASTs = Driver.loadAndParse(paths: options.inputFiles, sources: sources, diagnostics: diagnostics)
+        if diagnostics.hasErrors { return nil }
+        let target = TargetConfig.macOSArm64
+        let typed = checkProgram(
+            libFiles: libASTs, sourceFiles: inputASTs, diagnostics: diagnostics, target: target, build: options.build)
+        if diagnostics.hasErrors { return nil }
+        _ = ComptimeEvaluator(program: typed, diagnostics: diagnostics).runAll()
+        if diagnostics.hasErrors { return nil }
+        let functions = VILBuilder(program: typed, diagnostics: diagnostics).buildAll()
+        VILVerifier(program: typed, diagnostics: diagnostics).verifyAll(functions)
+        Attributes.reportUnknown(in: libASTs + inputASTs, to: diagnostics)
+        diagnostics.flushDeferred()
+        if diagnostics.hasErrors { return nil }
+
+        let input = inputASTs[0].fileID
+        let found = typed.declSymbols[input]?.values.filter {
+            if case .func(let f) = typed.symbols[$0] { return f.name == "main" && f.ownerType == nil }
+            return false
+        } ?? []
+        guard found.count == 1, case .func(let f) = typed.symbols[found[0]] else {
+            fail("a program without a manifest starts at its only `main` (§13.2)")
+            return nil
+        }
+        let int32 = typed.types.intern(.primitive(.int32))
+        if !f.params.isEmpty || !f.capabilities.isEmpty || f.throwsType != nil || !f.genericParams.isEmpty
+            || !(f.returnType == typed.types.unitType || f.returnType == int32) {
+            fail("`main` has no parameters, no row and no `throws`, and returns `Unit` or `Int32` (§13.2)")
+        }
+        let handles = typed.symbols.symbols.contains {
+            if case .func(let f) = $0 { return f.attributes.contains { $0.name == "panic_handler" } }
+            return false
+        }
+        if handles && options.panic != nil {
+            fail("a program has one `@panic_handler`, its own or the one `--panic` chooses (§9)")
+        }
+        let asts = libASTs + inputASTs
+        let names = Dictionary(uniqueKeysWithValues: asts.map {
+            ($0.fileID, (sources.file(for: $0.fileID).path as NSString).lastPathComponent)
+        })
+        return Plan(
+            typed: typed, files: asts.map(\.fileID), main: found[0], target: target,
+            panic: handles ? nil : PanicChoice(rawValue: options.panic ?? "abort"),
+            names: names, name: (names[input]! as NSString).deletingPathExtension)
+    }
+
+    /// The first program that the manifest lists for the target.
+    private func packagePlan(_ directory: String) -> Plan? {
+        guard let graph = PackageGraph.load(
+            directory, features: options.build.features, options: options.build.options,
+            sources: sources, diagnostics: diagnostics), !diagnostics.hasErrors else { return nil }
+        var asts: [SourceFileAST] = []
+        var packageOfFile: [FileID: String] = [:]
+        var libraries: Set<FileID> = []
+        var names: [FileID: String] = [:]
+        for file in graph.files {
+            for ast in Driver.loadAndParse(paths: [file.path], sources: sources, diagnostics: diagnostics) {
+                if let declared = ast.moduleName?.joined, declared != file.module {
+                    diagnostics.error(.closedModule, "`[modules]` lists this file under `\(file.module)`, not `\(declared)` (§13.2)", at: ast.moduleName?.span)
+                }
+                packageOfFile[ast.fileID] = file.package
+                if file.package != graph.root.config.name { libraries.insert(ast.fileID) }
+                asts.append(ast)
+                let root = graph.packages[file.package]!.config.root + "/"
+                let path = URL(fileURLWithPath: file.path).resolvingSymlinksInPath().standardizedFileURL.path
+                names[ast.fileID] = file.package + "/" + (path.hasPrefix(root) ? String(path.dropFirst(root.count)) : path)
+            }
+        }
+        if diagnostics.hasErrors { return nil }
+        let name = options.target ?? "aarch64-macos"
+        guard let target = graph.targets[name] else {
+            fail("`\(name)` is not a target that is known (§13.2)")
+            return nil
+        }
+        guard target.osName == "macos" else {
+            fail("only programs for the host are built so far")
+            return nil
+        }
+        let check = ManifestCheck(
+            graph: graph, asts: asts, libraries: libraries, packageOfFile: packageOfFile, profile: options.build.profile)
+        check.checkNames(into: diagnostics)
+        let typed = check.run(target: name, into: diagnostics)
+        Attributes.reportUnknown(in: asts, to: diagnostics)
+        diagnostics.flushDeferred()
+        guard let typed, !diagnostics.hasErrors else { return nil }
+        guard let image = graph.root.images.first(where: { $0.kind == "program" && ($0.targets?.contains(name) ?? true) }),
+              let written = image.main else {
+            fail("the package lists no program for `\(name)`")
+            return nil
+        }
+        let parts = written.split(separator: ".").map(String.init)
+        guard let module = typed.symbols.findModule(fullName: parts.dropLast().joined(separator: ".")),
+              let main = typed.symbols[module].members[parts.last!] else {
+            fail("there is no function `\(written)` (§13.2)")
+            return nil
+        }
+        return Plan(
+            typed: typed, files: asts.map(\.fileID), main: main, target: target,
+            panic: image.panic.flatMap(PanicChoice.init(rawValue:)), names: names, name: image.name)
+    }
+}

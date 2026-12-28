@@ -171,8 +171,9 @@ struct ManifestCheck {
         }
     }
 
-    /// Checks for one active target.
-    func run(target name: String, into diagnostics: DiagnosticEngine) {
+    /// Checks for one active target, and returns that build's program.
+    @discardableResult
+    func run(target name: String, into diagnostics: DiagnosticEngine) -> TypedProgram? {
         let target = graph.targets[name]!
         let branches = asts.flatMap { ast in CfgBranch.collect(ast).map { ($0, ast) } }
         let active = checker(target, inputs(nil), DiagnosticEngine())
@@ -217,6 +218,7 @@ struct ManifestCheck {
                     primarySpan: one.primarySpan, labels: one.labels))
             }
         }
+        return typed
     }
 
     /// The passes, keeping only the diagnostics that `wanted` picks.
