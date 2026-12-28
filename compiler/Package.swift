@@ -160,7 +160,7 @@ let package = Package(
         ),
         .testTarget(
             name: "VestraLLVMTests",
-            dependencies: ["VestraCore", "VestraLLVM"],
+            dependencies: ["VestraCore", "VestraLLVM", "VestraMIR"],
             swiftSettings: llvmSwiftSettings
         ),
     ]

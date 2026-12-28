@@ -17,6 +17,8 @@ public struct FiberSummary: Sendable {
     public var pauses = false
     /// The largest alignment of anything in the frame.
     public var alignment = 16
+
+    public init() {}
 }
 
 extension CodeGenerator {
