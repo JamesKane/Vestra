@@ -1,0 +1,89 @@
+// `comptime if` and `comptime match` outside a reflective default (§10).
+// stdout: 1
+// stdout: 2
+// stdout: 3
+// stdout: 4
+// stdout: 5
+// stdout: 6
+// stdout: 7
+// stdout: 8
+// stdout: 9
+// stdout: 7
+module comptimebranch
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func line(_ n: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern {
+        _ = putchar((48 + n).to[Int32]())
+        _ = putchar(10)
+    }
+}
+
+const WIDE = true
+
+struct Pair { var a: Int; var b: Int }
+
+unique struct Token { var n: Int }
+func take(_ t: sink Token) { line(t.n) }
+
+func statement() {
+    comptime if cfg.profile == .release {
+        line(0)
+    } else {
+        line(1)
+    }
+}
+
+func chosen() -> Int {
+    comptime if cfg.profile == .release { 0 } else if WIDE { 2 } else { 0 }
+}
+
+func matched() -> Int {
+    comptime match cfg.profile {
+    case .release: 0
+    case .debug: 3
+    }
+}
+
+func early() -> Int {
+    comptime if cfg.pointerBits == 64 { return 4 }
+    return 0
+}
+
+// The move in the branch left out is not one.
+func once() {
+    let t = Token(n: 5)
+    comptime if cfg.profile == .release { take(t) }
+    take(t)
+}
+
+func sized[const N: Int]() -> Int {
+    comptime if N > 2 { 6 } else if N > 1 { 7 } else { 8 }
+}
+
+func picked[const N: Int]() {
+    comptime match N {
+    case 1: line(9)
+    default: line(0)
+    }
+}
+
+func shape[T]() -> Int {
+    comptime if Type.of(T).kind == .record { 7 } else { 0 }
+}
+
+func main() {
+    statement()
+    line(chosen())
+    line(matched())
+    line(early())
+    once()
+    line(sized[3]())
+    line(sized[2]())
+    line(sized[1]())
+    picked[1]()
+    line(shape[Pair]())
+}

@@ -109,8 +109,10 @@ extension TypeChecker {
 
     /// A body whose row has a variable may hold `asm`, itself or through what it
     /// calls, and then no instantiation of it may suspend.
-    private func checkConditionalAsm(_ target: (FlowEvent) -> FlowValue?) {
-        var holds = conditionalAsm
+    private func checkConditional(
+        _ found: [SuspendNode: SourceSpan], _ tag: DiagnosticTag, _ message: String, _ target: (FlowEvent) -> FlowValue?
+    ) {
+        var holds = found
         var changed = true
         while changed {
             changed = false
@@ -124,7 +126,7 @@ extension TypeChecker {
         var reported: Set<SourceSpan> = []
         for event in flowEvents where suspendingCalls.contains(event.span) {
             if case .body(let to) = target(event), holds[to] != nil, reported.insert(event.span).inserted {
-                diagnostics.error(.asmInSuspending, "this call suspends, into a function that holds an `asm` block (§12.7)", at: event.span)
+                diagnostics.error(tag, message, at: event.span)
             }
         }
     }
@@ -148,7 +150,12 @@ extension TypeChecker {
             case .pass(let callee, let index, let value): return invokes(callee, index) ? value : nil
             }
         }
-        defer { checkConditionalAsm(target) }
+        defer {
+            checkConditional(conditionalAsm, .asmInSuspending, "this call suspends, into a function that holds an `asm` block (§12.7)", target)
+            checkConditional(
+                conditionalHolds, .typeMismatch,
+                "this call suspends, into a function that keeps a `nonescaping` function in a field, element or payload (§7.4)", target)
+        }
         var changed = true
         while changed {
             changed = false

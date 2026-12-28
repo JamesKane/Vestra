@@ -1,0 +1,29 @@
+// A literal asked for a member is an `Int`.
+// stdout: 1
+module literalmember
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func line(_ n: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern {
+        _ = putchar((48 + n).to[Int32]())
+        _ = putchar(10)
+    }
+}
+
+struct H { var n: Int }
+extension H: Hasher {
+    inout func write(_ b: Span[UInt8]) { self.n = self.n &+ b.count }
+    func finish() -> UInt64 { self.n.to[UInt64]() }
+}
+
+func main() {
+    var h = H(n: 0)
+    7.hash(into: &h)
+    var k = H(n: 0)
+    let seven = 7
+    seven.hash(into: &k)
+    line(if h.n == k.n && h.n > 0 { 1 } else { 0 })
+}

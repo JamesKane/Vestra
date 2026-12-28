@@ -67,6 +67,32 @@ struct AuditTests {
         #expect(try !audit(source, .unsafe).contains("wraps unsafe code"))
     }
 
+    /// §12.7: a `deinit`, and a function of the module whose result holds the type.
+    @Test func unsafeListsWrappersMadeByDeinitAndMaker() throws {
+        let source = """
+        struct Held { private let p: MutPtr[UInt8]?
+            deinit {
+                // Safety: nothing.
+                with RawMemory {}
+            }
+        }
+        struct Made { private let p: MutPtr[UInt8]? }
+        struct Plain { private let p: MutPtr[UInt8]? }
+        func make() -> Made? {
+            // Safety: nothing.
+            with Extern { nil }
+        }
+        func use(_ x: Plain) {
+            // Safety: nothing.
+            with Asm {}
+        }
+        """
+        let report = try audit(source, .unsafe)
+        #expect(report.contains("Held wraps unsafe code"))
+        #expect(report.contains("Made wraps unsafe code"))
+        #expect(!report.contains("Plain wraps unsafe code"))
+    }
+
     @Test func capabilitiesListsEachRow() throws {
         let source = """
         capability struct Sleep { private let token: Unit }

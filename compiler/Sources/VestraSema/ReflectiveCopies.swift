@@ -61,6 +61,7 @@ extension TypeChecker {
         kept.closureCaptures[file] = tables.closureCaptures[source]
         kept.capturedRows[file] = tables.capturedRows[source]
         kept.fieldChoices[file] = tables.fieldChoices[source]
+        kept.cfgChoices[file] = tables.cfgChoices[source]
         copies.append(ReflectiveCopy(
             source: source, file: file, exprTypes: exprTypes[source], constantNames: constantNames[source],
             constantOrderings: constantOrderings[source], staticNames: staticNames[source],
@@ -91,5 +92,6 @@ extension TypeChecker {
         tables.closureCaptures[file] = copy.tables.closureCaptures[file]
         tables.capturedRows[file] = copy.tables.capturedRows[file]
         tables.fieldChoices[file] = copy.tables.fieldChoices[file]
+        tables.cfgChoices[file] = copy.tables.cfgChoices[file]
     }
 }

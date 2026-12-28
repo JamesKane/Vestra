@@ -1046,6 +1046,7 @@ extension TypeChecker {
                 if case .function(let fn) = currentAST.arena[mDeclID].kind {
                     let mSymID = createAndResolveMethod(fn, ownerType: ownerSym ?? symbols.typeSym)
                     declSymbols[currentFile]?[mDeclID] = mSymID
+                    tables.extensionSelfTypes[mSymID] = targetTy
                     if !constraints.predicates.isEmpty {
                         symbols.updateSymbol(mSymID) { kind in
                             if case .func(var f) = kind {
@@ -2255,9 +2256,12 @@ extension TypeChecker {
 
     func noteDynamicUse(_ type: TypeID, at span: SourceSpan) {
         if case .nominal(let sym, let args) = types[type], case .protocol = symbols[sym] {
-            var pinned: Set<String> = []
-            for case .pin(let name, _) in args { pinned.insert(name) }
-            dynamicUses.append((sym, pinned, span))
+            var pinned: Set<String> = [], suspending: Set<String> = []
+            for case .pin(let name, let value) in args {
+                pinned.insert(name)
+                if case .row(let row) = value, row.contains(where: { isSuspend($0.cap) }) { suspending.insert(name) }
+            }
+            dynamicUses.append((sym, pinned, suspending, span))
         }
     }
 
@@ -2276,7 +2280,12 @@ extension TypeChecker {
                 }
                 for (name, method) in p.methods.sorted(by: { $0.key < $1.key }) {
                     guard case .func(let f) = symbols[method], f.receiverMode != .sink, !f.isStatic,
-                          f.capabilities.contains(where: { isSuspend($0.cap) }),
+                          f.capabilities.contains(where: { entry in
+                              if isSuspend(entry.cap) { return true }
+                              // A row that a pin fills in counts as one written.
+                              if case .assocType(_, _, let row) = types[entry.cap] { return use.suspending.contains(row) }
+                              return false
+                          }),
                           !f.attributes.contains(where: { $0.name == "stack" }),
                           reported.insert(use.span).inserted
                     else { continue }

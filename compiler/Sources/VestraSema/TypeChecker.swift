@@ -177,7 +177,7 @@ public final class TypeChecker {
     var localFunctions: [String: FlowValue] = [:]
     var functionsWithBody: Set<SymbolID> = []
     /// Where a protocol is used as `dyn P` or as a capability (§7.3).
-    var dynamicUses: [(protocolSym: SymbolID, pinned: Set<String>, span: SourceSpan)] = []
+    var dynamicUses: [(protocolSym: SymbolID, pinned: Set<String>, suspending: Set<String>, span: SourceSpan)] = []
     var handledDisjoint: Set<SourceSpan> = []
     /// Signatures to hold to the rule for results that can write, once types are known.
     var pendingWritableResults: [(SymbolID, FuncDecl, FileID)] = []
@@ -212,10 +212,16 @@ public final class TypeChecker {
     var foreignSignatures: [ForeignSignature] = []
     /// The `asm` of a body that suspends only for some instantiations (§12.7).
     var conditionalAsm: [SuspendNode: SourceSpan] = [:]
+    /// The same of a body that holds a `nonescaping` function whose row may
+    /// suspend (§7.4), and what has been said.
+    var conditionalHolds: [SuspendNode: SourceSpan] = [:]
+    var reportedKept: Set<SourceSpan> = []
     var whereRequirements: [SymbolID: [WhereRequirement]] = [:]
     var elementAccessors: [ElementAccessorKey: SymbolID] = [:]
     /// Inside a `defer` block: how many loops enclose it (§5.5).
-    var deferLoopBase: Int? = nil
+    var sealedLoopBase: Int? = nil
+    /// What kind of block that is the base of.
+    var sealedBlock = ""
     /// Types an enclosing `catch` arm has shown an error-set parameter to contain (§9).
     var shownInErrorSet: [TypeID] = []
     /// Type parameters of a call that its closure arguments may still determine.
@@ -439,6 +445,7 @@ public final class TypeChecker {
         checkUnhandledWithout(allFiles)
         checkForeignSignatures()
         checkStackPlacement(allFiles)
+        checkSuspendingHolders()
         rules.hiddenTypes = opaqueDefinitions.mapValues(\.type)
         checkThreadboundPlacement(allFiles)
         checkWritableResults(allFiles)

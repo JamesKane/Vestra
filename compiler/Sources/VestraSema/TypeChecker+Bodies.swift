@@ -263,6 +263,14 @@ extension TypeChecker {
                     at: st.span
                 )
             }
+            // A fiber may leave a value there and go on on another thread.
+            if isThreadLocal && !rules.conforms(expected, to: symbols.sendableProtoSym, typeParamBounds: typeParamBounds) {
+                diagnostics.error(
+                    .typeMismatch,
+                    "`@thread_local static` `\(st.name)` must have a `Sendable` type, found `\(types.format(expected, symbols: symbols))` (§4.3)",
+                    at: st.span
+                )
+            }
             if let capName = rules.firstHeldStructCapability(in: expected) {
                 diagnostics.error(
                     .forbiddenCapability,
@@ -950,8 +958,8 @@ extension TypeChecker {
             return checkExpr(expr, expected: expectedExprType)
 
         case .return(let expr):
-            if deferLoopBase != nil {
-                diagnostics.error(.typeMismatch, "`return` cannot leave a `defer` block", at: node.span)
+            if sealedLoopBase != nil {
+                diagnostics.error(.typeMismatch, "`return` cannot leave a `\(sealedBlock)` block", at: node.span)
             }
             if isReturnOpen {
                 let got = expr.map { checkExpr($0, expected: returnedType) } ?? types.unitType
@@ -976,8 +984,8 @@ extension TypeChecker {
             if let target = label.map({ loopStack.lastIndex(of: $0) }) ?? loopStack.indices.last {
                 brokenLoops.insert(target)
             }
-            if let base = deferLoopBase, (label.map({ loopStack.lastIndex(of: $0) }) ?? loopStack.indices.last).map({ $0 < base }) ?? false {
-                diagnostics.error(.typeMismatch, "`break` cannot leave a `defer` block", at: node.span)
+            if let base = sealedLoopBase, (label.map({ loopStack.lastIndex(of: $0) }) ?? loopStack.indices.last).map({ $0 < base }) ?? false {
+                diagnostics.error(.typeMismatch, "`break` cannot leave a `\(sealedBlock)` block", at: node.span)
             } else if loopStack.isEmpty {
                 diagnostics.error(.typeMismatch, "`break` is only valid inside a loop", at: node.span)
             } else if let lbl = label, !loopStack.contains(lbl) {
@@ -986,8 +994,8 @@ extension TypeChecker {
             return types.neverType
 
         case .continue(let label):
-            if let base = deferLoopBase, (label.map({ loopStack.lastIndex(of: $0) }) ?? loopStack.indices.last).map({ $0 < base }) ?? false {
-                diagnostics.error(.typeMismatch, "`continue` cannot leave a `defer` block", at: node.span)
+            if let base = sealedLoopBase, (label.map({ loopStack.lastIndex(of: $0) }) ?? loopStack.indices.last).map({ $0 < base }) ?? false {
+                diagnostics.error(.typeMismatch, "`continue` cannot leave a `\(sealedBlock)` block", at: node.span)
             } else if loopStack.isEmpty {
                 diagnostics.error(.typeMismatch, "`continue` is only valid inside a loop", at: node.span)
             } else if let lbl = label, !loopStack.contains(lbl) {
@@ -1093,14 +1101,7 @@ extension TypeChecker {
 
         case .defer(let body):
             // The block runs at each exit, so nothing in it may leave it (§5.5).
-            let savedBase = deferLoopBase, savedDo = doErrors, savedThrows = currentThrowsType
-            deferLoopBase = loopStack.count
-            doErrors = nil
-            currentThrowsType = nil
-            _ = checkBlock(body, expected: types.unitType)
-            deferLoopBase = savedBase
-            doErrors = savedDo
-            currentThrowsType = savedThrows
+            _ = sealed("defer") { checkBlock(body, expected: types.unitType) }
             return types.unitType
 
         case .declare(let isMutable, let name, let typeExpr):

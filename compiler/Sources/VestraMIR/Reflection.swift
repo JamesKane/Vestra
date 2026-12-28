@@ -147,10 +147,30 @@ extension FunctionBuilder {
         return true
     }
 
-    /// A `comptime if` or `match` on the field's kind keeps one branch.
-    /// `false` if `expr` is not one in this copy.
+    /// A `comptime if` or `match` on the field's kind, or on the configuration,
+    /// keeps one branch. `false` if `expr` is not one in this copy.
     mutating func lowerFieldChoice(_ expr: ExprID, into destination: MIRPlace?) throws -> Bool {
-        guard reflection != nil, let choice = program.lowering.fieldChoices[file]?[expr] else { return false }
+        let field = reflection == nil ? nil : program.lowering.fieldChoices[file]?[expr]
+        guard let choice = field ?? program.lowering.cfgChoices[file]?[expr] else { return false }
+        return try lowerChoice(choice, of: expr, into: destination)
+    }
+
+    /// The `if` or `match` after a `comptime`, where the generic arguments decide
+    /// it: only the branch they choose is there.
+    mutating func lowerComptimeChoice(_ expr: ExprID, into destination: MIRPlace?) throws -> Bool {
+        if try lowerFieldChoice(expr, into: destination) { return true }
+        switch ast.arena[expr].kind {
+        case .if(.expr, _, _), .match: break
+        default: return false
+        }
+        if let choice = lowering.evaluator.evaluateChoice(of: expr, in: ast.fileID, typeSubst: arguments) {
+            return try lowerChoice(choice, of: expr, into: destination)
+        }
+        try lower(expr, into: destination)
+        return true
+    }
+
+    private mutating func lowerChoice(_ choice: Int, of expr: ExprID, into destination: MIRPlace?) throws -> Bool {
         switch ast.arena[expr].kind {
         case .if(_, let thenBlock, let elseBranch):
             if choice == 0 {
@@ -158,7 +178,9 @@ extension FunctionBuilder {
             } else {
                 switch elseBranch {
                 case .block(let block): try lowerBlock(block, into: destination)
-                case .expr(let other): try lower(other, into: destination)
+                // An `else if` of a `comptime if` is one too.
+                case .expr(let other):
+                    if !(try lowerComptimeChoice(other, into: destination)) { try lower(other, into: destination) }
                 case nil: break
                 }
             }

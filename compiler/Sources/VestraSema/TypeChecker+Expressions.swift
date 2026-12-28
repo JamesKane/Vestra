@@ -34,6 +34,11 @@ extension TypeChecker {
         if let expected, changesShape(ty, to: expected) { coercions[currentFile, default: [:]][exprID] = expected }
         if let expected { noteConversion(exprID, from: ty, to: expected) }
         requireNoFloat(ty, at: currentAST.arena[exprID].span)
+        let isCall: Bool
+        if case .call = currentAST.arena[exprID].kind { isCall = true } else { isCall = false }
+        requireKeptInPlace(ty, isCall: isCall, at: currentAST.arena[exprID].span)
+        // A function's own name has its signature, which is no type of a value.
+        if case .function = types[ty], !isCall {} else { requireWellFormedRows(ty, at: currentAST.arena[exprID].span) }
         return ty
     }
 
@@ -464,9 +469,9 @@ extension TypeChecker {
             }
             // Errors likewise stop at the closure.
             let savedThrows = currentThrowsType, savedDo = doErrors
-            let savedShown = shownInErrorSet, savedDeferBase = deferLoopBase
+            let savedShown = shownInErrorSet, savedSealedBase = sealedLoopBase
             shownInErrorSet = []
-            deferLoopBase = nil
+            sealedLoopBase = nil
             currentThrowsType = expectedThrows
             doErrors = nil
             // Passed to a `nonescaping` parameter it borrows its captures and takes that
@@ -521,7 +526,7 @@ extension TypeChecker {
             currentThrowsType = savedThrows
             doErrors = savedDo
             shownInErrorSet = savedShown
-            deferLoopBase = savedDeferBase
+            sealedLoopBase = savedSealedBase
             activeCapabilities = savedCaps
             currentNode = savedNode
             localFunctions = savedFunctions
@@ -660,13 +665,7 @@ extension TypeChecker {
             ))
 
         case .comptimeBlock(let b):
-            let savedComptime = isInComptimeContext, savedFloor = comptimeFloor
-            if !savedComptime { comptimeFloor = scopes.count }
-            defer { comptimeFloor = savedFloor }
-            isInComptimeContext = true
-            let ty = checkBlock(b, expected: expected)
-            isInComptimeContext = savedComptime
-            return ty
+            return checkComptime { checkBlock(b, expected: expected) }
 
         case .comptimeExpr(let e):
             // `comptime if` and `comptime match` choose by a comptime condition; what
@@ -679,25 +678,21 @@ extension TypeChecker {
                     comptimeHeads.insert(condition)
                     decidedIfs[current] = decidedByField(condition)
                     tables.fieldChoices[currentFile, default: [:]][current] = decidedIfs[current].map { $0 ? 0 : 1 }
+                    tables.cfgChoices[currentFile, default: [:]][current] = activeBranch(of: condition).map { $0 ? 0 : 1 }
                     isBranch = true
                     if case .expr(let chained) = otherwise { head = chained }
                 case .match(_, let scrutinee, let arms):
                     comptimeHeads.insert(scrutinee)
                     decidedArms[current] = armDecidedByField(scrutinee, arms)
                     tables.fieldChoices[currentFile, default: [:]][current] = decidedArms[current]
+                    tables.cfgChoices[currentFile, default: [:]][current] = activeArm(of: scrutinee, arms)
                     isBranch = true
                 default:
                     break
                 }
             }
             if isBranch { return checkExpr(e, expected: expected) }
-            let savedComptime = isInComptimeContext, savedFloor = comptimeFloor
-            if !savedComptime { comptimeFloor = scopes.count }
-            defer { comptimeFloor = savedFloor }
-            isInComptimeContext = true
-            let ty = checkExpr(e, expected: expected)
-            isInComptimeContext = savedComptime
-            return ty
+            return checkComptime { checkExpr(e, expected: expected) }
 
         case .try(let kind, let operand):
             // `try` and its variants are operators on a `Result` (§9).
@@ -834,12 +829,45 @@ extension TypeChecker {
             parts.forEach(requireEvaluable)
         case .addr:
             refuse("an address is not known until then")
-        case .if, .match, .closure, .do, .throw, .statement:
-            diagnostics.error(
-                .unimplemented,
-                "this compiler does not tell whether this can be evaluated at compile time, so write it as `comptime { ... }` (§11)",
-                at: node.span)
+        // An `if` or `match` is, where all its parts are.
+        case .if(.expr(let condition), let then, let otherwise):
+            requireEvaluable(condition)
+            requireEvaluable(then)
+            switch otherwise {
+            case .block(let block): requireEvaluable(block)
+            case .expr(let chained): requireEvaluable(chained)
+            case nil: break
+            }
+        case .match(_, let scrutinee, let arms):
+            requireEvaluable(scrutinee)
+            for arm in arms {
+                if let condition = arm.guardExpr { requireEvaluable(condition) }
+                switch arm.body {
+                case .block(let block): requireEvaluable(block)
+                case .stmt(let statement): requireEvaluable(statement)
+                }
+            }
+        case .if, .closure, .do, .throw, .statement:
+            unknownWhetherEvaluable(node.span)
         }
+    }
+
+    private func requireEvaluable(_ block: Block) {
+        block.statements.forEach { requireEvaluable($0) }
+    }
+
+    private func requireEvaluable(_ statement: StmtID) {
+        switch currentAST.arena[statement].kind {
+        case .expr(let value), .binding(_, _, _, let value): requireEvaluable(value)
+        default: unknownWhetherEvaluable(currentAST.arena[statement].span)
+        }
+    }
+
+    private func unknownWhetherEvaluable(_ span: SourceSpan) {
+        diagnostics.error(
+            .unimplemented,
+            "this compiler does not tell whether this can be evaluated at compile time, so write it as `comptime { ... }` (§11)",
+            at: span)
     }
 
     /// The type a value of `type` is wrapped from (§9).
@@ -1064,8 +1092,12 @@ extension TypeChecker {
            s.staticMethods[name] != nil {
             typeNames.insert(baseExpr)
         }
-        let rawBase = checkExpr(baseExpr, expected: nil)
+        var rawBase = checkExpr(baseExpr, expected: nil)
         if rawBase == types.errorType { return types.errorType }
+        // A literal that is asked for a member has its default type.
+        if rawBase != types.defaultLiteralType(rawBase) {
+            rawBase = checkExpr(baseExpr, expected: types.defaultLiteralType(rawBase))
+        }
 
         let baseTy: TypeID
         if isOptionalChain {
