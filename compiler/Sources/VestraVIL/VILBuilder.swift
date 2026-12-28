@@ -467,7 +467,7 @@ private final class FnLowerCtx {
     var defers: [(depth: Int, localsAbove: Int, names: [[String: LocalID]], body: Block)] = []
     var loopStack: [LoopTargets] = []
     /// The enclosing `do` blocks: where an error goes and which scopes it leaves.
-    var handlerStack: [(dispatch: BlockID, depth: Int, pending: Int, error: LocalID, temps: Int)] = []
+    var handlerStack: [(dispatch: BlockID, depth: Int, pending: Int, error: LocalID)] = []
     /// The error type of the last `try` lowered toward each handler's slot.
     var errorTypes: [LocalID: TypeID] = [:]
     /// How many `linear` values have been moved into a call or aggregate not yet
@@ -535,6 +535,8 @@ private final class FnLowerCtx {
     private var counted: Set<ExprID> = []
     /// Temporaries that end with the statement being lowered.
     var pendingTemps: [LocalID] = []
+    /// How many temporaries there were when each scope was entered.
+    var tempMarks: [Int] = [0]
 
     init(
         builder: VILBuilder,
@@ -583,6 +585,7 @@ private final class FnLowerCtx {
     func pushScope() {
         defers.removeAll { $0.depth >= scopes.count }
         scopes.append([:])
+        tempMarks = Array(tempMarks.prefix(scopeLocals.count)) + [pendingTemps.count]
         scopeLocals.append([])
     }
 
@@ -599,6 +602,23 @@ private final class FnLowerCtx {
         for d in stride(from: scopeLocals.count - 1, through: targetDepth, by: -1) {
             emitScopeExit(depth: d, span: span)
         }
+    }
+
+    /// An early exit unwinds newest first (§5.5): the temporaries of the innermost
+    /// statement, then the block's locals and `defer`s, then what was made before
+    /// the block was entered, and so outwards.
+    func unwind(downTo targetDepth: Int, keeping kept: [LocalID] = [], span: SourceSpan) {
+        var upper = pendingTemps.count
+        func end(from mark: Int) {
+            let ended = pendingTemps[mark..<upper].filter { !kept.contains($0) }
+            if !ended.isEmpty && !currentBlockTerminated { emit(.tempEnd(ended, span: span)) }
+            upper = mark
+        }
+        for depth in stride(from: scopeLocals.count - 1, through: targetDepth, by: -1) {
+            end(from: min(depth < tempMarks.count ? tempMarks[depth] : 0, upper))
+            emitScopeExit(depth: depth, span: span)
+        }
+        if targetDepth == 0 { end(from: 0) }
     }
 
     /// Leaves one scope: ends its locals, running each `defer` block after the
@@ -1030,9 +1050,7 @@ private final class FnLowerCtx {
             val = val.map { materialize($0, span: node.span) }
             rejectStranding("return", keeping: 0, at: node.span)
             let kept = val.map { keptTemps(of: $0) } ?? []
-            let ended = pendingTemps.filter { !kept.contains($0) }
-            if !ended.isEmpty { emit(.tempEnd(ended, span: node.span)) }
-            emitAllScopeExits(downTo: 0, span: node.span)
+            unwind(downTo: 0, keeping: kept, span: node.span)
             terminate(.returnValue(val?.operand, span: node.span))
             return nil
 
@@ -1046,7 +1064,7 @@ private final class FnLowerCtx {
                         at: node.span
                     )
                 }
-                emitAllScopeExits(downTo: target.scopeDepth, span: node.span)
+                unwind(downTo: target.scopeDepth, span: node.span)
                 terminate(.br(target.exitBlock))
             }
             return nil
@@ -1054,7 +1072,7 @@ private final class FnLowerCtx {
         case .continue(let label):
             rejectStranding("continue", keeping: 0, at: node.span)
             if let target = findLoopTarget(label: label) {
-                emitAllScopeExits(downTo: target.scopeDepth, span: node.span)
+                unwind(downTo: target.scopeDepth, span: node.span)
                 terminate(.br(target.headerBlock))
             }
             return nil
@@ -1503,8 +1521,7 @@ private final class FnLowerCtx {
             }
             let ev = lowerExpr(errExpr, mode: .sink)
             rejectStranding("throw", keeping: 0, at: node.span)
-            endTemporaries(from: 0, keeping: keptTemps(of: ev), span: node.span)
-            emitAllScopeExits(downTo: 0, span: node.span)
+            unwind(downTo: 0, keeping: keptTemps(of: ev), span: node.span)
             terminate(.throwErr(ev.operand, span: node.span))
             return LoweredValue(operand: .unit, type: builder.program.types.neverType)
 
@@ -1637,19 +1654,16 @@ private final class FnLowerCtx {
                 errorTypes[handler.error] = thrown
                 if views { emit(.loanDerive(dest: handler.error, from: source.loanFrom, span: span)) }
             }
-            // The temporaries that exist by now go first, on the way out (§5.5).
-            endTemporaries(from: handler.temps, span: span)
-            emitAllScopeExits(downTo: handler.depth, span: span)
+            unwind(downTo: handler.depth, span: span)
             terminate(.br(handler.dispatch))
         } else {
-            emitAllScopeExits(downTo: 0, span: span)
             var error: VILOperand? = nil
             if let type = fn.throwsType, builder.isNonescapingType(type, typeParamBounds: typeParamBounds) {
                 let carried = makeTemp(type: type, span: span)
                 if views { emit(.loanDerive(dest: carried, from: source.loanFrom, span: span)) }
                 error = .local(carried)
             }
-            endTemporaries(from: 0, keeping: error.map { if case .local(let id) = $0 { return [id] } else { return [] } } ?? [], span: span)
+            unwind(downTo: 0, keeping: error.map { if case .local(let id) = $0 { return [id] } else { return [] } } ?? [], span: span)
             terminate(.throwErr(error, span: span))
         }
 
@@ -1664,7 +1678,7 @@ private final class FnLowerCtx {
 
         // What the errors that arrive here view, whatever their type turns out to be.
         let slot = anchor("$error", depth: scopeDepth, span: span)
-        handlerStack.append((dispatchBB, scopeLocals.count, pendingLinear, slot, pendingTemps.count))
+        handlerStack.append((dispatchBB, scopeLocals.count, pendingLinear, slot))
         if let value = lowerBlock(body, expectedResult: wantRes) { forward([value]); derive(dst, from: [value], span: span) }
         handlerStack.removeLast()
         if !currentBlockTerminated { terminate(.br(mergeBB)) }

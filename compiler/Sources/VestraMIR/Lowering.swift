@@ -19,6 +19,7 @@ public final class MIRLowering {
         case function(SymbolID, Arguments)
         case deinitBody(SymbolID, Arguments)
         case dropGlue(TypeID)
+        case comparison(BinaryOp, TypeID)
     }
 
     let program: TypedProgram
@@ -97,6 +98,7 @@ public final class MIRLowering {
                 case .function(let symbol, let arguments): try lowerFunction(symbol, id, arguments)
                 case .deinitBody(let owner, let arguments): try lowerDeinit(owner, id, arguments)
                 case .dropGlue(let type): lowerGlue(type, id)
+                case .comparison(let op, let type): try lowerComparison(op, type, id)
                 }
             } catch let error as Unlowered {
                 diagnostics.error(.unimplemented, "code generation does not yet handle \(error.what)", at: error.span)
@@ -135,7 +137,7 @@ public final class MIRLowering {
         case .deinitBody(let owner, let found):
             origins[id] = .deinitBody(owner)
             arguments[id] = found
-        case .dropGlue: break
+        case .dropGlue, .comparison: break
         }
         out.functions.append(header(key, span: span))
         pending.append((key, id))
@@ -280,6 +282,15 @@ public final class MIRLowering {
             header.locals = [MIRLocal(type: .value(unit), kind: .result, span: span),
                              MIRLocal(type: .address(type, writable: true), kind: .parameter(0), span: span)]
             header.parameters = [MIRParameter(local: 1, byPointer: true)]
+            return header
+        case .comparison(_, let type):
+            var header = MIRFunction(
+                symbolName: "_Vcmp.\(out.functions.count)", convention: .vestra, result: program.types.boolType, span: span)
+            header.isNoPanic = true
+            header.locals = [MIRLocal(type: .value(program.types.boolType), kind: .result, span: span),
+                             MIRLocal(type: .address(type, writable: false), kind: .parameter(0), span: span),
+                             MIRLocal(type: .address(type, writable: false), kind: .parameter(1), span: span)]
+            header.parameters = [MIRParameter(local: 1, byPointer: true), MIRParameter(local: 2, byPointer: true)]
             return header
         case .dropGlue(let type):
             var header = MIRFunction(symbolName: "_Vdrop.\(out.functions.count)", convention: .vestra, result: unit, span: span)

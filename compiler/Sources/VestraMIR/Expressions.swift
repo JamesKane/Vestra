@@ -346,6 +346,21 @@ extension FunctionBuilder {
             return
         }
         let type = type(of: lhs)
+        if lowering.isCompound(type) && [.eq, .neq, .lt, .lte, .gt, .gte].contains(op) {
+            // Both are borrowed while they are compared.
+            let a = try argument(lhs, mode: .read, byPointer: true), b = try argument(rhs, mode: .read, byPointer: true)
+            let result = scratch(types.boolType, span)
+            let id = lowering.comparison(op == .neq ? .eq : op, type, span: span)
+            emit(.call(Call(callee: id, arguments: [a, b]), destination: .local(result)), span)
+            if op == .neq {
+                let other = scratch(types.boolType, span)
+                emit(.assign(.local(other), .unary(.logicalNot, .copy(.local(result)))), span)
+                if let destination { emit(.assign(destination, .use(.copy(.local(other)))), span) }
+            } else if let destination {
+                emit(.assign(destination, .use(.copy(.local(result)))), span)
+            }
+            return
+        }
         guard let kind = primitive(type), kind != .str, kind != .strConst else {
             if case .nominal(let sym, _) = types[type], sym == symbols.ptrSym || sym == symbols.mutPtrSym {} else {
                 throw Unlowered(span: span, what: "operators on this type")
@@ -525,7 +540,7 @@ extension FunctionBuilder {
     }
 
     /// One argument, as its parameter takes it (§9.7).
-    private mutating func argument(_ expr: ExprID, mode: ParamMode, byPointer pointer: Bool) throws -> Operand {
+    mutating func argument(_ expr: ExprID, mode: ParamMode, byPointer pointer: Bool) throws -> Operand {
         let span = ast.arena[expr].span
         switch mode {
         case .inout:

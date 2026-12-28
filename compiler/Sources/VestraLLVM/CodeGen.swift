@@ -668,7 +668,11 @@ public final class CodeGenerator {
             var tag = constant(wordType, 0)
             if shape.tagSize > 0 {
                 let narrow = load(intType(shape.tagSize * 8), base, shape.tagSize)
-                tag = shape.tagSize * 8 < target.pointerBits ? LLVMBuildZExt(builder, narrow, wordType, "") : narrow
+                // A raw value keeps its sign.
+                var signed = false
+                if case .nominal(let sym, _) = types[whole], case .enum(let e) = symbols[sym], let raw = e.rawType { signed = isSigned(raw) }
+                tag = shape.tagSize * 8 >= target.pointerBits ? narrow
+                    : signed ? LLVMBuildSExt(builder, narrow, wordType, "") : LLVMBuildZExt(builder, narrow, wordType, "")
             }
             put(tag)
         }
