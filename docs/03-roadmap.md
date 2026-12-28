@@ -6,7 +6,7 @@ This roadmap sequences `vestrac` into **8 incremental phases**. A core goal is t
 
 ## 3.0 Status and handoff (2026-12-28)
 
-**All eight phases have reached their exit criteria**, on branch `compiler-effects` at `ec75b3f`. The phase descriptions below are the original plan, kept as a record. On a fresh build of that commit, the 242 conformance programs that existed then and all 243 run tests pass. Three programs added since, `A140` to `A142`, wait for the rules of 2026-12-28, below. That commit includes the fixes from a late review of release optimization, `x86_64` fibers, the runtime helpers, compile-time evaluation and SIMD, which found real bugs. What is built, and how, is in [09-backend.md](09-backend.md) (its §9.12 is the list to trust) and `10-fibers.md`, on that branch.
+**All eight phases have reached their exit criteria.** The compiler branch `compiler-effects` was merged into `main` at `90d1ede`. The phase descriptions below are the original plan, kept as a record. On a fresh build of that commit, all 243 run tests pass, and 243 of 246 conformance programs: `A140` to `A142` wait for the rules of 2026-12-28, below. That commit includes the fixes from a late review of release optimization, `x86_64` fibers, the runtime helpers, compile-time evaluation and SIMD, which found real bugs. What is built, and how, is in [09-backend.md](09-backend.md) (its §9.12 is the list to trust) and [10-fibers.md](10-fibers.md).
 
 ### What is left in the compiler
 
@@ -31,10 +31,9 @@ This roadmap sequences `vestrac` into **8 incremental phases**. A core goal is t
 
 ### Where to start
 
-1. Merge `compiler-effects` and `main`.
-2. Review the wording named above, now that fibers can be run to test it.
-3. Run Linux programs.
-4. Ask the owner about dynamic linking.
+1. Review the wording named above, now that fibers can be run to test it.
+2. Run Linux programs.
+3. Ask the owner about dynamic linking.
 
 ### How to check the compiler
 
