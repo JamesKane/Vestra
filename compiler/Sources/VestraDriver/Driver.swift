@@ -33,6 +33,8 @@ public struct DriverOptions: Sendable {
     public var emitLLVM = false
     /// Stop at the object of a program without an operating system.
     public var emitObject = false
+    /// `-O0` to `-O3` or `-Oz`, over what the profile says.
+    public var optimization: String? = nil
     /// What `audit` was asked for; empty asks for everything.
     public var reports: [AuditReport] = []
 
@@ -83,6 +85,7 @@ public enum Driver {
         var output: String? = nil
         var panic: String? = nil
         var emitMIR = false, emitLLVM = false, emitObject = false
+        var optimization: String? = nil
         let builds = cmd == .build || cmd == .run
         var reports: [AuditReport] = []
         var i = 0
@@ -108,6 +111,9 @@ public enum Driver {
                 i += 1
             } else if builds && arg == "--emit-object" {
                 emitObject = true
+                i += 1
+            } else if builds && ["-O0", "-O1", "-O2", "-O3", "-Oz"].contains(arg) {
+                optimization = String(arg.dropFirst())
                 i += 1
             } else if builds && arg == "--emit-llvm" {
                 emitLLVM = true
@@ -159,6 +165,7 @@ public enum Driver {
         options.emitMIR = emitMIR
         options.emitLLVM = emitLLVM
         options.emitObject = emitObject
+        options.optimization = optimization
         options.reports = reports
         if let panic, !["abort", "hang", "reset"].contains(panic) {
             return DriverOptions(command: .error("`--panic` is `abort`, `hang` or `reset`"))
@@ -213,7 +220,7 @@ public enum Driver {
           audit [--unsafe] [--capabilities] [--asm] [--linkage] [--stack] <file.vst>...
                                                         Report what needs review (all but the stack, if none
                                                         is named)
-          build [-o <path>] [--panic <choice>] <file.vst>  Build a program
+          build [-o <path>] [--panic <choice>] <file.vst>  Build a program (also -O0..-O3, -Oz)
           run [--panic <choice>] <file.vst>             Build a program and run it
           version                                       Print compiler version
 

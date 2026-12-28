@@ -42,6 +42,10 @@ public final class CodeGenerator {
     var fiberRuntime: FiberRuntime?
     /// Whether what is being written runs on a fiber's stack.
     var inSuspending = false
+    /// Whether the module goes through an LLVM pipeline.
+    public var optimizing = false
+    /// Whether size comes before speed.
+    public var forSize = false
     /// Where the statement being written is, for a trap made while writing it.
     var currentSpan = SourceSpan(fileID: FileID(0), start: 0, end: 0)
     /// Whether what is written is part of a `@nofp` function in a build that
@@ -275,12 +279,27 @@ public final class CodeGenerator {
         }
         if let main = program.main { defineStart(main) }
         if runtimeSymbols { defineRuntimeSymbols() }
+        if optimizing { keepSuspending() }
         try module.verify()
     }
 
     struct Signature {
         var type: LLVMTypeRef
         var indirectResult: Bool
+    }
+
+    /// Each suspending function stays as it is, called or not: the stack need of
+    /// its frame is read from what is generated (§12.7).
+    private func keepSuspending() {
+        var kept: [LLVMValueRef?] = program.functions.enumerated()
+            .filter { $0.element.suspendLocal != nil && !$0.element.blocks.isEmpty && !$0.element.isShape }
+            .map { functions[$0.offset] }
+        guard !kept.isEmpty else { return }
+        let type = LLVMArrayType2(pointerType, UInt64(kept.count))
+        let list = LLVMAddGlobal(module.module, type, "llvm.compiler.used")!
+        LLVMSetInitializer(list, LLVMConstArray2(pointerType, &kept, UInt64(kept.count)))
+        LLVMSetLinkage(list, LLVMAppendingLinkage)
+        LLVMSetSection(list, "llvm.metadata")
     }
 
     func signature(of f: MIRFunction) -> Signature {
@@ -363,6 +382,21 @@ public final class CodeGenerator {
             attribute(function, functionIndex, "probe-stack", "inline-asm")
             attribute(function, functionIndex, "stack-probe-size", String(guardSize / 2))
         }
+        if optimizing {
+            // A suspending function is left as it is written: its frame holds
+            // what §12.7 counts, and no address of thread-local storage is kept
+            // across a switch.
+            if suspending {
+                attribute(function, functionIndex, "optnone")
+            } else if forSize && !target.triple.contains("-none-") {
+                // Without a system it makes a float remainder a call of
+                // `trunc`, which is not there.
+                attribute(function, functionIndex, "optsize")
+            }
+            // Without a system, no loop or comparison becomes a call of a
+            // library routine that is not there.
+            if target.triple.contains("-none-") || noFloat { attribute(function, functionIndex, "no-builtins", "") }
+        }
         if noFloat { attribute(function, functionIndex, "noimplicitfloat") }
         if !targetFeatures.isEmpty { attribute(function, functionIndex, "target-features", targetFeatures) }
     }
@@ -397,7 +431,11 @@ public final class CodeGenerator {
         functions.append(function)
         functionTypes.append(made.type)
         if f.returnsNever { attribute(function, functionIndex, "noreturn") }
-        if let section = f.section { LLVMSetSection(function, section) }
+        if let section = f.section {
+            LLVMSetSection(function, section)
+            // Its code stays where it is placed.
+            if optimizing && f.inline != "always" { attribute(function, functionIndex, "noinline") }
+        }
         setVisibility(function, f.visibility)
         if f.isWeak { LLVMSetLinkage(function, f.blocks.isEmpty ? LLVMExternalWeakLinkage : LLVMWeakAnyLinkage) }
         // A function's own list stands for the whole of the module's.

@@ -36,6 +36,24 @@ struct Build {
         var noFloat = false
         /// The `stack-factor` of the profile (§12.7).
         var stackFactor: UInt64 = 1
+        /// The `optimize` of the profile (§13.2).
+        var optimize: String? = nil
+    }
+
+    private func forSize(_ plan: Plan) -> Bool {
+        options.optimization.map { $0 == "Oz" } ?? (plan.optimize == "size")
+    }
+
+    /// The LLVM pipeline to run, if any. A release build is optimized for
+    /// speed unless its profile says otherwise.
+    private func pipeline(_ plan: Plan) -> String? {
+        // LLVM 23 has no `Oz` pipeline: it is `O2` over functions marked small.
+        if let level = options.optimization { return level == "O0" ? nil : "default<\(level == "Oz" ? "O2" : level)>" }
+        switch plan.optimize ?? (options.build.profile == "release" ? "speed" : "none") {
+        case "speed": return "default<O2>"
+        case "size": return "default<O2>"
+        default: return nil
+        }
     }
 
     /// Runs the command and returns the exit status.
@@ -73,13 +91,16 @@ struct Build {
             try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
             let links = plan.main == nil && !options.emitObject
             generator.noFloat = plan.noFloat
+            let passes = pipeline(plan)
+            generator.optimizing = passes != nil
+            generator.forSize = forSize(plan)
             try generator.generate(panicChoice: plan.panic, runtimeSymbols: links)
             if options.emitLLVM { print(module.printIR()) }
             let object = scratch.appendingPathComponent("\(plan.name).o").path
             let frames = FrameSizes()
             try module.emitObject(
                 to: object, targetTriple: plan.target.triple, features: generator.targetFeatures,
-                frames: generator.summaries.isEmpty && !reportsStack ? nil : frames)
+                passes: passes, frames: generator.summaries.isEmpty && !reportsStack ? nil : frames)
             var objects = [object]
             if reportsStack {
                 return try stackReport(generator, frames, program, plan, scratch) ? report(0) : report(1)
@@ -432,6 +453,7 @@ struct Build {
             panic: image.panic.flatMap(PanicChoice.init(rawValue:)), names: names, name: image.name,
             entry: image.entry, objects: image.objects.map { graph.root.config.root + "/" + $0 },
             linkerScript: image.linkerScript.map { graph.root.config.root + "/" + $0 }, noFloat: graph.root.noFloat,
-            stackFactor: graph.root.stackFactors[options.build.profile] ?? 1)
+            stackFactor: graph.root.stackFactors[options.build.profile] ?? 1,
+            optimize: graph.root.optimize[options.build.profile])
     }
 }

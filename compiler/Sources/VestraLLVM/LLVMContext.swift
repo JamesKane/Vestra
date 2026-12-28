@@ -99,6 +99,7 @@ public final class LLVMModuleContext {
         cpu: String = "generic",
         features: String = "",
         optLevel: LLVMCodeGenOptLevel = LLVMCodeGenLevelDefault,
+        passes: String? = nil,
         frames: FrameSizes? = nil
     ) throws {
         frames?.listen(to: context)
@@ -135,6 +136,17 @@ public final class LLVMModuleContext {
         let dataLayout = LLVMCreateTargetDataLayout(machine)
         defer { LLVMDisposeTargetData(dataLayout) }
         LLVMSetModuleDataLayout(module, dataLayout)
+
+        if let passes {
+            let options = LLVMCreatePassBuilderOptions()
+            defer { LLVMDisposePassBuilderOptions(options) }
+            if let error = LLVMRunPasses(module, passes, machine, options) {
+                let message = LLVMGetErrorMessage(error)!
+                defer { LLVMDisposeErrorMessage(message) }
+                throw LLVMBackendError.emissionFailed(String(cString: message))
+            }
+            try verify()
+        }
 
         var emitError: UnsafeMutablePointer<CChar>? = nil
         let status = outputPath.withCString { cPath in

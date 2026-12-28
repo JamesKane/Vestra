@@ -7,6 +7,10 @@
     // probes: large        the frame of this function is touched in steps
     // error: text          does not build, and says this; several, several headers
     // factor: 4            built as a package whose profile has this `stack-factor`
+    // debug-only           what it prints depends on `cfg.profile`
+
+Each program is built and run in both profiles; a `release` build goes through
+LLVM's optimization passes. Probes are looked for in the debug build alone.
 
 Each program is also compiled without an operating system, where it may leave
 undefined only what it declares and what SPEC §13 lets the compiler call.
@@ -116,8 +120,8 @@ def calls_only(ir: str, disassembly: str, prefix: str = "") -> list:
     return problems
 
 
-def freestanding(vestrac: str, source: pathlib.Path, scratch: str, arch: str = "aarch64") -> list:
-    package = pathlib.Path(scratch, f"free-{arch}-{source.stem}")
+def freestanding(vestrac: str, source: pathlib.Path, scratch: str, arch: str = "aarch64", flags=()) -> list:
+    package = pathlib.Path(scratch, f"free-{arch}{''.join(flags)}-{source.stem}")
     package.mkdir()
     text = source.read_text()
     (package / "Vestra.toml").write_text(MANIFEST.format(name=source.stem).replace("aarch64", arch))
@@ -125,7 +129,7 @@ def freestanding(vestrac: str, source: pathlib.Path, scratch: str, arch: str = "
     made = package / "out.o"
     built = subprocess.run(
         [vestrac, "build", "--package", str(package), "--target", f"{arch}-freestanding", "--emit-object",
-         "--emit-llvm", "-o", str(made)],
+         "--emit-llvm", "-o", str(made), *flags],
         capture_output=True, text=True)
     if built.returncode != 0:
         return [f"does not build without a system\n{built.stderr}{built.stdout}"]
@@ -268,15 +272,17 @@ def effects(vestrac: str, here: pathlib.Path, scratch: str, driver: pathlib.Path
     (package / "Vestra.toml").write_text(
         '[package]\nname = "probe"\n\n[modules]\n"probe.fx" = ["fx.vst"]\n"probe.driver" = ["driver.vst"]\n\n'
         '[[image]]\nname = "probe"\nkind = "program"\ntargets = ["aarch64-macos"]\nmain = "probe.driver.main"\n'
-        'panic = "abort"\n\n[profile.debug]\nstack-factor = 4\n')
+        'panic = "abort"\n\n[profile.debug]\nstack-factor = 4\n\n[profile.release]\nstack-factor = 4\n')
     binary = str(package / "out")
-    built = subprocess.run([vestrac, "build", "--package", str(package), "-o", binary], capture_output=True, text=True)
-    if built.returncode != 0:
-        return [f"does not build\n{built.stderr}{built.stdout}"]
     lines = [one.split(":", 1)[1].removeprefix(" ") for one in body.splitlines() if one.startswith("// stdout:")]
-    ran = subprocess.run([binary], capture_output=True, text=True, timeout=20)
-    if ran.returncode != 0 or ran.stdout.splitlines() != lines:
-        return [f"status {ran.returncode}, {ran.stderr!r}, output {ran.stdout.splitlines()}\n  expected {lines}"]
+    for flags in [(), ("--release",)]:
+        built = subprocess.run(
+            [vestrac, "build", "--package", str(package), "-o", binary, *flags], capture_output=True, text=True)
+        if built.returncode != 0:
+            return [f"{' '.join(flags)} does not build\n{built.stderr}{built.stdout}"]
+        ran = subprocess.run([binary], capture_output=True, text=True, timeout=20)
+        if ran.returncode != 0 or ran.stdout.splitlines() != lines:
+            return [f"{' '.join(flags)} status {ran.returncode}, {ran.stderr!r}, output {ran.stdout.splitlines()}\n  expected {lines}"]
     return []
 
 
@@ -318,33 +324,40 @@ def main() -> int:
                     failed += 1
                     print(f"{source.stem}: " + "\n  ".join(problems))
                 continue
-            built = subprocess.run([vestrac, "build", "-o", binary, str(source)], capture_output=True, text=True)
-            if built.returncode != 0:
-                print(f"{source.stem}: does not build\n{built.stderr}{built.stdout}")
-                failed += 1
-                continue
-            ran = subprocess.run([binary], capture_output=True, text=True, timeout=20)
             problems = []
-            if trap is None:
-                if ran.returncode != status:
-                    problems.append(f"status {ran.returncode}, expected {status}")
-            else:
-                said = f"panic at {source.name}:{trap}\n"
-                if ran.returncode != -6 or ran.stderr != said:
-                    problems.append(f"status {ran.returncode} and {ran.stderr!r}, expected an abort and {said!r}")
-            if ran.stdout.splitlines() != lines:
-                problems.append(f"output {ran.stdout.splitlines()}\n  expected {lines}")
-            for name in probes:
-                problems += probed(binary, name)
-            problems += freestanding(vestrac, source, scratch)
-            if "func nf_" in source.read_text():
-                # `--macho` names what a stub leads to.
-                problems += expanded(disassemble(binary, "--macho"))
-            if "using Suspend" in source.read_text():
-                problems += freestanding(vestrac, source, scratch, "riscv64")
-                shown = subprocess.run(
-                    [vestrac, "build", "--emit-llvm", "-o", binary, str(source)], capture_output=True, text=True)
-                problems += calls_only(shown.stdout, disassemble(binary), "_")
+            text = source.read_text()
+            profiles = [()] if "// debug-only" in text else [(), ("--release",)]
+            for flags in profiles:
+                built = subprocess.run(
+                    [vestrac, "build", "-o", binary, str(source), *flags], capture_output=True, text=True)
+                if built.returncode != 0:
+                    problems.append(f"{' '.join(flags)} does not build\n{built.stderr}{built.stdout}")
+                    continue
+                ran = subprocess.run([binary], capture_output=True, text=True, timeout=20)
+                found = []
+                if trap is None:
+                    if ran.returncode != status:
+                        found.append(f"status {ran.returncode}, expected {status}")
+                else:
+                    said = f"panic at {source.name}:{trap}\n"
+                    if ran.returncode != -6 or ran.stderr != said:
+                        found.append(f"status {ran.returncode} and {ran.stderr!r}, expected an abort and {said!r}")
+                if ran.stdout.splitlines() != lines:
+                    found.append(f"output {ran.stdout.splitlines()}\n  expected {lines}")
+                if not flags:
+                    for name in probes:
+                        found += probed(binary, name)
+                found += freestanding(vestrac, source, scratch, flags=flags)
+                if "func nf_" in text:
+                    # `--macho` names what a stub leads to.
+                    found += expanded(disassemble(binary, "--macho"))
+                if "using Suspend" in text:
+                    found += freestanding(vestrac, source, scratch, "riscv64", flags)
+                    shown = subprocess.run(
+                        [vestrac, "build", "--emit-llvm", "-o", binary, str(source), *flags],
+                        capture_output=True, text=True)
+                    found += calls_only(shown.stdout, disassemble(binary), "_")
+                problems += [f"{' '.join(flags)} {one}" if flags else one for one in found]
             if problems:
                 failed += 1
                 print(f"{source.stem}: " + "\n  ".join(problems))

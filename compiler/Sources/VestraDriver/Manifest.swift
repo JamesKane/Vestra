@@ -36,6 +36,8 @@ struct Package {
     var noFloat = false
     /// What a profile multiplies every stack budget by (§12.7).
     var stackFactors: [String: UInt64] = [:]
+    /// The `optimize` of each profile that says.
+    var optimize: [String: String] = [:]
     var span: SourceSpan
 }
 
@@ -263,6 +265,7 @@ private struct ManifestReader {
                 if let o = string(profile["optimize"], "`optimize`"), !["none", "size", "speed"].contains(o) {
                     error("`optimize` is \"none\", \"size\" or \"speed\"", profile["optimize"]!.offset)
                 }
+                if let o = profile["optimize"].flatMap({ string($0, "`optimize`") }) { package.optimize[key] = o }
                 _ = boolean(profile["debug-info"], "`debug-info`")
                 if let factor = positive(profile["stack-factor"], "`stack-factor`") { package.stackFactors[key] = UInt64(factor) }
             }
