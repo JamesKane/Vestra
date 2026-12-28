@@ -8,6 +8,11 @@ public enum AuditReport: String, CaseIterable, Sendable {
     case capabilities
     case asm
     case linkage
+    /// Reported only where asked for: it needs the code of the whole program.
+    case stack
+
+    /// What `audit` reports when nothing is named.
+    static var unnamed: [AuditReport] { [.unsafe, .capabilities, .asm, .linkage] }
 }
 
 /// A read-only walk over a program that has passed the check. It reads the syntax
@@ -42,6 +47,8 @@ struct Audit {
             case .capabilities: lines = capabilityReport()
             case .asm: lines = asmReport()
             case .linkage: lines = linkageReport()
+            // `Build` writes it, from the code.
+            case .stack: continue
             }
             out.append("== \(report.rawValue) ==")
             out += lines.isEmpty ? ["(none)"] : lines

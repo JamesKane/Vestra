@@ -53,6 +53,16 @@ public final class CodeGenerator {
 
     public func size(_ type: TypeID) -> Int { properties.size(type) }
 
+    /// What destroys what is at `place`, if anything does.
+    public func glue(_ place: MIRPlace, in function: MIRFunction) -> InstanceID? {
+        var type = function.locals[place.localID].type.type
+        for step in place.path { type = properties.type(of: step, in: type) }
+        return program.dropGlue[type]
+    }
+
+    /// The name of an instance in the object.
+    public func symbol(of instance: InstanceID) -> String { symbolName(of: functions[instance]) }
+
     var types: TypeTable { properties.types }
     var symbols: SymbolTable { properties.symbols }
     var pointerBytes: Int { target.pointerBytes }

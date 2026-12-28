@@ -152,3 +152,22 @@ struct AuditTests {
         #expect(Driver.run(arguments: ["audit", "--unsafe", file.path]) == 1)
     }
 }
+
+@Suite("Audit of the stack")
+struct StackAuditTests {
+    @Test("Suspending and ordinary functions are both listed from their code")
+    func listsFrames() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("vestra-\(UUID().uuidString).vst")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try """
+        module a
+        func one() -> Int { 1 }
+        func wait() using Suspend { Fiber.pause() }
+        func main() {
+            let body = { wait() }
+            _ = stackSize(of: body) + one()
+        }
+        """.write(to: file, atomically: true, encoding: .utf8)
+        #expect(Driver.run(arguments: ["audit", "--stack", file.path]) == 0)
+    }
+}

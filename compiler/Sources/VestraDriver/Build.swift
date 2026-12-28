@@ -13,6 +13,8 @@ struct Build {
     let options: DriverOptions
     let sources = SourceManager()
     let diagnostics = DiagnosticEngine()
+    /// `audit --stack`: print what stack each function takes and link nothing.
+    var reportsStack = false
 
     /// What a checked program starts at and how it is built.
     private struct Plan {
@@ -77,8 +79,11 @@ struct Build {
             let frames = FrameSizes()
             try module.emitObject(
                 to: object, targetTriple: plan.target.triple, features: generator.targetFeatures,
-                frames: generator.summaries.isEmpty ? nil : frames)
+                frames: generator.summaries.isEmpty && !reportsStack ? nil : frames)
             var objects = [object]
+            if reportsStack {
+                return try stackReport(generator, frames, program, plan, scratch) ? report(0) : report(1)
+            }
             if !generator.summaries.isEmpty {
                 guard let data = try needs(of: generator, frames, program, plan, scratch) else { return report(1) }
                 objects += data
@@ -158,6 +163,72 @@ struct Build {
         let object = scratch.appendingPathComponent("\(plan.name).needs.o").path
         try module.emitObject(to: object, targetTriple: plan.target.triple, features: generator.targetFeatures)
         return [object]
+    }
+
+    /// Writes what `audit --stack` lists (§9.1); false if the program is in error.
+    private func stackReport(
+        _ generator: CodeGenerator, _ frames: FrameSizes, _ program: MIRProgram, _ plan: Plan, _ scratch: URL
+    ) throws -> Bool {
+        var needs: [InstanceID: Need] = [:]
+        var solver = StackNeeds(
+            summaries: generator.summaries, frames: frames.sizes, savedSize: generator.savedSize,
+            factor: Int(clamping: plan.stackFactor))
+        if !generator.summaries.isEmpty {
+            // Which also reports recursion and what is over its budget.
+            guard try self.needs(of: generator, frames, program, plan, scratch) != nil else { return false }
+            needs = try solver.solve()
+        }
+        print("== stack ==")
+        print("(Depths leave out failed checks and the helpers the compiler calls.)")
+        // `nil` where it is not known: a call through a value, a foreign
+        // function or recursion.
+        var depths: [InstanceID: Int?] = [:]
+        var entered: Set<InstanceID> = []
+        func depth(_ id: InstanceID) -> Int? {
+            if let found = depths[id] { return found }
+            let function = program.functions[id]
+            guard !function.blocks.isEmpty, entered.insert(id).inserted else { return nil }
+            defer { entered.remove(id) }
+            var deepest = 0
+            var known = true
+            for block in function.blocks {
+                for (statement, _) in block.statements {
+                    var callee: InstanceID? = nil
+                    switch statement {
+                    case .call(let call, _):
+                        let operation = program.functions[call.callee].fiber
+                        if call.code != nil || operation == .resume { known = false }
+                        else if operation == nil { callee = call.callee }
+                    case .drop(let place):
+                        callee = generator.glue(place, in: function)
+                    default:
+                        break
+                    }
+                    if let callee {
+                        if let below = depth(callee) { deepest = max(deepest, below) } else { known = false }
+                    }
+                }
+            }
+            // A function that was inlined away has no frame of its own.
+            let made = known ? deepest + (frames.sizes[generator.symbol(of: id)] ?? 0) : nil
+            depths[id] = .some(made)
+            return made
+        }
+        for id in program.functions.indices where !program.functions[id].blocks.isEmpty {
+            let symbol = generator.symbol(of: id)
+            guard let frame = frames.sizes[symbol] else { continue }
+            if let need = needs[id] {
+                var line = "\(readable(symbol)): frame \(frame), needs \(need.own)"
+                for (source, value) in need.sources.sorted(by: { $0.key < $1.key }) {
+                    line += ", or \(value) plus the need of suspending value \(source + 1)"
+                }
+                print(line)
+                print("    " + chain([.function(id)] + need.chain, program, generator, solver))
+            } else {
+                print("\(readable(symbol)): frame \(frame), depth \(depth(id).map { String($0) } ?? "unknown")")
+            }
+        }
+        return true
     }
 
     /// Whether every need fits the budget declared for it; each that does not is

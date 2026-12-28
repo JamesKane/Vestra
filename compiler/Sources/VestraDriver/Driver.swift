@@ -210,8 +210,9 @@ public enum Driver {
           check [--lib <file.vst>]... <file.vst>...     Type- and safety-check Vestra sources
           dump-ast [--lib <file.vst>]... <file.vst>...  Parse and print AST for Vestra sources
           dump-vil [--lib <file.vst>]... <file.vst>...  Lower and print VIL CFG for Vestra sources
-          audit [--unsafe] [--capabilities] [--asm] [--linkage] <file.vst>...
-                                                        Report what needs review (all, if none is named)
+          audit [--unsafe] [--capabilities] [--asm] [--linkage] [--stack] <file.vst>...
+                                                        Report what needs review (all but the stack, if none
+                                                        is named)
           build [-o <path>] [--panic <choice>] <file.vst>  Build a program
           run [--panic <choice>] <file.vst>             Build a program and run it
           version                                       Print compiler version
@@ -235,11 +236,21 @@ public enum Driver {
         var checked: Checked? = nil
         let status = runCheck(options: options) { checked = $0 }
         guard status == 0, let checked else { return status == 0 ? 1 : status }
-        let reports = options.reports.isEmpty ? AuditReport.allCases : options.reports
-        let (text, problems) = Audit(asts: checked.asts, sources: checked.sources, typed: checked.typed).render(reports)
-        print(text, terminator: "")
-        for problem in problems { fputs("error[audit]: \(problem)\n", stderr) }
-        return problems.isEmpty ? 0 : 1
+        let reports = options.reports.isEmpty ? AuditReport.unnamed : options.reports
+        var found = 0 as Int32
+        if reports != [.stack] {
+            let (text, problems) = Audit(asts: checked.asts, sources: checked.sources, typed: checked.typed).render(reports)
+            print(text, terminator: "")
+            for problem in problems { fputs("error[audit]: \(problem)\n", stderr) }
+            if !problems.isEmpty { found = 1 }
+        }
+        if reports.contains(.stack) {
+            fflush(stdout)
+            var build = Build(options: options)
+            build.reportsStack = true
+            found = max(found, build.execute(run: false))
+        }
+        return found
     }
 
     private static func runPackageCheck(_ directory: String, options: DriverOptions, then: (Checked) -> Void) -> Int32 {
