@@ -1,0 +1,15 @@
+module trapbitsassign
+
+// trap: 13
+// A value too wide for a `@bits` field (§9.1).
+@repr(packed) struct R { @bits(3) var a: UInt8; @bits(4) var s: Int8; @bits(1) var p: Bool }
+
+func v(_ x: UInt8) -> UInt8 { x }
+func n(_ x: Int8) -> Int8 { x }
+
+func main() -> Int32 {
+    // Safety: none.
+    var r = R(a: 1, s: 0, p: false)
+    r.a = v(8)
+    return 0
+}

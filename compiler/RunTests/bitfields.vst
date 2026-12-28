@@ -1,0 +1,62 @@
+module bitfields
+
+// exit: 0
+// stdout: ok
+
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+enum Mode: UInt8 {
+    case off = 0
+    case read = 1
+    case write = 2
+    case both = 3
+}
+
+@repr(packed) struct Reg {
+    @bits(3) var a: UInt8
+    @bits(5) var b: UInt8
+    @bits(1) var f: Bool
+    @bits(2) var mode: Mode
+    @bits(13) var wide: UInt32
+    @bits(4) var s: Int8
+    @bits(33) var long: UInt64
+    var tail: UInt8
+}
+
+func v(_ x: UInt8) -> UInt8 { x }
+func n(_ x: Int8) -> Int8 { x }
+
+struct Holder {
+    var reg: Reg
+    var after: UInt8
+}
+
+func main() -> Int32 {
+    var h = Holder(reg: Reg(a: 1, b: 2, f: true, mode: .write, wide: 5000, s: -3, long: 0x1_2345_6789, tail: 200), after: 99)
+    if h.reg.a != 1 || h.reg.b != 2 || !h.reg.f || h.reg.wide != 5000 { return 1 }
+    if h.reg.s != -3 || h.reg.long != 0x1_2345_6789 || h.reg.tail != 200 || h.after != 99 { return 2 }
+    h.reg.a = v(7)
+    h.reg.mode = .both
+    h.reg.s = n(-8)
+    h.reg.wide = 8191
+    h.reg.f = false
+    if h.reg.a != 7 || h.reg.b != 2 || h.reg.f || h.reg.wide != 8191 || h.reg.s != -8 { return 3 }
+    if h.reg.long != 0x1_2345_6789 || h.reg.tail != 200 { return 4 }
+    h.reg.b += v(3)
+    h.reg.s &= n(3)
+    if h.reg.b != 5 || h.reg.s != 0 { return 5 }
+    match h.reg.mode {
+    case .both: _ = 0
+    default: return 6
+    }
+    var r = h.reg
+    r.a = v(0)
+    if h.reg.a != 7 || r.a != 0 || r.b != 5 { return 7 }
+    // Safety: putchar only writes a byte.
+    with Extern {
+        _ = putchar(111)
+        _ = putchar(107)
+        _ = putchar(10)
+    }
+    return 0
+}

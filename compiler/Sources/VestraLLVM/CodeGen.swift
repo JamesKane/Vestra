@@ -42,6 +42,8 @@ public final class CodeGenerator {
     var fiberRuntime: FiberRuntime?
     /// Whether what is being written runs on a fiber's stack.
     var inSuspending = false
+    /// Where the statement being written is, for a trap made while writing it.
+    var currentSpan = SourceSpan(fileID: FileID(0), start: 0, end: 0)
     /// Whether what is written is part of a `@nofp` function in a build that
     /// is not all so: it expands its copies and comparisons (§12.3).
     var expandsCopies = false
@@ -692,6 +694,8 @@ public final class CodeGenerator {
         var result: LLVMValueRef?
         var suspending = false
         var needs: SuspendingValues? = nil
+        /// The slots that stand for the `@bits` fields a statement writes.
+        var fieldSlots: [MIRPlace: LLVMValueRef] = [:]
     }
 
     /// Room in the frame. It is made in the first block, whatever asks: made
@@ -794,6 +798,13 @@ public final class CodeGenerator {
     }
 
     func address(of place: MIRPlace, _ frame: Frame) -> (LLVMValueRef, TypeID) {
+        if let slot = frame.fieldSlots[place] { return (slot, properties.type(of: place, in: frame.function)) }
+        // What is read of a `@bits` field is a copy (§6.3).
+        if let (parent, field) = bitFieldPlace(place, frame) {
+            let slot = alloca(size(field.type), alignment(field.type))
+            loadBits(field, from: address(of: parent, frame).0, into: slot)
+            return (slot, field.type)
+        }
         let base: LLVMValueRef
         switch place.base {
         case .local(let l): base = frame.slots[l]
@@ -959,7 +970,10 @@ public final class CodeGenerator {
         LLVMBuildBr(builder, frame.blocks[0])
         for (id, block) in f.blocks.enumerated() {
             LLVMPositionBuilderAtEnd(builder, frame.blocks[id])
-            for (statement, _) in block.statements { emit(statement, frame) }
+            for (statement, span) in block.statements {
+                currentSpan = span
+                emit(statement, frame)
+            }
             emit(block.terminator, block.span, frame)
         }
     }
@@ -968,6 +982,18 @@ public final class CodeGenerator {
         if frame.suspending && needsWorker(statement, frame) {
             onWorker(statement, frame)
             return
+        }
+        var frame = frame
+        var stores: [(MIRPlace, BitField, LLVMValueRef)] = []
+        for place in written(by: statement) where frame.fieldSlots[place] == nil {
+            guard let (parent, field) = bitFieldPlace(place, frame) else { continue }
+            let slot = alloca(size(field.type), alignment(field.type))
+            loadBits(field, from: address(of: parent, frame).0, into: slot)
+            frame.fieldSlots[place] = slot
+            stores.append((parent, field, slot))
+        }
+        defer {
+            for (parent, field, slot) in stores { storeBits(field, from: slot, into: address(of: parent, frame).0, frame) }
         }
         switch statement {
         case .assign(let place, let rvalue):
@@ -1347,6 +1373,12 @@ public final class CodeGenerator {
                 let fields = properties.fields(of: whole)
                 let room = aligned(destination, atMost: alignment(whole))
                 for (i, part) in parts.enumerated() {
+                    if !isTuple, let bits = bitField(i, of: whole) {
+                        let slot = alloca(size(bits.type), alignment(bits.type))
+                        emit(.use(part), into: slot, bits.type, frame)
+                        storeBits(bits, from: slot, into: destination, frame)
+                        continue
+                    }
                     let here = offset(of: isTuple ? .tupleElement(i) : .field(i), in: whole)
                     let field = gep(destination, here)
                     let known = min(room, divisor(here))
