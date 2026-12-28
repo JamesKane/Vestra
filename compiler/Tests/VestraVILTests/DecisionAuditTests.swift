@@ -284,4 +284,21 @@ struct DecisionAuditTests {
     func conformanceIsExact(_ program: String) {
         #expect(diagnose(program).count == 1)
     }
+
+    @Test("An array, tuple or Optional is not converted element by element (§9)", arguments: [
+        "func f() { let t = (1, 2)\n let u: (Int?, Int) = t }",
+        "func f() { let t = [1, 2]\n let u: [2]Int? = t }",
+        "func g(_ x: (Int?, Int)) {}\nfunc f(_ t: (Int, Int)) { g(t) }",
+    ])
+    func noElementwise(_ program: String) {
+        #expect(diagnose(program).count == 1)
+    }
+
+    @Test("A literal takes its parts' types from its context (§9)", arguments: [
+        "func f(_ a: Int) { let x: ((Int8?, Int), Int)? = ((1, a), 2)\n let y: [2]Int?? = [a, nil]\n let z: [2]Int? = [a; 2] }",
+        "func g[T](_ x: (T, Int?)) {}\nstruct S[T] { var p: (T, Int?) }\nfunc f(_ a: Int) -> (Int?, Int) { g((a, a))\n let s = S(p: (a, a))\n return (a, a) }",
+    ])
+    func literalsSettle(_ program: String) {
+        #expect(diagnose(program) == [])
+    }
 }

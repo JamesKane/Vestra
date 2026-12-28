@@ -519,8 +519,9 @@ extension TypeChecker {
             exprTypes[currentFile]?[args[i].expr] = settled
             for (v, filled) in inferredSubst where filled == .type(argTy) { inferredSubst[v] = .type(settled) }
         }
-        for (i, argTy) in argTypes.sorted(by: { $0.key < $1.key }) {
+        for (i, inferredFrom) in argTypes.sorted(by: { $0.key < $1.key }) {
             let finalParamTy = rules.substitute(fnParams[slots[i]].type, with: inferredSubst)
+            let argTy = settleLiteral(args[i].expr, inferredFrom, as: finalParamTy)
             if fnParams[slots[i]].mode == .inout, !isLendable(argTy, asInout: finalParamTy) {
                 diagnostics.error(.typeMismatch, "an `inout` argument has exactly the parameter's type: `\(types.format(argTy, symbols: symbols))` cannot be lent as `\(types.format(finalParamTy, symbols: symbols))`, which could be written back (§5.1)", at: args[i].span)
                 continue
@@ -935,8 +936,10 @@ extension TypeChecker {
                 checked.append((arg, field, argTy))
             }
             for (v, known) in hint where inferred[v] == nil { inferred[v] = known }
-            for (arg, field, argTy) in checked {
-                checkAssignable(from: argTy, to: rules.substitute(field.type, with: inferred), at: arg.span)
+            for (arg, field, inferredFrom) in checked {
+                let wanted = rules.substitute(field.type, with: inferred)
+                let argTy = settleLiteral(arg.expr, inferredFrom, as: wanted)
+                checkAssignable(from: argTy, to: wanted, at: arg.span)
                 checkBitsStore(arg.expr, into: field)
             }
             let missing = s.fields.map(\.name).filter { !providedFields.contains($0) }

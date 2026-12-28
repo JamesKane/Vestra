@@ -296,11 +296,11 @@ extension TypeChecker {
         }
         // Array compatibility
         if case .array(let e1, let c1) = types[src], case .array(let e2, let c2) = types[dst] {
-            return c1 == c2 && isAssignable(from: e1, to: e2)
+            return c1 == c2 && isSameType(e1, e2)
         }
         // Tuple compatibility
         if case .tuple(let e1) = types[src], case .tuple(let e2) = types[dst], e1.count == e2.count {
-            return zip(e1, e2).allSatisfy { isAssignable(from: $0, to: $1) }
+            return zip(e1, e2).allSatisfy { isSameType($0, $1) }
         }
         // Function compatibility (§8.2, §9).
         if case .closure(let index) = types[src] {
