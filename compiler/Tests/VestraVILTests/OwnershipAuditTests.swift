@@ -508,4 +508,11 @@ struct OwnershipAuditTests {
         #expect(accepted(base + "func use() { let p = P(a: 1)\n p.show() }"))
         #expect(!accepted("func note() {}\ncomptime func g() { note() }"))
     }
+
+    @Test("A temporary counts in a stack need (§12.7)")
+    func temporaryStackNeed() {
+        let base = "func tick() using Suspend -> Int { Fiber.pause()\n 1 }\nfunc take(_ a: [100000]UInt8, _ b: Int) {}\nprotocol W { @stack(max: 64) func go() using Suspend }\nstruct Z {}\n"
+        #expect(!accepted(base + "extension Z: W { func go() using Suspend { take([0; 100000], tick()) } }"))
+        #expect(accepted(base + "extension Z: W { func go() using Suspend { take([0; 100000], 1)\n _ = tick() } }"))
+    }
 }

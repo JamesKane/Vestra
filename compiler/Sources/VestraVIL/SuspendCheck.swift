@@ -82,11 +82,18 @@ struct SuspendCheck {
             kept.insert(id)
             for case .place(let place) in (loans.locals[id]?.bound ?? []).map(\.source) { kept.insert(place.root) }
         }
+        // A temporary that only stands for a borrow of something is no storage of
+        // its own. Any other counts until it is taken over or destroyed (§12.7).
+        let borrows = Set(fn.blocks.flatMap(\.instructions).compactMap { inst -> LocalID? in
+            if case .loanBorrow(let dest, _, _, _) = inst { return dest }
+            return nil
+        })
         return kept.reduce(0) { total, id in
             let local = fn.locals[id.rawValue]
             switch local.kind {
             // A `read` or `inout` parameter is the caller's storage.
-            case .param(mode: .read), .param(mode: .inout), .closureCapture, .temp: return total
+            case .param(mode: .read), .param(mode: .inout), .closureCapture: return total
+            case .temp where borrows.contains(id): return total
             default: return total + (program.rules.layout(of: local.type)?.size ?? 0)
             }
         }

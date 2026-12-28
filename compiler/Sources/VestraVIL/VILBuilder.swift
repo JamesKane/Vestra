@@ -1522,6 +1522,7 @@ private final class FnLowerCtx {
                 elemIsNil.append(ev.isNilLiteral)
             }
             let tmp = makeTemp(type: ty, span: node.span)
+            emit(.initPlace(Place(root: tmp), value: .unit, isNilInit: false, span: node.span))
             for (idx, isNil) in elemIsNil.enumerated() {
                 emit(.arrayInitElement(Place(root: tmp, projections: [.constIndex(idx)]), isNil: isNil, span: node.span))
             }
@@ -1539,6 +1540,8 @@ private final class FnLowerCtx {
                 builder.diagnostics.error(.typeMismatch, "a repeat literal takes an implicitly copyable value or a `const` (§11)", at: ast.arena[valExpr].span)
             }
             let tmp = makeTemp(type: ty, span: node.span)
+            // The temporary holds the array from here, as a stack need counts it (§12.7).
+            emit(.initPlace(Place(root: tmp), value: .unit, isNilInit: false, span: node.span))
             derive(tmp, from: [v], span: node.span)
             return LoweredValue(operand: .local(tmp), type: ty, localID: tmp, isNilLiteral: v.isNilLiteral)
 
