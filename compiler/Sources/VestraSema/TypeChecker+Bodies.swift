@@ -263,6 +263,14 @@ extension TypeChecker {
                     at: st.span
                 )
             }
+            // A fiber may leave a value there and go on on another thread.
+            if isThreadLocal && !rules.conforms(expected, to: symbols.sendableProtoSym, typeParamBounds: typeParamBounds) {
+                diagnostics.error(
+                    .typeMismatch,
+                    "`@thread_local static` `\(st.name)` must have a `Sendable` type, found `\(types.format(expected, symbols: symbols))` (§4.3)",
+                    at: st.span
+                )
+            }
             if let capName = rules.firstHeldStructCapability(in: expected) {
                 diagnostics.error(
                     .forbiddenCapability,

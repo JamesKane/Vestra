@@ -963,7 +963,16 @@ private final class FnLowerCtx {
         case .assign(let targetExpr, let op, let valueExpr):
             // §5.6: Evaluate LHS sub-expressions first, then RHS, then store.
             let targetPlace = lowerLValuePlace(targetExpr)
+            // `p op= e` is `p = p op e`: what is not copied is borrowed until then (§5.6).
+            var held: LocalID? = nil
+            if op != .assign, let place = targetPlace,
+               !builder.isImplicitlyCopyable(exprType(targetExpr), typeParamBounds: typeParamBounds) {
+                let borrow = makeTemp(type: exprType(targetExpr), span: ast.arena[targetExpr].span)
+                emit(.loanBorrow(dest: borrow, place: place, mode: .read, span: ast.arena[targetExpr].span))
+                held = borrow
+            }
             let rhsVal = lowerExpr(valueExpr, mode: .sink)
+            if let held { emit(.loanUse(held, span: node.span)) }
             if op != .assign {
                 let binary: BinaryOp? = switch op {
                 case .divAssign: .div

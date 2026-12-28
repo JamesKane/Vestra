@@ -550,6 +550,16 @@ extension TypeChecker {
                 }
             }
         }
+        // No declaration of a module, of any kind, takes one.
+        for id in ast.declarations {
+            let node = ast.arena[id]
+            switch node.kind {
+            case .function(let d): check(d.name, "function", at: node.span)
+            case .const(let d): check(d.name, "constant", at: node.span)
+            case .static(let d): check(d.name, "`static`", at: node.span)
+            default: break
+            }
+        }
         for node in ast.arena.decls {
             switch node.kind {
             case .function(let d): check(d.generics)

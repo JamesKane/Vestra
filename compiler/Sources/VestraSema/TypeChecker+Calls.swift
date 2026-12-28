@@ -529,6 +529,7 @@ extension TypeChecker {
                 continue
             }
             checkAssignable(from: argTy, to: finalParamTy, at: args[i].span)
+            requireWellFormedRows(finalParamTy, at: args[i].span)
             noteConversion(args[i].expr, from: argTy, to: finalParamTy)
             checkFunctionValueViewBounds(exprID: args[i].expr, targetType: finalParamTy, at: args[i].span)
         }

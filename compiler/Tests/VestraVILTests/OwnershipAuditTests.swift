@@ -64,6 +64,11 @@ struct OwnershipAuditTests {
         #expect(!accepted(program))
     }
 
+    @Test("`p op= e` borrows an operand that is not copied until the operator is applied (§5.6)")
+    func compoundOperand() {
+        #expect(!accepted("func m(_ b: inout [9]Int) -> [9]Int { b[0] = 1; return [0; 9] }\nfunc f() { var b: [9]Int = [0; 9]; b ^= m(&b) }"))
+    }
+
     @Test("Moves through `??`, implicit cases, `?.` and guards", arguments: [
         "func f(_ a: sink U?) { let b = a ?? U(n: 2); let c = a ?? U(n: 3); eatU(b); eatU(c) }",
         "enum En { case a(U) }\nfunc f() -> En { let x = U(n: 1); let e: En = .a(x); eatU(x); return e }",

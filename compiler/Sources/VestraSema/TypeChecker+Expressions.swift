@@ -34,6 +34,11 @@ extension TypeChecker {
         if let expected, changesShape(ty, to: expected) { coercions[currentFile, default: [:]][exprID] = expected }
         if let expected { noteConversion(exprID, from: ty, to: expected) }
         requireNoFloat(ty, at: currentAST.arena[exprID].span)
+        let isCall: Bool
+        if case .call = currentAST.arena[exprID].kind { isCall = true } else { isCall = false }
+        requireKeptInPlace(ty, isCall: isCall, at: currentAST.arena[exprID].span)
+        // A function's own name has its signature, which is no type of a value.
+        if case .function = types[ty], !isCall {} else { requireWellFormedRows(ty, at: currentAST.arena[exprID].span) }
         return ty
     }
 
