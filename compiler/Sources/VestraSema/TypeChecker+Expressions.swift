@@ -1092,8 +1092,12 @@ extension TypeChecker {
            s.staticMethods[name] != nil {
             typeNames.insert(baseExpr)
         }
-        let rawBase = checkExpr(baseExpr, expected: nil)
+        var rawBase = checkExpr(baseExpr, expected: nil)
         if rawBase == types.errorType { return types.errorType }
+        // A literal that is asked for a member has its default type.
+        if rawBase != types.defaultLiteralType(rawBase) {
+            rawBase = checkExpr(baseExpr, expected: types.defaultLiteralType(rawBase))
+        }
 
         let baseTy: TypeID
         if isOptionalChain {
