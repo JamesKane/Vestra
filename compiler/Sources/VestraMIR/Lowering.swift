@@ -167,10 +167,9 @@ public final class MIRLowering {
     /// results are what the arguments make them.
     func concrete(_ type: TypeID, _ arguments: Arguments) -> TypeID {
         let result = program.rules.substitute(type, with: arguments)
-        if case .someBound(_, let origin?) = program.types[result], let hidden = program.rules.hiddenType(of: origin) {
-            return concrete(hidden, arguments)
-        }
-        return result
+        let revealed = program.rules.reveal(result)
+        // What was hidden may name parameters of its own.
+        return revealed == result ? result : concrete(revealed, arguments)
     }
 
     /// The generic parameters of a type declaration.

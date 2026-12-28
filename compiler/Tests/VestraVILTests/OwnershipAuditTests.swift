@@ -150,7 +150,32 @@ struct OwnershipAuditTests {
         #expect(accepted(p + "func g(_ a: some P) { t(a, a) }"))
         #expect(accepted(p + "func g(_ a: sink some P & Escapable & Discardable) -> some P & Escapable & Discardable { a }"))
         #expect(!accepted(p + "struct W[T] { let v: T }\nextension W[T]: P {}\nfunc m(_ n: Int) -> some P & Escapable & Discardable { W(v: m(n)) }"))
-        #expect(!accepted(p + "func m() -> (some P)? { A() }"))
+        #expect(accepted(p + "func m() -> (some P)? { A() }"))
+        #expect(!accepted(p + "func m() -> (some P)? { A() }\nfunc f() { _ = m() }"))
+    }
+
+    @Test("Each `some` inside a result or a local's type is one type of its own (§7.3)")
+    func nestedHiddenTypes() {
+        let q = "some P & Discardable & Escapable"
+        let p = "protocol P {}\nstruct A {}\nextension A: P {}\nstruct B {}\nextension B: P {}\nstruct W[T] { let v: T }\n"
+        #expect(accepted(p + "func m(_ c: Bool) -> (\(q))? { if c { return A() }\n nil }"))
+        #expect(accepted(p + "func m(_ c: Bool) -> (\(q))? { if c { A() } else { nil } }"))
+        #expect(accepted(p + "func m() -> (\(q), \(q)) { (A(), B()) }\nfunc f() { var (x, y) = m()\n let (z, w) = m()\n x = z }"))
+        #expect(accepted(p + "func m() -> W[\(q)] { W(v: A()) }"))
+        #expect(accepted(p + "func m(_ n: Int) -> (\(q))? { if n == 0 { return A() }\n return m(n - 1) }"))
+        #expect(accepted(p + "func f() { let x: (\(q))? = A() }"))
+        #expect(!accepted(p + "func m() -> (\(q), \(q)) { (A(), A()) }\nfunc f() { var (x, y) = m()\n x = y }"))
+        #expect(!accepted(p + "func m(_ c: Bool) -> (\(q))? { if c { return A() }\n return B() }"))
+        #expect(!accepted(p + "func m() -> [2](\(q)) { [A(), B()] }"))
+        #expect(!accepted(p + "func m(_ c: Bool) -> W[\(q)] { if c { return W(v: A()) }\n return W(v: B()) }"))
+        #expect(!accepted(p + "func m() -> (\(q))? { nil }"))
+        #expect(!accepted(p + "func m(_ n: Int) -> W[\(q)] { if n == 0 { return W(v: A()) }\n return W(v: m(n - 1)) }"))
+        #expect(!accepted(p + "func m(_ n: Int) -> (\(q))? { var x = m(n - 1)\n x = B()\n if n == 0 { return A() }\n return x }"))
+        #expect(!accepted(p + "func m(_ a: sink (\(q))?, _ b: sink (\(q))?, _ c: Bool) -> (\(q))? { if c { a } else { b } }"))
+        #expect(!accepted(p + "func m() -> fn() -> \(q) { { A() } }"))
+        #expect(!accepted(p + "func f() { var x: (\(q))? = A()\n x = B() }"))
+        #expect(!accepted(p + "func f() { let x: [2](\(q)) = [A(), B()] }"))
+        #expect(!accepted(p + "func f() { let x: (\(q))?\n x = A() }"))
     }
 
     @Test("Defaults inside closures and inside defaults count")

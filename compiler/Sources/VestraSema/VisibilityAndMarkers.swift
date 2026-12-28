@@ -10,7 +10,7 @@ public struct SemaRules {
     public let target: TargetConfig
     /// What a `where` clause says of an associated member of a parameter (§7.2).
     /// The concrete type behind each function's `some` result.
-    var hiddenTypes: [SymbolID: TypeID] = [:]
+    var hiddenTypes: [OpaqueSlot: TypeID] = [:]
     public var projectionBounds: [TypeID: [TypeID]] = [:]
     /// The package each module of a manifest build is in.
     public var modulePackage: [ModuleID: String] = [:]
@@ -212,7 +212,8 @@ public struct SemaRules {
             return types.errorSet(members.map { substitute($0, with: subst) }) ?? types.neverType
         case .someBound(let bounds, let origin):
             let owned = origin.map {
-                OpaqueOrigin(function: $0.function, arguments: $0.arguments.map { substitute(argument: $0, with: subst) })
+                OpaqueOrigin(function: $0.function, arguments: $0.arguments.map { substitute(argument: $0, with: subst) },
+                             slot: $0.slot)
             }
             return types.intern(.someBound(bounds.map { substitute($0, with: subst) }, of: owned))
         case .closure(let index):
@@ -239,17 +240,43 @@ public struct SemaRules {
         }
     }
 
+    /// `type` with every `some` whose hidden type is known replaced by it, however
+    /// deep it stands (§7.3).
+    public func reveal(_ type: TypeID, depth: Int = 0) -> TypeID {
+        // Self-containment is refused; the bound only ends a program that has it.
+        if depth > 64 { return type }
+        func inner(_ part: TypeID) -> TypeID { reveal(part, depth: depth + 1) }
+        switch types[type] {
+        case .someBound(_, let origin?):
+            return hiddenType(of: origin).map(inner) ?? type
+        case .nominal(let sym, let args):
+            return types.intern(.nominal(sym, args.map {
+                if case .type(let t) = $0 { return .type(inner(t)) }
+                return $0
+            }))
+        case .array(let element, let count): return types.array(element: inner(element), count: count)
+        case .optional(let wrapped): return types.optional(inner(wrapped))
+        case .tuple(let elements): return types.intern(.tuple(elements.map(inner)))
+        default: return type
+        }
+    }
+
     /// What a function's `some` result hides, at the arguments it was called with.
     public func hiddenType(of origin: OpaqueOrigin) -> TypeID? {
-        guard origin.parameter == nil, let hidden = hiddenTypes[origin.function],
-              case .func(let f) = symbols[origin.function] else { return nil }
+        guard origin.parameter == nil, let hidden = hiddenTypes[origin.key] else { return nil }
+        return instantiate(hidden, of: origin.function, at: origin.arguments)
+    }
+
+    /// A type written in the terms of `function`'s parameters, at `arguments`.
+    func instantiate(_ hidden: TypeID, of function: SymbolID, at arguments: [TypeArg]) -> TypeID {
+        guard case .func(let f) = symbols[function] else { return hidden }
         var params: [GenericParamInfo] = []
         switch f.ownerType.map({ symbols[$0] }) {
         case .struct(let s): params = s.genericParams
         case .enum(let e): params = e.genericParams
         default: break
         }
-        return substitute(hidden, with: buildSubstitution(params: params + f.genericParams, args: origin.arguments))
+        return substitute(hidden, with: buildSubstitution(params: params + f.genericParams, args: arguments))
     }
 
     // MARK: - Protocol Conformance & Associated Type Projection (§7.3)
@@ -666,7 +693,7 @@ public struct SemaRules {
         let next = visited.union([typeID])
         // What a `some` result hides is as thread-bound as it was.
         if case .someBound(_, let origin?) = types[typeID], origin.parameter == nil,
-           let hidden = hiddenTypes[origin.function], isThreadbound(hidden, visited: next) {
+           let hidden = hiddenTypes[origin.key], isThreadbound(hidden, visited: next) {
             return true
         }
         if case .nominal(let sym, let args) = types[typeID] {

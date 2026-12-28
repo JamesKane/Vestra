@@ -192,3 +192,9 @@ public final class TypedProgram {
         self.protocolComptimeChecks = protocolComptimeChecks
     }
 }
+
+/// A type that was put where a `some` stands, and where it was written (§7.3).
+struct HiddenBinding {
+    let type: TypeID
+    let span: SourceSpan?
+}
