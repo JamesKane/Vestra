@@ -1,0 +1,31 @@
+// X31: test for `nil`, promises of `==` and `hash`, and move out of `??`
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+linear struct Loan { let n: Int }
+struct Odd { let n: Int }
+extension Odd: Eq { func eq(_ other: Odd) -> Bool { self.n + 1 == other.n + 1 } }
+unique struct Key { let n: Int }
+
+@nopanic func idle(_ slot: Loan?) -> Bool { slot == nil }
+@nopanic func unset(_ slot: Odd?) -> Bool { slot != nil }
+@nopanic func same(_ a: [2]Int, _ b: [2]Int) -> Bool { a == b }
+
+struct Sum { var total: UInt64 }
+extension Sum: Hasher {
+    @nopanic inout func write(_ bytes: Span[UInt8]) {
+        for b in bytes { self.total = self.total &* 31 &+ b.to[UInt64]() }
+    }
+    func finish() -> UInt64 { self.total }
+}
+@nopanic func feed(_ n: Int, _ sum: inout Sum) { n.hash(into: &sum) }
+
+struct Step {
+    let order: Ordering
+    let run: fn(Int) -> Int
+}
+derive(Clone) for Step
+
+func pick(_ a: sink Key?, _ b: sink Key) -> Key { a ?? b }
+
+public func caseBody() {}

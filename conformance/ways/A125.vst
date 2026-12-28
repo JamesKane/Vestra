@@ -1,0 +1,8 @@
+// A125: declare a protocol under a standard name
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+protocol Checksum { func finish() -> UInt64 } // @ok
+protocol Hasher { func finish() -> UInt64 } // @bad
+
+public func caseBody() {}

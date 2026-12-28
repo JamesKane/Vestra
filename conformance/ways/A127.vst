@@ -1,0 +1,10 @@
+// A127: give a float an order
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+struct Metres { let n: Float64 }
+extension Metres: Eq { func eq(_ other: Metres) -> Bool { self.n == other.n } }
+extension Metres: Ord { func compare(_ other: Metres) -> Ordering { .equal } } // @ok
+@retroactive extension Float64: Ord { func compare(_ other: Float64) -> Ordering { .equal } } // @bad
+
+public func caseBody() {}

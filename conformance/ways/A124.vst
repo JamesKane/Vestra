@@ -1,0 +1,8 @@
+// A124: return a view of a `Span` parameter itself
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+func again(_ s: Span[Int]) -> Span[Int] { s } // @ok
+func again(_ s: Span[Int]) -> Span[Span[Int]] { Span.of(s) } // @bad
+
+public func caseBody() {}

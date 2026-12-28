@@ -150,6 +150,14 @@ A119	ways/A119.vst	reject	added	pass	type-mismatch	10	Added 2026-12-27.
 A120	ways/A120.vst	reject	added	pass	type-mismatch	7.3	Added 2026-12-27.
 A121	ways/A121.vst	reject	added	pass	nopanic	7.3	Added 2026-12-27.
 A122	ways/A122.vst	reject	added	pass	nopanic	7.3	Added 2026-12-27.
+A123	ways/A123.vst	reject	added	pass	view-escapes	8.2	Added 2026-12-27.
+A124	ways/A124.vst	reject	added	pass	view-escapes	5.4	Added 2026-12-27.
+A125	ways/A125.vst	reject	added	pass	duplicate-member	7.3	Added 2026-12-27.
+A126	ways/A126.vst	reject	added	pass	type-mismatch	7.3	Added 2026-12-27.
+A127	ways/A127.vst	reject	added	pass	type-mismatch	7.3	Added 2026-12-27.
+A128	ways/A128.vst	reject	added	pass	type-mismatch	6.2	Added 2026-12-27.
+A129	ways/A129.vst	reject	added	pass	nopanic	6.2	Added 2026-12-27.
+A130	ways/A130.vst	reject	added	pass	type-mismatch	6.3	Added 2026-12-27.
 X1	extra/X1.vst	reject	extra	pass	interrupt-row	8.2	
 X2	extra/X2.vst	reject	extra	pass	use-after-move	7.3	A RawCell[T] is Sendable when T is, so only the second use is an error.
 X3	extra/X3.vst	accept	extra	pass			
@@ -180,6 +188,7 @@ X27	extra/X27.vst	accept	extra	pass		6.2	Added 2026-12-27.
 X28	extra/X28.vst	accept	extra	pass		10	Added 2026-12-27.
 X29	extra/X29.vst	accept	extra	pass		7.3	Added 2026-12-27.
 X30	extra/X30.vst	accept	extra	pass		7.3	Added 2026-12-27.
+X31	extra/X31.vst	accept	extra	pass		7.3	Added 2026-12-27.
 F1	effects/F1.vst	accept	effects	pass		9	
 F2	effects/F2.vst	accept	effects	pass		12.6	
 F3	effects/F3.vst	accept	effects	pass		12.6	
