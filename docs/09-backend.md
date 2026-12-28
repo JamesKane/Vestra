@@ -47,6 +47,21 @@ struct InstanceKey: Hashable {
 
 In an instance, every type read from a side table is put through `SemaRules.substitute` with `arguments`; associated types, rows and sets are resolved through the conformance, and `some P` results through the hidden type. A call of a requirement through a bound resolves to the method of the conformance for the now concrete `Self`. Rows and error sets are sets (§8.2, §9), so they are keyed in canonical order. The limits on endless instantiation are already Sema's (§7.2), and `comptime` assertions are already run per instantiation (§10).
 
+### Derived conformances (§10)
+
+A derived conformance has no source body, so lowering writes its instances, in step 2. There are two kinds.
+
+**`Eq`, `Hash`, `Clone` and `Ord`**, for structs and enums, are written directly in MIR. Parts are the fields or the case's payloads, in the order declared, and each is handled by the part type's own conformance. Arrays and tuples get the same three but `Ord` with no `derive`.
+
+| Method | Body |
+|---|---|
+| `==` | for an enum, `false` if the cases differ; then each part in turn, returning `false` at the first that differs; else `true` |
+| `<` and its relatives | for an enum, if the cases differ, decide by rank: the raw value if there is one, else the order declared; otherwise the first part that differs decides; if none does, the values are equal |
+| `Hash` | the case first, then each part |
+| `Clone` | each part cloned in order into the same field or case |
+
+**Any other protocol**, for structs only, is derived from its reflective defaults. The body is lowered once per adopting type. A walk, `for f in Type.of(Self).fields` or the closure of `Self.make`, is unrolled: one copy of its body for each field in the order declared, `self[f]` and `other[f]` being that field's place, and a `comptime if` or `comptime match` on the field's type keeping only its branch. In a `for`, `continue` jumps to the next copy, `break` past the last and `return` returns. `Self.make` initializes the result field by field; what is already built is dropped if a later copy returns early, as for any partly initialized local (§9.4). Each copy is typed differently, which is why it needs its own side tables (§9.8).
+
 ## 9.3 MIR
 
 ```swift
@@ -221,7 +236,7 @@ This list is closed: nothing else may emit a `check`.
 
 No LLVM operation is emitted where it would be poison or undefined: no `nsw`/`nuw`, no `inbounds` unless the index was checked, no `noalias` or `readonly` attributes at first (§12.4 exempts cells from `read`), no fast-math or `contract` flags (§11: never fused).
 
-Each failed `check` branches to a cold block that calls the panic handler with the file and the line, then `unreachable`. Panic runs no `deinit` and no `defer` (§5.5, §9). The handler is emitted under the fixed name `__vestra_panic` besides its own, so that none is an undefined symbol and two are a duplicate (§9: a link error). A manifest `panic` choice adds the toolchain's handler; there is no default, and no command-line option. A build of loose files has the handler that the source declares.
+Each failed `check` branches to a cold block that calls the panic handler with the file and the line, then `unreachable`. Panic runs no `deinit` and no `defer` (§5.5, §9). The handler is emitted under the fixed name `__vestra_panic` besides its own, so that none is an undefined symbol and two are a duplicate (§9: a link error). A manifest's `panic` choice adds the toolchain's handler. A single file built without a manifest is a hosted program that starts at its only `main`; its `panic` is `"abort"` unless it declares a `@panic_handler` or `--panic` says otherwise (§13.2). The file name a handler receives is the package name, `/`, and the path within the package with `/` on every host, or the file name alone without a manifest (§9).
 
 **Stack exhaustion** (§9.1). Frames are touched in order, in steps no larger than the guard size: each function has the LLVM attributes `"probe-stack"="inline-asm"` and `"stack-probe-size"`, set to half the target's guard size, so that what a frame holds beyond its probed part cannot step over the guard. No probe helper symbol may be called (§13). A probe cannot be written in LLVM IR, since the frame is allocated before any of it runs; a target for which LLVM has no inline probing reports `[unimplemented]` for a large frame. Step 1 checks the disassembly of a large frame. `@naked` functions get none.
 
@@ -264,7 +279,7 @@ The convention is a function of the function's type after instantiation, with ro
 
 A zero-sized value passed by value is not passed. One passed by pointer gets a non-null, aligned address (§12.3). By value, a primitive or pointer is its LLVM scalar, and anything else is a sequence of words covering exactly its size, each `ptr` where the type holds an address there and an integer elsewhere.
 
-"The result or error type may be `nonescaping`" is judged on the signature after instantiation (§13). An abstract type that is still in it, a type parameter, an associated type or a `some P` result, may be `nonescaping` unless it is known `Escapable`, and so may anything that holds one by value (§5.5, §5.8). The declared parameter is what `read` judges, so a `T` (also with `T: Primitive`), a `Pair[T]` and a `[4]T` pass by pointer, while `Span[T]` and `Ptr[T]` pass by value. An `inout dyn P` is taken to be the pair itself (interim, §9.12).
+"The result or error type may be `nonescaping`" is judged on the signature after instantiation (§13). An abstract type that is still in it, a type parameter, an associated type or a `some P` result, may be `nonescaping` unless it is known `Escapable`, and so may anything that holds one by value (§5.5, §5.8). The declared parameter is what `read` judges, so a `T` (also with `T: Primitive`), a `Pair[T]` and a `[4]T` pass by pointer, while `Span[T]` and `Ptr[T]` pass by value. An `inout dyn P` is passed as the pair's two words (§13).
 
 **Result.** The return type `R`, or `Result[R, E]` where the signature has `throws(E)` (§9). Size 0: `void`. `Never`: `void` and `noreturn`. Size ≤ 2 words: returned in registers as integers (a primitive as itself). Otherwise a first, hidden result pointer.
 
@@ -413,14 +428,3 @@ Output is through `@extern("C") putchar`. Every run test is also compiled for `a
 | 4 | `static`, `const`, Tier C aggregates and variadics, volatile, atomics, `asm`, linkage attributes, `@interrupt`, `@naked`; freestanding aarch64 and riscv64 | a C program calls and is called; a fixture boots in QEMU |
 | 5 | closures, `dyn P`, capabilities, adapters | a test for each adapter of §9.7; `effects/` programs without fibers run |
 | 6 | SIMD, `vestrac audit`, frame sizes, stack budgets, fibers (§12.7) | `effects/` programs run; a budget exceeded is a link-time error |
-
-## 9.12 Open points
-
-These are with the user. Each choice made meanwhile is **interim**.
-
-| # | Point | Interim choice |
-|---|---|---|
-| 1 | §9: what the handler's `file` string is (absolute, relative to the package root) | the path relative to the package root, or as given; no test checks it |
-| 2 | §10: what `Field.offset` of an enum case's field is measured from | from the start of the payload, as now |
-| 3 | §9, §13.2: a build of loose files has no manifest, so no `panic` choice and no `main` | the source declares a `@panic_handler`; `main` is that of the one file not given with `--lib`, and two such files are an error |
-| 4 | §13: whether an `inout dyn P` parameter is a pointer to the pair or the pair; §8.1 is read as settling it, to be confirmed | the pair |
