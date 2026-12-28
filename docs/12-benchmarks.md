@@ -61,14 +61,17 @@ Raw CSV from the baseline run: `/tmp/languages-benchmark/2026-12-28T19-13-45Z_JD
 
 Quick inspection of `--emit-asm` on `loops` and `fibonacci` surfaced several concrete areas to investigate when profiling:
 
-1. **Default target CPU is `generic` on `aarch64-macos`:**
-   - `compiler/Sources/VestraDriver/Build.swift` passes `cpu: plan.target.cpu ?? "generic"` to LLVM, and `TargetConfig.macOSArm64` leaves `cpu` unset.
-   - Apple Clang defaults to Apple Silicon scheduling/ISA (`apple-m1`+), whereas `vestrac` emits generic ARMv8.0-A code without Apple Silicon scheduling models or unroll/inlining cost tuning.
-   - **Follow-up:** profile `loops`, `fibonacci`, and `levenshtein` with `apple-m1` / host CPU vs `generic` (and compare LLVM 23 vs Apple Clang 21 codegen).
-2. **`fibonacci` recursion unrolling / inlining:**
-   - Vestra's `fibonacci` compiled cleanly to a 22-instruction loop (tail-call elimination on `fib(n - 2)`, zero overflow checks remaining in the hot loop).
-   - Compare generated assembly against `fibonacci/c/run` (34.55 ms min vs Vestra's 40.38 ms min) — Clang likely performs additional self-inlining/unrolling or different register/frame scheduling on Apple Silicon.
-   - Also check whether checked `+` vs wrapping `&+` affects LLVM's ability to self-inline or transform `fibonacci`.
+1. **`vestrac` ignores `-O3` / `-O0` in the LLVM backend `TargetMachine` (`LLVMCodeGenOptLevel`) — PROVED ROOT CAUSE of `fibonacci` 25% gap:**
+   - `compiler/Sources/VestraDriver/Build.swift` passes `-O3` to the middle-end pass pipeline (`default<O3>`), **but never passes `optLevel` to `module.emitObject(...)`**.
+   - `compiler/Sources/VestraLLVM/LLVMContext.swift:134` defaults `optLevel` to `LLVMCodeGenLevelDefault` (`-O2`), so `-O3` never enables `LLVMCodeGenLevelAggressive` (and `-O0` still runs `-O2` codegen).
+   - **Impact on `fibonacci`:** the optimized LLVM IR for C and Vestra is instruction-for-instruction identical (tail-call elimination on `fib(n - 2)`, zero overflow checks). At `LLVMCodeGenLevelDefault` (`-O2`), LLVM's `TailDuplicator` does not tail-duplicate the 4-instruction epilogue, leaving an extra unconditional `b LBB1_4` on every `n < 2` base case (~14.93M extra taken branches for `fib(37)`). At `LLVMCodeGenLevelAggressive` (`-O3`), the epilogue is tail-duplicated and Vestra matches C `-O3` identically:
+     - C (`clang -O3`): `35.41 ms` mean (min `34.62 ms`, 85 runs)
+     - Vestra current (`generic`, `TargetMachine` at `-O2`): `44.28 ms` mean (min `43.47 ms`, 68 runs)
+     - Vestra same IR lowered with `llc -O3 -mcpu=generic`: **`35.47 ms` mean (min `34.56 ms`, 85 runs)** — within **0.17%** of C (and lower min)
+     - Vestra same IR lowered with `llc -O3 -mcpu=apple-m1`: `37.55 ms` mean (min `36.60 ms`, 80 runs)
+2. **Target CPU tuning (`generic` vs `apple-m1` / `apple-m4`):**
+   - `Build.swift` passes `cpu: plan.target.cpu ?? "generic"` to LLVM, and `TargetConfig.macOSArm64` leaves `cpu` unset.
+   - Do **not** blindly switch `aarch64-macos` to `apple-m1` or `apple-m4` without measuring across the suite: on `fibonacci` with LLVM 23 `llc -O3`, `generic` (`35.47 ms`) actually beat `apple-m1` (`37.55 ms`) and `apple-m4` (even slower due to layout/alignment differences). Profile carefully per benchmark before changing the default CPU.
 3. **`loops` disassembly & variance analysis (completed 2026-12-28):**
    - Alternating 3s runs showed the original `54.08 ms` (6.75 ms std dev) vs `45.98 ms` gap was macOS P-core/E-core or DVFS scheduling noise (both C and Vestra hit the same ~45.8 ms fast floor and ~61.5 ms slow ceiling). In steady state, C and Vestra are within **0.4%–1.9%**:
      - Run #1: C `52.25 ms` (min `45.85`, max `61.57`) vs Vestra `48.31 ms` (min `45.88`, max `61.47`)
