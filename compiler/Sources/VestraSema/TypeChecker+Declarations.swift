@@ -1562,7 +1562,7 @@ extension TypeChecker {
             let expectedParamTy = required(rp.type)
             if rp.mode != ip.mode {
                 diagnostics.error(.typeMismatch, "parameter `\(ip.name)` of `\(implFn.name)` is `\(ip.mode.rawValue)`, but protocol `\(protoName)` requires `\(rp.mode.rawValue)` (§7.3)", at: span)
-            } else if !isAssignable(from: expectedParamTy, to: ip.type) || !isAssignable(from: ip.type, to: expectedParamTy) {
+            } else if !isSameType(expectedParamTy, ip.type) {
                 diagnostics.error(
                     .typeMismatch,
                     "parameter `\(ip.name)` of `\(implFn.name)` has type `\(types.format(ip.type, symbols: symbols))`, expected `\(types.format(expectedParamTy, symbols: symbols))` from protocol `\(protoName)`",
@@ -1583,7 +1583,7 @@ extension TypeChecker {
                 }
             }
         }
-        if !isAssignable(from: implFn.returnType, to: expectedRet) {
+        if !isSameType(implFn.returnType, expectedRet) {
             diagnostics.error(
                 .typeMismatch,
                 "return type of `\(implFn.name)` is `\(types.format(implFn.returnType, symbols: symbols))`, expected `\(types.format(expectedRet, symbols: symbols))` from protocol `\(protoName)`",

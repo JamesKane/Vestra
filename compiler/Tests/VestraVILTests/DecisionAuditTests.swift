@@ -275,4 +275,13 @@ struct DecisionAuditTests {
     func namedOnly(_ program: String) {
         #expect(diagnose("func h(_ x: Int) {}\n" + program).count == 1)
     }
+
+    @Test("A conformance has exactly the types its requirement writes (§7.3)", arguments: [
+        "protocol P { func f() -> Int? }\nextension Int: P { func f() -> Int { 1 } }",
+        "protocol P { func f(_ x: Int) }\nextension Int: P { func f(_ x: Int?) {} }",
+        "protocol P { func f() -> (Int?, Int) }\nextension Int: P { func f() -> (Int, Int) { (1, 2) } }",
+    ])
+    func conformanceIsExact(_ program: String) {
+        #expect(diagnose(program).count == 1)
+    }
 }
