@@ -1,13 +1,13 @@
 # 9. Code generation (Phases 6 and 7)
 
-This is the design that the backend is built from. It is to be reviewed before MIR or LLVM lowering is written. "§n" is a section of [SPEC.md](../SPEC.md). Dynamic linking (§13.1, §13.3–§13.5) is not in scope.
+This is the design that the backend is built from. "§n" is a section of [SPEC.md](../SPEC.md). Dynamic linking (§13.1, §13.3–§13.5) is not in scope.
 
 ## 9.1 The pipeline, and why there is a second IR
 
 ```text
 Sema ──► TypedProgram ──► comptime ──► VIL + passes      (all checks; unchanged)
                   │
-                  └──► MIR lowering (monomorphizing) ──► MIR verifier ──► LLVM ──► object ──► link
+                  └──► MIR lowering (monomorphizing) ──► MIR verifier ──► drop elaboration ──► LLVM ──► object ──► link
 ```
 
 MIR lowering runs only if every check passed. VIL stays the checking IR: its instructions are about ownership (loans, known-`nil`, loop heads), its operands are not values, and rewriting it would put two audited passes at risk. MIR is the executable IR.
@@ -20,7 +20,15 @@ The cost is two lowerings that can disagree about evaluation order, temporary li
 
 ## 9.2 Monomorphization (§7.2)
 
-Lowering works from a list of instances, starting at the roots: `main` or `entry`, `@panic_handler`, `@interrupt`, `@symbol`, `@section` and `@extern` definitions, and whatever a `static` initializer takes the address of.
+Lowering works from a list of instances, starting at the roots:
+
+- `main` under an operating system, with the `vestra_start` that calls it (§13.1, §13.2); a freestanding program has an `entry` symbol instead, which is one of the next kind;
+- `@panic_handler`, `@interrupt`, `@symbol`, `@section` and `@extern` definitions;
+- for a `c-library`, its exported `public` functions that name a C convention (§13);
+- what a module-level `asm` names in a `sym` operand (§12.3);
+- whatever a `static` initializer takes the address of.
+
+Until step 4, every function without generic parameters in a file that is built is also a root, so that unused code is compiled and checked.
 
 ```swift
 struct InstanceKey: Hashable {
@@ -58,9 +66,14 @@ struct MIRFunction {
     var linkage: Linkage              // §12.3: section, symbol, weak, visibility, naked, interrupt, inline
 }
 
+enum MIRType: Hashable {
+    case value(TypeID)                   // concrete
+    case address(TypeID, writable: Bool) // where a value of that type is
+}
+
 struct MIRLocal {
-    let type: TypeID                  // concrete
-    enum Kind { case parameter(Int), result, binding(String), temporary, closureEnvironment }
+    let type: MIRType
+    enum Kind { case parameter(Int), result, binding(String), temporary, flag, closureEnvironment }
     let kind: Kind
     let span: SourceSpan
 }
@@ -79,6 +92,11 @@ enum Projection {
     case constantIndex(Int)
     case bits(field: Int)             // a `@bits` field (§6.3)
 }
+```
+
+`pointee(l)` needs `l` to have an `address` type. An `inout` parameter, a `read` parameter passed by pointer and a borrowed pattern binding are such locals. A `Ptr` value is not: `p.load()` and the volatile operations are statements of their own. A span or `Str` is indexed by taking its data pointer as an address, `a = spanData(s)` with `a: address(Element, writable)`, after which the element is `pointee(a)[index(i)]`.
+
+```swift
 
 enum Operand { case copy(MIRPlace), move(MIRPlace), constant(Constant) }
 
@@ -92,6 +110,7 @@ enum Rvalue {
     case aggregate(TypeID, case: Int?, [Operand])              // written order evaluated, then assembled
     case repeatElement(Operand, count: Int)
     case addressOf(MIRPlace)                                   // borrows, views, `addr`
+    case spanData(MIRPlace)                                    // an address
     case makeView(data: Operand, count: Operand)
     case makeDyn(data: Operand, table: WitnessID)
     case makeFunction(InstanceID, environment: Operand?, stackNeed: Operand?)
@@ -101,9 +120,10 @@ enum Rvalue {
 
 enum Statement {
     case assign(MIRPlace, Rvalue)        // into storage holding no live value; never destroys
-    case call(Call, destination: MIRPlace)
-    case drop(MIRPlace)                  // destroy if initialized (§9.4)
-    case forget(MIRPlace)                // a `linear` place the checker proved consumed (nil, or field by field)
+    case call(Call, destination: MIRPlace?)
+    case drop(MIRPlace)                  // destroy what is initialized there (§9.4)
+    case dissolve(MIRPlace)              // end a value without its `deinit`; its parts live on (§5.7)
+    case forget(MIRPlace)                // a `linear` place the checker proved consumed
     case setDiscriminant(MIRPlace, Int)
     case scopeEnd([LocalID])
     case volatileLoad(...), volatileStore(...), atomic(...), fence(...), asm(...)   // §12.2, §12.3
@@ -120,33 +140,47 @@ enum Terminator {
 }
 ```
 
+A constant can be `stackNeed(InstanceID)`: its value is a symbol that is resolved when the image is linked (§12.7), not a number known here.
+
 Every statement and terminator carries a `SourceSpan`. A call that can fail returns a `Result` value (§9); `try` is a `switchInt` on its discriminant, so there are no unwinding edges. Everything is `nounwind` (§9: "no unwinding").
 
 ## 9.4 Places, initialization and destruction
 
 **What is destroyed.** A type *needs drop* if it has a `deinit`, or holds by value (§5.8) something that does. `RawCell[T]` drops its contents (§12.4); `Ptr`, views and `dyn P` drop nothing. `dropGlue(T)`:
 
-| `T` | Order (§5.5 "parts go in reverse") |
-|---|---|
-| struct or enum with a `deinit` | the `deinit`, with `self` as `inout`, then its parts as below (§6.1) |
-| struct | fields, last declared first, whatever the layout order (§6.3) |
-| tuple, fixed array | last element first |
-| enum, `Result`, error set, Optional | the payload of the live case, last first |
-| closure value | captures, the one the body names first destroyed last |
+| `T` | Order (§5.5 "parts go in reverse") | Step |
+|---|---|---|
+| struct or enum with a `deinit` | the `deinit`, with `self` as `inout`, then its parts as below (§6.1) | 1 |
+| struct | fields, last declared first, whatever the layout order (§6.3) | 1 |
+| tuple | last element first | 1 |
+| enum | the payload of the live case, last first | 1 |
+| fixed array | last element first | 3 |
+| `Result`, error set, Optional | the payload of the live case | 3 |
+| closure value | captures, the one the body names first destroyed last | 5 |
 
 A `linear` type has no glue of its own (§5.5); one that needs a drop for a part is consumed by parts, never dropped whole.
 
-**Drop flags.** A *move path* is a local, or a field path of one, that some statement moves from. Each move path of a type that needs drop has a flag in the LLVM lowering: set by `assign` and as a call's destination, cleared by `move` and `drop`, tested by `drop`. Parameters (including the pointee of `inout`) start set. LLVM removes the constant ones. MIR does not spell flags out; `drop` means "if initialized". A flag never affects what may be read: initialization is static (§5.7).
+**Which drops happen** is decided from the flow of initialization (§5.7), not from whether something is moved. Lowering writes `drop(place)` wherever a value may end, meaning "destroy what is initialized here". A MIR-to-MIR pass, *drop elaboration*, runs after the verifier and before LLVM:
+
+- A *move path* is a local, or a field, tuple element, enum payload field or `some` part of a move path.
+- A forward dataflow finds for each path whether it may be initialized and may be uninitialized. Assigning a path, or a call's result to it, initializes it and every path below it; a `move` out of it or a `drop` of it uninitializes them.
+- At each `drop`: a path that is definitely uninitialized loses the drop; one definitely initialized, with everything below it, is dropped unconditionally; one with parts that were moved is split into drops of its parts, in the order of §5.5; one that is only *maybe* initialized gets a `Bool` local as a flag, set and cleared where the path is, and the drop is made under it.
+
+So conditional initialization is covered, as in `let a: File; if c { return }; a = File.open()` (no drop on the early exit, one at the end) and `quick() || check(File.open())` (a flag on the temporary). Parameters, including `sink` ones, start initialized.
+
+**Ending without `deinit`** (§5.7). `let File(fd: fd, name: _) = self` in a `sink` method, and `match sink` on an enum that has a `deinit`, end the value and keep its parts. Lowering writes `dissolve(p)` once the pattern is certain to be taken (after its guard), then moves the parts out: to the bindings, and to hidden temporaries for what `_` and `..` cover, which are dropped at the end of the statement or `match` (§5.5). After `dissolve(p)` a `drop(p)` runs no `deinit`, and parts may be moved out of `p`. Without it, nothing is moved out of a value whose type has a `deinit`.
 
 **Temporaries** (§5.5). Lowering keeps a stack of the temporaries of the statement it is in, in creation order. Destruction is newest first:
 
-| Temporary created in | Destroyed |
-|---|---|
-| an ordinary statement | at its end |
-| the condition of `if`, `while`, or a guard | before the body, the `else`, or what follows |
-| the header of `match`, `for`, `with`, `if let`/`inout`, `while let`/`inout` | when that construct ends; for `while`, at the end of the round |
-| the final expression of a block | after the value is in its destination, before the block's locals |
-| what `_` or `..` leaves unbound | at the end of the statement or `match` |
+| Temporary created in | Destroyed | Step |
+|---|---|---|
+| an ordinary statement | at its end | 1 |
+| the condition of `if`, `while`, or a guard | before the body, the `else`, or what follows | 1 |
+| the header of `match` or of `for` over a range | when that construct ends | 1 |
+| the header of another `for`, `if let`/`inout`, `while let`/`inout` | when that construct ends; for `while`, at the end of the round | 3 |
+| the header of `with` | when the `with` ends | 5 |
+| the final expression of a block | after the value is in its destination, before the block's locals | 1 |
+| what `_` or `..` leaves unbound | at the end of the statement or `match` | 1 |
 
 A value already moved into a call or initializer that is not complete is still a temporary; so every argument and element is first evaluated into its own temporary, and `aggregate` or `call` moves them all at once.
 
@@ -154,9 +188,11 @@ A value already moved into a call or initializer that is not complete is still a
 
 1. the value of `return`, `throw` or the block, moved into its destination first;
 2. the temporaries of the abandoned expressions, newest first;
-3. for each frame left, innermost outwards: locals dropped and `defer` bodies run, each `defer` after the locals declared below it and before those above; then the header temporaries the block belongs to. `continue` ends the header temporaries of a `while`, not of a `for`;
-4. for a left `for x in sink arr`, after the body's locals, the elements not reached, last first;
-5. at function level: all locals, then `sink` parameters last first (`self` is the first parameter), then the captures a `linear` closure owns (§5.5).
+3. for each frame left, innermost outwards: locals dropped and `defer` bodies run, each `defer` after the locals declared below it and before those above; then the header temporaries the block belongs to, so that on the normal exit and on an early one the locals go before the temporaries of a `with` (§5.5). `continue` ends the header temporaries of a `while`, not of a `for`;
+4. for a left `for x in sink arr`, after the body's locals, the elements not reached, last first (step 3);
+5. at function level: all locals, then `sink` parameters last first (`self` is the first parameter), then the captures a `linear` closure owns (§5.5, step 5).
+
+The exits of `throw` and `try` are step 3.
 
 A `defer` body is lowered anew at each exit, with the names and capabilities of where it was written.
 
@@ -164,7 +200,7 @@ A `defer` body is lowered anew at each exit, with the names and capabilities of 
 
 **Evaluation order** (§5.6, §7.1). Callee and receiver, then arguments as written. An omitted default is evaluated at its parameter's position, in the caller's scope and capability row. `&&`, `||` and `??` are control flow. An operand too large to copy implicitly is borrowed until the operator is applied.
 
-**Matching** (§5.6). `match e` over a place binds addresses of its parts; `match inout` likewise, writable; `match sink` and a temporary scrutinee move the value into a hidden local, from which the arm's bindings are moved. A failed guard leaves ownership with the scrutinee, so bindings are moved only after the guard. A pattern that takes apart a value with a `deinit` whole ends it without running it (§5.7).
+**Matching** (§5.6). `match e` over a place binds addresses of its parts; `match inout` likewise, writable; `match sink` and a temporary scrutinee move the value into a hidden local, from which the arm's bindings are moved. A failed guard leaves ownership with the scrutinee, so bindings are moved only after the guard. A pattern that takes apart a value with a `deinit` whole dissolves it (above).
 
 ## 9.5 Traps and panic (§9, §9.1)
 
@@ -179,19 +215,25 @@ A `defer` body is lowered anew at each exit, with the names and capabilities of 
 | `forceNil`, `tryForce`, `occupiedPut` | `!`, `try!`, `put` |
 | `atomicOrder` | an ordering held in a variable (§12.2) |
 
-This list is closed: nothing else may emit a `check`. No LLVM operation is emitted where it would be poison or undefined: no `nsw`/`nuw`, no `inbounds` unless the index was checked, no `noalias` or `readonly` attributes at first (§12.4 exempts cells from `read`), no fast-math or `contract` flags (§11: never fused).
+This list is closed: nothing else may emit a `check`.
 
-Each failed `check` branches to a cold block that calls the panic handler with the file and the line, then `unreachable`. Panic runs no `deinit` and no `defer` (§5.5, §9). The handler is emitted under the fixed name `__vestra_panic` besides its own, so that none is an undefined symbol and two are a duplicate (§9: a link error). A manifest `panic` choice, or for loose files `vestrac build --panic abort|hang|reset`, adds the toolchain's handler; there is no default.
+**Forms that cannot trap** (§9.1) get no `check`, in every function, so that `@nopanic` needs no special case. Which forms those are is said once, in `VestraSema.TrapRules`: constant indexes into fixed arrays, division and shift by suitable constants, lossless `.to`, and stores seen to fit a `@bits` field. `VILBuilder` and MIR lowering both ask it.
 
-**Stack exhaustion** (§9.1). Every function whose frame exceeds the target's guard size touches it in order: the LLVM function attributes `"probe-stack"="inline-asm"` and `"stack-probe-size"`. No probe helper symbol may be called (§13). Step 1 verifies this by disassembly on each target; where LLVM has no inline probing for a target, the backend emits the loop itself. `@naked` functions get none.
+No LLVM operation is emitted where it would be poison or undefined: no `nsw`/`nuw`, no `inbounds` unless the index was checked, no `noalias` or `readonly` attributes at first (§12.4 exempts cells from `read`), no fast-math or `contract` flags (§11: never fused).
+
+Each failed `check` branches to a cold block that calls the panic handler with the file and the line, then `unreachable`. Panic runs no `deinit` and no `defer` (§5.5, §9). The handler is emitted under the fixed name `__vestra_panic` besides its own, so that none is an undefined symbol and two are a duplicate (§9: a link error). A manifest `panic` choice adds the toolchain's handler; there is no default, and no command-line option. A build of loose files has the handler that the source declares.
+
+**Stack exhaustion** (§9.1). Frames are touched in order, in steps no larger than the guard size: each function has the LLVM attributes `"probe-stack"="inline-asm"` and `"stack-probe-size"`, set to half the target's guard size, so that what a frame holds beyond its probed part cannot step over the guard. No probe helper symbol may be called (§13). A probe cannot be written in LLVM IR, since the frame is allocated before any of it runs; a target for which LLVM has no inline probing reports `[unimplemented]` for a large frame. Step 1 checks the disassembly of a large frame. `@naked` functions get none.
+
+**Target features.** A `@nofp` function, and all of a `[build] nofp` program, is compiled with the target's floating-point and SIMD features off (`-fp-armv8,-neon` on aarch64, `-sse,-mmx,-x87,+soft-float` on x86_64), so that LLVM does not use those registers for copies (§12.3).
 
 ## 9.6 Layout and LLVM types (§6.3, §9, §10)
 
-The only source of sizes and offsets is `TargetLayout`, which also answers `Type.of`. LLVM never lays out a Vestra type: an alloca or global is `[size x i8]` with explicit alignment, a field is a byte `getelementptr` and a typed load or store with explicit alignment. `TargetLayout` gains:
+The only source of sizes and offsets is `TargetLayout`, which also answers `Type.of`. LLVM never lays out a Vestra type: an alloca or global is `[size x i8]` with explicit alignment, a field is a byte `getelementptr` and a typed load or store with explicit alignment. A word that holds an address is always loaded, stored, copied and passed as `ptr`, never as an integer, so that provenance is kept. `TargetLayout` gains:
 
 ```swift
 struct SumLayout {
-    enum Tag { case field(offset: Int, size: Int), nullPointer }
+    enum Tag { case none, field(offset: Int, size: Int), nullPointer }   // none: one case or zero
     let tag: Tag
     let cases: [[FieldLayout]]   // offsets from the start of the whole value
 }
@@ -220,13 +262,15 @@ The convention is a function of the function's type after instantiation, with ro
 | `sink` | size ≤ 2 words | value |
 | `sink` | otherwise | pointer to storage the caller gives up; the callee destroys |
 
-A zero-sized value passed by value is not passed. One passed by pointer gets a non-null, aligned address (§12.3). By value, a primitive or pointer is its LLVM scalar, and anything else is a sequence of integers covering exactly its size.
+A zero-sized value passed by value is not passed. One passed by pointer gets a non-null, aligned address (§12.3). By value, a primitive or pointer is its LLVM scalar, and anything else is a sequence of words covering exactly its size, each `ptr` where the type holds an address there and an integer elsewhere.
+
+"The result or error type may be `nonescaping`" is judged on the signature after instantiation (§13). An abstract type that is still in it, a type parameter, an associated type or a `some P` result, may be `nonescaping` unless it is known `Escapable`, and so may anything that holds one by value (§5.5, §5.8). The declared parameter is what `read` judges, so a `T` (also with `T: Primitive`), a `Pair[T]` and a `[4]T` pass by pointer, while `Span[T]` and `Ptr[T]` pass by value. An `inout dyn P` is taken to be the pair itself (interim, §9.12).
 
 **Result.** The return type `R`, or `Result[R, E]` where the signature has `throws(E)` (§9). Size 0: `void`. `Never`: `void` and `noreturn`. Size ≤ 2 words: returned in registers as integers (a primitive as itself). Otherwise a first, hidden result pointer.
 
-**Order** (our choice): result pointer; closure environment (in the code of a function value only); receiver; declared parameters; capabilities, in the order of their qualified names; `Suspend`.
+**Order** (our choice): result pointer; closure environment (in the code of a function value only); receiver; declared parameters; capabilities, in the order of their qualified names and then of their arguments as canonically printed, which is total; `Suspend`.
 
-**Capabilities** (§8.1). Markers and zero-sized capability structs are erased. A capability struct is a pointer (`read` or `inout`). A protocol capability is the two words of a `dyn P`, in either mode, since it cannot be reassigned. `Suspend` is one word. Lowering keeps the lexical map from capability type to local that `with` builds (§8.2); a call reads its row's entries from it. A temporary bound by `with` lives to the end of the block.
+**Capabilities** (§8.1). Markers and zero-sized capability structs are erased, and a `with` of one only runs its block; this much is step 1, since calling a foreign function needs `with Extern`. A capability struct is a pointer (`read` or `inout`). A protocol capability is the two words of a `dyn P`, in either mode, since it cannot be reassigned. `Suspend` is one word. Lowering keeps the lexical map from capability type to local that `with` builds (§8.2); a call reads its row's entries from it. A temporary bound by `with` lives to the end of the block.
 
 **Function values** (§7.4). A `nonescaping` value's code takes the environment first. For a closure, the environment is the address of its captures: in the caller's frame for a literal passed to a `nonescaping` parameter (borrowed captures are pointers, moved ones are stored there), or the closure value itself for an escaping closure. A `linear` closure's code moves or destroys what it owns. A non-capturing closure converts to `fn`.
 
@@ -237,12 +281,13 @@ A zero-sized value passed by value is not passed. One passed by pointer gets a n
 | Where | Does |
 |---|---|
 | a function declared over a parameter used as a function value, or as a witness for a concrete signature (§13) | changes `read` by pointer to by value |
+| a method in a witness table whose receiver passes by value | the table holds a thunk that loads the receiver from the data pointer |
 | a smaller row where a larger is expected (§8.2) | drops the extra hidden parameters |
 | a smaller error set (§9) | rebuilds the `Result` |
 | `fn` or a named function where `nonescaping` is expected | ignores or uses the environment |
 | a closure or function that is not `linear` where `linear` is expected (§7.4) | calls, then destroys the value |
 
-**Tier C** (`@extern`, `@repr(C)` items; §12.3, §13) has its own classifier per convention (`aapcs64`, `sysv64`, `win64`, `riscv64`), written here: LLVM does not classify aggregates for a front end. Scalars and pointers come in step 1; aggregates and variadics in step 4. `vestra_start` (§13.1) is emitted for every program with a `main`; with one image it has no checks to make.
+**Tier C** (`@extern`, `@repr(C)` items; §12.3, §13) has its own classifier per convention (`aapcs64`, `sysv64`, `win64`, `riscv64`), written here: LLVM does not classify aggregates for a front end. Scalars and pointers come in step 1, with `signext` or `zeroext` on narrow integers as the convention asks; aggregates and variadics in step 4. `vestra_start` (§13.1) is emitted for every program with a `main`; with one image it has no checks to make.
 
 ## 9.8 What `TypedProgram` must export
 
@@ -250,7 +295,7 @@ All tables are per file, keyed by the file's own expression or pattern numbers, 
 
 ```swift
 public enum NameResolution: Hashable, Sendable {
-    case local(String)
+    case local(BindingID)         // the pattern, statement or parameter that declares it
     case constParameter(SymbolID)
     case typeParameter(SymbolID)
     case symbol(SymbolID)             // function, static, const, type, alias or protocol
@@ -265,12 +310,12 @@ public enum MemberResolution: Hashable, Sendable {
     case enumCase(SymbolID, index: Int)
     case constant(SymbolID)           // associated or module constant
     case moduleMember(SymbolID)
-    case builtin(String)            // count, rawValue, to, span, take, atomic and pointer operations, ...
+    case builtin(BuiltinMember)     // a closed enum: count, rawValue, to, span, take, atomic and pointer operations, ...
 }
 public struct CallInfo: Sendable {
     public enum Callee: Sendable {
         case function(SymbolID), method(SymbolID), enumCase(SymbolID, index: Int)
-        case construction(TypeID), value(TypeID), builtin(String)
+        case construction(TypeID), value(TypeID), builtin(BuiltinMember)
     }
     public enum Argument: Sendable { case written(Int), defaulted, omitted }   // omitted: an empty `...`
     public let callee: Callee
@@ -291,7 +336,10 @@ public struct PatternBinding: Sendable {
 }
 public enum PatternReference: Sendable { case enumCase(SymbolID, index: Int), constant(SymbolID) }
 public struct Capture: Sendable {                  // in the order the body first names them (§5.5)
+    public let root: BindingID
     public let name: String
+    // Step 5 adds the path. A closure captures the place it names, as `a.r` or
+    // `a[0]`, widened to the whole array only for an index that is not constant (§7.4).
     public let type: TypeID
     public let isMutated: Bool, isMoved: Bool
 }
@@ -308,6 +356,8 @@ public let instantiations: [FileID: [ExprID: [SymbolID: TypeArg]]]  // generic f
 public let capturedRows: [FileID: [ExprID: [TypeID]]]               // `using (...)` of a closure head
 ```
 
+No entry is a fallback: a test checks, over every accepted conformance program, that each name, member and call in a checked body has one.
+
 Already exported and used as they are: `exprTypes`, `declaredTypes`, `constantNames`, `staticNames`, `iteratorLoops`, `catchTypes`, `calleeFuncSymbols`, `boundCapabilities`, `trappingStores`, `symbols.conformances`.
 
 Capability sources are not exported: lowering finds them from the lexical scope (§9.7). `try` sources and targets are the `Result`'s error type and the enclosing function's or `do`'s set, which lowering can form. Still to be added, each in the step that needs it:
@@ -318,47 +368,47 @@ Capability sources are not exported: lowering finds them from the lexical scope 
 
 ## 9.9 The MIR verifier
 
-It runs on every instance after monomorphization. A failure is a compiler bug, reported as an internal error.
+It runs on every instance after monomorphization, before drop elaboration. A failure is a compiler bug, reported as an internal error. Initialization can be decided only for locals and their parts; what is reached by `pointee`, `static`, an index held in a local or a raw pointer is **assumed initialized**, and the checker's passes are what guarantee it.
 
 1. Every type is concrete: no parameter, associated type, `some`, literal type or error type.
-2. Every statement is well typed, against the layouts of §9.6 and the signatures of §9.7.
+2. Every statement is well typed, against the layouts of §9.6 and the signatures of §9.7; `pointee` is of a local with an address type.
 3. Every block ends in one terminator, and every target exists.
-4. A place is read, moved, borrowed or switched on only where it is initialized on every path (§5.7). Moving a field leaves the whole unusable until reassigned.
-5. `assign` and a call's destination are not to a place that may hold a value needing drop (that needs a `drop` first).
-6. No leak: at `scopeEnd` and `returnNormally`, no path of the ended locals may hold a value that needs drop or is `linear`. The pointee of an `inout` parameter and the result place must be initialized.
-7. `drop` is never of a `linear` value; `forget` only of one (§5.5).
+4. A path of a local is read, moved, borrowed or switched on only where it is initialized on every path (§5.7). Moving a field leaves the whole unusable until reassigned, and is allowed out of a value with a `deinit` only after `dissolve`.
+5. `assign` and a call's destination are not to a local path that may hold a value needing drop (that needs a `drop` first).
+6. No leak: at `scopeEnd` and `returnNormally`, no path of the ended locals may hold a value that needs drop or is `linear`. The result place must be initialized.
+7. `drop` is never of a `linear` value, and `forget` only of one (§5.5). That a forgotten place really is consumed is **trusted**: it can rest on what is known to be `nil` (§5.7), which only `VestraVIL` works out.
 8. In a `nopanic` instance: no `check`, no `panic`, no call of an instance that is not `nopanic`, and no `drop` whose glue is not (§9.1).
 9. Steps 5 and 6 add: nothing `@threadbound` live across a suspending call, and every live local and temporary counted in the frame (§12.7).
 
 ## 9.10 The event comparison
 
-For each function that is not generic, and each closure in it, both IRs are reduced to the events
+Each function, and each closure in it, is reduced in both IRs to events: `move`, `copy` or `drop` of a binding (by name and field path), or `drop` of a temporary (by the span of the expression that made it). An instance's MIR is compared with the generic function's VIL, matched by spans.
 
-```swift
-struct Event: Hashable { enum Kind { case move, copy, drop, scopeExit, tempEnd }
-    let kind: Kind; let subject: Subject; let span: SourceSpan }
-enum Subject: Hashable { case binding(name: String, path: [String]), temporary(SourceSpan) }
-```
+| Event | From VIL | From MIR (before elaboration) |
+|---|---|---|
+| `move`, `copy` | `movePlace`, `copyPlace`, a `sink` argument | `Operand.move`, `Operand.copy` of a binding |
+| `drop` of a binding | `scopeExit` for a local that holds a value on this path; `assignPlace` over one that does | `drop` |
+| `drop` of a temporary | `tempEnd`, `discardValue` | `drop` |
 
-A temporary is named by the expression that made it. Events of temporaries that exist in one IR only (VIL's loan temporaries, MIR's argument temporaries) are removed, as are events of values that need no drop and are not `linear`. The two CFGs need not have the same blocks, so what is compared is, for each acyclic path from entry to each exit (loops taken at most once, at most 4096 paths), the sequence of events. A difference fails the test and is triaged as a bug in one of the two, with no silent allow list. It runs in tests over the run-tests and every accepted conformance and audit program.
+VIL has no drop instruction, so its drops are what these give once the state along the path is applied. Only values that need drop or are `linear` count, temporaries that exist in one IR alone (VIL's loans, MIR's argument temporaries) are left out, and a drop of what is not initialized on the path at hand is removed, which makes conditional drops comparable. What is compared is, for each acyclic path from entry to a normal exit (loops taken at most once), the sequence of events; paths that end in a trap or `panic` are excluded. More than 4096 paths is a failure of the comparison, not a truncation. A difference fails the test and is triaged as a bug in one of the two, with no silent allow list. It runs in tests over the run-tests and every accepted conformance and audit program.
 
 ## 9.11 Steps, and what finishes each
 
-**Run tests** are `compiler/RunTests/<name>.vst`, run by a script that builds each for the host, runs it and compares what the header says:
+**Run tests** are `compiler/RunTests/<name>.vst`, run by `compiler/RunTests/run.py`, which makes a package of each, with a `Vestra.toml` that names `<module>.main` and `panic = "abort"`, builds it for the host, runs it and compares what the header says:
 
 ```text
 // exit: 0
 // stdout: 3 2 1
-// trap: overflow 12        (exit by abort, with the line on stderr)
+// trap: overflow 12        (exit by abort; the line is checked)
 ```
 
-Output is through `@extern("C") putchar`/`write`. Every run test is also compiled for `aarch64-none-elf` and its object may have no undefined symbol beyond those the program declares and the §13 list. Every step keeps `swift test`, the conformance suite, the verifier and the event comparison green.
+Output is through `@extern("C") putchar`. Every run test is also compiled for `aarch64-freestanding`, where a program has an `entry` and not a `main` (`main` and `panic = "abort"` are errors there, §13.2, so the manifest made for it has `entry` and `panic = "hang"`), and its object may have no undefined symbol beyond those the program declares and the §13 list. Every step keeps `swift test`, the conformance suite, the verifier and the event comparison green.
 
 | Step | Content | Exit criterion |
 |---|---|---|
-| 0 | this document reviewed; `TargetLayout` fixes; side tables; MIR types, printer, verifier; event comparison | unit tests for each verifier rule with a failing MIR; layout tests |
-| 1 | `vestrac build`/`run`; integers, floats, `Bool`, functions, control flow, structs, enums, `match`; `deinit`, temporaries, `defer`, drop flags; all traps reachable with these; the whole parameter and result ABI; scalar `@extern("C")`; `--panic`; stack probes | run tests for every row of §9.4 and §9.5's scalar traps show order in their output; a 1 MiB frame faults in the guard |
-| 2 | monomorphization; protocols and static dispatch; `derive`, reflective defaults | generic and `derive` run tests; every accepted conformance program without step 3+ features lowers |
+| 0 | this document; `TargetLayout` fixes; side tables; MIR types, printer, verifier; event comparison | unit tests for each verifier rule with a failing MIR; layout tests; the coverage test of §9.8 |
+| 1 | `vestrac build`/`run`; integers, floats, `Bool`, functions, control flow, structs, tuples, enums, `match`; `deinit`, `dissolve`, temporaries, `defer`, drop elaboration; all traps reachable with these; the whole parameter and result ABI for these types; scalar `@extern("C")`; erased capability rows and `with <marker>`; stack probes | run tests show in their output the order for every row of §9.4 marked 1, and each scalar trap of §9.5; a large frame is probed |
+| 2 | monomorphization; protocols and static dispatch; `derive`, reflective defaults | generic and `derive` run tests; every accepted conformance program lowers, or reports only `[unimplemented]` |
 | 3 | arrays, spans, strings, `Optional`, `throws`, error sets, `linear` | bounds, `try` and consuming-loop run tests |
 | 4 | `static`, `const`, Tier C aggregates and variadics, volatile, atomics, `asm`, linkage attributes, `@interrupt`, `@naked`; freestanding aarch64 and riscv64 | a C program calls and is called; a fixture boots in QEMU |
 | 5 | closures, `dyn P`, capabilities, adapters | a test for each adapter of §9.7; `effects/` programs without fibers run |
@@ -366,15 +416,11 @@ Output is through `@extern("C") putchar`/`write`. Every run test is also compile
 
 ## 9.12 Open points
 
-SPEC.md leaves these open. Each names what this design does meanwhile.
+These are with the user. Each choice made meanwhile is **interim**.
 
-| # | Point | Meanwhile |
+| # | Point | Interim choice |
 |---|---|---|
-| 1 | §13 `read`: is a declared type that only mentions a parameter, as `Pair[T]` or `[4]T`, one of the "implicitly copyable values"? A parameter declared `T: Primitive` is called `Primitive` by §7.3 but is a type parameter to §5.4, which makes it a source by place | by pointer, in both cases |
-| 2 | §13: which result and error types "may be `nonescaping`" when abstract | unless known `Escapable` (§5.5), judged on the instantiated signature |
-| 3 | §9: what the handler's `file` string is (absolute, relative to the package root) | the path relative to the package root, or as given |
-| 4 | §9: a loose file has no manifest, so no `panic` choice | a `--panic` option of `vestrac build` |
-| 5 | §13.2: which function a loose-file build starts in | `main` of the last file's module, or `--main` |
-| 6 | §10: what `Field.offset` of an enum case's field is measured from | from the start of the payload, as now |
-| 7 | §5.5: the order of `with` temporaries against the block's locals | after them, as header temporaries |
-| 8 | §13: whether an `inout dyn P` parameter is a pointer to the pair or the pair | the pair, since it cannot be reassigned (§7.3); no program can tell, but two compilers must agree once libraries link |
+| 1 | §9: what the handler's `file` string is (absolute, relative to the package root) | the path relative to the package root, or as given; no test checks it |
+| 2 | §10: what `Field.offset` of an enum case's field is measured from | from the start of the payload, as now |
+| 3 | §9, §13.2: a build of loose files has no manifest, so no `panic` choice and no `main` | the source declares a `@panic_handler`; `main` is that of the one file not given with `--lib`, and two such files are an error |
+| 4 | §13: whether an `inout dyn P` parameter is a pointer to the pair or the pair; §8.1 is read as settling it, to be confirmed | the pair |
