@@ -254,6 +254,8 @@ public struct FuncSymbol: Sendable {
     /// The bounds the generic `extension` that declares a method adds to the
     /// target's parameters, which hold in its body and are asked of a caller.
     public var extensionBounds: [SymbolID: [TypeID]] = [:]
+    /// What that `extension` writes outright: the method is of `Box[Int]` alone.
+    public var extensionArguments: [SymbolID: TypeID] = [:]
     public var isBuiltin: Bool = false
 }
 

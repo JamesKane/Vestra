@@ -1501,3 +1501,32 @@ func auditRejected(source: String, expected: String) {
 func auditAccepted(source: String) {
     #expect(auditErrors(source).isEmpty, "\(auditErrors(source))")
 }
+
+@Test func anExtensionOfOneArgumentIsOfThatTypeAlone() {
+    let prelude = """
+    struct Box[T] { let v: T }
+    protocol Shout { func shout() -> Int }
+    extension Box[Int]: Shout {
+        func shout() -> Int { self.v + 1 }
+        static func make() -> Box[Int] { Box(v: 0) }
+    }
+    func use[S: Shout](_ s: S) -> Int { s.shout() }
+
+    """
+    func messages(_ body: String) -> [String] { auditErrors(prelude + body) }
+    #expect(auditErrors("protocol P { func p() }\nextension UInt8: P { func p() {} }") == [])
+    #expect(messages("func f() -> Int { let a = Box(v: 1)\n let d: dyn Shout = a\n a.shout() + use(a) + d.shout() }") == [])
+    for body in [
+        "func f(_ b: Box[Bool]) -> Int { b.shout() }",
+        "func f(_ b: Box[Bool]) -> Int { use(b) }",
+        "func f(_ b: Box[Bool]) { let d: dyn Shout = b }",
+        "func f[T](_ b: Box[T]) -> Int { b.shout() }",
+        "func f() -> Box[Int] { Box[Bool].make() }",
+        "extension[T] Box[T] { func g() -> Int { self.shout() } }",
+        "extension Box[Bool]: Shout { func loud() {} }",
+        "@asserted\n// Safety: no.\nextension Box[Int]: Sendable {}",
+        "protocol Base { func b() }\nprotocol Sub: Base {}\nstruct C[T] { let v: T }\nextension C[Int]: Base { func b() {} }\nextension C[Bool]: Sub {}",
+    ] {
+        #expect(!messages(body).isEmpty, "\(body)")
+    }
+}

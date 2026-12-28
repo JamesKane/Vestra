@@ -99,12 +99,24 @@ public final class VILBuilder {
                    fn.body != nil,
                    let mSymID = program.declSymbols[fileID]?[mDeclID]
                 {
-                    out.append(buildFunction(fn, symID: mSymID, ownerType: selfTy, fileID: fileID, ast: ast, moduleID: moduleID))
+                    out.append(buildFunction(fn, symID: mSymID, ownerType: selfTy.map { writtenSelfType($0, of: mSymID) }, fileID: fileID, ast: ast, moduleID: moduleID))
                 }
             }
         default:
             break
         }
+    }
+
+    /// `self` in a method of `extension Box[Int]` is a `Box[Int]`.
+    private func writtenSelfType(_ selfType: TypeID, of method: SymbolID) -> TypeID {
+        guard case .func(let f) = program.symbols[method], !f.extensionArguments.isEmpty,
+              case .nominal(let sym, let args) = program.types[selfType] else { return selfType }
+        let written = args.map { argument -> TypeArg in
+            guard case .type(let t) = argument, case .typeParam(let param) = program.types[t],
+                  let wanted = f.extensionArguments[param] else { return argument }
+            return .type(wanted)
+        }
+        return program.types.intern(.nominal(sym, written))
     }
 
     private func nominalSelfType(_ symID: SymbolID) -> TypeID {

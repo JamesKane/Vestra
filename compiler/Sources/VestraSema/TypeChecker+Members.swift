@@ -517,6 +517,7 @@ extension TypeChecker {
                     checkVisibility(of: mSym, name: name, at: span)
                     calleeFuncSymbol[exprID] = mSym
                     if args.isEmpty && !s.genericParams.isEmpty { pendingOwner[exprID] = sym }
+                    if !args.isEmpty { requireExtensionBounds(f, subst, name: name, at: span, method: mSym) }
                     if !f.genericParams.isEmpty { pendingGenericFunc[exprID] = (mSym, args) }
                     return funcType(of: f, subst: subst)
                 }
@@ -530,6 +531,7 @@ extension TypeChecker {
                     if let mSym = s.methods[name], case .func(let f) = symbols[mSym] {
                         checkVisibility(of: mSym, name: name, at: span)
                         calleeFuncSymbol[exprID] = mSym
+                        requireExtensionBounds(f, subst, name: name, at: span, method: mSym)
                         return funcType(of: f, subst: subst)
                     }
                     if let field = s.fields.first(where: { $0.name == name }) {
@@ -566,7 +568,9 @@ extension TypeChecker {
                     calleeFuncSymbol[exprID] = mSym
                     if args.isEmpty && !e.genericParams.isEmpty { pendingOwner[exprID] = sym }
                     if !f.genericParams.isEmpty { pendingGenericFunc[exprID] = (mSym, args) }
-                    return funcType(of: f, subst: rules.buildSubstitution(params: e.genericParams, args: args))
+                    let subst = rules.buildSubstitution(params: e.genericParams, args: args)
+                    if !args.isEmpty { requireExtensionBounds(f, subst, name: name, at: span, method: mSym) }
+                    return funcType(of: f, subst: subst)
                 }
                 // `E.from(raw:)` yields the case that has the value, if one does (§6.3).
                 if name == "from", let raw = e.rawType {
@@ -626,6 +630,11 @@ extension TypeChecker {
     func requireExtensionBounds(_ f: FuncSymbol, _ subst: [SymbolID: TypeArg], name: String, at span: SourceSpan, method: SymbolID) {
         for requirement in methodConstraints[method] ?? [] { checkRequirement(requirement, subst: subst, at: span) }
         if f.genericParams.isEmpty { checkPredicates(f.wherePredicates, in: f.declFileID, params: [], subst: subst, at: span) }
+        for (param, wanted) in f.extensionArguments {
+            let found: TypeID? = if case .type(let argument) = subst[param] { argument } else { nil }
+            if found == wanted || found == types.errorType { continue }
+            diagnostics.error(.noMember, "`\(name)` is a member only where `\(symbols.name(of: param))` is `\(types.format(wanted, symbols: symbols))` (§7.2)", at: span)
+        }
         for (param, bounds) in f.extensionBounds {
             guard case .type(let argument) = subst[param] else { continue }
             for bound in bounds {

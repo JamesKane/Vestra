@@ -265,7 +265,7 @@ public struct SemaRules {
         default: target = nil
         }
         if let target, let info = symbols.conformances[ConformanceKey(target: target, protocolSym: protocolSym)],
-           let boundTy = info.assocBindings[name] {
+           let boundTy = info.assocBindings[name], meetsWrittenArguments(info, of: base) {
             if case .nominal(_, let args) = types[base], !info.genericParams.isEmpty {
                 return substitute(boundTy, with: buildSubstitution(params: info.genericParams, args: args))
             }
@@ -282,7 +282,8 @@ public struct SemaRules {
         case .primitive(let p): target = .primitive(p)
         default: return nil
         }
-        guard let info = symbols.conformances[ConformanceKey(target: target, protocolSym: protocolSym)] else { return nil }
+        guard let info = symbols.conformances[ConformanceKey(target: target, protocolSym: protocolSym)],
+              meetsWrittenArguments(info, of: base) else { return nil }
         return (info, buildSubstitution(params: info.genericParams, args: args))
     }
 
@@ -340,6 +341,7 @@ public struct SemaRules {
     private func conformanceArguments(_ target: ConformanceTarget, _ protoSym: SymbolID, _ targs: [TypeArg]) -> [TypeArg]? {
         for (key, info) in symbols.conformances where key.target == target && protocolInherits(key.protocolSym, from: protoSym) {
             guard case .protocol = symbols[key.protocolSym] else { continue }
+            if !info.needs.allSatisfy({ isWrittenArgumentMet($0, targs) }) { continue }
             let written = types.intern(.nominal(key.protocolSym, info.protocolArgs))
             let subst = buildSubstitution(params: info.genericParams, args: targs)
             if let found = protocolArguments(of: protoSym, within: substitute(written, with: subst)) { return found }
@@ -484,11 +486,35 @@ public struct SemaRules {
         }
     }
 
+    /// `extension Box[Int]: P` says nothing of a `Box[Bool]`.
+    private func isWrittenArgumentMet(_ need: AssertedNeed, _ args: [TypeArg]) -> Bool {
+        guard need.predicate == nil, need.steps.isEmpty, let wanted = need.equals else { return true }
+        guard need.argument < args.count, case .type(let found) = args[need.argument] else { return false }
+        return found == wanted || found == types.errorType
+    }
+
+    private func meetsWrittenArguments(_ info: ConformanceInfo, of base: TypeID) -> Bool {
+        guard case .nominal(_, let args) = types[base] else { return true }
+        return info.needs.allSatisfy { isWrittenArgumentMet($0, args) }
+    }
+
     private func meetsNeeds(_ typeID: TypeID, _ protoSym: SymbolID, typeParamBounds: [SymbolID: [TypeID]]) -> Bool {
-        guard case .nominal(let sym, let args) = types[typeID],
-              let info = symbols.conformances[ConformanceKey(target: .nominal(sym), protocolSym: protoSym)] else { return true }
-        return info.needs.allSatisfy { need in
+        guard case .nominal(let sym, let args) = types[typeID] else { return true }
+        // Without a conformance to the protocol itself, one to a refinement of it
+        // stands for it, and asks what it asks.
+        if let info = symbols.conformances[ConformanceKey(target: .nominal(sym), protocolSym: protoSym)] {
+            return meets(info, args, typeParamBounds: typeParamBounds)
+        }
+        return symbols.conformances.contains { key, info in
+            key.target == .nominal(sym) && protocolInherits(key.protocolSym, from: protoSym)
+                && meets(info, args, typeParamBounds: typeParamBounds)
+        }
+    }
+
+    private func meets(_ info: ConformanceInfo, _ args: [TypeArg], typeParamBounds: [SymbolID: [TypeID]]) -> Bool {
+        info.needs.allSatisfy { need in
             if need.predicate != nil { return meetsPredicate(need, args) }
+            if !isWrittenArgumentMet(need, args) { return false }
             guard need.argument < args.count, case .type(var found) = args[need.argument] else { return true }
             for step in need.steps {
                 if let next = resolveAssocType(on: found, protocolSym: step.protocolSym, name: step.name) {

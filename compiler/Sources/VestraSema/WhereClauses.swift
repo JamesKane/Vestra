@@ -397,4 +397,7 @@ struct EnclosingConstraints {
     var predicates: [ExprID] = []
     var bounds: [SymbolID: [TypeID]] = [:]
     var requirements: [WhereRequirement] = []
+    /// The arguments an extension writes outright, as `Int` in `Box[Int]`, by the
+    /// parameter of the target each stands for.
+    var arguments: [SymbolID: TypeID] = [:]
 }
