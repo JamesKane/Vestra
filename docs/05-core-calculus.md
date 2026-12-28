@@ -230,7 +230,7 @@ one. They did not find the only one that was unsafe: a `catch` that used an erro
 the mixed programs were added because of it. With the compiler at `f63d459`, which had that error, they find it.
 
 One seed in an earlier range (5640) is still accepted by the compiler only: a `put` into a slot whose old view is no longer valid.
-The text does not say whether `put` uses the old value. Nothing reads storage that is gone.
+`put` uses the old value (§5.5, settled later that day), so the model is right. Nothing reads storage that is gone.
 
 The model changed too: a `catch` that does not name its error is no longer a use of it. A search of 40,631 accepted programs with
 that change found none that went wrong. (`run.py errors 40000 7000000`, and 12,000 seeds of the mixed programs.)
