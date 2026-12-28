@@ -155,7 +155,22 @@ public final class CodeGenerator {
 
     // MARK: - Module
 
-    public func generate(panicChoice: PanicChoice?) throws {
+    /// What every function is compiled for. With the memory unit off, an access
+    /// that is not aligned faults.
+    public var targetFeatures: String {
+        if target.triple.hasPrefix("aarch64-unknown-none") { return "+strict-align" }
+        // RV64GC: without `A` an atomic is a call that takes a lock.
+        if target.triple.hasPrefix("riscv64") { return "+m,+a,+f,+d,+c" }
+        return ""
+    }
+
+    public func generate(panicChoice: PanicChoice?, runtimeSymbols: Bool = false) throws {
+        if target.triple.hasPrefix("riscv64") {
+            let abi = "lp64d"
+            LLVMAddModuleFlag(
+                module.module, LLVMModuleFlagBehaviorError, "target-abi", 10,
+                LLVMMDStringInContext2(context, abi, abi.utf8.count))
+        }
         for text in program.assembly { LLVMAppendModuleInlineAsm(module.module, text, text.utf8.count) }
         for function in program.functions { declare(function) }
         for one in program.statics { statics.append(define(one)) }
@@ -164,6 +179,7 @@ public final class CodeGenerator {
             define(index, function)
         }
         if let main = program.main { defineStart(main) }
+        if runtimeSymbols { defineRuntimeSymbols() }
         try module.verify()
     }
 
@@ -222,6 +238,7 @@ public final class CodeGenerator {
         let guardSize = target.osName == "macos" ? 16384 : 4096
         attribute(function, functionIndex, "probe-stack", "inline-asm")
         attribute(function, functionIndex, "stack-probe-size", String(guardSize / 2))
+        if !targetFeatures.isEmpty { attribute(function, functionIndex, "target-features", targetFeatures) }
     }
 
     private func declare(_ f: MIRFunction) {
@@ -241,7 +258,11 @@ public final class CodeGenerator {
         if let section = f.section { LLVMSetSection(function, section) }
         setVisibility(function, f.visibility)
         if f.isWeak { LLVMSetLinkage(function, f.blocks.isEmpty ? LLVMExternalWeakLinkage : LLVMWeakAnyLinkage) }
-        if !f.features.isEmpty { attribute(function, functionIndex, "target-features", f.features.joined(separator: ",")) }
+        // A function's own list stands for the whole of the module's.
+        if !f.features.isEmpty {
+            let features = (targetFeatures.isEmpty ? [] : [targetFeatures]) + f.features
+            attribute(function, functionIndex, "target-features", features.joined(separator: ","))
+        }
         if f.usesNoFloat { attribute(function, functionIndex, "noimplicitfloat") }
         if f.inline == "always" { attribute(function, functionIndex, "alwaysinline") }
         if f.inline == "never" { attribute(function, functionIndex, "noinline") }
@@ -302,6 +323,95 @@ public final class CodeGenerator {
             intrinsic("llvm.trap", [], [])
         }
         LLVMBuildUnreachable(builder)
+    }
+
+    /// `memcpy` and the others that the compiler may call, linked weakly, for a
+    /// program without an operating system (§13). One byte at a time.
+    private func defineRuntimeSymbols() {
+        let i32 = intType(32), word = wordType
+        func define(_ name: String, _ result: LLVMTypeRef, _ parameters: [LLVMTypeRef]) -> LLVMValueRef? {
+            let existing = LLVMGetNamedFunction(module.module, name)
+            if let existing, LLVMCountBasicBlocks(existing) > 0 { return nil }
+            let function = existing ?? LLVMAddFunction(module.module, name, functionType(result, parameters))!
+            attribute(function, functionIndex, "nounwind")
+            // Or the loop is turned back into a call of itself.
+            attribute(function, functionIndex, "no-builtins", "")
+            if !targetFeatures.isEmpty { attribute(function, functionIndex, "target-features", targetFeatures) }
+            LLVMSetLinkage(function, LLVMWeakAnyLinkage)
+            LLVMSetVisibility(function, LLVMHiddenVisibility)
+            return function
+        }
+        func block(_ function: LLVMValueRef, _ name: String) -> LLVMBasicBlockRef {
+            LLVMAppendBasicBlockInContext(context, function, name)
+        }
+        func at(_ base: LLVMValueRef, _ index: LLVMValueRef) -> LLVMValueRef {
+            var list: [LLVMValueRef?] = [index]
+            return LLVMBuildGEP2(builder, byteType, base, &list, 1, "")
+        }
+        /// Runs `body` for each index below `count`, from either end.
+        func loop(_ function: LLVMValueRef, _ count: LLVMValueRef, backwards: Bool, _ body: (LLVMValueRef) -> Void) {
+            let before = LLVMGetInsertBlock(builder)!
+            let head = block(function, "head"), round = block(function, "round"), done = block(function, "done")
+            LLVMBuildBr(builder, head)
+            LLVMPositionBuilderAtEnd(builder, head)
+            let i = LLVMBuildPhi(builder, word, "")!
+            LLVMBuildCondBr(builder, LLVMBuildICmp(builder, LLVMIntULT, i, count, ""), round, done)
+            LLVMPositionBuilderAtEnd(builder, round)
+            let index = backwards
+                ? LLVMBuildSub(builder, LLVMBuildSub(builder, count, i, ""), constant(word, 1), "")! : i
+            body(index)
+            let end = LLVMGetInsertBlock(builder)!
+            let next = LLVMBuildAdd(builder, i, constant(word, 1), "")!
+            LLVMBuildBr(builder, head)
+            var values: [LLVMValueRef?] = [constant(word, 0), next]
+            var blocks: [LLVMBasicBlockRef?] = [before, end]
+            LLVMAddIncoming(i, &values, &blocks, 2)
+            LLVMPositionBuilderAtEnd(builder, done)
+        }
+        func copy(_ function: LLVMValueRef, backwards: Bool) {
+            let to = LLVMGetParam(function, 0)!, from = LLVMGetParam(function, 1)!
+            loop(function, LLVMGetParam(function, 2), backwards: backwards) { i in
+                LLVMBuildStore(builder, LLVMBuildLoad2(builder, byteType, at(from, i), ""), at(to, i))
+            }
+            LLVMBuildRet(builder, to)
+        }
+        if let function = define("memcpy", pointerType, [pointerType, pointerType, word]) {
+            LLVMPositionBuilderAtEnd(builder, block(function, "entry"))
+            copy(function, backwards: false)
+        }
+        if let function = define("memmove", pointerType, [pointerType, pointerType, word]) {
+            LLVMPositionBuilderAtEnd(builder, block(function, "entry"))
+            let up = block(function, "up"), down = block(function, "down")
+            let below = LLVMBuildICmp(builder, LLVMIntULT, LLVMGetParam(function, 0), LLVMGetParam(function, 1), "")
+            LLVMBuildCondBr(builder, below, up, down)
+            LLVMPositionBuilderAtEnd(builder, up)
+            copy(function, backwards: false)
+            LLVMPositionBuilderAtEnd(builder, down)
+            copy(function, backwards: true)
+        }
+        if let function = define("memset", pointerType, [pointerType, i32, word]) {
+            LLVMPositionBuilderAtEnd(builder, block(function, "entry"))
+            let to = LLVMGetParam(function, 0)!
+            let byte = LLVMBuildTrunc(builder, LLVMGetParam(function, 1), byteType, "")!
+            loop(function, LLVMGetParam(function, 2), backwards: false) { i in
+                LLVMBuildStore(builder, byte, at(to, i))
+            }
+            LLVMBuildRet(builder, to)
+        }
+        if let function = define("memcmp", i32, [pointerType, pointerType, word]) {
+            LLVMPositionBuilderAtEnd(builder, block(function, "entry"))
+            let a = LLVMGetParam(function, 0)!, b = LLVMGetParam(function, 1)!
+            loop(function, LLVMGetParam(function, 2), backwards: false) { i in
+                let x = LLVMBuildZExt(builder, LLVMBuildLoad2(builder, byteType, at(a, i), ""), i32, "")!
+                let y = LLVMBuildZExt(builder, LLVMBuildLoad2(builder, byteType, at(b, i), ""), i32, "")!
+                let differ = block(function, "differ"), same = block(function, "same")
+                LLVMBuildCondBr(builder, LLVMBuildICmp(builder, LLVMIntNE, x, y, ""), differ, same)
+                LLVMPositionBuilderAtEnd(builder, differ)
+                LLVMBuildRet(builder, LLVMBuildSub(builder, x, y, ""))
+                LLVMPositionBuilderAtEnd(builder, same)
+            }
+            LLVMBuildRet(builder, constant(i32, 0))
+        }
     }
 
     /// `vestra_start` runs `main` and returns its status (§13.1).

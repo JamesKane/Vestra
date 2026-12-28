@@ -1,0 +1,20 @@
+[package]
+name = "boot"
+targets = ["aarch64-freestanding", "riscv64-freestanding"]
+
+[modules]
+"boot" = ["boot.vst"]
+
+[[image]]
+name = "boot-aarch64"
+kind = "program"
+targets = ["aarch64-freestanding"]
+entry = "_start"
+linker-script = "aarch64.ld"
+
+[[image]]
+name = "boot-riscv64"
+kind = "program"
+targets = ["riscv64-freestanding"]
+entry = "_start"
+linker-script = "riscv64.ld"

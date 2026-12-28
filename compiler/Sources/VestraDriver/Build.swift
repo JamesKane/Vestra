@@ -25,6 +25,11 @@ struct Build {
         /// What a panic calls a file (§9).
         var names: [FileID: String]
         var name: String
+        /// Without an operating system: where it starts, and what else the
+        /// linker is given (§13.2).
+        var entry: String? = nil
+        var objects: [String] = []
+        var linkerScript: String? = nil
     }
 
     /// Runs the command and returns the exit status.
@@ -60,18 +65,29 @@ struct Build {
         defer { try? FileManager.default.removeItem(at: scratch) }
         do {
             try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-            try generator.generate(panicChoice: plan.panic)
+            let links = plan.main == nil && !options.emitObject
+            try generator.generate(panicChoice: plan.panic, runtimeSymbols: links)
             if options.emitLLVM { print(module.printIR()) }
             let object = scratch.appendingPathComponent("\(plan.name).o").path
-            try module.emitObject(to: object, targetTriple: plan.target.triple)
+            try module.emitObject(to: object, targetTriple: plan.target.triple, features: generator.targetFeatures)
             guard plan.main != nil else {
                 if run {
                     fputs("error[cli]: a program without an operating system cannot be run here\n", stderr)
                     return 2
                 }
-                // Until linking is done here (docs/09-backend.md, step 4).
-                try FileManager.default.copyItem(atPath: object, toPath: options.output ?? "\(plan.name).o")
-                return report(0)
+                if options.emitObject {
+                    try FileManager.default.copyItem(atPath: object, toPath: options.output ?? "\(plan.name).o")
+                    return report(0)
+                }
+                guard let entry = plan.entry else {
+                    fputs("error[cli]: the image has no `entry`\n", stderr)
+                    return 1
+                }
+                // A missing entry symbol is a warning to the linker.
+                var arguments = ["ld.lld", "--fatal-warnings", "-e", entry, "-o", options.output ?? plan.name]
+                if let script = plan.linkerScript { arguments += ["-T", script] }
+                let linked = try spawn("/usr/bin/env", arguments + [object] + plan.objects)
+                return linked == 0 ? report(0) : 1
             }
             let output = options.output ?? (run ? scratch.appendingPathComponent(plan.name).path : plan.name)
             let linked = try spawn("/usr/bin/cc", [object, "-o", output])
@@ -212,6 +228,8 @@ struct Build {
         }
         return Plan(
             typed: typed, files: asts.map(\.fileID), main: main, target: target,
-            panic: image.panic.flatMap(PanicChoice.init(rawValue:)), names: names, name: image.name)
+            panic: image.panic.flatMap(PanicChoice.init(rawValue:)), names: names, name: image.name,
+            entry: image.entry, objects: image.objects.map { graph.root.config.root + "/" + $0 },
+            linkerScript: image.linkerScript.map { graph.root.config.root + "/" + $0 })
     }
 }

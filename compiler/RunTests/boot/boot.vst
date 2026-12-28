@@ -1,0 +1,123 @@
+module boot
+
+// Boots on QEMU's `virt` machine, writes to its serial port and powers off.
+
+@when(cfg.arch == .aarch64) const UART: UInt = 0x0900_0000
+@when(cfg.arch == .riscv64) const UART: UInt = 0x1000_0000
+
+// Safety: the reset vector: it sets a stack and calls `kmain`, which never returns.
+@when(cfg.arch == .aarch64)
+@naked @section(".text.boot") @extern("C") func _start() {
+    // Safety: nothing else runs yet. Floating point is enabled before any
+    // compiled code, which may use its registers.
+    with Asm {
+        asm(sym: [main: kmain]) {
+            "adrp x0, __stack_top"
+            "add x0, x0, :lo12:__stack_top"
+            "mov sp, x0"
+            "mov x0, #(3 << 20)"
+            "msr cpacr_el1, x0"
+            "isb"
+            "bl {main}"
+        }
+    }
+}
+
+// Safety: as above, for the hart that starts.
+@when(cfg.arch == .riscv64)
+@naked @section(".text.boot") @extern("C") func _start() {
+    // Safety: nothing else runs yet.
+    with Asm {
+        asm(sym: [main: kmain]) {
+            "la sp, __stack_top"
+            "li t0, 0x2000"
+            "csrs mstatus, t0"
+            "call {main}"
+        }
+    }
+}
+
+@nopanic func put(_ byte: UInt8) {
+    // Safety: the serial port's data register takes one byte at a time, and
+    // QEMU's is always ready.
+    with RawMemory, Mmio { volatileStore(MutPtr[UInt8].fromAddress(UART), byte) }
+}
+
+@nopanic func text(_ s: Str) {
+    for b in s.bytes() { put(b) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + (n % 10).to[UInt8]())
+}
+
+func line(_ label: Str, _ n: Int) {
+    text(label)
+    put(32)
+    digits(n)
+    put(10)
+}
+
+@when(cfg.arch == .aarch64)
+@nopanic func powerOff() -> Never {
+    // Safety: PSCI `SYSTEM_OFF`, which does not return.
+    with Asm { asm(clobbers: ["x0"], options: [noreturn]) { "movz x0, #0x0008\nmovk x0, #0x8400, lsl #16\nhvc #0\nb ." } }
+}
+
+@when(cfg.arch == .riscv64)
+@nopanic func powerOff() -> Never {
+    // Safety: the test device of the `virt` machine ends it.
+    with RawMemory, Mmio {
+        volatileStore(MutPtr[UInt32].fromAddress(0x10_0000), 0x5555)
+    }
+    // Safety: nothing follows.
+    with Asm { asm(options: [noreturn]) { "1: j 1b" } }
+}
+
+@panic_handler @nopanic func onPanic(_ file: StrConst, _ line: UInt32) -> Never {
+    text("panic ")
+    text(file.str())
+    put(10)
+    powerOff()
+}
+
+struct Big { var words: [32]Int }
+
+static TABLE: [4]Int = [3, 5, 7, 11]
+static HITS: Atomic[Int] = Atomic(40)
+static GREETING: StrConst = "hello from Vestra"
+@noinit static PAGE: [4096]UInt8
+
+func total(_ big: Big) -> Int {
+    var sum = 0
+    for w in big.words { sum += w }
+    sum
+}
+
+@extern("C") func kmain() -> Never {
+    text(GREETING.str())
+    put(10)
+    var sum = 0
+    for n in TABLE { sum += n }
+    line("table", sum)
+    let before = HITS.fetchAdd(2)
+    line("atomic", before + HITS.load())
+    var big = Big(words: [2; 32])
+    let other = Big(words: copy big.words)
+    big.words[0] = 100
+    line("copy", total(other) * 1000 + total(big))
+    // Safety: the page is this core's alone.
+    with RawMemory {
+        var page = MutSpan.raw(addr(PAGE).cast[UInt8](), count: 4096)
+        for i in 0..<4096 { page[i] = 1 }
+        var count = 0
+        for i in 0..<4096 { count += page[i].to[Int]() }
+        line("page", count)
+    }
+    var i = 4
+    line("bounds", i)
+    i = TABLE[i]
+    line("not reached", i)
+    powerOff()
+}

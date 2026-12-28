@@ -9,11 +9,15 @@
 Each program is also compiled without an operating system, where it may leave
 undefined only what it declares and what SPEC §13 lets the compiler call.
 
+`boot/` is a program without an operating system for two targets. Where QEMU
+is installed, it is linked, booted, and its serial output compared.
+
 Set VESTRAC to the compiler; names given as arguments select the tests.
 """
 import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -44,7 +48,8 @@ def freestanding(vestrac: str, source: pathlib.Path, scratch: str) -> list:
     (package / source.name).write_text(text)
     made = package / "out.o"
     built = subprocess.run(
-        [vestrac, "build", "--package", str(package), "--target", "aarch64-freestanding", "-o", str(made)],
+        [vestrac, "build", "--package", str(package), "--target", "aarch64-freestanding", "--emit-object",
+         "-o", str(made)],
         capture_output=True, text=True)
     if built.returncode != 0:
         return [f"does not build without a system\n{built.stderr}{built.stdout}"]
@@ -52,6 +57,30 @@ def freestanding(vestrac: str, source: pathlib.Path, scratch: str) -> list:
     declared = set(re.findall(r'@extern\("C"\)\s+func\s+(\w+)', text))
     extra = sorted(set(listed.stdout.split()) - declared - RUNTIME)
     return [f"undefined without a system: {', '.join(extra)}"] if extra else []
+
+
+MACHINES = {
+    "aarch64": ["qemu-system-aarch64", "-machine", "virt", "-cpu", "cortex-a72"],
+    "riscv64": ["qemu-system-riscv64", "-machine", "virt", "-bios", "none"],
+}
+BOOTED = ["hello from Vestra", "table 26", "atomic 82", "copy 64162", "page 4096", "bounds 4", "panic boot/boot.vst"]
+
+
+def booted(vestrac: str, package: pathlib.Path, scratch: str, arch: str) -> list:
+    image = os.path.join(scratch, f"boot-{arch}")
+    built = subprocess.run(
+        [vestrac, "build", "--package", str(package), "--target", f"{arch}-freestanding", "-o", image],
+        capture_output=True, text=True)
+    if built.returncode != 0:
+        return [f"does not link\n{built.stderr}{built.stdout}"]
+    command = MACHINES[arch] + ["-display", "none", "-monitor", "none", "-serial", "stdio", "-kernel", image]
+    try:
+        ran = subprocess.run(command, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired as hung:
+        return [f"did not power off; it wrote {hung.stdout!r}"]
+    if ran.stdout.splitlines() != BOOTED:
+        return [f"output {ran.stdout.splitlines()}\n  expected {BOOTED}\n  {ran.stderr}"]
+    return []
 
 
 def probed(binary: str, name: str) -> list:
@@ -107,6 +136,17 @@ def main() -> int:
             if problems:
                 failed += 1
                 print(f"{source.stem}: " + "\n  ".join(problems))
+        for arch, machine in MACHINES.items():
+            if wanted and "boot" not in wanted:
+                continue
+            if not (shutil.which(machine[0]) and shutil.which("ld.lld")):
+                print(f"boot-{arch}: skipped, {machine[0]} or ld.lld is not installed")
+                continue
+            total += 1
+            problems = booted(vestrac, here / "boot", scratch, arch)
+            if problems:
+                failed += 1
+                print(f"boot-{arch}: " + "\n  ".join(problems))
     print(f"{total - failed} of {total} passed")
     return 1 if failed else 0
 

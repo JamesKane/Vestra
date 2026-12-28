@@ -108,8 +108,10 @@ public final class LLVMModuleContext {
             cpu,
             features,
             optLevel,
-            LLVMRelocPIC,
-            LLVMCodeModelDefault
+            // Without a system the image is linked where it runs; a `riscv64`
+            // one may be above the low 2 GiB.
+            triple.contains("-none-") ? LLVMRelocStatic : LLVMRelocPIC,
+            triple.hasPrefix("riscv64-unknown-none") ? LLVMCodeModelMedium : LLVMCodeModelDefault
         ) else {
             throw LLVMBackendError.targetMachineCreationFailed(triple)
         }

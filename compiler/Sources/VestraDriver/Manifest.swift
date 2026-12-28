@@ -10,6 +10,9 @@ struct Image {
     var targets: [String]? = nil
     var main: String? = nil
     var entry: String? = nil
+    /// Relative to the package's root.
+    var objects: [String] = []
+    var linkerScript: String? = nil
     var panic: String? = nil
     var usesLibraries = false
     var span: SourceSpan
@@ -231,8 +234,14 @@ private struct ManifestReader {
             if let p = read.panic, !["abort", "hang", "reset"].contains(p) { error("`panic` is \"abort\", \"hang\" or \"reset\"", offset) }
             for key in ["exports", "copies"] { _ = strings(image[key], "`\(key)`") }
             for key in ["uses", "c-libraries"] where !strings(image[key], "`\(key)`").isEmpty { read.usesLibraries = true }
-            for one in strings(image["objects"], "`objects`") { _ = inside(one, offset) }
-            if let script = string(image["linker-script"], "`linker-script`") { _ = inside(script, offset) }
+            for one in strings(image["objects"], "`objects`") {
+                _ = inside(one, offset)
+                read.objects.append(one)
+            }
+            if let script = string(image["linker-script"], "`linker-script`") {
+                _ = inside(script, offset)
+                read.linkerScript = script
+            }
             // The keys that are for some kinds only (§13.2).
             let only: [(String, [String])] = [
                 ("main", ["program"]), ("entry", ["program"]), ("exports", ["library"]),

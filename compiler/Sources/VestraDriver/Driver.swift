@@ -30,6 +30,8 @@ public struct DriverOptions: Sendable {
     public var panic: String? = nil
     public var emitMIR = false
     public var emitLLVM = false
+    /// Stop at the object of a program without an operating system.
+    public var emitObject = false
 
     public init(command: Command, libFiles: [String] = [], inputFiles: [String] = [], build: BuildInputs = BuildInputs()) {
         self.build = build
@@ -75,7 +77,7 @@ public enum Driver {
         var allTargets = false
         var output: String? = nil
         var panic: String? = nil
-        var emitMIR = false, emitLLVM = false
+        var emitMIR = false, emitLLVM = false, emitObject = false
         let builds = cmd == .build || cmd == .run
         var i = 0
         while i < args.count {
@@ -94,6 +96,9 @@ public enum Driver {
                 i += 2
             } else if builds && arg == "--emit-mir" {
                 emitMIR = true
+                i += 1
+            } else if builds && arg == "--emit-object" {
+                emitObject = true
                 i += 1
             } else if builds && arg == "--emit-llvm" {
                 emitLLVM = true
@@ -144,6 +149,7 @@ public enum Driver {
         options.panic = panic
         options.emitMIR = emitMIR
         options.emitLLVM = emitLLVM
+        options.emitObject = emitObject
         if let panic, !["abort", "hang", "reset"].contains(panic) {
             return DriverOptions(command: .error("`--panic` is `abort`, `hang` or `reset`"))
         }
