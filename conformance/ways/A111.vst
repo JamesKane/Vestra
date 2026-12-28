@@ -1,0 +1,19 @@
+// A111: use a field after an escaping closure took it
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+unique struct Key { let n: Int }
+struct Pair {
+    let key: Key
+    let count: Int
+}
+
+func eat(_ k: sink Key) {}
+
+public func caseBody() {
+    let pair = Pair(key: Key(n: 1), count: 2)
+    let f = { pair.key.n + 1 }
+    _ = f() + pair.count
+    eat(pair.key) // @bad
+    eat(Key(n: 3)) // @ok
+}

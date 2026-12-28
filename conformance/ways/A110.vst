@@ -1,0 +1,19 @@
+// A110: refill a slot whose old view is no longer valid
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+struct Table {
+    let n: Int
+    deinit { }
+}
+
+func first(_ t: Table) -> Span[Int] { Span.of(t.n) }
+
+public func caseBody() {
+    let table = Table(n: 1)
+    var slot: Span[Int]? = nil
+    slot.put(first(Table(n: 2)))
+    slot = nil // @ok
+    _ = 1 // @bad
+    slot.put(first(table))
+}

@@ -1,0 +1,21 @@
+// A112: walk over a field list kept in a variable
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+protocol Tally {
+    comptime func count() -> Int {
+        var n = 0
+        let list = Type.of(Self).fields // @bad
+        for f in list { // @bad
+        for f in Type.of(Self).fields { // @ok
+            _ = self[f]
+            n += 1
+        }
+        n
+    }
+}
+
+struct Point { let x: Int }
+derive(Tally) for Point
+
+public func caseBody() { _ = Point(x: 1).count() }

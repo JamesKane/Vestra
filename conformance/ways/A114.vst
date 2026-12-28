@@ -1,0 +1,22 @@
+// A114: adopt a reflective default for an enum
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+protocol Tally {
+    comptime func count() -> Int {
+        var n = 0
+        for f in Type.of(Self).fields { n += 1 }
+        n
+    }
+}
+
+struct Point { let x: Int }
+enum Shape {
+    case dot
+    case circle(radius: Int)
+}
+derive(Eq, Tally) for Point
+derive(Eq) for Shape // @ok
+derive(Eq, Tally) for Shape // @bad
+
+public func caseBody() {}
