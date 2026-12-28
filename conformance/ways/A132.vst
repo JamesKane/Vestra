@@ -1,0 +1,10 @@
+// A132: return a `Str` that a generic function gave back from a `read` parameter
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+func same[T: Copyable](_ x: sink T) -> T { x } // @ok
+func same[T: Copyable](_ x: T) -> T { copy x } // @bad
+
+func f(_ s: Str) -> Str { same(s) }
+
+public func caseBody() {}
