@@ -153,6 +153,56 @@ struct SpikeBacklogTests {
         #expect(DriverTestRunner.run(["check", "--package", dir.path]) != 0)
     }
 
+    // MARK: - `linear` values in a `static`
+
+    private static let staticPrelude = """
+    module m
+    linear struct T { let n: Int
+        sink func free() { let T(n: n) = self
+            _ = n } }
+    linear struct LO { var inner: T }
+    linear enum E { case one(T), none }
+    struct W { var opt: T?
+        var arr: [2]T? }
+    func eat(_ t: sink T) { t.free() }
+    func look(_ t: T) -> Int { t.n }
+    static ONE: T = T(n: 1)
+    static OUT: LO = LO(inner: T(n: 2))
+    static OPT: T? = T(n: 3)
+    static DEEP: W = W(opt: T(n: 4), arr: [nil, nil])
+    static EN: E = E.one(T(n: 5))
+
+    """
+
+    @Test("nothing is moved out of a `static`", arguments: [
+        "eat(ONE)", "eat(OUT.inner)", "OUT.inner.free()", "let t = OUT.inner\n eat(t)", "eat(OPT!)",
+        "if let t = OPT { t.free() }", "while let t = OPT { eat(t) }", "if let t = DEEP.opt { eat(t) }",
+        "if let t = sink DEEP.arr[0] { eat(t) }", "if let t = DEEP.arr[0] { eat(t) }",
+        "for x in DEEP.arr { if let t = sink x { eat(t) } }", "match OUT { case LO(inner: let t): eat(t) }",
+        "match EN { case .one(let t): eat(t)\n case .none: {} }", "DEEP.opt = nil",
+        "if let t = DEEP.opt.take() { eat(t) }", "defer { eat(OUT.inner) }",
+    ])
+    func staticKeepsWhatItHolds(_ body: String) {
+        let (diags, _) = check(Self.staticPrelude + "func probe() {\n \(body)\n }\n")
+        #expect(diags.hasErrors)
+    }
+
+    @Test("a `static` is read through", arguments: [
+        "_ = look(ONE)", "_ = look(OUT.inner)", "_ = OUT.inner.n", "if let t = OPT { _ = look(t) }",
+        "match OPT { case let t: _ = 1 }", "for x in DEEP.arr { _ = x == nil }",
+        "match EN { case .one(let t): _ = look(t)\n case .none: {} }",
+    ])
+    func staticIsRead(_ body: String) {
+        let (diags, _) = check(Self.staticPrelude + "func probe() {\n \(body)\n }\n")
+        #expect(!diags.hasErrors)
+    }
+
+    @Test("a `@thread_local static` may not be `linear`")
+    func threadLocalLinear() {
+        let (diags, _) = check("module m\nlinear struct T { let n: Int }\n@thread_local static A: T = T(n: 1)\n")
+        #expect(diags.hasErrors)
+    }
+
     // MARK: - Moving out of a `static`
 
     @Test("a `unique` value is not moved out of a `static` by any route", arguments: [

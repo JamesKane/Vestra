@@ -1,0 +1,21 @@
+// X37: a field cannot be moved out of a static
+module probe.driver
+
+linear struct Frame {
+    let address: Int
+
+    sink func release() {
+        let Frame(address: a) = self
+        _ = a
+    }
+}
+
+linear struct Holder { let frame: Frame }
+static HELD: Holder = Holder(frame: Frame(address: 1))
+
+func look(_ frame: Frame) -> Int { frame.address }
+
+public func caseBody() {
+    _ = look(HELD.frame) // @ok
+    HELD.frame.release() // @bad
+}

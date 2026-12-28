@@ -245,3 +245,7 @@ R29	effects/R29.vst	reject	effects	pass	view-escapes	4.3
 R30	effects/R30.vst	reject	effects	pass	threadbound-suspend	5.8	
 R31	effects/R31.vst	reject	effects	pass	threadbound-suspend	12.7	Checked at each instantiation.
 R32	effects/R32.vst	reject	effects	pass	threadbound-suspend	12.7	
+X36	extra/X36.vst	accept	extra	pass		4.3	Added 2026-12-28.
+X37	extra/X37.vst	reject	extra	pass	move-out-of-borrow	5.7	Was a hole. Added 2026-12-28.
+X38	extra/X38.vst	reject	extra	pass	move-out-of-borrow	5.7	Was a hole. Added 2026-12-28.
+X39	extra/X39.vst	reject	extra	pass	move-out-of-borrow	5.7	Was a hole. Added 2026-12-28.

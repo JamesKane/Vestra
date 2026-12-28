@@ -1,0 +1,40 @@
+// X36: a static table keeps linear values from one call to a later one
+module probe.driver
+
+linear struct Frame {
+    let address: Int
+
+    sink func release() {
+        let Frame(address: a) = self
+        _ = a
+    }
+}
+
+struct Lock[T: Escapable] {
+    private let cell: RawCell[T]
+
+    comptime static func make(_ value: sink T) -> Lock[T] {
+        Lock[T](cell: RawCell(value))
+    }
+
+    func hold[R](_ body: sink nonescaping linear (inout T) -> R) -> R {
+        // Safety: one thread only.
+        with RawMemory {
+            var data = MutSpan.raw(self.cell.ptr(), count: 1)
+            body(&data[0])
+        }
+    }
+}
+
+// Safety: one thread only.
+@asserted extension[T: Sendable & Escapable] Lock[T]: Shareable {}
+
+static FRAMES: Lock[[4]Frame?] = Lock[[4]Frame?].make([nil; 4])
+
+public func caseBody() {
+    FRAMES.hold({ table => table[1].put(Frame(address: 4096)) })
+    let taken = FRAMES.hold({ table => table[1].take() })
+    if let frame = sink taken {
+        frame.release()
+    }
+}

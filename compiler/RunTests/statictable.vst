@@ -1,0 +1,56 @@
+// A `static` may keep `linear` values, here frames behind a lock (§4.3).
+// exit: 0
+module statictable
+
+linear struct Frame {
+    let address: Int
+
+    sink func release() -> Int {
+        let Frame(address: address) = self
+        address
+    }
+}
+
+struct Lock[T: Escapable] {
+    private let cell: RawCell[T]
+
+    comptime static func make(_ value: sink T) -> Lock[T] {
+        Lock[T](cell: RawCell(value))
+    }
+
+    func hold[R](_ body: sink nonescaping linear (inout T) -> R) -> R {
+        // Safety: the program has one thread.
+        with RawMemory {
+            var data = MutSpan.raw(self.cell.ptr(), count: 1)
+            body(&data[0])
+        }
+    }
+}
+
+// Safety: the program has one thread.
+@asserted extension[T: Sendable & Escapable] Lock[T]: Shareable {}
+
+static FRAMES: Lock[[4]Frame?] = Lock[[4]Frame?].make([nil; 4])
+
+/// Keeps `frame` in the table until a later call.
+func keep(_ frame: sink Frame) {
+    FRAMES.hold({ table => table[1].put(frame) })
+}
+
+func giveBack() -> Frame? {
+    FRAMES.hold({ table => table[1].take() })
+}
+
+func main() -> Int32 {
+    keep(Frame(address: 4096))
+    if let frame = sink giveBack() {
+        if frame.release() != 4096 { return 1 }
+    } else {
+        return 2
+    }
+    if let frame = sink giveBack() {
+        _ = frame.release()
+        return 3
+    }
+    0
+}
