@@ -277,7 +277,7 @@ private struct MIRSide {
                 for part in parts { use(part, &state) }
             case .spanData(let view):
                 if case .local(let target) = place.base { state.viewed[target] = name(view, state) }
-            case .addressOf, .discriminant, .length:
+            case .addressOf, .discriminant, .length, .staticAddress, .functionAddress:
                 break
             }
             if place.path.isEmpty, case .local(let target) = place.base {

@@ -128,6 +128,7 @@ extension TypeChecker {
             return types.errorType
         }
         checkVisibility(of: sym, name: path.joined, at: path.span)
+        tables.names[currentFile, default: [:]][exprID] = .symbol(sym)
         var targetTy: TypeID
         var isMutPtr = false
         var mayBeMissing = false

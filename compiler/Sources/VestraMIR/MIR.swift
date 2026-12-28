@@ -107,6 +107,8 @@ public enum Rvalue: Sendable {
     case addressOf(MIRPlace)
     /// The case of an enum, as its tag.
     case discriminant(MIRPlace)
+    case staticAddress(Int)
+    case functionAddress(InstanceID)
     /// The value written `count` times, as a fixed array.
     case repeatElement(Operand, count: Int)
     /// The same bytes as a value of another type of the same layout.
@@ -198,8 +200,36 @@ public struct MIRFunction: Sendable {
     }
 }
 
+/// Storage that holds its value before anything runs (§4.3).
+public struct MIRStatic: Sendable {
+    /// The pointer and count of a string that the value holds.
+    public struct StringReference: Sendable {
+        public let offset: Int
+        public let bytes: [UInt8]
+    }
+    public var symbolName: String
+    public var size: Int
+    public var alignment: Int
+    /// Empty where nothing is written here: `@noinit`, or defined elsewhere.
+    public var bytes: [UInt8] = []
+    public var strings: [StringReference] = []
+    public var isConstant = false
+    public var isExternal = false
+    public var isExported = false
+    public var isWeak = false
+    public var section: String? = nil
+    public var visibility: String? = nil
+
+    public init(symbolName: String, size: Int, alignment: Int) {
+        self.symbolName = symbolName
+        self.size = size
+        self.alignment = alignment
+    }
+}
+
 public struct MIRProgram: Sendable {
     public var functions: [MIRFunction] = []
+    public var statics: [MIRStatic] = []
     /// The function that destroys a value of each type that needs it.
     public var dropGlue: [TypeID: InstanceID] = [:]
     public var main: InstanceID? = nil
@@ -251,6 +281,8 @@ public enum MIRPrinter {
                 return "\(types.format(t, symbols: symbols))\(c.map { ".case\($0)" } ?? "")(\(parts.map(operand).joined(separator: ", ")))"
             case .addressOf(let p): return "&\(place(p))"
             case .discriminant(let p): return "discriminant(\(place(p)))"
+            case .staticAddress(let id): return "&static\(id)"
+            case .functionAddress(let id): return "&#\(id)"
             case .repeatElement(let a, let n): return "[\(operand(a)); \(n)]"
             case .reinterpret(let a, let t): return "\(operand(a)) as \(types.format(t, symbols: symbols))"
             case .spanData(let p): return "data(\(place(p)))"

@@ -63,6 +63,9 @@ extension FunctionBuilder {
         func found(_ place: MIRPlace) -> LazyPlace { { _ in place } }
         switch node.kind {
         case .ident(let name):
+            if program.staticNames[file]?.contains(expr) == true, case .symbol(let symbol)? = program.lowering.names[file]?[expr] {
+                return try staticPlace(symbol, node.span)
+            }
             if program.constantNames[file]?[expr] != nil { return nil }
             guard case .local(let id)? = program.lowering.names[file]?[expr] else { return nil }
             guard let binding = names[id] else { throw Unlowered(span: node.span, what: "the binding `\(name)`") }
@@ -71,6 +74,9 @@ extension FunctionBuilder {
             guard let receiver else { return nil }
             return found(MIRPlace(receiver.isAddress ? .pointee(receiver.local) : .local(receiver.local)))
         case .member(let base, _):
+            if case .moduleMember(let symbol)? = program.lowering.members[file]?[expr], case .staticVar = symbols[symbol] {
+                return try staticPlace(symbol, node.span)
+            }
             guard case .field(_, let index)? = program.lowering.members[file]?[expr] else { return nil }
             let inner: LazyPlace
             if let lazy = try lazyPlace(base) { inner = lazy } else { inner = found(try materialize(base)) }
@@ -82,6 +88,16 @@ extension FunctionBuilder {
             return try element(base, args, node.span)
         default:
             return nil
+        }
+    }
+
+    private func staticPlace(_ symbol: SymbolID, _ span: SourceSpan) throws -> LazyPlace {
+        guard case .staticVar(let s) = symbols[symbol] else { throw Unlowered(span: span, what: "this name") }
+        let id = try lowering.staticID(symbol, span: span)
+        return { b in
+            let address = b.newLocal(.address(s.type, writable: true), .temporary, span)
+            b.emit(.assign(.local(address), .staticAddress(id)), span)
+            return MIRPlace(.pointee(address))
         }
     }
 
@@ -392,6 +408,29 @@ extension FunctionBuilder {
                 try $0.lowerMatch(expr, isSink: isSink, scrutinee: scrutinee, arms: arms, into: destination, span: span)
             }
 
+        case .addr(_, let index):
+            guard case .symbol(let symbol)? = program.lowering.names[file]?[expr] else { throw Unlowered(span: span, what: "this `addr`") }
+            let result = destination ?? .local(scratch(type(of: expr), span))
+            switch symbols[symbol] {
+            case .staticVar(let s):
+                let id = try lowering.staticID(symbol, span: span)
+                guard let index else {
+                    emit(.assign(result, .staticAddress(id)), span)
+                    return
+                }
+                guard let array = properties.array(s.type) else { throw Unlowered(span: span, what: "this `addr`") }
+                let at = try indexValue(index)
+                try require(.lt, .copy(.local(at)), .constant(.int(UInt64(array.count), indexType)), .bounds, span)
+                let base = try staticPlace(symbol, span)(&self)
+                emit(.assign(result, .addressOf(base.appending(.index(at)))), span)
+            case .func(let f):
+                guard !lowering.isGeneric(f) else { throw Unlowered(span: span, what: "`addr` of a generic function") }
+                let id = lowering.instance(.function(symbol, [:]), span: f.span)
+                emit(.assign(result, .functionAddress(id)), span)
+            default:
+                throw Unlowered(span: span, what: "this `addr`")
+            }
+
         case .throw(let value):
             try lowerThrow(value, span)
 
@@ -456,18 +495,25 @@ extension FunctionBuilder {
         default:
             if case .symbol(let found)? = program.lowering.names[file]?[expr] { symbol = found }
         }
-        if let symbol, case .const(let c) = symbols[symbol], let value = c.value {
+        if let symbol, case .const = symbols[symbol], let value = lowering.evaluator.evaluateConst(symID: symbol) {
             let constant: Constant?
             switch value {
-            case .int(let v): constant = .int(UInt64(bitPattern: v), type)
-            case .uint(let v): constant = .int(v, type)
+            case .int(let v) where v.hi == 0 || v.hi == UInt64.max && types.isInteger(type): constant = .int(v.lo, type)
             case .bool(let v): constant = .bool(v)
+            case .float32(let v): constant = .float(Double(Float(bitPattern: v)), type)
+            case .float64(let v): constant = .float(Double(bitPattern: v), type)
             default: constant = nil
             }
-            if let constant {
+            if let constant, constant != .unit {
                 if let destination { emit(.assign(destination, .use(.constant(constant))), node.span) }
                 return
             }
+            // Each use is a fresh copy of the value (§4.3).
+            let id = try lowering.constantStorage(symbol, type, value, span: node.span)
+            let address = newLocal(.address(type, writable: false), .temporary, node.span)
+            emit(.assign(.local(address), .staticAddress(id)), node.span)
+            if let destination { emit(.assign(destination, .use(consumption(MIRPlace(.pointee(address))))), node.span) }
+            return
         }
         throw Unlowered(span: node.span, what: "this name")
     }

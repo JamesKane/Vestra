@@ -33,6 +33,7 @@ public final class CodeGenerator {
     private var functions: [LLVMValueRef] = []
     private var functionTypes: [LLVMTypeRef] = []
     private var strings: [[UInt8]: LLVMValueRef] = [:]
+    private var statics: [LLVMValueRef] = []
     private var panic: (value: LLVMValueRef, type: LLVMTypeRef)!
 
     private var types: TypeTable { properties.types }
@@ -156,6 +157,7 @@ public final class CodeGenerator {
 
     public func generate(panicChoice: PanicChoice?) throws {
         for function in program.functions { declare(function) }
+        for one in program.statics { statics.append(define(one)) }
         declarePanic(panicChoice)
         for (index, function) in program.functions.enumerated() where !function.blocks.isEmpty {
             define(index, function)
@@ -305,6 +307,55 @@ public final class CodeGenerator {
         decorate(entry)
         LLVMPositionBuilderAtEnd(builder, LLVMAppendBasicBlockInContext(context, entry, "entry"))
         LLVMBuildRet(builder, LLVMBuildCall2(builder, startType, start, nil, 0, ""))
+    }
+
+    /// A `static`: its bytes, with an address wherever it holds one (§4.3).
+    private func define(_ one: MIRStatic) -> LLVMValueRef {
+        func bytes(_ slice: ArraySlice<UInt8>) -> LLVMValueRef {
+            var values: [LLVMValueRef?] = slice.map { constant(byteType, UInt64($0)) }
+            return LLVMConstArray2(byteType, &values, UInt64(values.count))
+        }
+        let initial: LLVMValueRef?
+        let type: LLVMTypeRef
+        if one.strings.isEmpty {
+            type = LLVMArrayType2(byteType, UInt64(one.size))
+            if one.isExternal {
+                initial = nil
+            } else {
+                initial = one.bytes.allSatisfy { $0 == 0 } ? LLVMConstNull(type) : bytes(one.bytes[...])
+            }
+        } else {
+            var parts: [LLVMValueRef?] = []
+            var offset = 0
+            for string in one.strings.sorted(by: { $0.offset < $1.offset }) {
+                parts.append(bytes(one.bytes[offset..<string.offset]))
+                parts.append(global(string.bytes.isEmpty ? [0] : string.bytes))
+                offset = string.offset + pointerBytes
+            }
+            parts.append(bytes(one.bytes[offset...]))
+            let made = LLVMConstStructInContext(context, &parts, UInt32(parts.count), 1)!
+            initial = made
+            type = LLVMTypeOf(made)
+        }
+        if one.isExternal, let existing = LLVMGetNamedGlobal(module.module, one.symbolName) { return existing }
+        let made = LLVMAddGlobal(module.module, type, one.symbolName)!
+        LLVMSetAlignment(made, UInt32(one.alignment))
+        if let initial {
+            LLVMSetInitializer(made, initial)
+            if one.isWeak { LLVMSetLinkage(made, LLVMWeakAnyLinkage) }
+            else if !one.isExported { LLVMSetLinkage(made, LLVMInternalLinkage) }
+        } else if one.isWeak {
+            LLVMSetLinkage(made, LLVMExternalWeakLinkage)
+        }
+        if one.isConstant { LLVMSetGlobalConstant(made, 1) }
+        if let section = one.section { LLVMSetSection(made, section) }
+        setVisibility(made, one.visibility)
+        return made
+    }
+
+    private func setVisibility(_ value: LLVMValueRef, _ visibility: String?) {
+        if visibility == "hidden" { LLVMSetVisibility(value, LLVMHiddenVisibility) }
+        if visibility == "protected" { LLVMSetVisibility(value, LLVMProtectedVisibility) }
     }
 
     private func global(_ bytes: [UInt8]) -> LLVMValueRef {
@@ -520,6 +571,8 @@ public final class CodeGenerator {
             if case .address = frame.function.locals[place.localID].type, case .local = place.base, place.path.isEmpty {
                 if case .addressOf(let source) = rvalue {
                     store(address(of: source, frame).0, frame.slots[place.localID], pointerBytes)
+                } else if case .staticAddress(let id) = rvalue {
+                    store(statics[id], frame.slots[place.localID], pointerBytes)
                 } else if case .spanData(let source) = rvalue {
                     store(load(pointerType, address(of: source, frame).0, pointerBytes), frame.slots[place.localID], pointerBytes)
                 }
@@ -732,6 +785,10 @@ public final class CodeGenerator {
             guard size > 0 else { return }
             let align = UInt32(alignment(self.type(of: operand, frame)))
             LLVMBuildMemCpy(builder, destination, UInt32(alignment(type)), location(operand, frame), align, constant(wordType, UInt64(size)))
+        case .staticAddress(let id):
+            store(statics[id], destination, pointerBytes)
+        case .functionAddress(let id):
+            store(functions[id], destination, pointerBytes)
         case .spanData(let place):
             store(load(pointerType, address(of: place, frame).0, pointerBytes), destination, pointerBytes)
         case .length(let place):

@@ -98,7 +98,7 @@ let package = Package(
         ),
         .target(
             name: "VestraMIR",
-            dependencies: ["VestraCore", "VestraDiagnostics", "VestraSyntax", "VestraSema"]
+            dependencies: ["VestraCore", "VestraDiagnostics", "VestraSyntax", "VestraSema", "VestraComptime"]
         ),
         .target(
             name: "VestraLLVM",

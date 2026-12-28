@@ -536,6 +536,21 @@ public final class ComptimeEvaluator {
         return Int64(bitPattern: value.lo)
     }
 
+    /// What a `static`'s initializer writes into it (§4.3).
+    public func evaluateValue(_ expr: ExprID, in fileID: FileID, expected: TypeID) -> ComptimeValue? {
+        guard let ast = program.asts[fileID], let module = program.fileModules[fileID] else { return nil }
+        startSteps(in: fileID)
+        let frame = EvalFrame(fileID: fileID, ast: ast, moduleID: module)
+        do {
+            return try evalExpr(expr, frame: frame, expectedType: expected)
+        } catch EvalSignal.fail(let tag, let message, let span) {
+            diagnostics.error(tag, message, at: span)
+            return nil
+        } catch {
+            return nil
+        }
+    }
+
     /// Evaluates and memoizes a `const` declaration.
     public func evaluateConst(symID: SymbolID) -> ComptimeValue? {
         if let cached = constCache[symID] { return cached }
@@ -1533,6 +1548,32 @@ public final class ComptimeEvaluator {
            let prim = PrimitiveKind(rawValue: pName), prim.isNumeric, let a0 = args.first
         {
             return try evalExpr(a0.expr, frame: frame, expectedType: program.types.intern(.primitive(prim)))
+        }
+
+        // `Atomic(v)` and `RawCell(v)` hold `v` and nothing else (§12.1).
+        if case .ident(let name) = frame.ast.arena[calleeExpr].kind, name == "Atomic" || name == "RawCell",
+           lookupSymbol(name: name, in: frame) != nil, args.count == 1 {
+            var inner: TypeID? = nil
+            if let expectedType, case .nominal(_, let typeArgs) = program.types[expectedType], case .type(let t)? = typeArgs.first {
+                inner = t
+            }
+            return try evalExpr(args[0].expr, frame: frame, expectedType: inner)
+        }
+
+        // A case with payloads, as the checker recorded it.
+        if case .enumCase(let owner, let index)? = program.lowering.calls[frame.fileID]?[calleeExpr]?.callee,
+           case .enum(let e) = program.symbols[owner] {
+            var typeArgs: [TypeArg] = []
+            if let expectedType, case .nominal(owner, let found) = program.types[expectedType] { typeArgs = found }
+            let type = expectedType ?? program.types.intern(.nominal(owner, typeArgs))
+            let subst = program.rules.buildSubstitution(params: e.genericParams, args: typeArgs)
+            var payloads: [ComptimeValue] = []
+            for (i, arg) in args.enumerated() {
+                let wanted = i < e.cases[index].payloads.count
+                    ? substitute(program.rules.substitute(e.cases[index].payloads[i].type, with: subst), frame: frame) : nil
+                payloads.append(try evalExpr(arg.expr, frame: frame, expectedType: wanted))
+            }
+            return .enum(typeID: type, caseName: e.cases[index].name, payloads: payloads)
         }
 
         // 6. Struct memberwise construction `Win(base: ..., size: ...)` or `model.Win(...)`

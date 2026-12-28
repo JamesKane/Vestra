@@ -137,7 +137,7 @@ extension Rvalue {
         case .binary(_, let a, let b, _), .overflows(_, let a, let b): return [a, b]
         case .aggregate(_, _, let parts): return parts
         case .repeatElement(let a, _), .reinterpret(let a, _), .makeView(_, let a): return [a]
-        case .addressOf, .discriminant, .spanData, .length: return []
+        case .addressOf, .discriminant, .spanData, .length, .staticAddress, .functionAddress: return []
         }
     }
 }

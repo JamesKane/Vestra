@@ -1,3 +1,4 @@
+import VestraComptime
 import VestraCore
 import VestraDiagnostics
 import VestraSema
@@ -24,13 +25,15 @@ public final class MIRLowering {
 
     let program: TypedProgram
     public let properties: TypeProperties
-    private let diagnostics: DiagnosticEngine
+    let diagnostics: DiagnosticEngine
     var out = MIRProgram()
     /// What each instance of a written body was made from.
     public enum Origin: Hashable, Sendable {
         case function(SymbolID)
         case deinitBody(SymbolID)
     }
+    var staticIDs: [SymbolID: Int] = [:]
+    lazy var evaluator = ComptimeEvaluator(program: program, diagnostics: diagnostics)
     public private(set) var origins: [InstanceID: Origin] = [:]
     public private(set) var arguments: [InstanceID: [SymbolID: TypeArg]] = [:]
     private var instances: [InstanceKey: InstanceID] = [:]
@@ -91,6 +94,18 @@ public final class MIRLowering {
             guard case .func(let f) = program.symbols[symbol], !isGeneric(f), !f.isComptime else { continue }
             let id = instance(.function(symbol, [:]), span: f.span)
             if f.attributes.contains(where: { $0.name == "panic_handler" }) { out.panicHandler = id }
+        }
+        for file in files {
+            for (declID, symbol) in program.declSymbols[file] ?? [:] {
+                guard let ast = program.asts[file], case .static(let decl) = ast.arena.decls[Int(declID.rawValue)].kind else { continue }
+                do {
+                    _ = try staticID(symbol, span: decl.span)
+                } catch let error as Unlowered {
+                    diagnostics.error(.unimplemented, "code generation does not yet handle \(error.what)", at: error.span)
+                } catch {
+                    diagnostics.error(.unimplemented, "code generation failed: \(error)")
+                }
+            }
         }
         while let (key, id) = pending.popLast() {
             do {
@@ -338,7 +353,7 @@ public final class MIRLowering {
         return program.rules.directHeldTypes(of: type).allSatisfy { dropsWithoutPanic($0, seen.union([type])) }
     }
 
-    private func string(of attribute: Attribute, in file: FileID) -> String? {
+    func string(of attribute: Attribute, in file: FileID) -> String? {
         guard let ast = program.asts[file], let arg = attribute.args.first,
               case .stringLiteral(let text) = ast.arena[arg.expr].kind else { return nil }
         return String(text.drop { $0 == "\"" }.prefix { $0 != "\"" })

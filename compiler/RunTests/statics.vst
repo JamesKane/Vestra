@@ -1,0 +1,90 @@
+// stdout: 17
+// stdout: 5
+// stdout: 5
+// stdout: 1
+// stdout: hello
+// stdout: 1
+// stdout: 42
+// stdout: one
+// stdout: 1
+// stdout: two
+// stdout: 4
+// stdout: nine
+// stdout: 9
+// stdout: 1073
+// stdout: 0
+// stdout: 654
+// stdout: 7
+// stdout: 8
+module statics
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+func text(_ s: Str) {
+    for b in s.bytes() { put(b.to[Int]()) }
+    put(10)
+}
+
+struct Point { let x: Int32; let y: Int; let tag: UInt8 }
+enum Shape { case dot, box(Point) }
+
+struct Row { let name: StrConst; let weight: Int }
+
+comptime func square(_ n: Int) -> Int { n * n }
+
+const PRIMES: [4]Int = [2, 3, 5, 7]
+const ORIGIN: Point = Point(x: 1, y: 2, tag: 3)
+const GREETING: StrConst = "hello"
+const HALF: Float64 = 0.5
+const WIDE: Int = 40 + 2
+
+static TABLE: [3]Row = [Row(name: "one", weight: 1), Row(name: "two", weight: square(2)), Row(name: "nine", weight: square(3))]
+static SHAPES: [2]Shape = [.dot, .box(Point(x: 4, y: 5, tag: 6))]
+static MAYBE: [2]Int? = [nil, 8]
+static LIMIT: Int = 1000
+static ZEROS: [64]UInt8 = [0; 64]
+
+func show(_ s: Shape) {
+    match s {
+    case .dot: line(0)
+    case .box(let p): line(p.x.to[Int]() + p.y * 10 + p.tag.to[Int]() * 100)
+    }
+}
+
+func main() {
+    var sum = 0
+    for p in PRIMES { sum += p }
+    line(sum)
+    line(PRIMES[2])
+    line(ORIGIN.y + ORIGIN.tag.to[Int]())
+    var o = ORIGIN
+    line(o.x.to[Int]())
+    text(GREETING.str())
+    line(if HALF + HALF == 1.0 { 1 } else { 0 })
+    line(WIDE)
+    for row in TABLE {
+        text(row.name.str())
+        line(row.weight)
+    }
+    line(TABLE[2].weight + LIMIT + ZEROS[63].to[Int]() + ZEROS.count)
+    show(SHAPES[0])
+    show(SHAPES[1])
+    line(MAYBE[0] ?? 7)
+    line(MAYBE[1] ?? 7)
+}
