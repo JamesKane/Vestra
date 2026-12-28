@@ -72,11 +72,9 @@ extension TypeChecker {
             typeParamBounds = adoption.bounds
             let before = diagnostics.diagnostics.count
             reflectedField = job.field
-            reflectedFieldIsLet = job.isLet
             isInReflectiveDefault = true
             checkFuncBody(fn, symID: adopted.symID, ownerType: adoption.protocolSym)
             isInReflectiveDefault = false
-            reflectedFieldIsLet = false
             reflectedField = nil
             if diagnostics.diagnostics.count > before {
                 diagnostics.error(

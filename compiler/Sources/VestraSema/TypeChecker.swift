@@ -69,7 +69,6 @@ public final class TypeChecker {
     var reflectedField: TypeID?
     /// The records that adopt each protocol's reflective defaults, and where.
     var adoptions: [(protocolSym: SymbolID, target: TypeID, bounds: [SymbolID: [TypeID]], span: SourceSpan)] = []
-    var reflectedFieldIsLet = false
     var headerScopes: Set<Int> = []
     var pendingExtensions: [(file: FileID, module: ModuleID, ast: SourceFileAST, decl: ExtensionDecl)] = []
     /// The names the earlier alternatives of a `case` have bound.
