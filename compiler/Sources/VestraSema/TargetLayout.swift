@@ -1,6 +1,5 @@
 import VestraCore
 import VestraDiagnostics
-import VestraSema
 import VestraSyntax
 
 /// Computed ABI layout for a single struct/tuple/enum-payload field (§6.3, §10).
@@ -73,8 +72,8 @@ public struct ReprOptions: Equatable, Sendable {
     }
 }
 
-/// Target-aware ABI layout engine shared by `VestraComptime` reflection (`Type.of(T)`)
-/// and later phases (VIL / LLVM lowering).
+/// The one layout engine: `Type.of(T)` in `comptime` and in types, the checker's
+/// size questions and code generation all read it, so they cannot disagree (§6.3).
 public final class TargetLayout {
     public let target: TargetConfig
     private let types: TypeTable
@@ -226,8 +225,21 @@ public final class TargetLayout {
         case .floatLiteral:
             return TypeLayoutInfo(size: 8, alignment: 8, hasPadding: false)
 
-        case .function:
-            return TypeLayoutInfo(size: ptrBytes, alignment: ptrBytes, hasPadding: false)
+        case .function(_, _, let isNonescaping, _, _, let row, _, _):
+            // §7.4: a `nonescaping` value is a code address and the address of
+            // its captures, and, where its row holds `Suspend`, the stack the
+            // call needs (§12.7). Any other function value is one address.
+            let words = !isNonescaping ? 1 : row.contains { isSuspend($0.cap) } ? 3 : 2
+            return TypeLayoutInfo(size: ptrBytes * words, alignment: ptrBytes, hasPadding: false)
+
+        case .closure(let index):
+            // §7.4: an escaping closure holds its captures inline, at their own size.
+            let captures = types.closures[index].captures
+            return computeAggregateLayout(captures.map { (name: $0.name, type: $0.type) })
+
+        case .errorSet(let members):
+            // §9: unspecified; a tagged union of the members.
+            return computeSumLayout(variantPayloadTypes: members.map { [$0] }, rawType: nil)
 
         case .dynBound:
             // Fat pointer (data ptr + witness table ptr)
@@ -243,10 +255,9 @@ public final class TargetLayout {
             return computeTupleLayout(elems)
 
         case .optional(let inner):
-            // §9: Ptr[T]? and MutPtr[T]? use null niche optimization (1 machine word).
-            if case .nominal(let sym, _) = types[inner],
-               sym == symbols.ptrSym || sym == symbols.mutPtrSym
-            {
+            // §9: an optional pointer or function pointer is one machine word,
+            // with null as `nil`. No other niche is used.
+            if isNeverNull(inner) {
                 return TypeLayoutInfo(size: ptrBytes, alignment: ptrBytes, hasPadding: false)
             }
             guard let innerL = layout(of: inner) else { return nil }
@@ -257,6 +268,10 @@ public final class TargetLayout {
 
         case .nominal(let sym, let args):
             if sym == symbols.ptrSym || sym == symbols.mutPtrSym {
+                return TypeLayoutInfo(size: ptrBytes, alignment: ptrBytes, hasPadding: false)
+            }
+            if sym == symbols.fiberSym {
+                // §12.7: one word.
                 return TypeLayoutInfo(size: ptrBytes, alignment: ptrBytes, hasPadding: false)
             }
             if sym == symbols.spanSym || sym == symbols.mutSpanSym {
@@ -280,6 +295,8 @@ public final class TargetLayout {
             if sym == symbols.resultSym, args.count == 2,
                case .type(let okTy) = args[0], case .type(let errTy) = args[1]
             {
+                // §9: `Result[T, Never]` has the layout of `T`.
+                if errTy == types.neverType { return layout(of: okTy) }
                 return computeSumLayout(variantPayloadTypes: [[okTy], [errTy]], rawType: nil)
             }
 
@@ -297,6 +314,49 @@ public final class TargetLayout {
         default:
             return nil
         }
+    }
+
+    private func isSuspend(_ cap: TypeID) -> Bool {
+        if case .nominal(let sym, _) = types[cap] { return sym == symbols.builtinCapabilities["Suspend"] }
+        return false
+    }
+
+    /// Whether no value of `type` is the zero word (§9).
+    private func isNeverNull(_ type: TypeID) -> Bool {
+        switch types[type] {
+        case .nominal(let sym, _):
+            return sym == symbols.ptrSym || sym == symbols.mutPtrSym
+        case .function(let traits, _, let isNonescaping, _, _, _, _, _):
+            return !isNonescaping && !traits.isDisjoint(with: [.pointer, .named, .interrupt])
+        default:
+            return false
+        }
+    }
+
+    /// Members that the compiler orders as it likes, by descending alignment (§6.3).
+    private func computeAggregateLayout(_ members: [(name: String, type: TypeID)]) -> TypeLayoutInfo? {
+        var resolved: [(index: Int, layout: TypeLayoutInfo)] = []
+        for (index, member) in members.enumerated() {
+            guard let l = layout(of: member.type) else { return nil }
+            resolved.append((index, l))
+        }
+        resolved.sort { ($1.layout.alignment, $0.index) < ($0.layout.alignment, $1.index) }
+        var offset = 0
+        var maxAlign = 1
+        var hasPad = false
+        var fields = [FieldLayout?](repeating: nil, count: members.count)
+        for (index, l) in resolved {
+            let aligned = alignUp(offset, to: l.alignment)
+            if aligned > offset || l.hasPadding { hasPad = true }
+            fields[index] = FieldLayout(
+                name: members[index].name, type: members[index].type,
+                offset: aligned, size: l.size, declIndex: index)
+            offset = aligned + l.size
+            maxAlign = max(maxAlign, l.alignment)
+        }
+        let total = alignUp(offset, to: maxAlign)
+        if total > offset { hasPad = true }
+        return TypeLayoutInfo(size: total, alignment: maxAlign, hasPadding: hasPad, fields: fields.compactMap { $0 })
     }
 
     private func computeTupleLayout(_ elems: [TypeID]) -> TypeLayoutInfo? {
@@ -326,7 +386,8 @@ public final class TargetLayout {
 
     private func computeStructLayout(_ s: StructSymbol, args: [TypeArg]) -> TypeLayoutInfo? {
         let subst = rules.buildSubstitution(params: s.genericParams, args: args)
-        var repr = parseRepr(attributes: s.attributes, declFileID: s.declFileID, diagnostics: nil)
+        // What `@repr` and `@bits` say is read once, when the struct is declared.
+        var repr = ReprOptions(isC: s.isC, isPacked: s.isPacked, isUnion: s.isUnion)
         repr.minAlign = max(repr.minAlign, s.minAlign)
 
         // Resolve each field's concrete type, layout, and optional @bits(N)
@@ -343,8 +404,7 @@ public final class TargetLayout {
         for (idx, f) in s.fields.enumerated() {
             let fTy = rules.substitute(f.type, with: subst)
             guard let fl = layout(of: fTy) else { return nil }
-            let bits = parseBitsAttribute(attributes: f.attributes, declFileID: s.declFileID, diagnostics: nil)
-            resolved.append(ResolvedField(declIndex: idx, name: f.name, type: fTy, layout: fl, bitWidth: bits))
+            resolved.append(ResolvedField(declIndex: idx, name: f.name, type: fTy, layout: fl, bitWidth: f.bits))
         }
 
         // Case 1: @repr(union)

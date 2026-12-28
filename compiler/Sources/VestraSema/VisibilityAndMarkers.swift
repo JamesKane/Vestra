@@ -872,7 +872,7 @@ public struct SemaRules {
         return false
     }
 
-    // MARK: - Basic Layout (Phase 2; extended with @repr/@bits in Phase 4)
+    // MARK: - Layout (`TargetLayout` computes it)
 
     public struct TypeLayout: Equatable, Sendable {
         public let size: Int
@@ -882,150 +882,14 @@ public struct SemaRules {
 
     public func layout(of typeID: TypeID) -> TypeLayout? {
         switch types[typeID] {
-        case .primitive(let p):
-            return TypeLayout(
-                size: p.byteSize(pointerBytes: target.pointerBytes),
-                align: p.alignment(pointerBytes: target.pointerBytes),
-                hasPadding: false
-            )
-        case .array(let elem, let count):
-            guard let n = count.asInt, n >= 0, let elemLayout = layout(of: elem) else { return nil }
-            let stride = alignUp(elemLayout.size, to: elemLayout.align)
-            let pad = elemLayout.hasPadding || (n > 0 && stride != elemLayout.size)
-            return TypeLayout(size: stride * n, align: elemLayout.align, hasPadding: pad)
-        case .tuple(let elems):
-            return aggregateLayout(of: elems, reorder: false)
-        case .optional(let inner):
-            if case .nominal(let sym, _) = types[inner], sym == symbols.ptrSym || sym == symbols.mutPtrSym {
-                // Ptr[T]? / MutPtr[T]? use null niche optimization (§9)
-                return TypeLayout(size: target.pointerBytes, align: target.pointerBytes, hasPadding: false)
-            }
-            guard let innerL = layout(of: inner) else { return nil }
-            let payloadOffset = alignUp(1, to: innerL.align)
-            let size = alignUp(payloadOffset + innerL.size, to: innerL.align)
-            let hasPad = innerL.hasPadding || payloadOffset > 1 || (size > payloadOffset + innerL.size)
-            return TypeLayout(size: size, align: innerL.align, hasPadding: hasPad)
-        case .nominal(let sym, let args):
-            if sym == symbols.ptrSym || sym == symbols.mutPtrSym {
-                return TypeLayout(size: target.pointerBytes, align: target.pointerBytes, hasPadding: false)
-            }
-            if sym == symbols.spanSym || sym == symbols.mutSpanSym {
-                return TypeLayout(size: target.pointerBytes * 2, align: target.pointerBytes, hasPadding: false)
-            }
-            if sym == symbols.mutChunksSym {
-                return TypeLayout(size: target.pointerBytes * 3, align: target.pointerBytes, hasPadding: false)
-            }
-            if sym == symbols.rawCellSym, case .type(let inner) = args.first {
-                // SPEC §12.1: RawCell[T] has the size, alignment, and layout of T.
-                return layout(of: inner)
-            }
-            if sym == symbols.atomicSym, case .type(let inner) = args.first, let innerL = layout(of: inner) {
-                // SPEC §12.1: Atomic[T] has the size of T and alignment equal to its size.
-                return TypeLayout(size: innerL.size, align: max(1, innerL.size), hasPadding: innerL.hasPadding)
-            }
-            if case .struct(let s) = symbols[sym] {
-                let subst = buildSubstitution(params: s.genericParams, args: args)
-                let fieldTypes = s.fields.map { substitute($0.type, with: subst) }
-                let base: TypeLayout?
-                if s.isUnion {
-                    let layouts = fieldTypes.compactMap { layout(of: $0) }
-                    guard layouts.count == fieldTypes.count else { return nil }
-                    let size = layouts.map(\.size).max() ?? 0, align = layouts.map(\.align).max() ?? 1
-                    base = TypeLayout(size: alignUp(size, to: align), align: align,
-                                      hasPadding: layouts.contains { $0.hasPadding || $0.size < alignUp(size, to: align) })
-                } else if s.isPacked {
-                    base = packedLayout(of: s, fieldTypes: fieldTypes)
-                } else {
-                    base = aggregateLayout(of: fieldTypes, reorder: !s.isC)
-                }
-                // `@repr(align(N))` raises the alignment and rounds the size up.
-                guard let base, s.minAlign > base.align else { return base }
-                let size = alignUp(base.size, to: s.minAlign)
-                return TypeLayout(size: size, align: s.minAlign, hasPadding: base.hasPadding || size != base.size)
-            }
-            if case .enum(let e) = symbols[sym] {
-                if let rawTy = e.rawType, e.cases.allSatisfy({ $0.payloads.isEmpty }) {
-                    return layout(of: rawTy)
-                }
-                let tagSize = e.cases.count <= 256 ? 1 : (e.cases.count <= 65536 ? 2 : 4)
-                if e.cases.allSatisfy({ $0.payloads.isEmpty }) {
-                    return TypeLayout(size: tagSize, align: tagSize, hasPadding: false)
-                }
-                let subst = buildSubstitution(params: e.genericParams, args: args)
-                var maxPayloadSize = 0
-                var maxAlign = tagSize
-                var hasPad = false
-                for c in e.cases {
-                    let pTypes = c.payloads.map { substitute($0.type, with: subst) }
-                    guard let pl = aggregateLayout(of: pTypes, reorder: true) else { return nil }
-                    if pl.hasPadding { hasPad = true }
-                    maxPayloadSize = max(maxPayloadSize, pl.size)
-                    maxAlign = max(maxAlign, pl.align)
-                }
-                let payloadOff = alignUp(tagSize, to: maxAlign)
-                let total = alignUp(payloadOff + maxPayloadSize, to: maxAlign)
-                if payloadOff > tagSize || total > payloadOff + maxPayloadSize { hasPad = true }
-                // Multiple variants of differing sizes introduce padding in shorter variants.
-                if e.cases.count > 1 && maxPayloadSize > 0 { hasPad = true }
-                return TypeLayout(size: total, align: maxAlign, hasPadding: hasPad)
-            }
+        case .intLiteral, .floatLiteral:
             return nil
         default:
-            return nil
+            // Nothing is kept: a type asked about while declarations are read
+            // may not be complete.
+            let engine = TargetLayout(target: target, types: types, symbols: symbols, rules: self, asts: [:])
+            return engine.layout(of: typeID).map { TypeLayout(size: $0.size, align: $0.alignment, hasPadding: $0.hasPadding) }
         }
-    }
-
-    /// §6.3: in order, each field from the lowest free bit, one of `@bits(N)` in
-    /// `N` bits and any other from the next free byte.
-    private func packedLayout(of s: StructSymbol, fieldTypes: [TypeID]) -> TypeLayout? {
-        var bit = 0
-        var hasPad = false
-        for (field, type) in zip(s.fields, fieldTypes) {
-            if let width = field.bits {
-                bit += width
-            } else {
-                guard let l = layout(of: type) else { return nil }
-                if bit % 8 != 0 { hasPad = true }
-                // `packed(N)` caps each field's alignment at `N`.
-                let align = min(l.align, s.packLimit), byte = (bit + 7) / 8
-                if alignUp(byte, to: align) != byte { hasPad = true }
-                bit = alignUp(byte, to: align) * 8 + l.size * 8
-                if l.hasPadding { hasPad = true }
-            }
-        }
-        if bit % 8 != 0 { hasPad = true }
-        let align = fieldTypes.compactMap { layout(of: $0)?.align }.map { min($0, s.packLimit) }.max() ?? 1
-        let size = alignUp((bit + 7) / 8, to: align)
-        if size != (bit + 7) / 8 { hasPad = true }
-        return TypeLayout(size: size, align: align, hasPadding: hasPad)
-    }
-
-    private func aggregateLayout(of memberTypes: [TypeID], reorder: Bool) -> TypeLayout? {
-        var layouts: [TypeLayout] = []
-        for ty in memberTypes {
-            guard let l = layout(of: ty) else { return nil }
-            layouts.append(l)
-        }
-        if reorder {
-            layouts.sort { $0.align > $1.align }
-        }
-        var offset = 0
-        var maxAlign = 1
-        var hasPad = false
-        for l in layouts {
-            let aligned = alignUp(offset, to: l.align)
-            if aligned != offset || l.hasPadding { hasPad = true }
-            offset = aligned + l.size
-            maxAlign = max(maxAlign, l.align)
-        }
-        let finalSize = alignUp(offset, to: maxAlign)
-        if finalSize != offset { hasPad = true }
-        return TypeLayout(size: finalSize, align: maxAlign, hasPadding: hasPad)
-    }
-
-    private func alignUp(_ value: Int, to alignment: Int) -> Int {
-        guard alignment > 1 else { return value }
-        return (value + alignment - 1) & ~(alignment - 1)
     }
 
     /// Returns the name of the first struct capability held by value at any depth (§8.3), or `nil`.
