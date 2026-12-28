@@ -285,6 +285,7 @@ public final class CodeGenerator {
         if f.inline == "always" { attribute(function, functionIndex, "alwaysinline") }
         if f.inline == "never" { attribute(function, functionIndex, "noinline") }
         if f.inline == "hint" { attribute(function, functionIndex, "inlinehint") }
+        if f.isInterrupt && !f.isNaked && f.parameters.isEmpty { attribute(function, functionIndex, "interrupt", "machine") }
         if f.isNaked {
             attribute(function, functionIndex, "naked")
             attribute(function, functionIndex, "noinline")

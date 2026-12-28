@@ -426,6 +426,12 @@ public final class MIRLowering {
         if out.functions[id].convention == .c && out.functions[id].foreign == nil {
             throw Unlowered(span: f.span, what: "this calling convention")
         }
+        // What the hardware enters saves what it uses; only `riscv64` vectors can
+        // enter compiled code. With a frame it is an ordinary function (§12.3).
+        if out.functions[id].isInterrupt && !out.functions[id].isNaked && out.functions[id].parameters.isEmpty
+            && architecture != "riscv64" {
+            throw Unlowered(span: f.span, what: "an `@interrupt` handler that the hardware enters on this target")
+        }
         // A declaration of something defined elsewhere.
         guard let (file, decl) = bodies[symbol], let body = decl.body else { return }
         if !program.rules.substituteRow(f.capabilities, with: arguments).allSatisfy({ isErased($0.cap) }) {
