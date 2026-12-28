@@ -693,7 +693,7 @@ class Checker:
                 t = c[0] or Err(left); left = left - {t} if c[0] else set(); self.types[id(c)] = t
                 self.load(h["state"]); self.open("%error", t)
                 if c[1]: self.block(c[2], (c[1], "%error"))
-                else: self.used("%error"); self.drop("%error"); self.block(c[2])
+                else: self.drop("%error"); self.block(c[2])       # not a use: what it viewed may be gone
                 ways.append(self.save())
             if left and not self.partial: raise Reject("type", "catch is not exhaustive")
             for w in ways[:-1]: self.join(w)

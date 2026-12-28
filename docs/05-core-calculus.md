@@ -205,24 +205,35 @@ python3 run.py long 120000 1000000   # repaired; the second number is the first 
 python3 compare.py path/to/vestrac 6000      # seeds; about 9,000 programs
 ```
 
-A quarter of the seeds each go to plain programs, closures, errors and arrays. Programs that cannot be printed faithfully are
-skipped and counted, most of them about arrays. On 2026-12-27, with the compiler at `79a0c76` and 12,000 seeds from 20000:
+The seeds take turns between plain programs, closures, errors, arrays, and programs that mix errors, temporaries and closures.
+In the last kind some variables that a function is lent are replaced by temporaries, so that a view of one is used too late.
+Programs that cannot be printed faithfully are skipped and counted, most of them about arrays. On 2026-12-27, with the
+compiler at `8b162ae` and 10,000 seeds from 50000:
 
 | | Both accept | Both reject | Only the compiler rejects | Only the compiler accepts | Skipped |
 |---|---|---|---|---|---|
-| Plain | 6,792 | 342 | 0 | 2 | 1,273 |
-| Closures | 6,992 | 310 | 23 | 1 | 1,203 |
-| Errors | 3,914 | 279 | 434 | 0 | 749 |
-| Arrays | 5,375 | 426 | 349 | 0 | 2,409 |
+| Plain | 4,515 | 231 | 0 | 0 | 861 |
+| Closures | 4,620 | 217 | 0 | 0 | 842 |
+| Errors | 2,702 | 211 | 27 | 0 | 590 |
+| Arrays | 3,814 | 250 | 2 | 0 | 1,568 |
+| Mixed | 3,994 | 99 | 20 | 0 | 1,343 |
 
-The three that only the compiler accepts were read one by one, and none reads storage that is gone or leaks a `linear` value:
+The 49 that only the compiler rejects are of three kinds, of which the shortest was read:
 
-- A field of a value that was moved whole is assigned. §5.7 forbids it, so this is an error in the compiler.
-- `put` into a slot whose old view is no longer valid. The text does not say whether `put` uses the old value.
-- A slot known to be `nil` is taken out by destructuring. The compiler is right: the model forgets there what it knew.
+- 30: a literal as the error of a `Result` with an error set, `Result[Int, Int | V].err(1)`. This looks like an error in the compiler.
+- 17: a `try` while an unfinished call holds an `Optional` of a `linear` type that is known to be `nil`. §5.5 makes no exception for
+  that. The compiler is right and the model too loose.
+- 2: a span changed in a loop over it. §7.5 forbids it. The compiler is right and the model too loose.
 
-Of those that only the compiler rejects, the shortest of most kinds were reduced by hand. An earlier run, of plain programs only,
-led to five errors in the compiler, since corrected.
+Earlier runs on the same day led to 17 errors in the compiler that rejected correct programs or, once, accepted a harmless wrong
+one. They did not find the only one that was unsafe: a `catch` that used an error viewing a temporary. A review of the text did, and
+the mixed programs were added because of it. With the compiler at `f63d459`, which had that error, they find it.
+
+One seed in an earlier range (5640) is still accepted by the compiler only: a `put` into a slot whose old view is no longer valid.
+`put` uses the old value (§5.5, settled later that day), so the model is right. Nothing reads storage that is gone.
+
+The model changed too: a `catch` that does not name its error is no longer a use of it. A search of 40,631 accepted programs with
+that change found none that went wrong. (`run.py errors 40000 7000000`, and 12,000 seeds of the mixed programs.)
 
 ## 6. Where the text needed interpreting
 
