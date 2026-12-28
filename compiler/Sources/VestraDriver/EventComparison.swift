@@ -34,7 +34,10 @@ public struct EventComparison {
     private struct TooManyPaths: Error {}
 
     /// Compares every instance that has a written body, and its VIL.
-    public func compare(mir: MIRProgram, origins: [InstanceID: MIRLowering.Origin], vil: [VILFunction]) -> [EventDifference] {
+    public func compare(
+        mir: MIRProgram, origins: [InstanceID: MIRLowering.Origin], arguments: [InstanceID: [SymbolID: TypeArg]],
+        vil: [VILFunction]
+    ) -> [EventDifference] {
         var bodies: [MIRLowering.Origin: VILFunction] = [:]
         for function in vil {
             guard let symbol = function.symbol else { continue }
@@ -48,16 +51,18 @@ public struct EventComparison {
         for (id, origin) in origins.sorted(by: { $0.key < $1.key }) {
             let function = mir.functions[id]
             guard !function.blocks.isEmpty, let body = bodies[origin] else { continue }
-            if let difference = compare(function, body, origin) {
+            if let difference = compare(function, body, origin, arguments[id] ?? [:]) {
                 found.append(EventDifference(function: function.symbolName, message: difference))
             }
         }
         return found
     }
 
-    private func compare(_ mir: MIRFunction, _ vil: VILFunction, _ origin: MIRLowering.Origin) -> String? {
+    private func compare(
+        _ mir: MIRFunction, _ vil: VILFunction, _ origin: MIRLowering.Origin, _ arguments: [SymbolID: TypeArg]
+    ) -> String? {
         var mirSide = MIRSide(function: mir, properties: properties, names: parameterNames(origin))
-        var vilSide = VILSide(function: vil, properties: properties)
+        var vilSide = VILSide(function: vil, properties: properties, arguments: arguments)
         do {
             var fromMIR = try mirSide.sequences(limit: Self.limit)
             var fromVIL = try vilSide.sequences(limit: Self.limit)
@@ -309,9 +314,12 @@ private struct VILSide {
     var temporaries: Set<SourceSpan> = []
     private var handedOn: Set<Int> = []
 
-    init(function: VILFunction, properties: TypeProperties) {
+    let arguments: [SymbolID: TypeArg]
+
+    init(function: VILFunction, properties: TypeProperties, arguments: [SymbolID: TypeArg]) {
         self.function = function
         self.properties = properties
+        self.arguments = arguments
         handedOn = Set(function.consumedTemps.union(function.forwardedTemps).map(\.rawValue))
         var defined: Set<Int> = []
         for block in function.blocks {
@@ -325,7 +333,8 @@ private struct VILSide {
             }
         }
         for local in function.locals
-        where local.kind == .temp && defined.contains(local.id.rawValue) && EventComparison.relevant(local.type, properties) {
+        where local.kind == .temp && defined.contains(local.id.rawValue)
+            && EventComparison.relevant(properties.program.rules.substitute(local.type, with: arguments), properties) {
             temporaries.insert(local.declSpan)
         }
     }
@@ -352,7 +361,7 @@ private struct VILSide {
     private func info(_ local: VestraVIL.LocalID) -> LocalInfo { function.locals[local.rawValue] }
 
     private func type(of place: Place) -> TypeID {
-        var type = info(place.root).type
+        var type = concrete(info(place.root).type)
         for projection in place.projections {
             switch projection {
             case .field(_, let index):
@@ -366,6 +375,8 @@ private struct VILSide {
         }
         return type
     }
+
+    private func concrete(_ type: TypeID) -> TypeID { properties.program.rules.substitute(type, with: arguments) }
 
     private func name(_ place: Place) -> String {
         info(place.root).name + place.projections.map(\.description).joined()
@@ -396,7 +407,8 @@ private struct VILSide {
             break
         }
         // A `linear` value is consumed, never destroyed here.
-        guard state.live.contains(local.rawValue), !info.isLinear, holds(place, info.type, state) else { return }
+        let held = concrete(info.type)
+        guard state.live.contains(local.rawValue), !properties.isLinear(held), holds(place, held, state) else { return }
         if info.kind == .temp {
             if !handedOn.contains(local.rawValue) { state.events.append(.dropTemporary(info.declSpan)) }
         } else {

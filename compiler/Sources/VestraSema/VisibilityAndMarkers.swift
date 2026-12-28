@@ -183,6 +183,8 @@ public struct SemaRules {
             let still = types.intern(.assocType(base: newBase, protocolSym: protoSym, name: name))
             return projectionPins[still] ?? still
         case .nominal(let sym, let args):
+            // A protocol's `Self` is written as the protocol, and code generation gives it.
+            if case .type(let replacement) = subst[sym] { return replacement }
             let newArgs = args.map { arg -> TypeArg in
                 switch arg {
                 case .type(let t): return .type(substitute(t, with: subst))
@@ -235,6 +237,19 @@ public struct SemaRules {
         default:
             return typeID
         }
+    }
+
+    /// What a function's `some` result hides, at the arguments it was called with.
+    public func hiddenType(of origin: OpaqueOrigin) -> TypeID? {
+        guard origin.parameter == nil, let hidden = hiddenTypes[origin.function],
+              case .func(let f) = symbols[origin.function] else { return nil }
+        var params: [GenericParamInfo] = []
+        switch f.ownerType.map({ symbols[$0] }) {
+        case .struct(let s): params = s.genericParams
+        case .enum(let e): params = e.genericParams
+        default: break
+        }
+        return substitute(hidden, with: buildSubstitution(params: params + f.genericParams, args: origin.arguments))
     }
 
     // MARK: - Protocol Conformance & Associated Type Projection (§7.3)

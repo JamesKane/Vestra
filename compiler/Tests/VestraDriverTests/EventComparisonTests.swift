@@ -38,7 +38,8 @@ struct EventComparisonTests {
         for violation in MIRVerifier(properties: lowering.properties).verify(mir) {
             Issue.record("\(files.last!.lastPathComponent): \(violation)")
         }
-        return EventComparison(properties: lowering.properties).compare(mir: mir, origins: lowering.origins, vil: vil)
+        return EventComparison(properties: lowering.properties).compare(
+            mir: mir, origins: lowering.origins, arguments: lowering.arguments, vil: vil)
     }
 
     @Test("on the run tests")

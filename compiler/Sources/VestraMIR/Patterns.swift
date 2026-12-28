@@ -181,14 +181,14 @@ extension FunctionBuilder {
             default: name = ""
             }
             if mode == .owned && !binding.inInoutPattern {
-                let local = shared[name] ?? newLocal(.value(binding.type), .binding(name), span)
+                let local = shared[name] ?? newLocal(.value(concrete(binding.type)), .binding(name), span)
                 if shared[name] == nil { declare(local) }
                 shared[name] = local
                 emit(.assign(.local(local), .use(consumption(place))), span)
                 names[.pattern(pattern)] = Binding(local: local, isAddress: false)
             } else {
                 let writable = binding.isMutable || binding.inInoutPattern
-                let local = shared[name] ?? newLocal(.address(binding.type, writable: writable), .binding(name), span)
+                let local = shared[name] ?? newLocal(.address(concrete(binding.type), writable: writable), .binding(name), span)
                 shared[name] = local
                 emit(.assign(.local(local), .addressOf(place)), span)
                 names[.pattern(pattern)] = Binding(local: local, isAddress: true)

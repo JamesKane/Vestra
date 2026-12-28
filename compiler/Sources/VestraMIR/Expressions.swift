@@ -13,10 +13,10 @@ extension FunctionBuilder {
             for step in program.lowering.conversions[file]?[expr]?.steps ?? [] where step == .wrapOptional {
                 if let current = target, case .optional(let inner) = types[current] { target = inner }
             }
-            if let target { return target }
+            if let target { return concrete(target) }
             return types.intern(.primitive(found == types.intLiteralType ? .int : .float64))
         }
-        return found
+        return concrete(found)
     }
 
     private func requireNoConversion(_ expr: ExprID) throws {
@@ -65,6 +65,10 @@ extension FunctionBuilder {
         let node = ast.arena[expr]
         let type = type(of: expr)
         if let value = program.constantNames[file]?[expr] { return .int(UInt64(bitPattern: value), type) }
+        if case .constParameter(let param)? = program.lowering.names[file]?[expr], case .const(let value)? = arguments[param],
+           let number = value.asInt {
+            return .int(UInt64(bitPattern: Int64(number)), type)
+        }
         switch node.kind {
         case .intLiteral(let text):
             if let p = primitive(type), p == .float32 || p == .float64 {
@@ -174,6 +178,10 @@ extension FunctionBuilder {
 
         case .call(let callee, let args):
             try lowerCall(expr, callee: callee, args: args, into: destination)
+
+        // Run when the instance was checked (§10); nothing is left to do.
+        case .comptimeBlock:
+            break
 
         case .copy(let inner):
             if let place = try place(of: inner) {
@@ -371,16 +379,13 @@ extension FunctionBuilder {
         let span = ast.arena[expr].span
         guard let info = program.lowering.calls[file]?[callee] else { throw Unlowered(span: span, what: "this call") }
         var named = callee
-        var bracketed = false
-        if case .bracketApply(let inner, _) = ast.arena[callee].kind {
-            named = inner
-            bracketed = true
-        }
+        if case .bracketApply(let inner, _) = ast.arena[callee].kind { named = inner }
         switch info.callee {
         case .enumCase(_, let index):
             let parts = try args.map { try consume($0.expr) }
             if let destination { emit(.assign(destination, .aggregate(type(of: expr), case: index, parts)), span) }
-        case .construction(let built):
+        case .construction(let written):
+            let built = concrete(written)
             guard properties.cases(of: built) == nil, case .nominal(let sym, _) = types[built], case .struct = symbols[sym] else {
                 throw Unlowered(span: span, what: "constructing this type")
             }
@@ -396,36 +401,42 @@ extension FunctionBuilder {
                 return
             }
             if function.isBuiltin { throw Unlowered(span: span, what: "`\(function.name)`") }
-            if bracketed || lowering.isGeneric(function) { throw Unlowered(span: span, what: "generic functions") }
             if info.variadic.count > 0 { throw Unlowered(span: span, what: "variadic arguments") }
+            var base: ExprID? = nil
+            if case .member(let found, _) = ast.arena[named].kind { base = found }
+            let target = try resolve(symbol, function, info, base: base, span)
+            guard case .func(let chosen) = symbols[target.symbol] else { throw Unlowered(span: span, what: "this call") }
+            let id = lowering.instance(.function(target.symbol, target.arguments), span: chosen.span)
+            let header = lowering.out.functions[id]
+            var parameters = header.parameters[...]
             var operands: [Operand] = []
-            if let receiver = lowering.receiver(of: function) {
-                guard case .member(let base, _) = ast.arena[named].kind else { throw Unlowered(span: span, what: "this receiver") }
-                operands.append(try argument(base, mode: receiver.mode, declared: receiver.type, byPointerAllowed: true))
+            if let receiver = lowering.receiver(of: chosen) {
+                guard let base else { throw Unlowered(span: span, what: "this receiver") }
+                let parameter = parameters.removeFirst()
+                operands.append(try argument(base, mode: receiver.mode, byPointer: parameter.byPointer))
             }
-            let id = lowering.instance(.function(symbol), span: function.span)
-            let external = lowering.out.functions[id].convention == .c
             for (index, source) in info.parameters.enumerated() {
-                let parameter = function.params[index]
+                let mode = chosen.params[index].mode
+                let pointer = parameters[parameters.startIndex + index].byPointer
                 switch source {
                 case .written(let position):
-                    operands.append(try argument(args[position].expr, mode: parameter.mode, declared: parameter.type, byPointerAllowed: !external))
+                    operands.append(try argument(args[position].expr, mode: mode, byPointer: pointer))
                 case .defaulted:
-                    operands.append(try defaultArgument(symbol, index, span))
+                    operands.append(try defaultArgument(symbol, index, mode: mode, byPointer: pointer, target.arguments, span))
                 case .omitted:
                     break
                 }
             }
             let call = Call(callee: id, arguments: operands)
-            if function.returnType == types.neverType {
+            if header.returnsNever {
                 emit(.call(call, destination: nil), span)
                 cut(.unreachable, span)
-            } else if function.returnType == types.unitType {
+            } else if header.result == types.unitType {
                 emit(.call(call, destination: nil), span)
             } else if let destination {
                 emit(.call(call, destination: destination), span)
             } else {
-                let local = temporary(function.returnType, span)
+                let local = temporary(header.result, span)
                 emit(.call(call, destination: .local(local)), span)
             }
         case .value:
@@ -433,10 +444,89 @@ extension FunctionBuilder {
         }
     }
 
+    /// What a call of `symbol` runs here, and the arguments of that instance:
+    /// a requirement is the method of the conformance of the now concrete `Self`.
+    private mutating func resolve(
+        _ symbol: SymbolID, _ function: FuncSymbol, _ info: CallInfo, base: ExprID?, _ span: SourceSpan
+    ) throws -> (symbol: SymbolID, arguments: MIRLowering.Arguments) {
+        var found: MIRLowering.Arguments = [:]
+        for (param, value) in info.substitution { found[param] = program.rules.substitute(argument: value, with: arguments) }
+        guard let owner = function.ownerType else { return (symbol, found) }
+        // The receiver, or the type a static method is named through.
+        var receiver: TypeID? = nil
+        if let base {
+            receiver = type(of: base)
+            if case .metatype(let inner) = types[receiver!] { receiver = concrete(inner) }
+        }
+        if case .protocol = symbols[owner] {
+            guard let receiver else { throw Unlowered(span: span, what: "this requirement") }
+            return try implementation(of: symbol, function, protocol: owner, for: receiver, found, span)
+        }
+        if let receiver, case .nominal(owner, let args) = types[receiver] {
+            found.merge(program.rules.buildSubstitution(params: lowering.genericParams(of: owner), args: args)) { $1 }
+        }
+        return (symbol, found)
+    }
+
+    /// The method that stands for a requirement of `proto` in `type` (§7.3).
+    private func implementation(
+        of requirement: SymbolID, _ function: FuncSymbol, protocol proto: SymbolID, for type: TypeID,
+        _ found: MIRLowering.Arguments, _ span: SourceSpan
+    ) throws -> (symbol: SymbolID, arguments: MIRLowering.Arguments) {
+        var owner: SymbolID? = nil
+        var typeArguments: [TypeArg] = []
+        var candidate: SymbolID? = nil
+        switch types[type] {
+        case .nominal(let sym, let args):
+            owner = sym
+            typeArguments = args
+            switch symbols[sym] {
+            case .struct(let s): candidate = function.isStatic ? s.staticMethods[function.name] : s.methods[function.name]
+            case .enum(let e): candidate = function.isStatic ? e.staticMethods[function.name] : e.methods[function.name]
+            default: break
+            }
+        case .primitive(let p):
+            candidate = symbols.primitiveMethods[p]?[function.name]
+        default:
+            throw Unlowered(span: span, what: "this requirement's receiver")
+        }
+        if candidate == nil {
+            let target: ConformanceTarget?
+            if let owner { target = .nominal(owner) }
+            else if case .primitive(let p) = types[type] { target = .primitive(p) }
+            else { target = nil }
+            if let target {
+                candidate = symbols.conformances[ConformanceKey(target: target, protocolSym: proto)]?.methods[function.name]
+            }
+        }
+        if let candidate, candidate != requirement, case .func(let chosen) = symbols[candidate], chosen.ownerType != proto {
+            var result: MIRLowering.Arguments = [:]
+            if let owner {
+                result = program.rules.buildSubstitution(params: lowering.genericParams(of: owner), args: typeArguments)
+            }
+            // The method's own parameters are the requirement's, in order.
+            for (mine, theirs) in zip(chosen.genericParams, function.genericParams) { result[mine.symbol] = found[theirs.symbol] }
+            return (candidate, result)
+        }
+        // The protocol's default, with `Self` now known.
+        guard lowering.bodies[requirement]?.decl.body != nil, !function.isComptime else {
+            throw Unlowered(span: span, what: "the derived or adopted `\(function.name)`")
+        }
+        var result = found
+        result[proto] = .type(type)
+        if case .protocol(let p) = symbols[proto], let target = owner,
+           let info = symbols.conformances[ConformanceKey(target: .nominal(target), protocolSym: proto)] {
+            let written = program.rules.buildSubstitution(params: lowering.genericParams(of: target), args: typeArguments)
+            for (param, value) in zip(p.genericParams, info.protocolArgs) {
+                result[param.symbol] = program.rules.substitute(argument: value, with: written)
+            }
+        }
+        return (requirement, result)
+    }
+
     /// One argument, as its parameter takes it (§9.7).
-    private mutating func argument(_ expr: ExprID, mode: ParamMode, declared: TypeID, byPointerAllowed: Bool) throws -> Operand {
+    private mutating func argument(_ expr: ExprID, mode: ParamMode, byPointer pointer: Bool) throws -> Operand {
         let span = ast.arena[expr].span
-        let pointer = byPointerAllowed && lowering.byPointer(mode, declared: declared)
         switch mode {
         case .inout:
             try requireNoConversion(expr)
@@ -457,16 +547,17 @@ extension FunctionBuilder {
     }
 
     /// An omitted default is evaluated at its parameter's place (§7.2).
-    private mutating func defaultArgument(_ symbol: SymbolID, _ index: Int, _ span: SourceSpan) throws -> Operand {
-        guard let (declFile, decl) = lowering.bodies[symbol], case .func(let function) = symbols[symbol],
-              index < decl.params.count, let value = decl.params[index].defaultValue else {
+    private mutating func defaultArgument(
+        _ symbol: SymbolID, _ index: Int, mode: ParamMode, byPointer: Bool, _ callee: MIRLowering.Arguments, _ span: SourceSpan
+    ) throws -> Operand {
+        guard let (declFile, decl) = lowering.bodies[symbol], index < decl.params.count,
+              let value = decl.params[index].defaultValue else {
             throw Unlowered(span: span, what: "this default")
         }
-        let saved = file
-        file = declFile
-        defer { file = saved }
-        let parameter = function.params[index]
-        return try argument(value, mode: parameter.mode, declared: parameter.type, byPointerAllowed: true)
+        let saved = (file, arguments)
+        (file, arguments) = (declFile, callee)
+        defer { (file, arguments) = saved }
+        return try argument(value, mode: mode, byPointer: byPointer)
     }
 
     private mutating func lowerBuiltin(_ member: BuiltinMember, _ expr: ExprID, named: ExprID, args: [CallArg], into destination: MIRPlace?) throws {

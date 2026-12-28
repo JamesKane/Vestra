@@ -12,9 +12,12 @@ struct Unlowered: Error {
 /// Lowers a checked program to MIR, one instance at a time (§9.2). It runs only
 /// when every check has passed, and reads what the checker recorded.
 public final class MIRLowering {
+    /// What a generic body's parameters are in one instance (§9.2).
+    typealias Arguments = [SymbolID: TypeArg]
+
     enum InstanceKey: Hashable {
-        case function(SymbolID)
-        case deinitBody(SymbolID)
+        case function(SymbolID, Arguments)
+        case deinitBody(SymbolID, Arguments)
         case dropGlue(TypeID)
     }
 
@@ -28,6 +31,7 @@ public final class MIRLowering {
         case deinitBody(SymbolID)
     }
     public private(set) var origins: [InstanceID: Origin] = [:]
+    public private(set) var arguments: [InstanceID: [SymbolID: TypeArg]] = [:]
     private var instances: [InstanceKey: InstanceID] = [:]
     private var pending: [(InstanceKey, InstanceID)] = []
 
@@ -80,18 +84,18 @@ public final class MIRLowering {
     /// Lowers the roots and whatever they reach. `main` is a function of the
     /// program, where it starts.
     public func lower(files: [FileID], main: SymbolID?) -> MIRProgram {
-        if let main { out.main = instance(.function(main), span: span(of: main)) }
+        if let main { out.main = instance(.function(main, [:]), span: span(of: main)) }
         let roots = bodies.filter { files.contains($0.value.file) }.keys.sorted { $0.rawValue < $1.rawValue }
         for symbol in roots {
             guard case .func(let f) = program.symbols[symbol], !isGeneric(f), !f.isComptime else { continue }
-            let id = instance(.function(symbol), span: f.span)
+            let id = instance(.function(symbol, [:]), span: f.span)
             if f.attributes.contains(where: { $0.name == "panic_handler" }) { out.panicHandler = id }
         }
         while let (key, id) = pending.popLast() {
             do {
                 switch key {
-                case .function(let symbol): try lowerFunction(symbol, id)
-                case .deinitBody(let owner): try lowerDeinit(owner, id)
+                case .function(let symbol, let arguments): try lowerFunction(symbol, id, arguments)
+                case .deinitBody(let owner, let arguments): try lowerDeinit(owner, id, arguments)
                 case .dropGlue(let type): lowerGlue(type, id)
                 }
             } catch let error as Unlowered {
@@ -125,8 +129,12 @@ public final class MIRLowering {
         let id = out.functions.count
         instances[key] = id
         switch key {
-        case .function(let symbol): origins[id] = .function(symbol)
-        case .deinitBody(let owner): origins[id] = .deinitBody(owner)
+        case .function(let symbol, let found):
+            origins[id] = .function(symbol)
+            arguments[id] = found
+        case .deinitBody(let owner, let found):
+            origins[id] = .deinitBody(owner)
+            arguments[id] = found
         case .dropGlue: break
         }
         out.functions.append(header(key, span: span))
@@ -153,15 +161,71 @@ public final class MIRLowering {
         return "\(program.symbols[module].fullName).\(ownerName)\(name)"
     }
 
-    /// The receiver's type and mode, for a method.
+    /// A type as it is in an instance: parameters, associated types and `some`
+    /// results are what the arguments make them.
+    func concrete(_ type: TypeID, _ arguments: Arguments) -> TypeID {
+        let result = program.rules.substitute(type, with: arguments)
+        if case .someBound(_, let origin?) = program.types[result], let hidden = program.rules.hiddenType(of: origin) {
+            return concrete(hidden, arguments)
+        }
+        return result
+    }
+
+    /// The generic parameters of a type declaration.
+    func genericParams(of symbol: SymbolID) -> [GenericParamInfo] {
+        switch program.symbols[symbol] {
+        case .struct(let s): return s.genericParams
+        case .enum(let e): return e.genericParams
+        case .protocol(let p): return p.genericParams
+        default: return []
+        }
+    }
+
+    /// A nominal type as written inside its own declaration.
+    func selfType(of owner: SymbolID, _ arguments: Arguments) -> TypeID {
+        if case .type(let given) = arguments[owner] { return given }
+        let params = genericParams(of: owner).map { param -> TypeArg in
+            if let given = arguments[param.symbol] { return given }
+            let named = program.types.intern(.typeParam(param.symbol))
+            switch param.kind {
+            case .type: return .type(named)
+            case .constant: return .const(.param(param.symbol))
+            case .capabilityRow: return .row([CapEntry(cap: named, isInout: false)])
+            case .errorSet: return .errors([named])
+            }
+        }
+        return program.types.intern(.nominal(owner, params))
+    }
+
+    /// The receiver's type as written and its mode, for a method.
     func receiver(of f: FuncSymbol) -> (mode: ParamMode, type: TypeID)? {
         guard let owner = f.ownerType, !f.isStatic else { return nil }
-        return (f.receiverMode ?? .read, program.types.intern(.nominal(owner, [])))
+        return (f.receiverMode ?? .read, selfType(of: owner, [:]))
+    }
+
+    /// Whether the type as written leaves the layout to the instance (§9.7).
+    private func isAbstract(_ type: TypeID) -> Bool {
+        switch program.types[type] {
+        case .typeParam, .assocType, .someBound: return true
+        case .nominal(let sym, let args):
+            if case .protocol = program.symbols[sym] { return true }
+            return args.contains {
+                switch $0 {
+                case .type(let t): return isAbstract(t)
+                case .const(let c): return c.isSymbolic
+                default: return false
+                }
+            }
+        case .tuple(let elements): return elements.contains { isAbstract($0) }
+        case .optional(let inner): return isAbstract(inner)
+        case .array(let element, let count): return count.isSymbolic || isAbstract(element)
+        default: return false
+        }
     }
 
     /// Whether a parameter is passed as an address. `declared` is the type as written.
-    func byPointer(_ mode: ParamMode, declared: TypeID) -> Bool {
-        let size = properties.size(declared), words = 2 * program.target.pointerBytes
+    func byPointer(_ mode: ParamMode, declared: TypeID, actual: TypeID, result: TypeID) -> Bool {
+        let size = properties.size(actual), words = 2 * program.target.pointerBytes
         switch mode {
         case .inout: return true
         case .sink: return size > words
@@ -172,7 +236,8 @@ public final class MIRLowering {
                 || sym == program.symbols.spanSym:
                 return false
             default:
-                return !(properties.isCopyable(declared) && size <= words)
+                return isAbstract(declared) || !(properties.isCopyable(actual) && size <= words)
+                    || !program.rules.isEscapable(result)
             }
         }
     }
@@ -180,34 +245,37 @@ public final class MIRLowering {
     private func header(_ key: InstanceKey, span: SourceSpan) -> MIRFunction {
         let unit = program.types.unitType
         switch key {
-        case .function(let symbol):
+        case .function(let symbol, let arguments):
             guard case .func(let f) = program.symbols[symbol] else {
                 return MIRFunction(symbolName: "?", convention: .vestra, result: unit, span: span)
             }
+            let result = concrete(f.returnType, arguments)
             let external = f.attributes.first { $0.name == "extern" }
             let linkName = f.attributes.first { $0.name == "symbol" }.flatMap { string(of: $0, in: f.declFileID) }
             var header = MIRFunction(
-                symbolName: linkName ?? (external != nil ? f.name : "_V\(path(symbol))"),
-                convention: external != nil ? .c : .vestra, result: f.returnType, span: f.span)
-            header.returnsNever = f.returnType == program.types.neverType
+                symbolName: linkName ?? (external != nil ? f.name : unique("_V\(path(symbol))\(mangled(f, arguments))")),
+                convention: external != nil ? .c : .vestra, result: result, span: f.span)
+            header.returnsNever = result == program.types.neverType
             header.isNoPanic = f.attributes.contains { $0.name == "nopanic" } || bodies[symbol]?.decl.body == nil
             header.isExported = external != nil || linkName != nil
             header.isPanicHandler = f.attributes.contains { $0.name == "panic_handler" }
             var types: [(ParamMode, TypeID, String)] = []
             if let receiver = receiver(of: f) { types.append((receiver.mode, receiver.type, "self")) }
             types += f.params.map { ($0.mode, $0.type, $0.name) }
-            header.locals.append(MIRLocal(type: .value(f.returnType), kind: .result, span: f.span))
-            for (index, (mode, type, _)) in types.enumerated() {
-                let pointer = external == nil && byPointer(mode, declared: type)
+            header.locals.append(MIRLocal(type: .value(result), kind: .result, span: f.span))
+            for (index, (mode, declared, _)) in types.enumerated() {
+                let type = concrete(declared, arguments)
+                let pointer = external == nil && byPointer(mode, declared: declared, actual: type, result: result)
                 header.parameters.append(MIRParameter(local: index + 1, byPointer: pointer))
                 // A `sink` parameter is the callee's own, however it arrives.
                 let local: MIRType = pointer && mode != .sink ? .address(type, writable: mode == .inout) : .value(type)
                 header.locals.append(MIRLocal(type: local, kind: .parameter(index), span: f.span))
             }
             return header
-        case .deinitBody(let owner):
-            let type = program.types.intern(.nominal(owner, []))
-            var header = MIRFunction(symbolName: "_V\(path(owner)).deinit", convention: .vestra, result: unit, span: span)
+        case .deinitBody(let owner, let arguments):
+            let type = selfType(of: owner, arguments)
+            let suffix = genericParams(of: owner).isEmpty ? "" : "[\(out.functions.count)]"
+            var header = MIRFunction(symbolName: "_V\(path(owner)).deinit\(suffix)", convention: .vestra, result: unit, span: span)
             header.isNoPanic = deinits[owner]?.attributes.contains { $0.name == "nopanic" } ?? false
             header.locals = [MIRLocal(type: .value(unit), kind: .result, span: span),
                              MIRLocal(type: .address(type, writable: true), kind: .parameter(0), span: span)]
@@ -221,6 +289,31 @@ public final class MIRLowering {
             header.parameters = [MIRParameter(local: 1, byPointer: true)]
             return header
         }
+    }
+
+    /// The arguments as a symbol name shows them.
+    private func mangled(_ f: FuncSymbol, _ arguments: Arguments) -> String {
+        let params = (f.ownerType.map { genericParams(of: $0) } ?? []) + f.genericParams
+        var written = params.compactMap { arguments[$0.symbol].map { describe($0) } }
+        if let owner = f.ownerType, case .type(let given) = arguments[owner] {
+            written.insert(program.types.format(given, symbols: program.symbols), at: 0)
+        }
+        return written.isEmpty ? "" : "[\(written.joined(separator: ","))]"
+    }
+
+    private func describe(_ argument: TypeArg) -> String {
+        switch argument {
+        case .type(let t): return program.types.format(t, symbols: program.symbols)
+        case .const(let c): return "\(c)"
+        case .row(let r): return "(\(r.map { program.types.format($0.cap, symbols: program.symbols) }.joined(separator: " ")))"
+        case .errors(let e): return "(\(e.map { program.types.format($0, symbols: program.symbols) }.joined(separator: "|")))"
+        case .pin(_, let value): return describe(value)
+        }
+    }
+
+    /// Two types may be written alike, so a name already taken is numbered.
+    private func unique(_ name: String) -> String {
+        out.functions.contains { $0.symbolName == name } ? "\(name).\(out.functions.count)" : name
     }
 
     private func dropsWithoutPanic(_ type: TypeID, _ seen: Set<TypeID>) -> Bool {
@@ -238,20 +331,21 @@ public final class MIRLowering {
 
     // MARK: - Bodies
 
-    private func lowerFunction(_ symbol: SymbolID, _ id: InstanceID) throws {
+    private func lowerFunction(_ symbol: SymbolID, _ id: InstanceID, _ arguments: Arguments) throws {
         guard case .func(let f) = program.symbols[symbol] else { return }
         if f.isBuiltin { throw Unlowered(span: out.functions[id].span, what: "`\(f.name)`") }
         // A declaration of something defined elsewhere.
         guard let (file, decl) = bodies[symbol], let body = decl.body else { return }
-        if isGeneric(f) { throw Unlowered(span: f.span, what: "generic functions") }
-        if !f.capabilities.allSatisfy({ isErased($0.cap) }) { throw Unlowered(span: f.span, what: "capabilities that are passed") }
+        if !program.rules.substituteRow(f.capabilities, with: arguments).allSatisfy({ isErased($0.cap) }) {
+            throw Unlowered(span: f.span, what: "capabilities that are passed")
+        }
         if f.throwsType != nil { throw Unlowered(span: f.span, what: "`throws`") }
         if out.functions[id].convention == .c {
             for parameter in out.functions[id].parameters {
                 try requireScalar(out.functions[id].locals[parameter.local].type.type, f.span)
             }
         }
-        var builder = FunctionBuilder(lowering: self, function: out.functions[id], file: file)
+        var builder = FunctionBuilder(lowering: self, function: out.functions[id], file: file, arguments: arguments)
         out.functions[id] = try builder.lower(body: body, symbol: f)
     }
 
@@ -263,9 +357,9 @@ public final class MIRLowering {
         }
     }
 
-    private func lowerDeinit(_ owner: SymbolID, _ id: InstanceID) throws {
+    private func lowerDeinit(_ owner: SymbolID, _ id: InstanceID, _ arguments: Arguments) throws {
         guard let (file, body, _, span) = deinits[owner] else { return }
-        var builder = FunctionBuilder(lowering: self, function: out.functions[id], file: file)
+        var builder = FunctionBuilder(lowering: self, function: out.functions[id], file: file, arguments: arguments)
         out.functions[id] = try builder.lowerDeinit(body: body, span: span)
     }
 
@@ -275,8 +369,9 @@ public final class MIRLowering {
         let span = f.span
         let value = MIRPlace(.pointee(1))
         f.blocks = [MIRBlock(span: span)]
-        if case .nominal(let sym, _) = program.types[type], properties.hasDeinit(type) {
-            let body = instance(.deinitBody(sym), span: span)
+        if case .nominal(let sym, let args) = program.types[type], properties.hasDeinit(type) {
+            let substitution = program.rules.buildSubstitution(params: genericParams(of: sym), args: args)
+            let body = instance(.deinitBody(sym, substitution), span: span)
             f.blocks[0].statements.append((.call(Call(callee: body, arguments: [.copy(.local(1))]), destination: nil), span))
         }
         func drops(_ parts: [(MIRPlace, TypeID)]) -> [(Statement, SourceSpan)] {

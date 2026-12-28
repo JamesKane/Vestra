@@ -1,0 +1,106 @@
+// stdout: 3
+// stdout: 5
+// stdout: 11
+// stdout: 31
+// stdout: 3
+// stdout: 4
+// stdout: 7
+// stdout: 4
+// stdout: 1
+// stdout: 9
+module generics
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+/// Says its number when it is destroyed.
+struct Noisy {
+    let n: Int
+    deinit { line(self.n) }
+}
+
+
+func make(_ n: Int) -> Noisy { Noisy(n: n) }
+
+func id[T](_ x: sink T) -> T { x }
+
+struct Box[T] {
+    let item: T
+    func peek() -> Int { 5 }
+}
+
+struct Sized[const N: Int] {
+    let base: Int
+    func total() -> Int { self.base + N }
+}
+
+protocol Shape {
+    func area() -> Int
+    static func sides() -> Int
+    func twice() -> Int
+}
+
+struct Square {
+    let side: Int
+}
+
+extension Square: Shape {
+    func area() -> Int { self.side * self.side }
+    static func sides() -> Int { 4 }
+    func twice() -> Int { self.area() * 2 }
+}
+
+struct Line {
+    let length: Int
+}
+
+extension Line: Shape {
+    func area() -> Int { 0 }
+    static func sides() -> Int { 2 }
+    func twice() -> Int { 1 }
+}
+
+func measure[S: Shape](_ s: S) -> Int { s.area() + S.sides() + s.twice() }
+
+enum Maybe[T] {
+    case one(T)
+    case none
+}
+
+func unwrap(_ m: sink Maybe[Int], or fallback: Int = 7) -> Int {
+    match sink m {
+    case .one(let v): v
+    case .none: fallback
+    }
+}
+
+func opaque() -> some Shape & Discardable { Square(side: 2) }
+
+func main() {
+    line(id(3))
+    let n = id(make(9))
+    let b = Box(item: make(1))
+    line(b.peek())
+    line(Sized[10](base: 1).total())
+    line(measure(Square(side: 3)))
+    line(measure(Line(length: 3)))
+    line(unwrap(Maybe.one(4)))
+    line(unwrap(Maybe[Int].none))
+    let o = opaque()
+    line(o.area())
+}

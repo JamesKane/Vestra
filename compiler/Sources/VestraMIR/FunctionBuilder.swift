@@ -34,12 +34,18 @@ struct FunctionBuilder {
     var loops: [Loop] = []
     var names: [BindingID: Binding] = [:]
     var receiver: Binding? = nil
+    /// What the generic parameters in scope are here.
+    var arguments: MIRLowering.Arguments
 
-    init(lowering: MIRLowering, function: MIRFunction, file: FileID) {
+    init(lowering: MIRLowering, function: MIRFunction, file: FileID, arguments: MIRLowering.Arguments) {
         self.lowering = lowering
         self.f = function
         self.file = file
+        self.arguments = arguments
     }
+
+    /// A type read from the checker's tables, in this instance.
+    func concrete(_ type: TypeID) -> TypeID { lowering.concrete(type, arguments) }
 
     var program: TypedProgram { lowering.program }
     var types: TypeTable { program.types }
@@ -223,7 +229,8 @@ struct FunctionBuilder {
             try scoped(block: false, span) { try $0.lowerBinding(pattern, value, span) }
 
         case .declare(_, _, _):
-            guard let type = program.declaredTypes[file]?[id] else { throw Unlowered(span: span, what: "this declaration") }
+            guard let written = program.declaredTypes[file]?[id] else { throw Unlowered(span: span, what: "this declaration") }
+            let type = concrete(written)
             let local = newLocal(.value(type), .binding(""), span)
             if case .declare(_, let name, _) = node.kind { f.locals[local] = MIRLocal(type: .value(type), kind: .binding(name), span: span) }
             names[.declaration(id)] = Binding(local: local, isAddress: false)
@@ -306,7 +313,8 @@ struct FunctionBuilder {
 
     func requireMarkers(_ bindings: [WithBinding]) throws {
         for binding in bindings {
-            guard binding.value == nil, let capability = program.boundCapabilities[binding.span], lowering.isErased(capability) else {
+            guard binding.value == nil, let capability = program.boundCapabilities[binding.span],
+                  lowering.isErased(concrete(capability)) else {
                 throw Unlowered(span: binding.span, what: "capabilities that have a value")
             }
         }
@@ -323,7 +331,7 @@ struct FunctionBuilder {
         label: String?, pattern: PatternID, closed: Bool, low: ExprID, high: ExprID, body: Block, span: SourceSpan
     ) throws {
         let binding = program.lowering.patternBindings[file]?[pattern]
-        let type = binding?.type ?? self.type(of: low)
+        let type = binding.map { concrete($0.type) } ?? self.type(of: low)
         let cursor = scratch(type, span), end = scratch(type, span)
         try lower(low, into: .local(cursor))
         try lower(high, into: .local(end))
@@ -364,7 +372,7 @@ struct FunctionBuilder {
             case .ident(let n), .letBinding(let n): name = n
             default: name = ""
             }
-            let local = newLocal(.value(binding.type), .binding(name), node.span)
+            let local = newLocal(.value(concrete(binding.type)), .binding(name), node.span)
             try lower(value, into: .local(local))
             names[.pattern(pattern)] = Binding(local: local, isAddress: false)
             declare(local)
