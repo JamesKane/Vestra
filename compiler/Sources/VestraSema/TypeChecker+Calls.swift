@@ -1074,7 +1074,11 @@ extension TypeChecker {
         if currentWithout.isEmpty { return }
         for cap in currentWithout {
             let name = types.format(cap, symbols: symbols)
-            if let f = function {
+            if let called = standardCallees[currentFile]?[callee] {
+                if !called.allSatisfy({ $0.map { $0.isBuiltin || $0.without.contains(cap) } ?? false }) {
+                    diagnostics.error(.forbiddenCapability, "a `@without(\(name))` function cannot make this call, which runs a method that is not (§8.5)", at: span)
+                }
+            } else if let f = function {
                 if f.isBuiltin { continue }
                 if case .nominal(let proto, _) = types[cap], case .protocol(let p) = symbols[proto],
                    p.methods[f.name] != nil, let owner = f.ownerType,

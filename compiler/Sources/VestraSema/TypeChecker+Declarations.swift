@@ -1426,6 +1426,10 @@ extension TypeChecker {
             let fields = fieldTypes
             afterDeclarations { [unowned self] in
                 guard case .protocol(let proto) = symbols[protoSym], proto.reflectiveDefaults.isEmpty else { return }
+                // `Ord` and `Hash` refine `Eq`, which may be derived later or written.
+                if protoSym == symbols.ordProtoSym || protoSym == symbols.hashProtoSym {
+                    checkSuperConformances(of: proto, [], targetTy, at: currentAST.arena[protoExpr].span)
+                }
                 for f in fields {
                     if !rules.conforms(f.type, to: protoSym, typeParamBounds: typeParamBounds) {
                         diagnostics.error(
@@ -1722,15 +1726,82 @@ extension TypeChecker {
         return id
     }
 
-    private func holdsNestedSome(_ type: TypeID, inside: Bool = false) -> Bool {
+    /// Whether a `some` is written anywhere in `type`.
+    func holdsSome(_ type: TypeID) -> Bool {
+        holdsSome(type) { _ in true }
+    }
+
+    /// Whether a `some` in `type` was given no slot: one inside a function type or
+    /// a bound.
+    func holdsUnnumberedSome(_ type: TypeID) -> Bool {
+        holdsSome(type) { $0 == nil }
+    }
+
+    private func holdsSome(_ type: TypeID, _ counts: (OpaqueOrigin?) -> Bool) -> Bool {
+        func inner(_ part: TypeID) -> Bool { holdsSome(part, counts) }
+        func argument(_ arg: TypeArg) -> Bool {
+            switch arg {
+            case .type(let t): return inner(t)
+            case .pin(_, let pinned): return argument(pinned)
+            default: return false
+            }
+        }
         switch types[type] {
-        case .someBound: return inside
-        case .nominal(_, let args):
-            return args.contains { if case .type(let t) = $0 { return holdsNestedSome(t, inside: true) }; return false }
-        case .optional(let inner), .array(let inner, _): return holdsNestedSome(inner, inside: true)
-        case .tuple(let elements): return elements.contains { holdsNestedSome($0, inside: true) }
+        case .someBound(let bounds, let origin):
+            return counts(origin) || bounds.contains(where: inner)
+        case .nominal(_, let args): return args.contains(where: argument)
+        case .optional(let part), .array(let part, _): return inner(part)
+        case .tuple(let elements): return elements.contains(where: inner)
+        case .function(_, _, _, _, let params, _, _, let result):
+            return params.contains { inner($0.type) } || inner(result)
         default: return false
         }
+    }
+
+    /// Makes each `some` in `type` a type of its own, numbered as written.
+    func numberSomes(_ type: TypeID, function: SymbolID, arguments: [TypeArg], next: inout Int) -> TypeID {
+        func inner(_ part: TypeID) -> TypeID {
+            numberSomes(part, function: function, arguments: arguments, next: &next)
+        }
+        switch types[type] {
+        case .someBound(let bounds, nil):
+            var origin = OpaqueOrigin(function: function, arguments: arguments)
+            origin.slot = next
+            next += 1
+            return types.intern(.someBound(bounds, of: origin))
+        case .nominal(let sym, let args):
+            return types.intern(.nominal(sym, args.map {
+                if case .type(let t) = $0 { return .type(inner(t)) }
+                return $0
+            }))
+        case .array(let element, let count): return types.array(element: inner(element), count: count)
+        case .optional(let wrapped): return types.optional(inner(wrapped))
+        case .tuple(let elements): return types.intern(.tuple(elements.map(inner)))
+        default: return type
+        }
+    }
+
+    /// The slots of the `some`s numbered in a result.
+    func ownSlots(in type: TypeID) -> [Int] {
+        switch types[type] {
+        case .someBound(_, let origin?) where origin.parameter == nil: return [origin.slot]
+        case .nominal(_, let args):
+            return args.flatMap { if case .type(let t) = $0 { return ownSlots(in: t) }; return [] }
+        case .optional(let inner), .array(let inner, _): return ownSlots(in: inner)
+        case .tuple(let elements): return elements.flatMap { ownSlots(in: $0) }
+        default: return []
+        }
+    }
+
+    /// The generic arguments a function's own `some`s are written at.
+    func opaqueArguments(of sym: FuncSymbol) -> [TypeArg] {
+        var params: [GenericParamInfo] = []
+        switch sym.ownerType.map({ symbols[$0] }) {
+        case .struct(let s): params = s.genericParams
+        case .enum(let e): params = e.genericParams
+        default: break
+        }
+        return (params + sym.genericParams).map { parameterArgument($0) }
     }
 
     func resolveFuncSignature(_ fn: FuncDecl, symID: SymbolID, ownerType: SymbolID?) {
@@ -1760,22 +1831,20 @@ extension TypeChecker {
         sym.throwsType = resolveThrows(fn.effects.throwsType)
         sym.returnType = fn.returnType.map { resolveType($0) } ?? types.unitType
         // Two functions' `some P` results are two types (§7.3).
-        if case .someBound(let bounds, nil) = types[sym.returnType] {
-            var params: [GenericParamInfo] = []
-            if let ownerType {
-                switch symbols[ownerType] {
-                case .struct(let s): params = s.genericParams
-                case .enum(let e): params = e.genericParams
-                default: break
-                }
+        if let written = fn.returnType, holdsSome(sym.returnType) {
+            var isRequirement = false
+            if let ownerType, case .protocol = symbols[ownerType] { isRequirement = true }
+            var isWhole = false
+            if case .someBound = types[sym.returnType] { isWhole = true }
+            var next = 0
+            sym.returnType = numberSomes(sym.returnType, function: symID, arguments: opaqueArguments(of: sym), next: &next)
+            if holdsUnnumberedSome(sym.returnType) {
+                diagnostics.error(.unimplemented, "`some` inside a function type or a bound is not checked for one concrete type, so this compiler does not accept it (§7.3)", at: currentAST.arena[written].span)
+            } else if isRequirement && !isWhole {
+                diagnostics.error(.unimplemented, "`some` inside another type in a requirement's result is not checked against conformances, so this compiler does not accept it (§7.3)", at: currentAST.arena[written].span)
             }
-            let arguments = (params + sym.genericParams).map { parameterArgument($0) }
-            sym.returnType = types.intern(.someBound(bounds, of: OpaqueOrigin(function: symID, arguments: arguments)))
         }
         checkPanicHandler(sym, at: fn.span)
-        if let written = fn.returnType, holdsNestedSome(sym.returnType) {
-            diagnostics.error(.unimplemented, "`some` inside another type in a result is not checked for one concrete type, so this compiler does not accept it (§7.3)", at: currentAST.arena[written].span)
-        }
 
         // Record any struct capabilities named in `using` rows (§8.3) and check `forbid` (§8.4).
         for (capExpr, capTy) in zip(fn.effects.capabilities, fn.effects.capabilities.map { resolveCapability($0) }) {

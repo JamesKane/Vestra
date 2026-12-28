@@ -149,6 +149,7 @@ struct GenericsAuditTests {
         "func a(_ c: Bool) -> some P & Discardable & Escapable { match c { case true: S()\n case false: U() } }",
         "func a(_ n: Int) -> some P & Discardable & Escapable { a(n - 1) }",
         "func w[T: P & Discardable & Escapable](_ x: sink T) -> some P & Discardable & Escapable { x }\nfunc two[T](_ x: T, _ y: T) {}\nfunc f() { two(w(S()), w(U())) }",
+        "func w[T: P & Discardable & Escapable](_ x: sink T, _ n: Int) -> some P & Discardable & Escapable { if n == 0 { return x }\n return w(S(), n - 1) }",
     ])
     func opaqueResult(_ program: String) {
         #expect(diagnose(Self.opaque + program).count == 1)

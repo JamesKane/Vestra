@@ -39,6 +39,8 @@ public final class TypeChecker {
     var volatileParams: Set<SymbolID> = []
     var typeArgumentUses: [(param: SymbolID, argument: TypeID, span: SourceSpan)] = []
     var trappingStores: Set<SourceSpan> = []
+    /// What each call of a standard method that was not written runs (§7.3).
+    var standardCallees: [FileID: [ExprID: [FuncSymbol?]]] = [:]
     /// Where a value is wrapped in an `Optional` or viewed as a `dyn P` or a
     /// `Span`, and the type it takes there.
     var coercions: [FileID: [ExprID: TypeID]] = [:]
@@ -82,8 +84,6 @@ public final class TypeChecker {
     var alternativeNames: Set<String> = []
     var pendingDerives: [(file: FileID, module: ModuleID, ast: SourceFileAST, decl: DeriveDecl)] = []
     var currentReturnType: TypeID
-    /// The type the first `return` of a function returning `some P` gave: there is one.
-    var opaqueReturn: TypeID? = nil
     /// The aliases being expanded, to catch one defined in terms of itself.
     var expandingAliases: Set<SymbolID> = []
     /// The atomic orderings that are constants, however written (§12.2).
@@ -260,8 +260,15 @@ public final class TypeChecker {
     var pendingOwner: [ExprID: SymbolID] = [:]
     /// The function whose `some` result is being checked, and what each one's is.
     var opaqueOwner: SymbolID? = nil
-    var opaqueDefinitions: [SymbolID: (type: TypeID, span: SourceSpan)] = [:]
-    var opaqueRecurses = false
+    var opaqueDefinitions: [OpaqueSlot: (type: TypeID, span: SourceSpan)] = [:]
+    /// Every type given to each `some` of the body being checked (§7.3).
+    var hiddenBindings: [Int: [HiddenBinding]] = [:]
+    /// The generic arguments the function's own `some`s are written at.
+    var hiddenArguments: [TypeArg] = []
+    /// The slot of the next `some` written on a local.
+    var nextHiddenSlot = 0
+    /// Where the value now being converted is written.
+    var conversionSpan: SourceSpan?
     /// What asks whether a type conforms waits until every conformance has been
     /// read, so that the order declarations are written in does not matter (§13).
     var deferredChecks: [() -> Void] = []
@@ -456,6 +463,7 @@ public final class TypeChecker {
             maybeSuspendingCalls: maybeSuspendingCalls,
             genericCalls: genericCalls,
             trappingStores: trappingStores,
+            standardCallees: standardCallees.mapValues { Set($0.keys) },
             coercions: coercions,
             suspendCallees: suspendCallees,
             budgetObligations: budgetObligations,

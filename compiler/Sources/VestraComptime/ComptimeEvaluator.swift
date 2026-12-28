@@ -1996,7 +1996,7 @@ public final class ComptimeEvaluator {
                 } else if protoSym == program.symbols.cloneProtoSym {
                     methodNames = ["clone"]
                 } else if protoSym == program.symbols.ordProtoSym {
-                    methodNames = ["cmp"]
+                    methodNames = ["compare"]
                 } else {
                     // User protocol with `comptime func` reflective defaults (§10)
                     methodNames = Array(proto.reflectiveDefaults.keys).sorted()

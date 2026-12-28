@@ -46,7 +46,9 @@ struct LoanState: Equatable {
 }
 
 /// What a lent closure stores into a view it captured: it may, where the function
-/// around it already has each source within that view's bound (§5.4).
+/// around it already has each source within that view's bound (§5.4). Without a
+/// destination, it is what the closure returns or throws: a copy of what was
+/// captured, which may leave only where that views static data.
 struct CaptureStore {
     enum Source {
         /// A place inside a captured variable.
@@ -54,7 +56,7 @@ struct CaptureStore {
         /// What a captured view already viewed.
         case own(name: String)
     }
-    let into: String
+    let into: String?
     let from: [Source]
     let span: SourceSpan
 }
@@ -73,6 +75,8 @@ struct LoanAnalysis {
     private(set) var captureStores: [CaptureStore] = []
     /// Those of the closures lent in this function, by where each is written.
     var lentStores: [SourceSpan: [CaptureStore]] = [:]
+    /// What each of them owns of this function's locals, by the name captured.
+    var lentOwned: [SourceSpan: [String: LocalID]] = [:]
     private var state = LoanState()
     private var reporting = false
     private var reported: Set<LocalID> = []
@@ -96,7 +100,10 @@ struct LoanAnalysis {
         guard !fn.blocks.isEmpty else { return }
         var entry = LoanState()
         for local in fn.locals where local.isNonescaping {
-            switch local.kind {
+            // A capture that was moved in views what it viewed where it was.
+            var kind = local.kind
+            if fn.ownedCaptures[local.id] != nil { kind = .param(mode: .sink) }
+            switch kind {
             case .param, .closureCapture:
                 let access: BorrowMode = local.isWritableView ? .inoutMut : .read
                 entry.locals[local.id] = LocalLoans(bound: [Held(source: .own(local.id), access: access)])
@@ -170,7 +177,7 @@ struct LoanAnalysis {
             // A closure cannot change what another of its captures views,
             // whichever of the two its body names first.
             for capture in captures { use(capture.place.root, at: span) }
-            for store in lentStores[span] ?? [] { check(store, captures) }
+            for store in lentStores[span] ?? [] { check(store, captures, at: span) }
             state.locals[dest] = LocalLoans(bound: bound)
         case .loanLend(let dest, let place, let span):
             if !place.projections.isEmpty && !fn.locals[place.root.rawValue].isMutable && !goesThroughView(place) {
@@ -350,19 +357,25 @@ struct LoanAnalysis {
             guard p.root != dest, case .closureCapture(let name, _, _) = fn.locals[p.root.rawValue].kind else { return nil }
             return .place(name: name, projections: p.projections, access: held.access)
         case .own(let id):
-            guard case .closureCapture(let name, _, _) = fn.locals[id.rawValue].kind else { return nil }
+            guard let name = captureName(id) else { return nil }
             return .own(name: name)
         }
+    }
+
+    /// The name by which the function around this closure knows the local.
+    private func captureName(_ id: LocalID) -> String? {
+        if case .closureCapture(let name, _, _) = fn.locals[id.rawValue].kind { return name }
+        return fn.ownedCaptures[id]?.name
     }
 
     /// Whether all that the store names is captured here too, so that the function
     /// around this closure can judge it.
     private func isPassedOn(_ store: CaptureStore, _ captured: (String) -> LocalID?) -> Bool {
         func isCapture(_ name: String) -> Bool {
-            guard let id = captured(name), case .closureCapture = fn.locals[id.rawValue].kind else { return false }
+            guard let id = captured(name), captureName(id) != nil else { return false }
             return true
         }
-        return isLent && isCapture(store.into) && store.from.allSatisfy { source in
+        return isLent && store.into.map(isCapture) != false && store.from.allSatisfy { source in
             switch source {
             case .place(let name, _, _), .own(let name): return isCapture(name)
             }
@@ -370,7 +383,8 @@ struct LoanAnalysis {
     }
 
     /// The store a closure lent here makes: each source is in the destination's bound.
-    private mutating func check(_ store: CaptureStore, _ captures: [LoanCapture]) {
+    private mutating func check(_ store: CaptureStore, _ captures: [LoanCapture], at closure: SourceSpan) {
+        guard let into = store.into else { return checkLeaving(store, captures, at: closure) }
         func captured(_ name: String) -> LocalID? {
             captures.first { fn.locals[$0.place.root.rawValue].name == name }?.place.root
         }
@@ -382,7 +396,7 @@ struct LoanAnalysis {
                 return p.root == q.root && p.projections.starts(with: q.projections)
             }
         }
-        let allowed = captured(store.into).map { state.locals[$0]?.bound ?? [] } ?? []
+        let allowed = captured(into).map { state.locals[$0]?.bound ?? [] } ?? []
         let isMet = store.from.allSatisfy { source in
             switch source {
             case .place(let name, let projections, let access):
@@ -399,6 +413,37 @@ struct LoanAnalysis {
         } else if reporting {
             captureStores.append(store)
         }
+    }
+
+    /// A closure lent here returns or throws what it captured, or a copy of it:
+    /// each captured view has to view static data, so that nothing is left in its
+    /// bound, or be a capture of this closure's in turn.
+    private mutating func checkLeaving(_ store: CaptureStore, _ captures: [LoanCapture], at closure: SourceSpan) {
+        var passedOn: [CaptureStore.Source] = []
+        var isMet = true
+        for source in store.from {
+            guard case .own(let name) = source,
+                  let root = captures.first(where: { fn.locals[$0.place.root.rawValue].name == name })?.place.root
+                    ?? lentOwned[closure]?[name]
+            else { isMet = false; break }
+            for held in state.locals[root]?.bound ?? [] {
+                if case .own(let param) = held.source, isLent, let outer = captureName(param) {
+                    passedOn.append(.own(name: outer))
+                } else {
+                    isMet = false
+                }
+            }
+        }
+        if !isMet {
+            refuseLeaving(at: store.span)
+        } else if !passedOn.isEmpty && reporting {
+            captureStores.append(CaptureStore(into: nil, from: passedOn, span: store.span))
+        }
+    }
+
+    private func refuseLeaving(at span: SourceSpan) {
+        guard reporting, !diagnostics.diagnostics.contains(where: { $0.primarySpan == span }) else { return }
+        diagnostics.error(.viewEscapes, "the result views something that this closure's signature does not let it (§5.4)", at: span)
     }
 
     private func refuse(_ bound: Set<Held>, at span: SourceSpan) {
@@ -531,6 +576,10 @@ struct LoanAnalysis {
             state.locals[result]?.spoiled = nil
         }
         use(result, at: span, escaping: true)
+        var captured: [CaptureStore.Source] = []
+        defer {
+            if !captured.isEmpty { captureStores.append(CaptureStore(into: nil, from: captured, span: span)) }
+        }
         for held in state.locals[result]?.bound ?? [] {
             let allowed: Bool
             switch held.source {
@@ -538,6 +587,11 @@ struct LoanAnalysis {
             case .place(let p):
                 allowed = allowedReturn.allowedPlaces.contains(p.root)
                     || (isUnattached(p.root) || isRawMint(p.root)) && allowedReturn.allowUnattached
+            }
+            // What a capture viewed is for the function around a lent closure to judge.
+            if !allowed, isLent, case .own(let id) = held.source, let name = captureName(id) {
+                captured.append(.own(name: name))
+                continue
             }
             if !allowed && reporting && !diagnostics.diagnostics.contains(where: { $0.primarySpan == span }) {
                 diagnostics.error(.viewEscapes, "the result views something that `\(fn.name)`'s signature does not let it (§5.4)", at: span)

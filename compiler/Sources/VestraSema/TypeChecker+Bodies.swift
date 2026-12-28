@@ -459,12 +459,17 @@ extension TypeChecker {
         }
         let savedGen = pushGenericScope(fSym.genericParams)
         let savedRet = currentReturnType
-        let savedOpaque = opaqueReturn
-        let savedOwner = opaqueOwner, savedRecurses = opaqueRecurses
-        opaqueReturn = nil
-        opaqueRecurses = false
+        let savedOwner = opaqueOwner
+        let savedHidden = (hiddenBindings, hiddenArguments, nextHiddenSlot)
         opaqueOwner = symID
-        defer { (opaqueReturn, opaqueOwner, opaqueRecurses) = (savedOpaque, savedOwner, savedRecurses) }
+        hiddenBindings = [:]
+        hiddenArguments = opaqueArguments(of: fSym)
+        let resultSlots = ownSlots(in: fSym.returnType)
+        nextHiddenSlot = resultSlots.count
+        defer {
+            opaqueOwner = savedOwner
+            (hiddenBindings, hiddenArguments, nextHiddenSlot) = savedHidden
+        }
         let savedThrows = currentThrowsType
         let savedStatic = isInStaticMethod
         let savedInterrupt = isInInterruptHandler
@@ -538,13 +543,11 @@ extension TypeChecker {
         if fSym.returnType != types.unitType && !fn.attributes.contains(where: { $0.name == "naked" }) && bodyTy != types.neverType && bodyTy != types.errorType && completes(block: body) {
             checkAssignable(from: bodyTy, to: fSym.returnType, at: body.span)
         }
-        if case .someBound = types[fSym.returnType] {
-            checkOpaqueTail(body)
-            if let concrete = opaqueReturn {
-                opaqueDefinitions[symID] = (concrete, fn.span)
-            } else if opaqueRecurses {
-                diagnostics.error(.typeMismatch, "nothing gives the `some` result of `\(fn.name)` a concrete type (§7.3)", at: fn.span)
-            }
+        if !resultSlots.isEmpty {
+            // A body that never returns needs no type, unless one has to be laid out.
+            var isWhole = false
+            if case .someBound = types[fSym.returnType] { isWhole = true }
+            resolveHidden(resultSlots, of: symID, at: fn.span, required: !isWhole)
         }
         popScope()
 
@@ -560,77 +563,102 @@ extension TypeChecker {
         genericScope = savedGen
     }
 
+    /// Gives each `some` in `slots` the one type that everything put there has
+    /// (§7.3).
+    func resolveHidden(_ slots: [Int], of function: SymbolID, at span: SourceSpan, required: Bool) {
+        let name = symbols.name(of: function)
+        func isOwn(_ type: TypeID) -> OpaqueOrigin? {
+            if case .someBound(_, let origin?) = types[type], origin.function == function, origin.parameter == nil { return origin }
+            return nil
+        }
+        var failed = false
+        for slot in slots {
+            let given = hiddenBindings[slot] ?? []
+            var first: TypeID? = nil
+            for binding in given where isOwn(binding.type) == nil {
+                let type = rules.reveal(binding.type)
+                // A parameter's nested `some` has no identity of its own yet.
+                if holdsUnnumberedSome(type) {
+                    failed = true
+                    diagnostics.error(.unimplemented, "a `some` result that is made of a parameter's nested `some` is not checked, so this compiler does not accept it (§7.3)", at: binding.span ?? span)
+                    break
+                }
+                guard let wanted = first else { first = type; continue }
+                if type != wanted {
+                    failed = true
+                    diagnostics.error(.typeMismatch, "a `some` result is one concrete type: here `\(types.format(type, symbols: symbols))`, elsewhere `\(types.format(wanted, symbols: symbols))` (§7.3)", at: binding.span ?? span)
+                    break
+                }
+            }
+            if let first {
+                opaqueDefinitions[OpaqueSlot(function: function, slot: slot)] = (first, span)
+            } else if required || !given.isEmpty {
+                failed = true
+                diagnostics.error(.typeMismatch, "nothing gives the `some` result of `\(name)` a concrete type (§7.3)", at: span)
+            }
+        }
+        if failed { return }
+        // One `some` of this function put into another, or the same one at other
+        // generic arguments, has to come to the same type.
+        for slot in slots {
+            guard let found = opaqueDefinitions[OpaqueSlot(function: function, slot: slot)] else { continue }
+            for binding in hiddenBindings[slot] ?? [] {
+                guard let origin = isOwn(binding.type) else { continue }
+                let other = opaqueDefinitions[origin.key].map { rules.instantiate($0.type, of: function, at: origin.arguments) }
+                if other != found.type {
+                    diagnostics.error(.typeMismatch, "a `some` result is one concrete type: `\(types.format(binding.type, symbols: symbols))` here is not `\(types.format(found.type, symbols: symbols))` (§7.3)", at: binding.span ?? span)
+                }
+            }
+        }
+    }
+
     /// Results that are only each other have no concrete type.
     func checkOpaqueCycles() {
-        for start in opaqueDefinitions.keys.sorted() {
-            var seen: Set<SymbolID> = []
+        for start in opaqueDefinitions.keys.sorted(by: { ($0.function, $0.slot) < ($1.function, $1.slot) }) {
+            var seen: Set<OpaqueSlot> = []
             var current = start
             if let found = opaqueDefinitions[start], holdsHidden(start, in: found.type) {
-                diagnostics.error(.typeMismatch, "the `some` result of `\(symbols.name(of: start))` would hold itself (§7.3)", at: found.span)
+                diagnostics.error(.typeMismatch, "the `some` result of `\(symbols.name(of: start.function))` would hold itself (§7.3)", at: found.span)
                 continue
             }
             while let found = opaqueDefinitions[current], case .someBound(_, let origin?) = types[found.type], origin.parameter == nil {
                 guard seen.insert(current).inserted else { break }
-                current = origin.function
+                current = origin.key
                 if current == start {
-                    diagnostics.error(.typeMismatch, "nothing gives the `some` result of `\(symbols.name(of: start))` a concrete type (§7.3)", at: opaqueDefinitions[start]!.span)
+                    diagnostics.error(.typeMismatch, "nothing gives the `some` result of `\(symbols.name(of: start.function))` a concrete type (§7.3)", at: opaqueDefinitions[start]!.span)
                     break
                 }
             }
         }
     }
 
-    /// Whether `type` is built around the `some` result of `function`, which
-    /// would then be a type inside itself.
-    private func holdsHidden(_ function: SymbolID, in type: TypeID) -> Bool {
+    /// Whether `type` is built around the hidden type at `slot`, which would then
+    /// be a type inside itself.
+    private func holdsHidden(_ slot: OpaqueSlot, in type: TypeID) -> Bool {
         var seen: Set<TypeID> = []
+        func argument(_ arg: TypeArg) -> Bool {
+            if case .type(let t) = arg { return nested(t, inside: true) }
+            return false
+        }
         func nested(_ type: TypeID, inside: Bool) -> Bool {
             if case .someBound(_, let origin?) = types[type] {
                 guard origin.parameter == nil else { return false }
-                if origin.function == function { return inside }
-                guard let found = opaqueDefinitions[origin.function], seen.insert(type).inserted else { return false }
+                if origin.key == slot { return inside }
+                guard seen.insert(type).inserted else { return false }
+                // What another result hides may hold what it was given.
+                if origin.arguments.contains(where: argument) { return true }
+                guard let found = opaqueDefinitions[origin.key] else { return false }
                 return nested(found.type, inside: inside)
             }
             switch types[type] {
-            case .nominal(_, let args):
-                return args.contains { if case .type(let t) = $0 { return nested(t, inside: true) }; return false }
+            case .nominal(_, let args): return args.contains(where: argument)
             case .optional(let inner), .array(let inner, _): return nested(inner, inside: true)
             case .tuple(let elements): return elements.contains { nested($0, inside: true) }
+            case .closure(let index): return types.closures[index].captures.contains { nested($0.type, inside: true) }
             default: return false
             }
         }
         return nested(type, inside: false)
-    }
-
-    /// The values a block or an expression may end with, checked one by one, since
-    /// the expression as a whole has the result's own type.
-    private func checkOpaqueTail(_ block: Block) {
-        guard let last = block.statements.last else { return }
-        switch currentAST.arena[last].kind {
-        case .expr(let e): checkOpaqueLeaves(e)
-        case .with(_, let body, _): checkOpaqueTail(body)
-        default: break
-        }
-    }
-
-    private func checkOpaqueLeaves(_ expr: ExprID) {
-        switch currentAST.arena[expr].kind {
-        case .if(_, let thenBlock, let elseBranch?):
-            checkOpaqueTail(thenBlock)
-            switch elseBranch {
-            case .block(let other): checkOpaqueTail(other)
-            case .expr(let other): checkOpaqueLeaves(other)
-            }
-        case .match(_, _, let arms):
-            for arm in arms {
-                switch arm.body {
-                case .stmt(let s): if case .expr(let e) = currentAST.arena[s].kind { checkOpaqueLeaves(e) }
-                case .block(let b): checkOpaqueTail(b)
-                }
-            }
-        default:
-            if let type = exprTypes[currentFile]?[expr] { checkOpaqueReturn(type, at: currentAST.arena[expr].span) }
-        }
     }
 
     /// `Type`, `Field` and `Case` values exist only at compile time (§10).
@@ -643,23 +671,6 @@ extension TypeChecker {
         case .optional(let inner), .array(let inner, _): return holdsReflection(inner)
         case .tuple(let elements): return elements.contains { holdsReflection($0) }
         default: return false
-        }
-    }
-
-    /// §7.3: `some P` is one concrete type, the same at every `return`.
-    private func checkOpaqueReturn(_ type: TypeID, at span: SourceSpan) {
-        guard case .someBound = types[currentReturnType], type != types.errorType, type != types.neverType else { return }
-        let concrete = types.defaultLiteralType(type)
-        if case .someBound(_, let origin?) = types[concrete], origin.function == opaqueOwner, origin.parameter == nil {
-            opaqueRecurses = true
-            return
-        }
-        guard let first = opaqueReturn else {
-            opaqueReturn = concrete
-            return
-        }
-        if first != concrete {
-            diagnostics.error(.typeMismatch, "a `some` result is one concrete type: here `\(types.format(concrete, symbols: symbols))`, elsewhere `\(types.format(first, symbols: symbols))` (§7.3)", at: span)
         }
     }
 
@@ -794,7 +805,22 @@ extension TypeChecker {
         let node = currentAST.arena[stmtID]
         switch node.kind {
         case .binding(let isMut, let pat, let tyExpr, let valExpr):
-            let annotated = tyExpr.map { resolveType($0) }
+            var annotated = tyExpr.map { resolveType($0) }
+            // §7.3: a `some` inside the type of a local is a bound too, and the
+            // local has the one type its value shows for each.
+            var localSlots: [Int] = []
+            if let written = annotated, holdsSome(written) {
+                if case .someBound = types[written] {} else if let owner = opaqueOwner {
+                    let first = nextHiddenSlot
+                    annotated = numberSomes(written, function: owner, arguments: hiddenArguments, next: &nextHiddenSlot)
+                    localSlots = Array(first..<nextHiddenSlot)
+                    if holdsUnnumberedSome(annotated!) {
+                        diagnostics.error(.unimplemented, "`some` inside a bound of a local's type is not checked, so this compiler does not accept it (§7.3)", at: currentAST.arena[valExpr].span)
+                    }
+                } else {
+                    diagnostics.error(.unimplemented, "`some` inside another type is checked only in a function's body (§7.3)", at: currentAST.arena[valExpr].span)
+                }
+            }
             // Against a bound, a closure or function keeps its own type (§7.4).
             var bound = annotated.flatMap { functionBound(of: $0) }
             if let annotated, case .function(let traits, _, let nonescaping, _, _, _, _, _) = types[annotated],
@@ -818,6 +844,15 @@ extension TypeChecker {
             if let annotated = bound ?? annotated {
                 checkAssignable(from: rawValTy, to: annotated, at: currentAST.arena[valExpr].span)
                 checkFunctionValueViewBounds(exprID: valExpr, targetType: annotated, at: currentAST.arena[valExpr].span)
+            }
+            if !localSlots.isEmpty, let owner = opaqueOwner {
+                let reported = diagnostics.diagnostics.count
+                resolveHidden(localSlots, of: owner, at: currentAST.arena[valExpr].span, required: true)
+                for slot in localSlots {
+                    let key = OpaqueSlot(function: owner, slot: slot)
+                    if let found = opaqueDefinitions[key] { rules.hiddenTypes[key] = found.type }
+                }
+                finalTy = diagnostics.diagnostics.count == reported ? rules.reveal(finalTy) : types.errorType
             }
             // An `if` or `match` with `nil` in one branch and no type written.
             if annotated == nil, bound == nil, case .optional(let inner) = types[finalTy], inner == types.errorType,
@@ -914,7 +949,6 @@ extension TypeChecker {
             } else if let expr {
                 let got = checkExpr(expr, expected: currentReturnType)
                 checkAssignable(from: got, to: currentReturnType, at: currentAST.arena[expr].span)
-                if case .someBound = types[currentReturnType] { checkOpaqueLeaves(expr) }
             } else if currentReturnType != types.unitType && currentReturnType != types.errorType {
                 diagnostics.error(
                     .typeMismatch,
@@ -1057,6 +1091,9 @@ extension TypeChecker {
 
         case .declare(let isMutable, let name, let typeExpr):
             let declared = resolveType(typeExpr)
+            if holdsSome(declared) {
+                diagnostics.error(.unimplemented, "a local declared without a value takes no `some` type from what is assigned later, so this compiler does not accept it (§7.3)", at: node.span)
+            }
             declaredTypes[currentFile, default: [:]][stmtID] = declared
             requireUnbound(name, at: node.span)
             bindLocal(name, type: declared, isMutable: isMutable, id: .declaration(stmtID))

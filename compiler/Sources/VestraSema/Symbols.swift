@@ -507,11 +507,65 @@ public final class SymbolTable {
         let sendableProtoSym = addBuiltinProto("Sendable")
         let shareableProtoSym = addBuiltinProto("Shareable")
 
-        // Standard derivable protocols (§10)
+        // Standard protocols and the types they use (§7.3)
         let eqProtoSym = addBuiltinProto("Eq")
         let hashProtoSym = addBuiltinProto("Hash")
         let cloneProtoSym = addBuiltinProto("Clone")
         let ordProtoSym = addBuiltinProto("Ord")
+
+        /// Gives a standard protocol its requirements. Conformances to it are then
+        /// checked like those to any other.
+        func declare(_ proto: SymbolID, refining supers: [SymbolID] = [], _ requirements: [(String, SymbolID)]) {
+            guard case .protocol(var p) = syms[Int(proto.rawValue)] else { return }
+            p.isBuiltin = false
+            p.superProtocols = supers.map { types.intern(.nominal($0, [])) }
+            p.methods = Dictionary(uniqueKeysWithValues: requirements)
+            syms[Int(proto.rawValue)] = .protocol(p)
+        }
+        func requirement(
+            _ name: String, of owner: SymbolID, receiver: ParamMode? = nil,
+            generics: [GenericParamInfo] = [], params: [FuncParamInfo] = [], returns: TypeID
+        ) -> (String, SymbolID) {
+            var f = FuncSymbol(
+                name: name, visibility: .public, attributes: [], isComptime: false, isStatic: false, receiverMode: receiver,
+                declFileID: dummyFile, declModuleID: coreMod, ownerType: owner, span: dummySpan, returnType: returns)
+            f.genericParams = generics
+            f.params = params
+            return (name, addSym(.func(f)))
+        }
+        func selfType(_ proto: SymbolID) -> TypeID { types.intern(.nominal(proto, [])) }
+        func other(_ proto: SymbolID) -> [FuncParamInfo] {
+            [FuncParamInfo(label: nil, name: "other", mode: .read, type: selfType(proto), hasDefault: false)]
+        }
+
+        let orderingSym = addBuiltinEnum("Ordering", cases: [])
+        if case .enum(var ordering) = syms[Int(orderingSym.rawValue)] {
+            ordering.rawType = types.int8Type
+            ordering.cases = [("less", -1), ("equal", 0), ("greater", 1)].map {
+                EnumCaseInfo(name: $0.0, payloads: [], rawValue: .int(Int64($0.1)), span: dummySpan)
+            }
+            syms[Int(orderingSym.rawValue)] = .enum(ordering)
+        }
+        let hasherProtoSym = addBuiltinProto("Hasher")
+        let bytes = FuncParamInfo(
+            label: nil, name: "bytes", mode: .read, type: types.intern(.nominal(spanSym, [.type(types.uint8Type)])), hasDefault: false)
+        declare(hasherProtoSym, [
+            requirement("write", of: hasherProtoSym, receiver: .inout, params: [bytes], returns: types.unitType),
+            requirement("finish", of: hasherProtoSym, returns: types.uint64Type),
+        ])
+        declare(eqProtoSym, [requirement("eq", of: eqProtoSym, params: other(eqProtoSym), returns: types.boolType)])
+        declare(ordProtoSym, refining: [eqProtoSym], [
+            requirement("compare", of: ordProtoSym, params: other(ordProtoSym), returns: types.intern(.nominal(orderingSym, []))),
+        ])
+        let hasher = addSym(.genericTypeParam(name: "H", isBrand: false))
+        declare(hashProtoSym, refining: [eqProtoSym], [
+            requirement(
+                "hash", of: hashProtoSym,
+                generics: [GenericParamInfo(symbol: hasher, name: "H", kind: .type(bounds: [selfType(hasherProtoSym)]))],
+                params: [FuncParamInfo(label: "into", name: "hasher", mode: .inout, type: types.intern(.typeParam(hasher)), hasDefault: false)],
+                returns: types.unitType),
+        ])
+        declare(cloneProtoSym, [requirement("clone", of: cloneProtoSym, returns: selfType(cloneProtoSym))])
 
         // `protocol Iterator { type Element; inout func next() -> Element? }` (§7.5).
         let iteratorProtoSym = addBuiltinProto("Iterator")
@@ -755,6 +809,12 @@ public final class SymbolTable {
         self.volatileLoadSym = volatileLoadSym
         self.volatileStoreSym = volatileStoreSym
         self.assertSym = assertSym
+        // `derive(Eq) for Ordering`.
+        _ = registerConformance(
+            key: ConformanceKey(target: .nominal(orderingSym), protocolSym: eqProtoSym),
+            info: ConformanceInfo(
+                declFileID: dummyFile, declModuleID: coreMod, isRetroactive: false, assocBindings: [:], methods: [:],
+                span: dummySpan, needs: [], protocolArgs: []))
     }
 
     public func getOrCreateModule(fullName: String, isLibrary: Bool) -> ModuleID {

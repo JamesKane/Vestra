@@ -21,10 +21,30 @@ extension TypeChecker {
             default: break
             }
         }
+        if conforms { checkOperatorCall(isEquality ? "eq" : "compare", on: type, op, at: span) }
         if !conforms {
             var hint = ""
             if !isEquality, case .array = types[type] { hint = ": compare lanes with `laneLt`" }
             diagnostics.error(.typeMismatch, "`\(types.format(type, symbols: symbols))` does not conform to `\(symbols.name(of: proto))`, which `\(op.rawValue)` needs\(hint)", at: span)
+        }
+    }
+
+    /// §7.3: on a type that is not built in, an operator counts as a call of its
+    /// method, and is held to what the body promises.
+    private func checkOperatorCall(_ method: String, on type: TypeID, _ op: BinaryOp, at span: SourceSpan) {
+        let called = standardCalls(method, on: type)
+        func all(_ keeps: (FuncSymbol) -> Bool) -> Bool {
+            called.allSatisfy { $0.map { $0.isBuiltin || keeps($0) } ?? false }
+        }
+        let what = "`\(op.rawValue)` here calls `\(method)`, which is not"
+        if isInNoPanicFunction && !all({ $0.attributes.contains { $0.name == "nopanic" } }) {
+            diagnostics.error(.noPanicViolation, "\(what) `@nopanic` (§9.1)", at: span)
+        }
+        for cap in currentWithout where !all({ $0.without.contains(cap) }) {
+            diagnostics.error(.forbiddenCapability, "\(what) `@without(\(types.format(cap, symbols: symbols)))` (§8.5)", at: span)
+        }
+        if isInNoFloatFunction && !all({ $0.attributes.contains { $0.name == "nofp" } }) {
+            diagnostics.error(.typeMismatch, "\(what) `@nofp` (§12.3)", at: span)
         }
     }
 
@@ -144,6 +164,9 @@ extension TypeChecker {
         if case .errorSet(let members) = types[dst] {
             return types.errorMembers(src).allSatisfy { members.contains($0) }
         }
+        // §7.3: a type with `some`s inside is filled part by part, with no
+        // conversion that would change its layout.
+        if holdsOwnSome(dst), fills(src, dst) { return true }
         // `dyn P` / `some P` existential & opaque coercion (§7.3)
         if case .dynBound(let bounds) = types[dst] {
             // Branded values cannot be erased into `dyn P` (§7.4).
@@ -165,7 +188,11 @@ extension TypeChecker {
         if case .someBound(let bounds, let origin) = types[dst] {
             // Only the function itself says what is behind its result (§7.3).
             if let origin, origin.function != opaqueOwner || origin.parameter != nil { return false }
-            return bounds.allSatisfy { b in
+            // At other arguments than its own, what is hidden is not yet known.
+            var isOwnType = false
+            if case .someBound(_, let from?) = types[src], from.function == opaqueOwner, from.parameter == nil { isOwnType = true }
+            if let origin, origin.arguments != hiddenArguments, !isOwnType { return false }
+            let meets = bounds.allSatisfy { b in
                 if case .function = types[b] { return isAssignable(from: src, to: b) }
                 if case .nominal(let pSym, _) = types[b] {
                     return rules.conforms(src, to: pSym, typeParamBounds: typeParamBounds)
@@ -173,6 +200,10 @@ extension TypeChecker {
                 }
                 return false
             }
+            if meets, let origin {
+                hiddenBindings[origin.slot, default: []].append(HiddenBinding(type: types.defaultLiteralType(src), span: conversionSpan))
+            }
+            return meets
         }
         // `T` -> `T?` implicit optional wrapping (§9)
         if case .optional(let inner) = types[dst] {
@@ -337,6 +368,44 @@ extension TypeChecker {
         return functionBound(of: type) ?? type
     }
 
+    /// Whether `type` holds, but is not itself, a `some` of the body being checked.
+    private func holdsOwnSome(_ type: TypeID) -> Bool {
+        func own(_ part: TypeID) -> Bool {
+            if case .someBound(_, let origin?) = types[part] { return origin.function == opaqueOwner && origin.parameter == nil }
+            return holdsOwnSome(part)
+        }
+        switch types[type] {
+        case .nominal(_, let args):
+            return args.contains { if case .type(let t) = $0 { return own(t) }; return false }
+        case .optional(let inner), .array(let inner, _): return own(inner)
+        case .tuple(let elements): return elements.contains(where: own)
+        default: return false
+        }
+    }
+
+    /// Whether `src` is `dst` with a type in the place of each of its own `some`s.
+    private func fills(_ src: TypeID, _ dst: TypeID) -> Bool {
+        if src == dst { return true }
+        if case .someBound(_, let origin?) = types[dst], origin.function == opaqueOwner, origin.parameter == nil {
+            return isAssignable(from: src, to: dst)
+        }
+        switch (types[src], types[dst]) {
+        case (.optional(let a), .optional(let b)):
+            return a == types.errorType || fills(a, b)
+        case (.array(let a, let m), .array(let b, let n)):
+            return m == n && fills(a, b)
+        case (.tuple(let a), .tuple(let b)):
+            return a.count == b.count && zip(a, b).allSatisfy { fills($0, $1) }
+        case (.nominal(let s, let a), .nominal(let t, let b)):
+            return s == t && a.count == b.count && zip(a, b).allSatisfy { x, y in
+                if case .type(let from) = x, case .type(let to) = y { return fills(from, to) }
+                return x == y
+            }
+        default:
+            return false
+        }
+    }
+
     private func refusedOnlyForThreads(_ src: TypeID, _ dst: TypeID) -> Bool {
         guard types.closureInfo(src) != nil,
               case .function(var traits, let np, let ne, let br, let ps, let row, let th, let r) = types[dst],
@@ -347,11 +416,19 @@ extension TypeChecker {
     }
 
     func checkAssignable(from src: TypeID, to dst: TypeID, at span: SourceSpan) {
+        let savedSpan = conversionSpan
+        conversionSpan = span
+        defer { conversionSpan = savedSpan }
         switch types[dst] {
         case .someBound(let bounds, _), .dynBound(let bounds):
             if src != dst { for bound in bounds { checkPins(of: src, against: bound, at: span) } }
         default:
             break
+        }
+        // A result that is only itself says nothing, which is an error unless
+        // another value does.
+        if src == dst, case .someBound(_, let origin?) = types[dst], origin.function == opaqueOwner, origin.parameter == nil {
+            hiddenBindings[origin.slot, default: []].append(HiddenBinding(type: src, span: span))
         }
         if !isAssignable(from: src, to: dst) {
             // A closure that may not cross threads has been told why where it is written.

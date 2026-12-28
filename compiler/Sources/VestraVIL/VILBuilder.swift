@@ -2253,7 +2253,11 @@ private final class FnLowerCtx {
         // Determine @nopanic status
         let calleeIsNoPanic: Bool
         let isIndirect: Bool
-        if let f = fSym {
+        if builder.program.standardCallees[fileID]?.contains(rawCallee) == true,
+           case .function(_, let np, _, _, _, _, _, _) = builder.program.types[calleeTy] {
+            calleeIsNoPanic = np
+            isIndirect = false
+        } else if let f = fSym {
             calleeIsNoPanic = f.attributes.contains { $0.name == "nopanic" } || f.isBuiltin
             isIndirect = false
         } else if case .function(_, let np, _, _, _, _, _, _) = builder.program.types[calleeTy] {
@@ -2629,6 +2633,7 @@ private final class FnLowerCtx {
             let local = cCtx.declareLocal(name: cap.name, type: cap.rootType, isMutable: isMutable, kind: kind, span: span)
             cCtx.emit(.initPlace(Place(root: local), value: .constant("capture"), isNilInit: false, span: span))
             cCtx.captureLocals[cap.name] = local
+            if info?.isLinear == true { closureFn.ownedCaptures[local] = (cap.name, outer) }
         }
 
         for (i, pName) in params.enumerated() {
@@ -2651,6 +2656,13 @@ private final class FnLowerCtx {
         // A `nonescaping linear` closure runs once: what its body moves out of is
         // moved into it, and the rest it borrows (§7.4).
         let moved = isOnce ? ownMovedCaptures(closureFn) : []
+        for local in closureFn.locals where local.kind == .local {
+            // Only what `ownMovedCaptures` has just made a local is named by a capture.
+            if moved.contains(where: { $0.name == local.name }), cCtx.captureLocals[local.name] == local.id,
+               let outer = lookupLocal(local.name) {
+                closureFn.ownedCaptures[local.id] = (local.name, outer)
+            }
+        }
 
         closureFn.capturedOuterAccesses.removeAll { access in moved.contains { $0.name == access.outerName } }
 

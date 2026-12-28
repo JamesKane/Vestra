@@ -122,6 +122,9 @@ public final class TypedProgram {
     public var closureArguments: [SourceSpan: [SourceSpan]] = [:]
     /// Values stored into a `@bits` field that are checked when the program runs.
     public let trappingStores: Set<SourceSpan>
+    /// The callees that name a standard method no one wrote: what such a call
+    /// promises is in the callee's type and not on the requirement (§7.3).
+    public let standardCallees: [FileID: Set<ExprID>]
     public let coercions: [FileID: [ExprID: TypeID]]
     public let suspendCallees: [SourceSpan: SuspendCallee]
     public let budgetObligations: [BudgetObligation]
@@ -154,6 +157,7 @@ public final class TypedProgram {
         maybeSuspendingCalls: Set<SourceSpan> = [],
         genericCalls: [GenericCall] = [],
         trappingStores: Set<SourceSpan> = [],
+        standardCallees: [FileID: Set<ExprID>] = [:],
         coercions: [FileID: [ExprID: TypeID]] = [:],
         suspendCallees: [SourceSpan: SuspendCallee] = [:],
         budgetObligations: [BudgetObligation] = [],
@@ -185,10 +189,17 @@ public final class TypedProgram {
         self.maybeSuspendingCalls = maybeSuspendingCalls
         self.genericCalls = genericCalls
         self.trappingStores = trappingStores
+        self.standardCallees = standardCallees
         self.coercions = coercions
         self.suspendCallees = suspendCallees
         self.budgetObligations = budgetObligations
         self.deriveSites = deriveSites
         self.protocolComptimeChecks = protocolComptimeChecks
     }
+}
+
+/// A type that was put where a `some` stands, and where it was written (§7.3).
+struct HiddenBinding {
+    let type: TypeID
+    let span: SourceSpan?
 }

@@ -262,6 +262,16 @@ public struct OpaqueOrigin: Hashable, Sendable {
     public let arguments: [TypeArg]
     /// Set for a `some` parameter seen from inside its function: each is its own type.
     public var parameter: Int? = nil
+    /// Which `some` of the function's result or locals this is: each occurrence
+    /// is a type of its own.
+    public var slot: Int = 0
+
+    public var key: OpaqueSlot { OpaqueSlot(function: function, slot: slot) }
+}
+
+public struct OpaqueSlot: Hashable, Sendable {
+    public let function: SymbolID
+    public let slot: Int
 }
 
 public enum TypeKind: Hashable, Sendable {

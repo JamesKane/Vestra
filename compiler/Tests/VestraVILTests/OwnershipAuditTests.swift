@@ -150,7 +150,61 @@ struct OwnershipAuditTests {
         #expect(accepted(p + "func g(_ a: some P) { t(a, a) }"))
         #expect(accepted(p + "func g(_ a: sink some P & Escapable & Discardable) -> some P & Escapable & Discardable { a }"))
         #expect(!accepted(p + "struct W[T] { let v: T }\nextension W[T]: P {}\nfunc m(_ n: Int) -> some P & Escapable & Discardable { W(v: m(n)) }"))
-        #expect(!accepted(p + "func m() -> (some P)? { A() }"))
+        #expect(accepted(p + "func m() -> (some P)? { A() }"))
+        #expect(!accepted(p + "func m() -> (some P)? { A() }\nfunc f() { _ = m() }"))
+    }
+
+    @Test("Each `some` inside a result or a local's type is one type of its own (§7.3)")
+    func nestedHiddenTypes() {
+        let q = "some P & Discardable & Escapable"
+        let p = "protocol P {}\nstruct A {}\nextension A: P {}\nstruct B {}\nextension B: P {}\nstruct W[T] { let v: T }\n"
+        #expect(accepted(p + "func m(_ c: Bool) -> (\(q))? { if c { return A() }\n nil }"))
+        #expect(accepted(p + "func m(_ c: Bool) -> (\(q))? { if c { A() } else { nil } }"))
+        #expect(accepted(p + "func m() -> (\(q), \(q)) { (A(), B()) }\nfunc f() { var (x, y) = m()\n let (z, w) = m()\n x = z }"))
+        #expect(accepted(p + "func m() -> W[\(q)] { W(v: A()) }"))
+        #expect(accepted(p + "func m(_ n: Int) -> (\(q))? { if n == 0 { return A() }\n return m(n - 1) }"))
+        #expect(accepted(p + "func f() { let x: (\(q))? = A() }"))
+        #expect(!accepted(p + "func m() -> (\(q), \(q)) { (A(), A()) }\nfunc f() { var (x, y) = m()\n x = y }"))
+        #expect(!accepted(p + "func m(_ c: Bool) -> (\(q))? { if c { return A() }\n return B() }"))
+        #expect(!accepted(p + "func m() -> [2](\(q)) { [A(), B()] }"))
+        #expect(!accepted(p + "func m(_ c: Bool) -> W[\(q)] { if c { return W(v: A()) }\n return W(v: B()) }"))
+        #expect(!accepted(p + "func m() -> (\(q))? { nil }"))
+        #expect(!accepted(p + "func m(_ n: Int) -> W[\(q)] { if n == 0 { return W(v: A()) }\n return W(v: m(n - 1)) }"))
+        #expect(!accepted(p + "func m(_ n: Int) -> (\(q))? { var x = m(n - 1)\n x = B()\n if n == 0 { return A() }\n return x }"))
+        #expect(!accepted(p + "func m(_ a: sink (\(q))?, _ b: sink (\(q))?, _ c: Bool) -> (\(q))? { if c { a } else { b } }"))
+        #expect(!accepted(p + "func m() -> fn() -> \(q) { { A() } }"))
+        #expect(!accepted(p + "func f() { var x: (\(q))? = A()\n x = B() }"))
+        #expect(!accepted(p + "func f() { let x: [2](\(q)) = [A(), B()] }"))
+        #expect(!accepted(p + "func f() { let x: (\(q))?\n x = A() }"))
+    }
+
+    @Test("A closure returns or throws a copy of a captured view of static data (§5.4)")
+    func copiesOfCapturedViews() {
+        let p = "struct V { let at: Span[Int] }\nstatic A: [2]Int = [1, 2]\nfunc call(_ f: nonescaping () throws(V) -> Int) throws(V) -> Int { try f() }\nfunc once(_ f: sink nonescaping linear () throws(V) -> Int) throws(V) -> Int { try f() }\n"
+        func g(_ body: String) -> Bool { accepted(p + "func g() throws(V) -> Int {\n" + body + "\n}") }
+        let fixed = "let w = V(at: A.span())\n"
+        let local = "let x = [1, 2]\nlet w = V(at: x.span())\n"
+        for use in ["try call({ => throw copy w })", "try call({ => throw V(at: w.at) })",
+                    "try call({ => try call({ => throw copy w }) })", "try once({ => throw w })",
+                    "try once({ => try call({ => throw copy w }) })"] {
+            #expect(g(fixed + use))
+            #expect(!g(local + use))
+        }
+        #expect(!g(local + "var z = V(at: A.span())\ntry call({ => z = w\nthrow copy z })"))
+        #expect(!g("let x = [1, 2]\nvar w = V(at: A.span())\nif x[0] == 1 { w = V(at: x.span()) }\ntry call({ => throw copy w })"))
+    }
+
+    @Test("The standard protocols are declared, and their operators are calls (§7.3)")
+    func standardProtocols() {
+        let p = "struct D { let n: Int }\nderive(Eq) for D\nstruct W { let n: Int }\nextension W: Eq { func eq(_ o: W) -> Bool { true } }\n"
+        #expect(accepted(p + "@nopanic func f(_ a: Int, _ d: D) -> Bool { a.compare(a) == Ordering.less && a.eq(a) && d.eq(d) && d == d }"))
+        #expect(!accepted(p + "@nopanic func f(_ w: W) -> Bool { w == w }"))
+        #expect(!accepted(p + "@nopanic func f(_ w: W?) -> Bool { w == w }"))
+        #expect(!accepted(p + "@nopanic func f[T: Eq](_ a: T) -> Bool { a == a }"))
+        #expect(!accepted("struct R { let n: Int }\nderive(Ord) for R"))
+        #expect(accepted("struct R { let n: Int }\nderive(Ord) for R\nderive(Eq) for R"))
+        #expect(!accepted("func f[T: Ord](_ a: T) {}\nfunc g(_ a: (Int, Int)) { f(a) }"))
+        #expect(!accepted("func g(_ x: Float64) { _ = x.compare(x) }"))
     }
 
     @Test("Defaults inside closures and inside defaults count")
