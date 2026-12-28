@@ -63,7 +63,7 @@ public struct MIRVerifier {
                     } else if program.functions[call.callee].parameters.count > call.arguments.count {
                         fail(2, "a call with too few arguments")
                     }
-                case .drop(let p), .dissolve(let p):
+                case .drop(let p), .dissolve(let p), .forget(let p):
                     places.append(p)
                 case .scopeEnd:
                     break
@@ -96,6 +96,9 @@ public struct MIRVerifier {
             for (statement, _) in block.statements {
                 if case .drop(let p) = statement, properties.isLinear(properties.type(of: p, in: f)) {
                     fail(7, "a drop of a `linear` value")
+                }
+                if case .forget(let p) = statement, !properties.isLinear(properties.type(of: p, in: f)) {
+                    fail(7, "a `forget` of a value that is not `linear`")
                 }
             }
         }
@@ -167,7 +170,7 @@ public struct MIRVerifier {
                     read(p)
                 case .scopeEnd(let locals):
                     for local in locals { leak(local) }
-                case .call, .drop:
+                case .call, .drop, .forget:
                     break
                 }
                 state = moving

@@ -65,7 +65,12 @@ struct MoveTree {
         for block in function.blocks {
             for (statement, _) in block.statements {
                 for operand in statement.operands { if case .move(let p) = operand { moved(p) } }
-                if case .dissolve(let p) = statement { moved(p) }
+                switch statement {
+                case .dissolve(let p): moved(p)
+                // A part ended by itself is tracked by itself.
+                case .drop(let p), .forget(let p): moved(p)
+                default: break
+                }
             }
             if case .switchInt(.move(let p), _, _) = block.terminator { moved(p) }
         }
@@ -120,7 +125,7 @@ extension Statement {
         switch self {
         case .assign(_, let rvalue): return rvalue.operands
         case .call(let call, _): return call.arguments
-        case .drop, .dissolve, .scopeEnd: return []
+        case .drop, .dissolve, .forget, .scopeEnd: return []
         }
     }
 }
@@ -195,7 +200,7 @@ struct InitFlow {
         switch statement {
         case .assign(let p, _): initialize(p, in: &state)
         case .call(_, let p?): initialize(p, in: &state)
-        case .drop(let p), .dissolve(let p): uninitialize(p, in: &state)
+        case .drop(let p), .dissolve(let p), .forget(let p): uninitialize(p, in: &state)
         case .call, .scopeEnd: break
         }
     }

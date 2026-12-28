@@ -119,8 +119,22 @@ struct FunctionBuilder {
 
     mutating func drop(_ place: MIRPlace, _ span: SourceSpan) throws {
         let type = properties.type(of: place, in: f)
+        // A `linear` value is consumed, never destroyed: what is left to
+        // destroy is what its parts hold besides (§5.5).
+        if properties.isLinear(type) {
+            let parts = properties.cases(of: type) == nil ? properties.fields(of: type) : []
+            if parts.isEmpty {
+                emit(.forget(place), span)
+                return
+            }
+            let isTuple: Bool
+            if case .tuple = types[type] { isTuple = true } else { isTuple = false }
+            for index in parts.indices.reversed() {
+                try drop(place.appending(isTuple ? .tupleElement(index) : .field(index)), span)
+            }
+            return
+        }
         guard properties.needsDrop(type) else { return }
-        if properties.isLinear(type) { throw Unlowered(span: span, what: "`linear` values") }
         _ = lowering.glue(type, span: span)
         emit(.drop(place), span)
     }

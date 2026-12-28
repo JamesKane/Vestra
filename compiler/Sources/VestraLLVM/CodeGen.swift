@@ -534,7 +534,7 @@ public final class CodeGenerator {
             guard let glue = program.dropGlue[type] else { return }
             var list: [LLVMValueRef?] = [value]
             LLVMBuildCall2(builder, functionTypes[glue], functions[glue], &list, 1, "")
-        case .dissolve, .scopeEnd:
+        case .dissolve, .forget, .scopeEnd:
             break
         }
     }

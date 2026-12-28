@@ -136,6 +136,8 @@ public enum Statement: Sendable {
     case drop(MIRPlace)
     /// The value ends here without its `deinit`; its parts live on (§5.7).
     case dissolve(MIRPlace)
+    /// A `linear` place the checker proved consumed (§5.5).
+    case forget(MIRPlace)
     case scopeEnd([LocalID])
 }
 
@@ -266,6 +268,7 @@ public enum MIRPrinter {
                 case .call(let c, let d): out += "  \(d.map { "\(place($0)) = " } ?? "")call #\(c.callee)(\(c.arguments.map(operand).joined(separator: ", ")))\n"
                 case .drop(let p): out += "  drop \(place(p))\n"
                 case .dissolve(let p): out += "  dissolve \(place(p))\n"
+                case .forget(let p): out += "  forget \(place(p))\n"
                 case .scopeEnd(let ls): out += "  end \(ls.map { "_\($0)" }.joined(separator: ", "))\n"
                 }
             }

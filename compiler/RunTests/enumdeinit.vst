@@ -1,0 +1,75 @@
+// stdout: 3
+// stdout: 2
+// stdout: 1
+// stdout: 60
+// stdout: 70
+// stdout: 70
+// stdout: 4
+// stdout: 5
+// stdout: 6
+// stdout: 1
+// stdout: 80
+module enumdeinit
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func line(_ n: Int) {
+    if n >= 10 { put(48 + n / 10) }
+    put(48 + n % 10)
+    put(10)
+}
+
+struct Noisy {
+    let n: Int
+    deinit { line(self.n) }
+}
+
+enum Handle {
+    case open(Noisy)
+    case raw(Int)
+
+    deinit {
+        match self {
+        case .open(_): line(1)
+        case .raw(let n): line(n)
+        }
+    }
+
+    sink func release() -> Int {
+        match sink self {
+        case .open(let inner): return inner.n
+        case .raw(let n): return n
+        }
+    }
+}
+
+func make(_ n: Int) -> Handle {
+    if n > 50 {
+        .open(Noisy(n: n))
+    } else {
+        .raw(n)
+    }
+}
+
+func scope() {
+    let a = make(60)
+    let b = make(2)
+    line(3)
+}
+
+func main() {
+    scope()
+    let c = make(70)
+    line(c.release())
+    let d = make(4)
+    line(d.release())
+    var e = make(5)
+    e = make(80)
+    line(6)
+}

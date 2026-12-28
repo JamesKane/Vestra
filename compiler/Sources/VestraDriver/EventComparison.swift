@@ -309,7 +309,7 @@ private struct MIRSide {
             if isTemporary(place.localID) {
                 takenApart.insert(state.origin[place.localID] ?? function.locals[place.localID].span)
             }
-        case .scopeEnd:
+        case .forget, .scopeEnd:
             break
         }
     }
@@ -431,15 +431,37 @@ private struct VILSide {
         default:
             break
         }
-        // A `linear` value is consumed, never destroyed here.
         let held = concrete(info.type)
-        guard state.live.contains(local.rawValue), !properties.isLinear(held), holds(place, held, state) else { return }
+        guard state.live.contains(local.rawValue) else { return }
+        // A `linear` value is consumed, never destroyed here; what it holds
+        // besides is.
+        if properties.isLinear(held) {
+            if info.kind != .temp { endParts(place, held, info.name, &state) }
+            return
+        }
+        guard holds(place, held, state) else { return }
         if info.kind == .temp {
             if !handedOn.contains(local.rawValue) { state.events.append(.dropTemporary(info.declSpan)) }
         } else {
             state.events.append(.drop(info.name))
         }
         state.live.remove(local.rawValue)
+    }
+
+    private func endParts(_ place: Place, _ type: TypeID, _ name: String, _ state: inout State) {
+        guard properties.cases(of: type) == nil, !state.moved.contains(where: { $0.isPrefix(of: place) }) else { return }
+        var names = properties.fields(of: type).indices.map(String.init)
+        if case .nominal(let sym, _) = properties.types[type], case .struct(let s) = properties.symbols[sym] {
+            names = s.fields.map(\.name)
+        }
+        for (index, part) in properties.fields(of: type).enumerated().reversed() {
+            let inner = place.appending(.field(name: names[index], index: index))
+            if properties.isLinear(part) {
+                endParts(inner, part, "\(name).\(names[index])", &state)
+            } else if holds(inner, part, state) {
+                state.events.append(.drop("\(name).\(names[index])"))
+            }
+        }
     }
 
     private func initialize(_ place: Place, _ state: inout State) {

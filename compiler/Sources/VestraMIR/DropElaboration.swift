@@ -85,7 +85,7 @@ public struct DropElaboration {
                 switch statement {
                 case .scopeEnd:
                     continue
-                case .dissolve(let p):
+                case .dissolve(let p), .forget(let p):
                     f.blocks[current].statements += changes(p, false, span)
                 case .drop(let p):
                     for step in plans[id]?[i] ?? [] {
