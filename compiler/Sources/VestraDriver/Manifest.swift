@@ -15,6 +15,8 @@ struct Image {
     var linkerScript: String? = nil
     var panic: String? = nil
     var usesLibraries = false
+    /// The C libraries it is loaded with, in the order to be searched (§13).
+    var cLibraries: [String] = []
     var span: SourceSpan
 }
 
@@ -238,6 +240,7 @@ private struct ManifestReader {
             if let p = read.panic, !["abort", "hang", "reset"].contains(p) { error("`panic` is \"abort\", \"hang\" or \"reset\"", offset) }
             for key in ["exports", "copies"] { _ = strings(image[key], "`\(key)`") }
             for key in ["uses", "c-libraries"] where !strings(image[key], "`\(key)`").isEmpty { read.usesLibraries = true }
+            read.cLibraries = strings(image["c-libraries"], "`c-libraries`")
             for one in strings(image["objects"], "`objects`") {
                 _ = inside(one, offset)
                 read.objects.append(one)

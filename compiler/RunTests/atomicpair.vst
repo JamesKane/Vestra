@@ -1,3 +1,4 @@
+// no-x86_64: the baseline processor has no double-word compare-and-swap
 module atomicpair
 
 // A double-word atomic (§12.2).

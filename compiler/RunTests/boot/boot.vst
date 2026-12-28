@@ -1,5 +1,6 @@
 module boot
 
+import boot.arithmetic
 import boot.checks
 
 // Boots on QEMU's `virt` machine, writes to its serial port and powers off.
@@ -146,6 +147,8 @@ func total(_ big: Big) -> Int {
     }
     // What C and Vestra pass each other, checked on both sides.
     line("cabi", checks.wrong())
+    // What LLVM leaves to the toolchain's helpers, against exact arithmetic.
+    line("arithmetic", arithmetic.wrong())
     line("fiber", pingPong())
     var i = 4
     line("bounds", i)

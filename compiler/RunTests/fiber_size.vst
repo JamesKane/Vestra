@@ -4,6 +4,7 @@
 // stdout: 1
 // stdout: 1
 // stdout: 1
+// stdout: 1
 module fiber_size
 
 // Safety: the C library's `putchar` takes and returns an int.
@@ -113,4 +114,6 @@ func main() {
     }
     line(if intact() && untouched(from: a) { 1 } else { 0 })
     line(1)
+    // A closure written where it is measured.
+    line(if stackSize(of: { small() }) == a { 1 } else { 0 })
 }

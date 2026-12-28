@@ -8,9 +8,13 @@
     // error: text          does not build, and says this; several, several headers
     // factor: 4            built as a package whose profile has this `stack-factor`
     // debug-only           what it prints depends on `cfg.profile`
+    // no-x86_64: why        is not built for `x86_64`
 
 Each program is built and run in both profiles; a `release` build goes through
 LLVM's optimization passes. Probes are looked for in the debug build alone.
+
+Where the host can run `x86_64` programs, each is built and run for
+`x86_64-macos` too, and `effects/` with them.
 
 Each program is also compiled without an operating system, where it may leave
 undefined only what it declares and what SPEC §13 lets the compiler call.
@@ -22,6 +26,9 @@ compared. `kernel/` is an `aarch64` kernel whose drivers forbid raw memory,
 devices, assembly and C: it takes timer interrupts, and in an optimized build
 its typestate and capability wrappers must be the same instructions as the code
 that has none.
+
+Where `zig` is installed, a few programs are also built and linked for Linux.
+Those are not run: only that they are ELF executables for the machine is seen.
 
 Set VESTRAC to the compiler; names given as arguments select the tests.
 """
@@ -97,18 +104,19 @@ def calls_only(ir: str, disassembly: str, prefix: str = "") -> list:
             # pair names.
             if re.search(r'\tjalr\t', line) and any("R_RISCV_CALL" in one for one in lines[max(0, number - 3):number]):
                 continue
-            found = re.search(r'\t(?:bl|b|jal|j|jalr)\t[^<]*<([^>]+)>', line)
+            found = re.search(r'\t(?:bl|b|jal|j|jalr|callq|jmp)\t[^<]*<([^>]+)>', line)
             if not found:
-                if re.search(r'\t(blr|jalr)\t', line):
+                if re.search(r'\t(blr|jalr)\t|\tcallq\t\*', line):
                     through += 1
                 continue
             # A relocation on the next line names what is called; without one
             # the instruction shows it.
             after = lines[number + 1] if number + 1 < len(lines) else ""
-            named = re.search(r'R_\w*(?:CALL|BRANCH|JAL|JUMP)\w*\s+(\S+)', after)
+            named = re.search(r'R_\w*(?:CALL|BRANCH|JAL|JUMP|PLT32)\w*\s+(\S+)', after)
             shown = found.group(1).split("+")[0]
             if named:
-                targets.add(named.group(1))
+                # An `x86_64` relocation is from where the instruction ends.
+                targets.add(named.group(1).removesuffix("-0x4"))
             elif shown != name and not shown.startswith((".L", "LBB", "Ltmp")):
                 targets.add(shown)
         # riscv64 names what an `auipc` and `jalr` call before the pair.
@@ -123,11 +131,15 @@ def calls_only(ir: str, disassembly: str, prefix: str = "") -> list:
     return problems
 
 
-def freestanding(vestrac: str, source: pathlib.Path, scratch: str, arch: str = "aarch64", flags=()) -> list:
+def freestanding(
+        vestrac: str, source: pathlib.Path, scratch: str, arch: str = "aarch64", flags=(), factor=None) -> list:
     package = pathlib.Path(scratch, f"free-{arch}{''.join(flags)}-{source.stem}")
     package.mkdir()
     text = source.read_text()
-    (package / "Vestra.toml").write_text(MANIFEST.format(name=source.stem).replace("aarch64", arch))
+    manifest = MANIFEST.format(name=source.stem).replace("aarch64", arch)
+    if factor:
+        manifest += "".join(f"\n[profile.{one}]\nstack-factor = {factor}\n" for one in ["debug", "release"])
+    (package / "Vestra.toml").write_text(manifest)
     (package / source.name).write_text(text)
     made = package / "out.o"
     built = subprocess.run(
@@ -138,7 +150,12 @@ def freestanding(vestrac: str, source: pathlib.Path, scratch: str, arch: str = "
         return [f"does not build without a system\n{built.stderr}{built.stdout}"]
     listed = subprocess.run([LLVM / "llvm-nm", "-u", "-j", made], capture_output=True, text=True, check=True)
     declared = set(re.findall(r'@extern\("C"\)\s+func\s+(\w+)', text))
-    extra = sorted(set(listed.stdout.split()) - declared - RUNTIME)
+    allowed = subprocess.run(
+        [vestrac, "build", "--runtime-symbols", "--target", f"{arch}-freestanding"],
+        capture_output=True, text=True, check=True).stdout.split()
+    if not RUNTIME <= set(allowed):
+        return [f"`--runtime-symbols` leaves out {RUNTIME - set(allowed)}"]
+    extra = sorted(set(listed.stdout.split()) - declared - set(allowed))
     problems = [f"undefined without a system: {', '.join(extra)}"] if extra else []
     if "using Suspend" in text:
         problems += [f"{arch}: {one}" for one in calls_only(built.stdout, disassemble(made, "-r"))]
@@ -171,7 +188,8 @@ MACHINES = {
     "aarch64": ["qemu-system-aarch64", "-machine", "virt", "-cpu", "cortex-a72"],
     "riscv64": ["qemu-system-riscv64", "-machine", "virt", "-bios", "none"],
 }
-BOOTED = ["hello from Vestra", "table 26", "atomic 82", "copy 64162", "page 4096", "cabi 0", "fiber 1366", "bounds 4", "panic boot/boot.vst"]
+BOOTED = ["hello from Vestra", "table 26", "atomic 82", "copy 64162", "page 4096", "cabi 0", "arithmetic 0", "fiber 1366",
+          "bounds 4", "panic boot/boot.vst"]
 
 
 # What C is compiled with for each target without a system.
@@ -258,6 +276,42 @@ def kernel(vestrac: str, here: pathlib.Path, scratch: str) -> list:
     return problems
 
 
+def intel(vestrac: str, source: pathlib.Path, scratch: str, expected: tuple) -> list:
+    """The program for `x86_64`: run on this machine, and compiled without a
+    system."""
+    status, lines, trap, factor = expected
+    name = source.stem
+    package = pathlib.Path(scratch, "intel-" + name)
+    package.mkdir()
+    (package / source.name).write_text(source.read_text())
+    manifest = (
+        f'[package]\nname = "{name}"\n\n[modules]\n"{name}" = ["{source.name}"]\n\n[[image]]\nname = "{name}"\n'
+        f'kind = "program"\ntargets = ["x86_64-macos"]\nmain = "{name}.main"\npanic = "abort"\n')
+    if factor:
+        manifest += "".join(f"\n[profile.{one}]\nstack-factor = {factor}\n" for one in ["debug", "release"])
+    (package / "Vestra.toml").write_text(manifest)
+    binary = str(package / "out")
+    problems = []
+    for flags in [()] if "// debug-only" in source.read_text() else [(), ("--release",)]:
+        built = subprocess.run(
+            [vestrac, "build", "--package", str(package), "--target", "x86_64-macos", "-o", binary, *flags],
+            capture_output=True, text=True)
+        if built.returncode != 0:
+            return [f"{' '.join(flags)} does not build\n{built.stderr}{built.stdout}"]
+        ran = subprocess.run([binary], capture_output=True, text=True, timeout=60)
+        said = None if trap is None else f"panic at {name}/{source.name}:{trap}\n"
+        right = ran.returncode == status if trap is None else ran.returncode == -6 and ran.stderr == said
+        if not right or ran.stdout.splitlines() != lines:
+            problems.append(f"{' '.join(flags)} status {ran.returncode}, {ran.stderr!r}, output {ran.stdout.splitlines()}")
+        problems += freestanding(vestrac, source, scratch, "x86_64", flags, factor)
+        if "using Suspend" in source.read_text():
+            shown = subprocess.run(
+                [vestrac, "build", "--package", str(package), "--target", "x86_64-macos", "--emit-llvm", "-o", binary,
+                 *flags], capture_output=True, text=True)
+            problems += calls_only(shown.stdout, disassemble(binary), "_")
+    return problems
+
+
 def emitted(vestrac: str, source: pathlib.Path, scratch: str) -> list:
     """Each form the backend writes: textual IR, assembly, bitcode and an object."""
     binary = os.path.join(scratch, "emitted")
@@ -324,12 +378,71 @@ def factored(vestrac: str, source: pathlib.Path, scratch: str, factor: int, line
     return []
 
 
-def effects(vestrac: str, here: pathlib.Path, scratch: str, driver: pathlib.Path) -> list:
+LINUX = {"x86_64-linux": 62, "aarch64-linux": 183}
+# C ABI, fibers, thread-local storage and what LLVM leaves to the C library.
+LINKED = ["fiber_worker", "fiber_migrate", "wide"]
+
+
+def linux(vestrac: str, here: pathlib.Path, scratch: str, target: str) -> list:
+    def built(package: pathlib.Path) -> list:
+        binary = package / "out"
+        made = subprocess.run(
+            [vestrac, "build", "--package", str(package), "--target", target, "-o", binary], capture_output=True,
+            text=True)
+        if made.returncode != 0:
+            return [f"{package.name} does not link\n{made.stderr}{made.stdout}"]
+        header = binary.read_bytes()[:20]
+        if header[:4] != b"\x7fELF" or int.from_bytes(header[18:20], "little") != LINUX[target]:
+            return [f"{package.name} is not an ELF file for {target}"]
+        return []
+
+    stage = pathlib.Path(scratch, "cabi-" + target)
+    shutil.copytree(here / "cabi", stage)
+    subprocess.run(
+        ["zig", "cc", "-target", target + "-gnu", "-O1",
+         "-c", stage / "checks.c", "-o", stage / "checks.o"], check=True)
+    problems = built(stage)
+    for name in LINKED:
+        package = pathlib.Path(scratch, f"{target}-{name}")
+        package.mkdir()
+        shutil.copy(here / f"{name}.vst", package)
+        (package / "Vestra.toml").write_text(
+            f'[package]\nname = "{name}"\n\n[modules]\n"{name}" = ["{name}.vst"]\n\n[[image]]\nname = "{name}"\n'
+            f'kind = "program"\nmain = "{name}.main"\npanic = "abort"\n')
+        problems += built(package)
+    return problems
+
+
+CLIBRARY = """module clib
+
+// Safety: zlib's `zlibVersion` takes nothing and returns a text.
+@extern("C") func zlibVersion() -> Ptr[UInt8]
+
+func main() -> Int32 {
+    // Safety: the text starts with its major version.
+    with RawMemory, Extern { if zlibVersion().load() == 49 { 0 } else { 1 } }
+}
+"""
+
+
+def clibrary(vestrac: str, scratch: str) -> list:
+    """A library that `c-libraries` names is linked (SPEC §13)."""
+    package = pathlib.Path(scratch, "clib")
+    package.mkdir()
+    (package / "clib.vst").write_text(CLIBRARY)
+    (package / "Vestra.toml").write_text(
+        '[package]\nname = "clib"\n\n[modules]\n"clib" = ["clib.vst"]\n\n[[image]]\nname = "clib"\n'
+        'kind = "program"\nmain = "clib.main"\npanic = "abort"\nc-libraries = ["z"]\n')
+    ran = subprocess.run([vestrac, "run", "--package", str(package)], capture_output=True, text=True, timeout=60)
+    return [] if ran.returncode == 0 else [f"status {ran.returncode}\n{ran.stderr}"]
+
+
+def effects(vestrac: str, here: pathlib.Path, scratch: str, driver: pathlib.Path, arch="aarch64") -> list:
     """A program of `conformance/effects` with the `main` of `effects/`, built
     with room for the frames of a debug build."""
     conformance = here.parent.parent / "conformance" / "effects"
     name = driver.stem
-    package = pathlib.Path(scratch, "effects-" + name)
+    package = pathlib.Path(scratch, f"effects-{arch}-{name}")
     package.mkdir()
     program = (conformance / driver.name).read_text()
     # The driver writes, which the program forbids itself.
@@ -339,13 +452,14 @@ def effects(vestrac: str, here: pathlib.Path, scratch: str, driver: pathlib.Path
     shutil.copy(conformance / "lib" / "fx.vst", package / "fx.vst")
     (package / "Vestra.toml").write_text(
         '[package]\nname = "probe"\n\n[modules]\n"probe.fx" = ["fx.vst"]\n"probe.driver" = ["driver.vst"]\n\n'
-        '[[image]]\nname = "probe"\nkind = "program"\ntargets = ["aarch64-macos"]\nmain = "probe.driver.main"\n'
+        f'[[image]]\nname = "probe"\nkind = "program"\ntargets = ["{arch}-macos"]\nmain = "probe.driver.main"\n'
         'panic = "abort"\n\n[profile.debug]\nstack-factor = 4\n\n[profile.release]\nstack-factor = 4\n')
     binary = str(package / "out")
     lines = [one.split(":", 1)[1].removeprefix(" ") for one in body.splitlines() if one.startswith("// stdout:")]
     for flags in [(), ("--release",)]:
         built = subprocess.run(
-            [vestrac, "build", "--package", str(package), "-o", binary, *flags], capture_output=True, text=True)
+            [vestrac, "build", "--package", str(package), "--target", f"{arch}-macos", "-o", binary, *flags],
+            capture_output=True, text=True)
         if built.returncode != 0:
             return [f"{' '.join(flags)} does not build\n{built.stderr}{built.stdout}"]
         ran = subprocess.run([binary], capture_output=True, text=True, timeout=20)
@@ -359,6 +473,9 @@ def main() -> int:
     vestrac = os.environ.get("VESTRAC", str(here.parent / ".build/debug/vestrac"))
     wanted = sys.argv[1:]
     failed = total = 0
+    rosetta = subprocess.run(["arch", "-x86_64", "/usr/bin/true"], capture_output=True).returncode == 0
+    if not rosetta:
+        print("x86_64: skipped, this machine cannot run it")
     with tempfile.TemporaryDirectory() as scratch:
         for source in sorted(here.glob("*.vst")):
             if wanted and source.stem not in wanted:
@@ -380,6 +497,12 @@ def main() -> int:
                 elif line.startswith("// factor:"):
                     factor = int(line.split(":", 1)[1])
             binary = os.path.join(scratch, source.stem)
+            if rosetta and not errors and "// no-x86_64:" not in source.read_text():
+                total += 1
+                problems = intel(vestrac, source, scratch, (status, lines, trap, factor))
+                if problems:
+                    failed += 1
+                    print(f"x86_64-{source.stem}: " + "\n  ".join(problems))
             if errors:
                 problems = rejected(vestrac, source, binary, errors)
                 if problems:
@@ -432,11 +555,12 @@ def main() -> int:
         for driver in sorted((here / "effects").glob("F*.vst")):
             if wanted and driver.stem not in wanted and "effects" not in wanted:
                 continue
-            total += 1
-            problems = effects(vestrac, here, scratch, driver)
-            if problems:
-                failed += 1
-                print(f"effects-{driver.stem}: " + "\n  ".join(problems))
+            for arch in ["aarch64"] + (["x86_64"] if rosetta else []):
+                total += 1
+                problems = effects(vestrac, here, scratch, driver, arch)
+                if problems:
+                    failed += 1
+                    print(f"effects-{arch}-{driver.stem}: " + "\n  ".join(problems))
         for target, triple in HOSTED.items():
             if wanted and "cabi" not in wanted:
                 continue
@@ -460,6 +584,23 @@ def main() -> int:
             if problems:
                 failed += 1
                 print(f"boot-{arch}: " + "\n  ".join(problems))
+        for target in LINUX:
+            if wanted and "linux" not in wanted:
+                continue
+            if not shutil.which("zig"):
+                print(f"{target}: skipped, zig is not installed")
+                continue
+            total += 1
+            problems = linux(vestrac, here, scratch, target)
+            if problems:
+                failed += 1
+                print(f"{target}: " + "\n  ".join(problems))
+        if not wanted or "clib" in wanted:
+            total += 1
+            problems = clibrary(vestrac, scratch)
+            if problems:
+                failed += 1
+                print("clib: " + "\n  ".join(problems))
         if not wanted or "emit" in wanted:
             total += 1
             problems = emitted(vestrac, here / "control.vst", scratch)

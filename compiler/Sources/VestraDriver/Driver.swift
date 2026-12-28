@@ -35,6 +35,8 @@ public struct DriverOptions: Sendable {
     public var emitBitcode = false
     /// Stop at the object of a program without an operating system.
     public var emitObject = false
+    /// Print what the compiler may call without the program naming it (§13).
+    public var listsRuntimeSymbols = false
     /// `-O0` to `-O3` or `-Oz`, over what the profile says.
     public var optimization: String? = nil
     /// What `audit` was asked for; empty asks for everything.
@@ -88,6 +90,7 @@ public enum Driver {
         var panic: String? = nil
         var emitMIR = false, emitLLVM = false, emitObject = false, emitAssembly = false, emitBitcode = false
         var optimization: String? = nil
+        var listsRuntimeSymbols = false
         let builds = cmd == .build || cmd == .run
         var reports: [AuditReport] = []
         var i = 0
@@ -110,6 +113,9 @@ public enum Driver {
                 i += 2
             } else if builds && arg == "--emit-mir" {
                 emitMIR = true
+                i += 1
+            } else if cmd == .build && arg == "--runtime-symbols" {
+                listsRuntimeSymbols = true
                 i += 1
             } else if builds && arg == "--emit-object" {
                 emitObject = true
@@ -173,6 +179,7 @@ public enum Driver {
         options.emitBitcode = emitBitcode
         options.emitObject = emitObject
         options.optimization = optimization
+        options.listsRuntimeSymbols = listsRuntimeSymbols
         options.reports = reports
         if let panic, !["abort", "hang", "reset"].contains(panic) {
             return DriverOptions(command: .error("`--panic` is `abort`, `hang` or `reset`"))
@@ -183,7 +190,7 @@ public enum Driver {
         if package != nil && ((cmd != .check && cmd != .audit && !builds) || !inputs.isEmpty || !libs.isEmpty || build.packageRoot != nil) {
             return DriverOptions(command: .error("`--package` goes with `check`, `audit`, `build` and `run`, and takes the files from the manifest"))
         }
-        if package == nil && (target != nil || allTargets) {
+        if package == nil && (target != nil && !listsRuntimeSymbols || allTargets) {
             return DriverOptions(command: .error("`--target` and `--all-targets` go with `--package`"))
         }
         return options
@@ -230,6 +237,8 @@ public enum Driver {
           build [-o <path>] [--panic <choice>] <file.vst>  Build a program (also -O0..-O3, -Oz;
                                                         --emit-llvm, --emit-mir print the IR; --emit-object,
                                                         --emit-asm, --emit-bitcode write .o, .s, .bc)
+          build --runtime-symbols [--target <name>]     List what the compiler may call that a program
+                                                        does not name
           run [--panic <choice>] <file.vst>             Build a program and run it
           version                                       Print compiler version
 

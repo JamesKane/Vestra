@@ -38,6 +38,8 @@ struct Build {
         var stackFactor: UInt64 = 1
         /// The `optimize` of the profile (§13.2).
         var optimize: String? = nil
+        /// `c-libraries`, which a hosted program is linked with (§13).
+        var libraries: [String] = []
     }
 
     private func forSize(_ plan: Plan) -> Bool {
@@ -58,6 +60,7 @@ struct Build {
 
     /// Runs the command and returns the exit status.
     func execute(run: Bool) -> Int32 {
+        if options.listsRuntimeSymbols { return listRuntimeSymbols() }
         diagnostics.generatesCode = true
         let plan = options.package.map(packagePlan) ?? loosePlan()
         guard let plan, !diagnostics.hasErrors else { return report(1) }
@@ -112,22 +115,23 @@ struct Build {
                 guard let data = try needs(of: generator, frames, program, plan, scratch) else { return report(1) }
                 objects += data
             }
+            if run && (plan.main == nil || plan.target.osName != "macos") {
+                fputs("error[cli]: a program for another system cannot be run here\n", stderr)
+                return 2
+            }
+            if options.emitObject {
+                let output = options.output ?? "\(plan.name).o"
+                try? FileManager.default.removeItem(atPath: output)
+                if objects.count == 1 {
+                    try FileManager.default.copyItem(atPath: object, toPath: output)
+                    return report(0)
+                }
+                let linker = plan.target.triple.contains("apple")
+                    ? ["ld", "-r", "-arch", plan.target.triple.hasPrefix("arm64") ? "arm64" : "x86_64"]
+                    : ["ld.lld", "-r"]
+                return try spawn("/usr/bin/env", linker + objects + ["-o", output]) == 0 ? report(0) : 1
+            }
             guard plan.main != nil else {
-                if run {
-                    fputs("error[cli]: a program without an operating system cannot be run here\n", stderr)
-                    return 2
-                }
-                if options.emitObject {
-                    let output = options.output ?? "\(plan.name).o"
-                    if objects.count == 1 {
-                        try FileManager.default.copyItem(atPath: object, toPath: output)
-                        return report(0)
-                    }
-                    let linker = plan.target.triple.contains("apple")
-                        ? ["ld", "-r", "-arch", plan.target.triple.hasPrefix("arm64") ? "arm64" : "x86_64"]
-                        : ["ld.lld", "-r"]
-                    return try spawn("/usr/bin/env", linker + objects + ["-o", output]) == 0 ? report(0) : 1
-                }
                 guard let entry = plan.entry else {
                     fputs("error[cli]: the image has no `entry`\n", stderr)
                     return 1
@@ -139,7 +143,23 @@ struct Build {
                 return linked == 0 ? report(0) : 1
             }
             let output = options.output ?? (run ? scratch.appendingPathComponent(plan.name).path : plan.name)
-            let linked = try spawn("/usr/bin/cc", ["-target", plan.target.triple] + objects + plan.objects + ["-o", output])
+            var inputs = objects + plan.objects + plan.libraries.map { "-l\($0)" }
+            let linked: Int32
+            if plan.target.osName == "linux" {
+                // The system's C compiler cannot link for Linux here; `zig`
+                // brings a linker and a C library, where it is installed.
+                guard Self.isOnPath("zig") else {
+                    fputs("error[build]: linking for Linux needs `zig`, which is not on the PATH; `--emit-object` writes the object\n", stderr)
+                    return 1
+                }
+                if let script = plan.linkerScript { inputs += ["-T", script] }
+                // Every symbol is bound before the program starts (§13).
+                linked = try spawn(
+                    "/usr/bin/env",
+                    ["zig", "cc", "-target", "\(plan.target.archName)-linux-gnu", "-Wl,-z,now"] + inputs + ["-o", output])
+            } else {
+                linked = try spawn("/usr/bin/cc", ["-target", plan.target.triple] + inputs + ["-o", output])
+            }
             if linked != 0 { return report(1) }
             _ = report(0)
             if !run { return 0 }
@@ -149,6 +169,36 @@ struct Build {
             fputs("error[build]: \(error)\n", stderr)
             return 1
         }
+    }
+
+    private static func isOnPath(_ program: String) -> Bool {
+        (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").contains {
+            FileManager.default.isExecutableFile(atPath: "\($0)/\(program)")
+        }
+    }
+
+    /// `build --runtime-symbols`: the exact list for a target (§13).
+    private func listRuntimeSymbols() -> Int32 {
+        let name = options.target ?? "aarch64-macos"
+        var target = TargetConfig.known[name]
+        var noFloat = false
+        if let directory = options.package {
+            guard let graph = PackageGraph.load(
+                directory, features: options.build.features, options: options.build.options,
+                sources: sources, diagnostics: diagnostics), !diagnostics.hasErrors else { return report(1) }
+            target = graph.targets[name]
+            noFloat = graph.root.noFloat
+        }
+        guard let target else {
+            fail("`\(name)` is not a target that is known (§13.2)")
+            return report(1)
+        }
+        guard let list = RuntimeSymbols.list(for: target, noFloat: noFloat) else {
+            diagnostics.error(.unimplemented, "no program is built for `\(name)` yet")
+            return report(1)
+        }
+        for symbol in list { print(symbol) }
+        return 0
     }
 
     /// The object that defines what `objects` of the program load, if it loads
@@ -422,8 +472,9 @@ struct Build {
             fail("`\(name)` is not a target that is known (§13.2)")
             return nil
         }
-        guard target.osName == "macos" || target.osName == "freestanding" else {
-            fail("programs are built for the host and, as objects, without a system")
+        let hosted = ["aarch64", "x86_64"].contains(target.archName)
+        guard target.osName == "macos" || target.osName == "freestanding" || target.osName == "linux" && hosted else {
+            fail("programs are built for macOS, for `aarch64` and `x86_64` Linux, and without a system")
             return nil
         }
         let check = ManifestCheck(
@@ -453,6 +504,6 @@ struct Build {
             entry: image.entry, objects: image.objects.map { graph.root.config.root + "/" + $0 },
             linkerScript: image.linkerScript.map { graph.root.config.root + "/" + $0 }, noFloat: graph.root.noFloat,
             stackFactor: graph.root.stackFactors[options.build.profile] ?? 1,
-            optimize: graph.root.optimize[options.build.profile])
+            optimize: graph.root.optimize[options.build.profile], libraries: image.cLibraries)
     }
 }

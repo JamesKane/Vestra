@@ -52,6 +52,13 @@ extension CodeGenerator {
             }
             switch rvalue {
             case .textOrder: return true
+            // Lane-wise division and conversions of 128-bit lanes call one too.
+            case .lanes(_, let operands):
+                return operands.contains { one in
+                    let source = self.type(of: one, frame)
+                    if case .array(let element, _) = types[source] { return wide(element) }
+                    return wide(source)
+                }
             case .binary(let op, let a, _, _):
                 let source = self.type(of: a, frame)
                 return wide(source) || (op == .rem && types.isFloat(source))

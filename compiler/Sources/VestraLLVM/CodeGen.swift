@@ -278,7 +278,10 @@ public final class CodeGenerator {
             define(index, function)
         }
         if let main = program.main { defineStart(main) }
-        if runtimeSymbols { defineRuntimeSymbols() }
+        if runtimeSymbols {
+            defineRuntimeSymbols()
+            try defineArithmeticHelpers()
+        }
         if optimizing { keepSuspending() }
         try module.verify()
     }
@@ -1544,9 +1547,10 @@ public final class CodeGenerator {
             case .sub: return intrinsic("llvm.\(prefix)sub.sat", [LLVMTypeOf(a)], [a, b])
             default:
                 // The sign of the product says which end it passed.
-                let bits = UInt64(LLVMGetIntTypeWidth(LLVMTypeOf(a)))
                 let product = LLVMBuildMul(builder, a, b, "")!
-                let most = LLVMConstInt(LLVMTypeOf(a), signed ? UInt64.max >> (65 - bits) : UInt64.max >> (64 - bits), 0)!
+                // All ones, without the sign bit for a signed type: at any width.
+                let ones = LLVMConstAllOnes(LLVMTypeOf(a))!
+                let most = signed ? LLVMBuildLShr(builder, ones, constant(LLVMTypeOf(a), 1), "")! : ones
                 var bound = most
                 if signed {
                     let negative = LLVMBuildICmp(builder, LLVMIntSLT, LLVMBuildXor(builder, a, b, ""), constant(LLVMTypeOf(a), 0), "")

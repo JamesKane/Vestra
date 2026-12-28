@@ -437,11 +437,15 @@ Output is through `@extern("C") putchar`. Every run test is also compiled for `a
 
 Built and covered by run tests (debug and release): steps 0 to 6 above, lane-wise SIMD and the numeric methods, `@bits` fields with their overflow trap, `loadAs`, `RawCell` of a value with a `deinit`, double-word atomics on aarch64, a target's `cpu`, `some P` parameters, and a freestanding aarch64 kernel (`RunTests/kernel/`) that takes timer interrupts, whose drivers forbid `RawMemory`, `Mmio`, `Asm` and `Extern`, and whose typestate and capability wrappers compile in a release build to the same instructions as the code without them.
 
+**Runtime symbols (§13).** A freestanding image is linked with weak, hidden definitions of everything `vestrac build --runtime-symbols` lists: the four memory routines; `__divti3`, `__modti3`, `__udivti3` and `__umodti3`; the `__fix…ti` and `__float…ti…` conversions between 128-bit integers and floats; `fmod` and `fmodf`; and on `x86_64`, whose baseline has no such instruction, `fma` and `fmaf` for `mulAdd`. Under `[build] nofp` the float ones are left out. The arithmetic ones are written as LLVM IR (`RuntimeHelpers.swift`) and linked into the module. `RunTests/wide.vst` checks them against exact arithmetic on the host, and `boot/` runs the same checks with these definitions on both QEMU machines. A run test compiled without a system may leave undefined only what it declares and what is on the list.
+
+**`x86_64` and Linux.** Every run test but two (`aarch64` assembly, and a double-word atomic) is also built and run for `x86_64-macos`, fibers and the `effects/` drivers included, where the host can run it. The fiber routines keep six registers and the return address (56 bytes); a frame counts the 8 bytes a call pushes, and `-no-x86-call-frame-opt` stops LLVM pushing arguments, which its frame report leaves out. A program for `x86_64-linux` or `aarch64-linux` is linked by `zig cc -target <arch>-linux-gnu`, if `zig` is on the `PATH`, against glibc with every symbol bound at load; `--emit-object` writes the object instead. **No Linux program has been run**: the tests see only that they link and are ELF files for the machine. `c-libraries` are passed to the linker, on macOS and Linux.
+
 What remains:
 
 - **Stack budgets in release.** Suspending functions are not optimized, so a release build needs the stack a debug build does: `conformance/effects` F2 needs 544 bytes where its budget is 512, and R5's accepted variant 448 where 256 is written. The run tests give these a `stack-factor` of 4. Optimizing suspending frames needs a design that keeps §5.2 of docs/10 true.
-- **Arithmetic helpers.** No weak implementations are supplied, and `--runtime-symbols` is not built. Without an operating system, `%` of floats needs `fmod` or `fmodf`, and 128-bit division `__divti3` and its kin, from the program.
-- **Targets.** Hosted programs are built for macOS only; Linux is not, on either architecture. x86_64 has no run test beyond the C ABI one.
+- **Targets.** Linux programs have not been run, and linking them needs `zig`: the specification names no linker or C library for them. `riscv64-linux`, Windows, `arm` and `wasm32` are not built. `x86_64` without a system has no boot test.
+- **`c-library` images** (§13) are not built.
 - **`@interrupt` entered by the hardware** works on `riscv64` only, and is refused elsewhere, as §12.3 allows.
 - **Dynamic linking** (§13.1, §13.3–§13.5) is not started.
 - **Compile-time floats** use the host's arithmetic, not a software IEEE one (§10).

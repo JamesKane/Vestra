@@ -12,6 +12,8 @@ public final class FrameSizes {
 
     public init() {}
 
+    func addToEach(_ bytes: Int) { sizes = sizes.mapValues { $0 + bytes } }
+
     /// "12 stack bytes in function 'name'", which may follow a source location.
     public static func parse(_ message: String) -> (function: String, size: Int)? {
         let marker = " stack bytes in function '"
@@ -25,7 +27,10 @@ public final class FrameSizes {
     private static let enabled: Void = {
         // Kept for the life of the process, as LLVM may hold to them.
         let first = strdup("vestrac"), second = strdup("-pass-remarks-analysis=prologepilog")
-        var list: [UnsafePointer<CChar>?] = [UnsafePointer(first), UnsafePointer(second)]
+        // `x86` would otherwise push the arguments of some calls, which is
+        // stack that the report of a frame does not count.
+        let third = strdup("-no-x86-call-frame-opt")
+        var list: [UnsafePointer<CChar>?] = [UnsafePointer(first), UnsafePointer(second), UnsafePointer(third)]
         LLVMParseCommandLineOptions(Int32(list.count), &list, "")
     }()
 

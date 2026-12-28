@@ -1,0 +1,806 @@
+module boot.arithmetic
+
+// The checks of `../wide.vst`, run where the toolchain's helpers are what is
+// linked.
+
+static WORDS: [975]UInt64 = [
+    0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0x0, 0x1, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF,
+    0x0, 0x1, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0x0, 0x1,
+    0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0x0, 0x1, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF,
+    0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF,
+    0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF,
+    0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0x0, 0x3,
+    0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0x0, 0x3, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF,
+    0x0, 0x3, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0x0, 0x3,
+    0x8000000000000000, 0x0, 0x8000000000000000, 0x1, 0x8000000000000000, 0x0,
+    0x8000000000000000, 0x1, 0x8000000000000000, 0x0, 0x8000000000000000, 0x1,
+    0x8000000000000000, 0x0, 0x8000000000000000, 0x1, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF,
+    0x8000000000000000, 0x5, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0x8000000000000000, 0x5,
+    0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0x8000000000000000, 0x5, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF,
+    0x8000000000000000, 0x5, 0x0, 0x5, 0x0, 0x7,
+    0x0, 0x5, 0x0, 0x7, 0x0, 0x5,
+    0x0, 0x7, 0x0, 0x5, 0x0, 0x7,
+    0xC9F2C9CD0, 0x4674EDEA40000000, 0x0, 0x3B9ACA00, 0xC9F2C9CD0, 0x4674EDEA40000000,
+    0x0, 0x3B9ACA00, 0xC9F2C9CD0, 0x4674EDEA40000000, 0x0, 0x3B9ACA00,
+    0xC9F2C9CD0, 0x4674EDEA40000000, 0x0, 0x3B9ACA00, 0x8000000000000000, 0x0,
+    0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0x8000000000000000, 0x0, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF,
+    0x0, 0x7B, 0x1000000000, 0x0, 0x0, 0x7B,
+    0x1000000000, 0x0, 0x0, 0x7B, 0x1000000000, 0x0,
+    0x0, 0x7B, 0x1000000000, 0x0, 0x1, 0x269E0D37F2A74DE4,
+    0x0, 0x1, 0x1, 0x269E0D37F2A74DE4, 0x0, 0x1,
+    0x1, 0x269E0D37F2A74DE4, 0x0, 0x1, 0x1, 0x269E0D37F2A74DE4,
+    0x0, 0x1, 0x8ED904759531985D, 0x5D9DC9F81818E811, 0xEF03675A1600A35A, 0x99950D836F675CC,
+    0x8ED904759531985D, 0x5D9DC9F81818E811, 0xEF03675A1600A35A, 0x99950D836F675CC, 0x8ED904759531985D, 0x5D9DC9F81818E811,
+    0xEF03675A1600A35A, 0x99950D836F675CC, 0x8ED904759531985D, 0x5D9DC9F81818E811, 0xEF03675A1600A35A, 0x99950D836F675CC,
+    0x81738F7D9, 0x3D9C172411E20B8F, 0x990C192CF, 0xD3AC94AF0F21DDB6, 0x81738F7D9, 0x3D9C172411E20B8F,
+    0x990C192CF, 0xD3AC94AF0F21DDB6, 0x81738F7D9, 0x3D9C172411E20B8F, 0x990C192CF, 0xD3AC94AF0F21DDB6,
+    0x81738F7D9, 0x3D9C172411E20B8F, 0x990C192CF, 0xD3AC94AF0F21DDB6, 0x0, 0x504FBB5AA170B338,
+    0x0, 0x1, 0x0, 0x504FBB5AA170B338, 0x0, 0x1,
+    0x0, 0x504FBB5AA170B338, 0x0, 0x1, 0x0, 0x504FBB5AA170B338,
+    0x0, 0x1, 0x83898D190, 0xF9EBDACC0CB1E29C, 0xEB4CB2424A23D596, 0x2217BEADDBC496CB,
+    0x83898D190, 0xF9EBDACC0CB1E29C, 0xEB4CB2424A23D596, 0x2217BEADDBC496CB, 0x83898D190, 0xF9EBDACC0CB1E29C,
+    0xEB4CB2424A23D596, 0x2217BEADDBC496CB, 0x83898D190, 0xF9EBDACC0CB1E29C, 0xEB4CB2424A23D596, 0x2217BEADDBC496CB,
+    0x0, 0x8A6A63EC, 0x0, 0x49, 0x0, 0x8A6A63EC,
+    0x0, 0x49, 0x0, 0x8A6A63EC, 0x0, 0x49,
+    0x0, 0x8A6A63EC, 0x0, 0x49, 0x0, 0xD0EDA82F8F6D0558,
+    0x0, 0x9A61DBE2, 0x0, 0xD0EDA82F8F6D0558, 0x0, 0x9A61DBE2,
+    0x0, 0xD0EDA82F8F6D0558, 0x0, 0x9A61DBE2, 0x0, 0xD0EDA82F8F6D0558,
+    0x0, 0x9A61DBE2, 0x0, 0x4C789AE95F557203, 0x8F4205B4907A70C3, 0x1012F037B64CE422,
+    0x0, 0x4C789AE95F557203, 0x8F4205B4907A70C3, 0x1012F037B64CE422, 0x0, 0x4C789AE95F557203,
+    0x8F4205B4907A70C3, 0x1012F037B64CE422, 0x0, 0x4C789AE95F557203, 0x8F4205B4907A70C3, 0x1012F037B64CE422,
+    0x0, 0x571758AA7F150524, 0xF731AF10506BF2EF, 0xC6F877186D76B07E, 0x0, 0x571758AA7F150524,
+    0xF731AF10506BF2EF, 0xC6F877186D76B07E, 0x0, 0x571758AA7F150524, 0xF731AF10506BF2EF, 0xC6F877186D76B07E,
+    0x0, 0x571758AA7F150524, 0xF731AF10506BF2EF, 0xC6F877186D76B07E, 0x65AE3A133F98E277, 0x4CBD87AD5C90A958,
+    0x0, 0xB2F14C94, 0x65AE3A133F98E277, 0x4CBD87AD5C90A958, 0x0, 0xB2F14C94,
+    0x65AE3A133F98E277, 0x4CBD87AD5C90A958, 0x0, 0xB2F14C94, 0x65AE3A133F98E277, 0x4CBD87AD5C90A958,
+    0x0, 0xB2F14C94, 0x0, 0x4986B75714F4733F, 0x0, 0xFEBFF20686734721,
+    0x0, 0x4986B75714F4733F, 0x0, 0xFEBFF20686734721, 0x0, 0x4986B75714F4733F,
+    0x0, 0xFEBFF20686734721, 0x0, 0x4986B75714F4733F, 0x0, 0xFEBFF20686734721,
+    0x1, 0x72E6CC3ABABCED20, 0x0, 0x4F, 0x1, 0x72E6CC3ABABCED20,
+    0x0, 0x4F, 0x1, 0x72E6CC3ABABCED20, 0x0, 0x4F,
+    0x1, 0x72E6CC3ABABCED20, 0x0, 0x4F, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x0, 0x1, 0x0, 0x1, 0x0, 0x1,
+    0x0, 0x1, 0x0, 0x20000000000001, 0x0, 0x20000000000001,
+    0x0, 0x20000000000001, 0x0, 0x20000000000001, 0x0, 0x20000000000003,
+    0x0, 0x20000000000003, 0x0, 0x20000000000003, 0x0, 0x20000000000003,
+    0x0, 0xFFFFFFFFFFFFFFFF, 0x0, 0xFFFFFFFFFFFFFFFF, 0x0, 0xFFFFFFFFFFFFFFFF,
+    0x0, 0xFFFFFFFFFFFFFFFF, 0x1, 0x0, 0x1, 0x0,
+    0x1, 0x0, 0x1, 0x0, 0x1, 0x800,
+    0x1, 0x800, 0x1, 0x800, 0x1, 0x800,
+    0x1, 0x801, 0x1, 0x801, 0x1, 0x801,
+    0x1, 0x801, 0x20000000000001, 0x0, 0x20000000000001, 0x0,
+    0x20000000000001, 0x0, 0x20000000000001, 0x0, 0x8000000000000000, 0x0,
+    0x8000000000000000, 0x0, 0x8000000000000000, 0x0, 0x8000000000000000, 0x0,
+    0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF,
+    0x7FFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0x7FFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0x7FFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF,
+    0x7FFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 0x0, 0x1000001, 0x0, 0x1000001,
+    0x0, 0x1000001, 0x0, 0x1000001, 0x1000001000, 0x0,
+    0x1000001000, 0x0, 0x1000001000, 0x0, 0x1000001000, 0x0,
+    0x1000001000, 0x1, 0x1000001000, 0x1, 0x1000001000, 0x1,
+    0x1000001000, 0x1, 0xD790F82EC1D3FCFF, 0x2A3AF4D46B0A18E8, 0xD790F82EC1D3FCFF, 0x2A3AF4D46B0A18E8,
+    0xD790F82EC1D3FCFF, 0x2A3AF4D46B0A18E8, 0xD790F82EC1D3FCFF, 0x2A3AF4D46B0A18E8, 0x0, 0xEEEACBE2,
+    0x0, 0xEEEACBE2, 0x0, 0xEEEACBE2, 0x0, 0xEEEACBE2,
+    0x558818E8F646E1F4, 0xA097C976BF46C69, 0x558818E8F646E1F4, 0xA097C976BF46C69, 0x558818E8F646E1F4, 0xA097C976BF46C69,
+    0x558818E8F646E1F4, 0xA097C976BF46C69, 0x0, 0x61, 0x0, 0x61,
+    0x0, 0x61, 0x0, 0x61, 0xD17F9ACAE01F5057, 0xCA02135E92B1D3F2,
+    0xD17F9ACAE01F5057, 0xCA02135E92B1D3F2, 0xD17F9ACAE01F5057, 0xCA02135E92B1D3F2, 0xD17F9ACAE01F5057, 0xCA02135E92B1D3F2,
+    0x1, 0xB1FEE08F57124242, 0x1, 0xB1FEE08F57124242, 0x1, 0xB1FEE08F57124242,
+    0x1, 0xB1FEE08F57124242, 0x48CD396874C9DF6A, 0xCC011CDD9474031B, 0x48CD396874C9DF6A, 0xCC011CDD9474031B,
+    0x48CD396874C9DF6A, 0xCC011CDD9474031B, 0x48CD396874C9DF6A, 0xCC011CDD9474031B, 0x0, 0x78,
+    0x0, 0x78, 0x0, 0x78, 0x0, 0x78,
+    0x0, 0xB2715945795E8229, 0x0, 0xB2715945795E8229, 0x0, 0xB2715945795E8229,
+    0x0, 0xB2715945795E8229, 0x0, 0x47, 0x0, 0x47,
+    0x0, 0x47, 0x0, 0x47, 0x0, 0x0,
+    0x0, 0x0, 0x3FE0000000000000, 0x3FE0000000000000, 0x3F000000, 0x3F000000,
+    0x3FF0000000000000, 0x3FF0000000000000, 0x3F800000, 0x3F800000, 0x3FFE666666666666, 0x3FFE666666666666,
+    0x3FF33333, 0x3FF33333, 0xBFECCCCCCCCCCCCD, 0xBFECCCCCCCCCCCCD, 0xBF666666, 0xBF666666,
+    0x400C000000000000, 0x400C000000000000, 0x40600000, 0x40600000, 0x4330000000000000, 0x4330000000000000,
+    0x59800000, 0x59800000, 0x4340000000000001, 0x4340000000000001, 0x5A000000, 0x5A000000,
+    0x43E0000000000000, 0x43E0000000000000, 0x5F000000, 0x5F000000, 0x43F0000000000000, 0x43F0000000000000,
+    0x5F800000, 0x5F800000, 0x4638000000000000, 0x4638000000000000, 0x71C00000, 0x71C00000,
+    0x47D0000000000000, 0x47D0000000000000, 0x7E800000, 0x7E800000, 0xC7E0000000000000, 0xFF000000,
+    0xC0C81CE000000000, 0xC640E700, 0xC4F0000000000000, 0xE7800000, 0x7FF0000000000000, 0x7FF0000000000000,
+    0xFFF0000000000000, 0xFFF0000000000000, 0x7FF8000000000000, 0x7FF8000000000000, 0xBFF0000000000000, 0xBFF0000000000000,
+    0x47E0000000000000, 0x47E0000000000000, 0x47F0000000000000, 0x47F0000000000000, 0xC810000000000000, 0xC810000000000000,
+    0x4016000000000000, 0x4000000000000000, 0xC016000000000000, 0x4000000000000000, 0x4016000000000000, 0xC000000000000000,
+    0x7E37E43C8800759C, 0x4008000000000000, 0x3FF0000000000000, 0x3FB999999999999A, 0x4018000000000000, 0x4008000000000000,
+    0xC018000000000000, 0x4008000000000000, 0x4000000000000000, 0x4014000000000000, 0x1, 0x1,
+    0x3, 0x2, 0x730D67819E8D2, 0x17B8, 0x28000000000000, 0x20000000000000,
+    0x7FEFFFFFFFFFFFFF, 0x1, 0x7FEFFFFFFFFFFFFF, 0x2E055C9A3F6C, 0x4008000000000000, 0x7FF0000000000000,
+    0x0, 0x4008000000000000, 0x8000000000000000, 0x4008000000000000, 0x19CA7D9BBB2D420F, 0x296A8F204F426DCB,
+    0x3F1DC48593F448B3, 0x349A6A69AE658F33, 0x246DA05772158370, 0x18B0CE93B774EB52, 0x1596698FE3151288, 0x171ABC158D5563D,
+    0x3B18D4C9F0CE5835, 0xAC14DF95AFFB229, 0xEFCFEBC9C653938, 0x3C5E8C07E62AA0A, 0x2255756037DC76FB, 0x8471C3349952399,
+    0x1FB1D7C1BD0561E6, 0x190551E765DC9F50, 0x7FF0000000000000, 0x4000000000000000, 0x3FF0000000000000, 0x0,
+    0x7FF8000000000000, 0x3FF0000000000000, 0x3FF0000000000000, 0x7FF8000000000000, 0x40B00000, 0x40000000,
+    0xC0E80000, 0x3F000000, 0x7E967699, 0x40400000, 0x1, 0x1,
+    0x7F7FC99E, 0x7, 0x42C80000, 0x40E00000, 0x80000000, 0x3F800000,
+    0x3FF0000000000001, 0x3FEFFFFFFFFFFFFE, 0xBFF0000000000000, 0x3FF0000002000000, 0x3FF0000002000000, 0xBFF0000004000000,
+    0x4008000000000000, 0x4010000000000000, 0x4014000000000000, 0x7FE1CCF385EBC8A0, 0x4024000000000000, 0xFFE1CCF385EBC8A0,
+    0x7FE1CCF385EBC8A0, 0x4024000000000000, 0x0, 0x1, 0x3FE0000000000000, 0x1,
+    0x1, 0x3FE0000000000000, 0x0, 0x8000000000000001, 0x3FD0000000000000, 0x0,
+    0x1E60000000000000, 0x1E60000000000000, 0x1, 0x170000000000000, 0x3B40000000000000, 0x8000000000000001,
+    0x3FF8000000000000, 0xC000000000000000, 0x4008000000000000, 0x7FEFFFFFFFFFFFFF, 0x3FF0000000000000, 0x7C8FFFFFFFFFFFFF,
+    0x4330000000000001, 0x4330000000000001, 0xC670000000000000, 0x3FF0000000000000, 0x3CA0000000000000, 0x3FF0000000000000,
+    0x3FF0000000000001, 0x3CA0000000000000, 0x3FF0000000000000, 0x5B57F1B1DF1582B0, 0xA2266D2272FDF202, 0xC69D1BC5230D977E,
+    0xDB58CDB3DD2E1609, 0xC055BD86FC891B4A, 0xDBC0D9E59897F318, 0x1F7153E726A2C0BD, 0x20B3B61826BB7DBD, 0x17C2680,
+    0x482C9CBC43435CC5, 0x254B0C4E010C4759, 0x88DAF4016B4013EF, 0xB8590FBB9C1CAAF7, 0x44DDBF4AB0C4312D, 0xBFBDEF88E647CB8F,
+    0xB856623765E7E423, 0xBF1A260C7B45145C, 0xB7824A6A5FA409E7, 0x1F4113DB30CBC97D, 0x209298CB70CCEC31, 0x333928B,
+    0xF49C81A358CA0, 0x26B94C7F9118BB16, 0x19F9919C895FD7B3, 0x5D69D1DE5D158A2F, 0x9F5353C6DFD43F37, 0xBAD4093FA268AA87,
+    0xDD65D39D9A2EF80F, 0xBF2D953E1D87CEC3, 0xDCA42D9287B63ED9, 0x9F17BDC97AFB2C68, 0x20724E4E15FC899E, 0x80000000055EDBF0,
+    0xD42FDDBB7A86F7A2, 0x29540A6EB12AA1F6, 0x5E999F3842E7FC2, 0xADDF3B7AF373CA53, 0x4F78B0D5B0A844E5, 0x4494C4F987322E25,
+    0xADDD86F4B239F3C7, 0x40CE883A5DE00997, 0x2EBC2C38D2463E92, 0x9EE3908FC59DB916, 0x20539194A2EDDBBD, 0x8000000009EA4467,
+    0xCDA6C6FDBD685167, 0x332DD3313A0B9965, 0x7E26F36A8483F8B8, 0x377076B3BB2313F5, 0xCB078E4B4787F93B, 0xBB89AEA6B1491E24,
+    0xB77CEFE2727D8349, 0x40238703149E259B, 0x37B1A885406FB228, 0x9EB325B578572976, 0x2037B8F23451D013, 0x800000001E8C147B,
+    0xA4A45EFFCCB573D9, 0xD5AB8B4D15B40AEB, 0x1EB20109A91C2439, 0x5AEC845063771407, 0xA512DB39E39639BE, 0x451551FDA2C68E45,
+    0xDAEF237ECD02C5E1, 0x408BE4C566C1494E, 0x5B8B248FFAF0E266, 0x1E82B85528AACA51, 0xA0126B1C070D7109, 0x34FCCB9D,
+    0xD39630D69C9011EF, 0xFAF55496988AF3FB, 0xA842BC19796F74AD, 0x5CA27E9E59B44E92, 0x1FACCA2A03A56CC1, 0x40DEF020BFDEFC15,
+    0x5CAFC8E86F0E2289, 0x3F840783072A98D2, 0xDC43E5075DD6E9A4, 0x9E53D93F804C25D6, 0x9FF8B5AB4265BB31, 0x48638356,
+    0xBD6B881AE8F6E0BD, 0xE5CFEDFA5A9196F0, 0xA997F351754A09CD, 0xC60E77FFD0A6EC17, 0x3CBE0CFAEAEFC4D2, 0x40F8604826DEBFDB,
+    0x46070AC0DF703017, 0x411C6AA70101B811, 0xC7347634A33E6EAC, 0x1E27936D243D3570, 0x9FD0FCF38E752FDF, 0x80000000C2594575,
+    0xC6C80E2BC8C614B2, 0xE21B37CA1B29FC99, 0xE8BEC948F6F915F, 0x30946E4030F97058, 0xD1B81F981905D591, 0x416C28EE072235C2,
+    0x309535B67178BA0A, 0xBFC8216873CCEF03, 0x306FFCDAE922BA99, 0x9DF3F665F10637CE, 0x1FB8F3C4EC3B9605, 0x172913D71,
+    0x1F229DD06AA8B9E0, 0x712EA6B36471FDE4, 0x1292618550E40D54, 0x4BA6DA793D9A8079, 0x3234D82FAB6286CD, 0xC6C2789DC6E50DF2,
+    0x4BA40CBA249A4584, 0x408BF2683836E865, 0xCC41829E9B2C9D21, 0x1DC7CBD1E28AF604, 0x1F9AAF71FD68373B, 0x8000000369A3252B,
+    0x83FEB17BFE7B8AE4, 0x56D050CD67601367, 0x321C52966BD8C676, 0xB78179A0518AE452, 0xC4C8DD635685D624, 0xBF704A10B401BA85,
+    0xB788476854DD0BA5, 0x40B10755F5F554ED, 0x3849D7008863F3CA, 0x1D9E05B3F8C110FB, 0x9F743FC015850A03, 0x79FA3C289,
+    0xC17A9262453BF491, 0xD1DCEC53212A8D9B, 0xD97E967B6C18D982, 0xDB0D1A89AD0C9BB6, 0xA45895E8263CFA5E, 0xC3A16E6F53B97377,
+    0x5B0CCB1C0EBA0EA8, 0xC061289BE5316960, 0x5B7EE0E221DE3C9C, 0x9D616AC4A26AA0AE, 0x1F59BB181570266B, 0xA1D980887,
+    0x2F4B342742A8063, 0xFE8AD4A156D2A68C, 0x6AF257488D959C31, 0x3F800001, 0x3F7FFFFF, 0xBF800000,
+    0x40400000, 0x40800000, 0x40A00000, 0x7F7FFFFF, 0x40000000, 0xFF7FFFFF,
+    0x7F7FFFFF, 0x40000000, 0x0, 0x1, 0x3F000000, 0x1,
+    0x3F800001, 0x3F800001, 0x1F800000, 0x3F800800, 0x3F800800, 0x1F800000,
+    0x3F800800, 0x3F800800, 0x9F800000, 0xDCF52CB3, 0x27108A70, 0x3E5AD219,
+    0x1CF81482, 0x1CFC0F2A, 0x286, 0xAD19D38A, 0x57270A6A, 0x2F390C44,
+    0x9CA2A07A, 0x1C66DEF3, 0x800007FA, 0x2381F6DC, 0x5EC688C7, 0x3D3CC4F4,
+    0x9CF7A260, 0x9B8D9AA0, 0x80000D41, 0xC46AD4A1, 0x3E27656F, 0x2B2BDDBE,
+    0x1CEA885D, 0x9B33CD22, 0x1FB6, 0x57109DE5, 0xA4500EB0, 0x3814E543,
+    0x9C8AD066, 0x9AEF6DC8, 0x3329, 0x4DA582F0, 0x3397B99D, 0x2DB910C7,
+    0x9CA1B1F2, 0x9A7B1BD2, 0x80007E3F, 0xB10468C0, 0x4C2DA48A, 0x9CAAEC2F,
+    0x9C8ABCED, 0x19A3B3F0, 0x27F, 0x2721D047, 0x5533232E, 0xB582E116,
+    0x1CA6F17C, 0x190AD054, 0x800006A1, 0xD229BEC8, 0x2A245FE5, 0x9F6994EB,
+    0x1CDDEEDD, 0x1CF47732, 0xE9C, 0x2683FD11, 0xD5D18D24, 0xA3303506,
+    0x1CC77DD2, 0x1C505AAC, 0x1A05, 0x40A1C3F7, 0x40E61AF4, 0x4C775C4F,
+    0x1CD463EC, 0x9BDF7403, 0x2812, 0x57A1FDCF, 0xA59D88C2, 0xBC6C3A5E,
+    0x9C89D29C, 0x9B748A2B, 0x7116, 0x48D0FF5B, 0x32CCC324, 0xB1A0811D,
+    0x1CCF81DE, 0x9A819897, 0x8000021F, 0x32FC7B2C, 0xCAD67D96, 0xAF5ABC48,
+    0x9CBB7A12, 0x1A3BB100, 0x7F9, 0x357D3339, 0xCC823D96, 0xB989C994,
+    0x9CFF3A4F, 0x19B1843F, 0xF55, 0x264A6DAF, 0xD65FADA0, 0xB390F933,
+    0x1CF184B3, 0x995A06F2, 0x800013B4,
+]
+
+func word(_ i: Int) -> UInt64 {
+    // Safety: `i` is below the count, which `addr` does not check.
+    with RawMemory, Mmio { volatileLoad(addr(WORDS[0]).offset(by: i)) }
+}
+func wide(_ high: UInt64, _ low: UInt64) -> UInt128 { high.to[UInt128]() << 64 | low.to[UInt128]() }
+func isNumber(_ x: Float64) -> Bool { x == x }
+
+func group0() -> Int {
+    var wrong = 0
+    if wide(word(0), word(1)) / wide(word(2), word(3)) != wide(0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF) { wrong += 1 }
+    if wide(word(4), word(5)) % wide(word(6), word(7)) != wide(0x0, 0x0) { wrong += 1 }
+    if wide(word(8), word(9)).toWrapping[Int128]() / wide(word(10), word(11)).toWrapping[Int128]() != wide(0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(12), word(13)).toWrapping[Int128]() % wide(word(14), word(15)).toWrapping[Int128]() != wide(0x0, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(16), word(17)) / wide(word(18), word(19)) != wide(0x0, 0x1) { wrong += 1 }
+    if wide(word(20), word(21)) % wide(word(22), word(23)) != wide(0x0, 0x0) { wrong += 1 }
+    if wide(word(24), word(25)).toWrapping[Int128]() / wide(word(26), word(27)).toWrapping[Int128]() != wide(0x0, 0x1).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(28), word(29)).toWrapping[Int128]() % wide(word(30), word(31)).toWrapping[Int128]() != wide(0x0, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(32), word(33)) / wide(word(34), word(35)) != wide(0x5555555555555555, 0x5555555555555555) { wrong += 1 }
+    if wide(word(36), word(37)) % wide(word(38), word(39)) != wide(0x0, 0x0) { wrong += 1 }
+    wrong
+}
+
+func group1() -> Int {
+    var wrong = 0
+    if wide(word(40), word(41)).toWrapping[Int128]() / wide(word(42), word(43)).toWrapping[Int128]() != wide(0x0, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(44), word(45)).toWrapping[Int128]() % wide(word(46), word(47)).toWrapping[Int128]() != wide(0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(48), word(49)) / wide(word(50), word(51)) != wide(0x0, 0x0) { wrong += 1 }
+    if wide(word(52), word(53)) % wide(word(54), word(55)) != wide(0x8000000000000000, 0x0) { wrong += 1 }
+    if wide(word(56), word(57)).toWrapping[Int128]() / wide(word(58), word(59)).toWrapping[Int128]() != wide(0x0, 0x1).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(60), word(61)).toWrapping[Int128]() % wide(word(62), word(63)).toWrapping[Int128]() != wide(0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(64), word(65)) / wide(word(66), word(67)) != wide(0x0, 0x1) { wrong += 1 }
+    if wide(word(68), word(69)) % wide(word(70), word(71)) != wide(0x7FFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFA) { wrong += 1 }
+    if wide(word(72), word(73)).toWrapping[Int128]() / wide(word(74), word(75)).toWrapping[Int128]() != wide(0x0, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(76), word(77)).toWrapping[Int128]() % wide(word(78), word(79)).toWrapping[Int128]() != wide(0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF).toWrapping[Int128]() { wrong += 1 }
+    wrong
+}
+
+func group2() -> Int {
+    var wrong = 0
+    if wide(word(80), word(81)) / wide(word(82), word(83)) != wide(0x0, 0x0) { wrong += 1 }
+    if wide(word(84), word(85)) % wide(word(86), word(87)) != wide(0x0, 0x5) { wrong += 1 }
+    if wide(word(88), word(89)).toWrapping[Int128]() / wide(word(90), word(91)).toWrapping[Int128]() != wide(0x0, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(92), word(93)).toWrapping[Int128]() % wide(word(94), word(95)).toWrapping[Int128]() != wide(0x0, 0x5).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(96), word(97)) / wide(word(98), word(99)) != wide(0x36, 0x35C9ADC5DEA00000) { wrong += 1 }
+    if wide(word(100), word(101)) % wide(word(102), word(103)) != wide(0x0, 0x0) { wrong += 1 }
+    if wide(word(104), word(105)).toWrapping[Int128]() / wide(word(106), word(107)).toWrapping[Int128]() != wide(0x36, 0x35C9ADC5DEA00000).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(108), word(109)).toWrapping[Int128]() % wide(word(110), word(111)).toWrapping[Int128]() != wide(0x0, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(112), word(113)) / wide(word(114), word(115)) != wide(0x0, 0x0) { wrong += 1 }
+    if wide(word(116), word(117)) % wide(word(118), word(119)) != wide(0x8000000000000000, 0x0) { wrong += 1 }
+    wrong
+}
+
+func group3() -> Int {
+    var wrong = 0
+    if wide(word(120), word(121)) / wide(word(122), word(123)) != wide(0x0, 0x0) { wrong += 1 }
+    if wide(word(124), word(125)) % wide(word(126), word(127)) != wide(0x0, 0x7B) { wrong += 1 }
+    if wide(word(128), word(129)).toWrapping[Int128]() / wide(word(130), word(131)).toWrapping[Int128]() != wide(0x0, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(132), word(133)).toWrapping[Int128]() % wide(word(134), word(135)).toWrapping[Int128]() != wide(0x0, 0x7B).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(136), word(137)) / wide(word(138), word(139)) != wide(0x1, 0x269E0D37F2A74DE4) { wrong += 1 }
+    if wide(word(140), word(141)) % wide(word(142), word(143)) != wide(0x0, 0x0) { wrong += 1 }
+    if wide(word(144), word(145)).toWrapping[Int128]() / wide(word(146), word(147)).toWrapping[Int128]() != wide(0x1, 0x269E0D37F2A74DE4).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(148), word(149)).toWrapping[Int128]() % wide(word(150), word(151)).toWrapping[Int128]() != wide(0x0, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(152), word(153)) / wide(word(154), word(155)) != wide(0x0, 0x0) { wrong += 1 }
+    if wide(word(156), word(157)) % wide(word(158), word(159)) != wide(0x8ED904759531985D, 0x5D9DC9F81818E811) { wrong += 1 }
+    wrong
+}
+
+func group4() -> Int {
+    var wrong = 0
+    if wide(word(160), word(161)).toWrapping[Int128]() / wide(word(162), word(163)).toWrapping[Int128]() != wide(0x0, 0x6).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(164), word(165)).toWrapping[Int128]() % wide(word(166), word(167)).toWrapping[Int128]() != wide(0xF4C49859112DC441, 0x2405E4E6CE522549).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(168), word(169)) / wide(word(170), word(171)) != wide(0x0, 0x0) { wrong += 1 }
+    if wide(word(172), word(173)) % wide(word(174), word(175)) != wide(0x81738F7D9, 0x3D9C172411E20B8F) { wrong += 1 }
+    if wide(word(176), word(177)).toWrapping[Int128]() / wide(word(178), word(179)).toWrapping[Int128]() != wide(0x0, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(180), word(181)).toWrapping[Int128]() % wide(word(182), word(183)).toWrapping[Int128]() != wide(0x81738F7D9, 0x3D9C172411E20B8F).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(184), word(185)) / wide(word(186), word(187)) != wide(0x0, 0x504FBB5AA170B338) { wrong += 1 }
+    if wide(word(188), word(189)) % wide(word(190), word(191)) != wide(0x0, 0x0) { wrong += 1 }
+    if wide(word(192), word(193)).toWrapping[Int128]() / wide(word(194), word(195)).toWrapping[Int128]() != wide(0x0, 0x504FBB5AA170B338).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(196), word(197)).toWrapping[Int128]() % wide(word(198), word(199)).toWrapping[Int128]() != wide(0x0, 0x0).toWrapping[Int128]() { wrong += 1 }
+    wrong
+}
+
+func group5() -> Int {
+    var wrong = 0
+    if wide(word(200), word(201)) / wide(word(202), word(203)) != wide(0x0, 0x0) { wrong += 1 }
+    if wide(word(204), word(205)) % wide(word(206), word(207)) != wide(0x83898D190, 0xF9EBDACC0CB1E29C) { wrong += 1 }
+    if wide(word(208), word(209)).toWrapping[Int128]() / wide(word(210), word(211)).toWrapping[Int128]() != wide(0x0, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(212), word(213)).toWrapping[Int128]() % wide(word(214), word(215)).toWrapping[Int128]() != wide(0x83898D190, 0xF9EBDACC0CB1E29C).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(216), word(217)) / wide(word(218), word(219)) != wide(0x0, 0x1E56711) { wrong += 1 }
+    if wide(word(220), word(221)) % wide(word(222), word(223)) != wide(0x0, 0x13) { wrong += 1 }
+    if wide(word(224), word(225)).toWrapping[Int128]() / wide(word(226), word(227)).toWrapping[Int128]() != wide(0x0, 0x1E56711).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(228), word(229)).toWrapping[Int128]() % wide(word(230), word(231)).toWrapping[Int128]() != wide(0x0, 0x13).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(232), word(233)) / wide(word(234), word(235)) != wide(0x0, 0x15A73124E) { wrong += 1 }
+    if wide(word(236), word(237)) % wide(word(238), word(239)) != wide(0x0, 0x69A0227C) { wrong += 1 }
+    wrong
+}
+
+func group6() -> Int {
+    var wrong = 0
+    if wide(word(240), word(241)).toWrapping[Int128]() / wide(word(242), word(243)).toWrapping[Int128]() != wide(0x0, 0x15A73124E).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(244), word(245)).toWrapping[Int128]() % wide(word(246), word(247)).toWrapping[Int128]() != wide(0x0, 0x69A0227C).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(248), word(249)) / wide(word(250), word(251)) != wide(0x0, 0x0) { wrong += 1 }
+    if wide(word(252), word(253)) % wide(word(254), word(255)) != wide(0x0, 0x4C789AE95F557203) { wrong += 1 }
+    if wide(word(256), word(257)).toWrapping[Int128]() / wide(word(258), word(259)).toWrapping[Int128]() != wide(0x0, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(260), word(261)).toWrapping[Int128]() % wide(word(262), word(263)).toWrapping[Int128]() != wide(0x0, 0x4C789AE95F557203).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(264), word(265)) / wide(word(266), word(267)) != wide(0x0, 0x0) { wrong += 1 }
+    if wide(word(268), word(269)) % wide(word(270), word(271)) != wide(0x0, 0x571758AA7F150524) { wrong += 1 }
+    if wide(word(272), word(273)).toWrapping[Int128]() / wide(word(274), word(275)).toWrapping[Int128]() != wide(0x0, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(276), word(277)).toWrapping[Int128]() % wide(word(278), word(279)).toWrapping[Int128]() != wide(0x0, 0x571758AA7F150524).toWrapping[Int128]() { wrong += 1 }
+    wrong
+}
+
+func group7() -> Int {
+    var wrong = 0
+    if wide(word(280), word(281)) / wide(word(282), word(283)) != wide(0x917788AC, 0x94C74C1647D9950B) { wrong += 1 }
+    if wide(word(284), word(285)) % wide(word(286), word(287)) != wide(0x0, 0x452C3AFC) { wrong += 1 }
+    if wide(word(288), word(289)).toWrapping[Int128]() / wide(word(290), word(291)).toWrapping[Int128]() != wide(0x917788AC, 0x94C74C1647D9950B).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(292), word(293)).toWrapping[Int128]() % wide(word(294), word(295)).toWrapping[Int128]() != wide(0x0, 0x452C3AFC).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(296), word(297)) / wide(word(298), word(299)) != wide(0x0, 0x0) { wrong += 1 }
+    if wide(word(300), word(301)) % wide(word(302), word(303)) != wide(0x0, 0x4986B75714F4733F) { wrong += 1 }
+    if wide(word(304), word(305)).toWrapping[Int128]() / wide(word(306), word(307)).toWrapping[Int128]() != wide(0x0, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(308), word(309)).toWrapping[Int128]() % wide(word(310), word(311)).toWrapping[Int128]() != wide(0x0, 0x4986B75714F4733F).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(312), word(313)) / wide(word(314), word(315)) != wide(0x0, 0x4B1E8A93FEEF2CC) { wrong += 1 }
+    if wide(word(316), word(317)) % wide(word(318), word(319)) != wide(0x0, 0x2C) { wrong += 1 }
+    wrong
+}
+
+func group8() -> Int {
+    var wrong = 0
+    if wide(word(320), word(321)).toWrapping[Int128]() / wide(word(322), word(323)).toWrapping[Int128]() != wide(0x0, 0x4B1E8A93FEEF2CC).toWrapping[Int128]() { wrong += 1 }
+    if wide(word(324), word(325)).toWrapping[Int128]() % wide(word(326), word(327)).toWrapping[Int128]() != wide(0x0, 0x2C).toWrapping[Int128]() { wrong += 1 }
+    if (wide(word(328), word(329)).to[Float64]() as UInt64) != 0x0 { wrong += 1 }
+    if (wide(word(330), word(331)).to[Float32]() as UInt32) != 0x0 { wrong += 1 }
+    if (wide(word(332), word(333)).toWrapping[Int128]().to[Float64]() as UInt64) != 0x0 { wrong += 1 }
+    if (wide(word(334), word(335)).toWrapping[Int128]().to[Float32]() as UInt32) != 0x0 { wrong += 1 }
+    if (wide(word(336), word(337)).to[Float64]() as UInt64) != 0x3FF0000000000000 { wrong += 1 }
+    if (wide(word(338), word(339)).to[Float32]() as UInt32) != 0x3F800000 { wrong += 1 }
+    if (wide(word(340), word(341)).toWrapping[Int128]().to[Float64]() as UInt64) != 0x3FF0000000000000 { wrong += 1 }
+    if (wide(word(342), word(343)).toWrapping[Int128]().to[Float32]() as UInt32) != 0x3F800000 { wrong += 1 }
+    wrong
+}
+
+func group9() -> Int {
+    var wrong = 0
+    if (wide(word(344), word(345)).to[Float64]() as UInt64) != 0x4340000000000000 { wrong += 1 }
+    if (wide(word(346), word(347)).to[Float32]() as UInt32) != 0x5A000000 { wrong += 1 }
+    if (wide(word(348), word(349)).toWrapping[Int128]().to[Float64]() as UInt64) != 0x4340000000000000 { wrong += 1 }
+    if (wide(word(350), word(351)).toWrapping[Int128]().to[Float32]() as UInt32) != 0x5A000000 { wrong += 1 }
+    if (wide(word(352), word(353)).to[Float64]() as UInt64) != 0x4340000000000002 { wrong += 1 }
+    if (wide(word(354), word(355)).to[Float32]() as UInt32) != 0x5A000000 { wrong += 1 }
+    if (wide(word(356), word(357)).toWrapping[Int128]().to[Float64]() as UInt64) != 0x4340000000000002 { wrong += 1 }
+    if (wide(word(358), word(359)).toWrapping[Int128]().to[Float32]() as UInt32) != 0x5A000000 { wrong += 1 }
+    if (wide(word(360), word(361)).to[Float64]() as UInt64) != 0x43F0000000000000 { wrong += 1 }
+    if (wide(word(362), word(363)).to[Float32]() as UInt32) != 0x5F800000 { wrong += 1 }
+    wrong
+}
+
+func group10() -> Int {
+    var wrong = 0
+    if (wide(word(364), word(365)).toWrapping[Int128]().to[Float64]() as UInt64) != 0x43F0000000000000 { wrong += 1 }
+    if (wide(word(366), word(367)).toWrapping[Int128]().to[Float32]() as UInt32) != 0x5F800000 { wrong += 1 }
+    if (wide(word(368), word(369)).to[Float64]() as UInt64) != 0x43F0000000000000 { wrong += 1 }
+    if (wide(word(370), word(371)).to[Float32]() as UInt32) != 0x5F800000 { wrong += 1 }
+    if (wide(word(372), word(373)).toWrapping[Int128]().to[Float64]() as UInt64) != 0x43F0000000000000 { wrong += 1 }
+    if (wide(word(374), word(375)).toWrapping[Int128]().to[Float32]() as UInt32) != 0x5F800000 { wrong += 1 }
+    if (wide(word(376), word(377)).to[Float64]() as UInt64) != 0x43F0000000000000 { wrong += 1 }
+    if (wide(word(378), word(379)).to[Float32]() as UInt32) != 0x5F800000 { wrong += 1 }
+    if (wide(word(380), word(381)).toWrapping[Int128]().to[Float64]() as UInt64) != 0x43F0000000000000 { wrong += 1 }
+    if (wide(word(382), word(383)).toWrapping[Int128]().to[Float32]() as UInt32) != 0x5F800000 { wrong += 1 }
+    wrong
+}
+
+func group11() -> Int {
+    var wrong = 0
+    if (wide(word(384), word(385)).to[Float64]() as UInt64) != 0x43F0000000000001 { wrong += 1 }
+    if (wide(word(386), word(387)).to[Float32]() as UInt32) != 0x5F800000 { wrong += 1 }
+    if (wide(word(388), word(389)).toWrapping[Int128]().to[Float64]() as UInt64) != 0x43F0000000000001 { wrong += 1 }
+    if (wide(word(390), word(391)).toWrapping[Int128]().to[Float32]() as UInt32) != 0x5F800000 { wrong += 1 }
+    if (wide(word(392), word(393)).to[Float64]() as UInt64) != 0x4740000000000000 { wrong += 1 }
+    if (wide(word(394), word(395)).to[Float32]() as UInt32) != 0x7A000000 { wrong += 1 }
+    if (wide(word(396), word(397)).toWrapping[Int128]().to[Float64]() as UInt64) != 0x4740000000000000 { wrong += 1 }
+    if (wide(word(398), word(399)).toWrapping[Int128]().to[Float32]() as UInt32) != 0x7A000000 { wrong += 1 }
+    if (wide(word(400), word(401)).to[Float64]() as UInt64) != 0x47E0000000000000 { wrong += 1 }
+    if (wide(word(402), word(403)).to[Float32]() as UInt32) != 0x7F000000 { wrong += 1 }
+    wrong
+}
+
+func group12() -> Int {
+    var wrong = 0
+    if (wide(word(404), word(405)).toWrapping[Int128]().to[Float64]() as UInt64) != 0xC7E0000000000000 { wrong += 1 }
+    if (wide(word(406), word(407)).toWrapping[Int128]().to[Float32]() as UInt32) != 0xFF000000 { wrong += 1 }
+    if (wide(word(408), word(409)).to[Float64]() as UInt64) != 0x47F0000000000000 { wrong += 1 }
+    if (wide(word(410), word(411)).toWrapping[Int128]().to[Float64]() as UInt64) != 0xBFF0000000000000 { wrong += 1 }
+    if (wide(word(412), word(413)).toWrapping[Int128]().to[Float32]() as UInt32) != 0xBF800000 { wrong += 1 }
+    if (wide(word(414), word(415)).to[Float64]() as UInt64) != 0x47E0000000000000 { wrong += 1 }
+    if (wide(word(416), word(417)).to[Float32]() as UInt32) != 0x7F000000 { wrong += 1 }
+    if (wide(word(418), word(419)).toWrapping[Int128]().to[Float64]() as UInt64) != 0x47E0000000000000 { wrong += 1 }
+    if (wide(word(420), word(421)).toWrapping[Int128]().to[Float32]() as UInt32) != 0x7F000000 { wrong += 1 }
+    if (wide(word(422), word(423)).to[Float64]() as UInt64) != 0x4170000010000000 { wrong += 1 }
+    wrong
+}
+
+func group13() -> Int {
+    var wrong = 0
+    if (wide(word(424), word(425)).to[Float32]() as UInt32) != 0x4B800000 { wrong += 1 }
+    if (wide(word(426), word(427)).toWrapping[Int128]().to[Float64]() as UInt64) != 0x4170000010000000 { wrong += 1 }
+    if (wide(word(428), word(429)).toWrapping[Int128]().to[Float32]() as UInt32) != 0x4B800000 { wrong += 1 }
+    if (wide(word(430), word(431)).to[Float64]() as UInt64) != 0x4630000010000000 { wrong += 1 }
+    if (wide(word(432), word(433)).to[Float32]() as UInt32) != 0x71800000 { wrong += 1 }
+    if (wide(word(434), word(435)).toWrapping[Int128]().to[Float64]() as UInt64) != 0x4630000010000000 { wrong += 1 }
+    if (wide(word(436), word(437)).toWrapping[Int128]().to[Float32]() as UInt32) != 0x71800000 { wrong += 1 }
+    if (wide(word(438), word(439)).to[Float64]() as UInt64) != 0x4630000010000000 { wrong += 1 }
+    if (wide(word(440), word(441)).to[Float32]() as UInt32) != 0x71800001 { wrong += 1 }
+    if (wide(word(442), word(443)).toWrapping[Int128]().to[Float64]() as UInt64) != 0x4630000010000000 { wrong += 1 }
+    wrong
+}
+
+func group14() -> Int {
+    var wrong = 0
+    if (wide(word(444), word(445)).toWrapping[Int128]().to[Float32]() as UInt32) != 0x71800001 { wrong += 1 }
+    if (wide(word(446), word(447)).to[Float64]() as UInt64) != 0x47EAF21F05D83A80 { wrong += 1 }
+    if (wide(word(448), word(449)).to[Float32]() as UInt32) != 0x7F5790F8 { wrong += 1 }
+    if (wide(word(450), word(451)).toWrapping[Int128]().to[Float64]() as UInt64) != 0xC7C43783E89F1602 { wrong += 1 }
+    if (wide(word(452), word(453)).toWrapping[Int128]().to[Float32]() as UInt32) != 0xFE21BC1F { wrong += 1 }
+    if (wide(word(454), word(455)).to[Float64]() as UInt64) != 0x41EDDD597C400000 { wrong += 1 }
+    if (wide(word(456), word(457)).to[Float32]() as UInt32) != 0x4F6EEACC { wrong += 1 }
+    if (wide(word(458), word(459)).toWrapping[Int128]().to[Float64]() as UInt64) != 0x41EDDD597C400000 { wrong += 1 }
+    if (wide(word(460), word(461)).toWrapping[Int128]().to[Float32]() as UInt32) != 0x4F6EEACC { wrong += 1 }
+    if (wide(word(462), word(463)).to[Float64]() as UInt64) != 0x47D562063A3D91B8 { wrong += 1 }
+    wrong
+}
+
+func group15() -> Int {
+    var wrong = 0
+    if (wide(word(464), word(465)).to[Float32]() as UInt32) != 0x7EAB1032 { wrong += 1 }
+    if (wide(word(466), word(467)).toWrapping[Int128]().to[Float64]() as UInt64) != 0x47D562063A3D91B8 { wrong += 1 }
+    if (wide(word(468), word(469)).toWrapping[Int128]().to[Float32]() as UInt32) != 0x7EAB1032 { wrong += 1 }
+    if (wide(word(470), word(471)).to[Float64]() as UInt64) != 0x4058400000000000 { wrong += 1 }
+    if (wide(word(472), word(473)).to[Float32]() as UInt32) != 0x42C20000 { wrong += 1 }
+    if (wide(word(474), word(475)).toWrapping[Int128]().to[Float64]() as UInt64) != 0x4058400000000000 { wrong += 1 }
+    if (wide(word(476), word(477)).toWrapping[Int128]().to[Float32]() as UInt32) != 0x42C20000 { wrong += 1 }
+    if (wide(word(478), word(479)).to[Float64]() as UInt64) != 0x47EA2FF3595C03EA { wrong += 1 }
+    if (wide(word(480), word(481)).to[Float32]() as UInt32) != 0x7F517F9B { wrong += 1 }
+    if (wide(word(482), word(483)).toWrapping[Int128]().to[Float64]() as UInt64) != 0xC7C740329A8FF058 { wrong += 1 }
+    wrong
+}
+
+func group16() -> Int {
+    var wrong = 0
+    if (wide(word(484), word(485)).toWrapping[Int128]().to[Float32]() as UInt32) != 0xFE3A0195 { wrong += 1 }
+    if (wide(word(486), word(487)).to[Float64]() as UInt64) != 0x43FB1FEE08F57124 { wrong += 1 }
+    if (wide(word(488), word(489)).to[Float32]() as UInt32) != 0x5FD8FF70 { wrong += 1 }
+    if (wide(word(490), word(491)).toWrapping[Int128]().to[Float64]() as UInt64) != 0x43FB1FEE08F57124 { wrong += 1 }
+    if (wide(word(492), word(493)).toWrapping[Int128]().to[Float32]() as UInt32) != 0x5FD8FF70 { wrong += 1 }
+    if (wide(word(494), word(495)).to[Float64]() as UInt64) != 0x47D2334E5A1D3278 { wrong += 1 }
+    if (wide(word(496), word(497)).to[Float32]() as UInt32) != 0x7E919A73 { wrong += 1 }
+    if (wide(word(498), word(499)).toWrapping[Int128]().to[Float64]() as UInt64) != 0x47D2334E5A1D3278 { wrong += 1 }
+    if (wide(word(500), word(501)).toWrapping[Int128]().to[Float32]() as UInt32) != 0x7E919A73 { wrong += 1 }
+    if (wide(word(502), word(503)).to[Float64]() as UInt64) != 0x405E000000000000 { wrong += 1 }
+    wrong
+}
+
+func group17() -> Int {
+    var wrong = 0
+    if (wide(word(504), word(505)).to[Float32]() as UInt32) != 0x42F00000 { wrong += 1 }
+    if (wide(word(506), word(507)).toWrapping[Int128]().to[Float64]() as UInt64) != 0x405E000000000000 { wrong += 1 }
+    if (wide(word(508), word(509)).toWrapping[Int128]().to[Float32]() as UInt32) != 0x42F00000 { wrong += 1 }
+    if (wide(word(510), word(511)).to[Float64]() as UInt64) != 0x43E64E2B28AF2BD0 { wrong += 1 }
+    if (wide(word(512), word(513)).to[Float32]() as UInt32) != 0x5F327159 { wrong += 1 }
+    if (wide(word(514), word(515)).toWrapping[Int128]().to[Float64]() as UInt64) != 0x43E64E2B28AF2BD0 { wrong += 1 }
+    if (wide(word(516), word(517)).toWrapping[Int128]().to[Float32]() as UInt32) != 0x5F327159 { wrong += 1 }
+    if (wide(word(518), word(519)).to[Float64]() as UInt64) != 0x4051C00000000000 { wrong += 1 }
+    if (wide(word(520), word(521)).to[Float32]() as UInt32) != 0x428E0000 { wrong += 1 }
+    if (wide(word(522), word(523)).toWrapping[Int128]().to[Float64]() as UInt64) != 0x4051C00000000000 { wrong += 1 }
+    wrong
+}
+
+func group18() -> Int {
+    var wrong = 0
+    if (wide(word(524), word(525)).toWrapping[Int128]().to[Float32]() as UInt32) != 0x428E0000 { wrong += 1 }
+    if (word(526) as Float64).to[UInt128]() != wide(0x0, 0x0) { wrong += 1 }
+    if (word(527) as Float64).to[Int128]() != wide(0x0, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if (word(528).toWrapping[UInt32]() as Float32).to[Int128]() != wide(0x0, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if (word(529).toWrapping[UInt32]() as Float32).to[UInt128]() != wide(0x0, 0x0) { wrong += 1 }
+    if (word(530) as Float64).to[UInt128]() != wide(0x0, 0x0) { wrong += 1 }
+    if (word(531) as Float64).to[Int128]() != wide(0x0, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if (word(532).toWrapping[UInt32]() as Float32).to[Int128]() != wide(0x0, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if (word(533).toWrapping[UInt32]() as Float32).to[UInt128]() != wide(0x0, 0x0) { wrong += 1 }
+    if (word(534) as Float64).to[UInt128]() != wide(0x0, 0x1) { wrong += 1 }
+    wrong
+}
+
+func group19() -> Int {
+    var wrong = 0
+    if (word(535) as Float64).to[Int128]() != wide(0x0, 0x1).toWrapping[Int128]() { wrong += 1 }
+    if (word(536).toWrapping[UInt32]() as Float32).to[Int128]() != wide(0x0, 0x1).toWrapping[Int128]() { wrong += 1 }
+    if (word(537).toWrapping[UInt32]() as Float32).to[UInt128]() != wide(0x0, 0x1) { wrong += 1 }
+    if (word(538) as Float64).to[UInt128]() != wide(0x0, 0x1) { wrong += 1 }
+    if (word(539) as Float64).to[Int128]() != wide(0x0, 0x1).toWrapping[Int128]() { wrong += 1 }
+    if (word(540).toWrapping[UInt32]() as Float32).to[Int128]() != wide(0x0, 0x1).toWrapping[Int128]() { wrong += 1 }
+    if (word(541).toWrapping[UInt32]() as Float32).to[UInt128]() != wide(0x0, 0x1) { wrong += 1 }
+    if (word(542) as Float64).to[UInt128]() != wide(0x0, 0x0) { wrong += 1 }
+    if (word(543) as Float64).to[Int128]() != wide(0x0, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if (word(544).toWrapping[UInt32]() as Float32).to[Int128]() != wide(0x0, 0x0).toWrapping[Int128]() { wrong += 1 }
+    wrong
+}
+
+func group20() -> Int {
+    var wrong = 0
+    if (word(545).toWrapping[UInt32]() as Float32).to[UInt128]() != wide(0x0, 0x0) { wrong += 1 }
+    if (word(546) as Float64).to[UInt128]() != wide(0x0, 0x3) { wrong += 1 }
+    if (word(547) as Float64).to[Int128]() != wide(0x0, 0x3).toWrapping[Int128]() { wrong += 1 }
+    if (word(548).toWrapping[UInt32]() as Float32).to[Int128]() != wide(0x0, 0x3).toWrapping[Int128]() { wrong += 1 }
+    if (word(549).toWrapping[UInt32]() as Float32).to[UInt128]() != wide(0x0, 0x3) { wrong += 1 }
+    if (word(550) as Float64).to[UInt128]() != wide(0x0, 0x10000000000000) { wrong += 1 }
+    if (word(551) as Float64).to[Int128]() != wide(0x0, 0x10000000000000).toWrapping[Int128]() { wrong += 1 }
+    if (word(552).toWrapping[UInt32]() as Float32).to[Int128]() != wide(0x0, 0x10000000000000).toWrapping[Int128]() { wrong += 1 }
+    if (word(553).toWrapping[UInt32]() as Float32).to[UInt128]() != wide(0x0, 0x10000000000000) { wrong += 1 }
+    if (word(554) as Float64).to[UInt128]() != wide(0x0, 0x20000000000002) { wrong += 1 }
+    wrong
+}
+
+func group21() -> Int {
+    var wrong = 0
+    if (word(555) as Float64).to[Int128]() != wide(0x0, 0x20000000000002).toWrapping[Int128]() { wrong += 1 }
+    if (word(556).toWrapping[UInt32]() as Float32).to[Int128]() != wide(0x0, 0x20000000000000).toWrapping[Int128]() { wrong += 1 }
+    if (word(557).toWrapping[UInt32]() as Float32).to[UInt128]() != wide(0x0, 0x20000000000000) { wrong += 1 }
+    if (word(558) as Float64).to[UInt128]() != wide(0x0, 0x8000000000000000) { wrong += 1 }
+    if (word(559) as Float64).to[Int128]() != wide(0x0, 0x8000000000000000).toWrapping[Int128]() { wrong += 1 }
+    if (word(560).toWrapping[UInt32]() as Float32).to[Int128]() != wide(0x0, 0x8000000000000000).toWrapping[Int128]() { wrong += 1 }
+    if (word(561).toWrapping[UInt32]() as Float32).to[UInt128]() != wide(0x0, 0x8000000000000000) { wrong += 1 }
+    if (word(562) as Float64).to[UInt128]() != wide(0x1, 0x0) { wrong += 1 }
+    if (word(563) as Float64).to[Int128]() != wide(0x1, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if (word(564).toWrapping[UInt32]() as Float32).to[Int128]() != wide(0x1, 0x0).toWrapping[Int128]() { wrong += 1 }
+    wrong
+}
+
+func group22() -> Int {
+    var wrong = 0
+    if (word(565).toWrapping[UInt32]() as Float32).to[UInt128]() != wide(0x1, 0x0) { wrong += 1 }
+    if (word(566) as Float64).to[UInt128]() != wide(0x1800000000, 0x0) { wrong += 1 }
+    if (word(567) as Float64).to[Int128]() != wide(0x1800000000, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if (word(568).toWrapping[UInt32]() as Float32).to[Int128]() != wide(0x1800000000, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if (word(569).toWrapping[UInt32]() as Float32).to[UInt128]() != wide(0x1800000000, 0x0) { wrong += 1 }
+    if (word(570) as Float64).to[UInt128]() != wide(0x4000000000000000, 0x0) { wrong += 1 }
+    if (word(571) as Float64).to[Int128]() != wide(0x4000000000000000, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if (word(572).toWrapping[UInt32]() as Float32).to[Int128]() != wide(0x4000000000000000, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if (word(573).toWrapping[UInt32]() as Float32).to[UInt128]() != wide(0x4000000000000000, 0x0) { wrong += 1 }
+    if (word(574) as Float64).to[Int128]() != wide(0x8000000000000000, 0x0).toWrapping[Int128]() { wrong += 1 }
+    wrong
+}
+
+func group23() -> Int {
+    var wrong = 0
+    if (word(575).toWrapping[UInt32]() as Float32).to[Int128]() != wide(0x8000000000000000, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if (word(576) as Float64).to[Int128]() != wide(0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFCFC7).toWrapping[Int128]() { wrong += 1 }
+    if (word(577).toWrapping[UInt32]() as Float32).to[Int128]() != wide(0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFCFC7).toWrapping[Int128]() { wrong += 1 }
+    if (word(578) as Float64).to[Int128]() != wide(0xFFFFFFFFFFFF0000, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if (word(579).toWrapping[UInt32]() as Float32).to[Int128]() != wide(0xFFFFFFFFFFFF0000, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if (word(580) as Float64).toSaturating[UInt128]() != wide(0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF) { wrong += 1 }
+    if (word(581) as Float64).toSaturating[Int128]() != wide(0x7FFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF).toWrapping[Int128]() { wrong += 1 }
+    if (word(582) as Float64).toSaturating[UInt128]() != wide(0x0, 0x0) { wrong += 1 }
+    if (word(583) as Float64).toSaturating[Int128]() != wide(0x8000000000000000, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if (word(584) as Float64).toSaturating[UInt128]() != wide(0x0, 0x0) { wrong += 1 }
+    wrong
+}
+
+func group24() -> Int {
+    var wrong = 0
+    if (word(585) as Float64).toSaturating[Int128]() != wide(0x0, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if (word(586) as Float64).toSaturating[UInt128]() != wide(0x0, 0x0) { wrong += 1 }
+    if (word(587) as Float64).toSaturating[Int128]() != wide(0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF).toWrapping[Int128]() { wrong += 1 }
+    if (word(588) as Float64).toSaturating[UInt128]() != wide(0x8000000000000000, 0x0) { wrong += 1 }
+    if (word(589) as Float64).toSaturating[Int128]() != wide(0x7FFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF).toWrapping[Int128]() { wrong += 1 }
+    if (word(590) as Float64).toSaturating[UInt128]() != wide(0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF) { wrong += 1 }
+    if (word(591) as Float64).toSaturating[Int128]() != wide(0x7FFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF).toWrapping[Int128]() { wrong += 1 }
+    if (word(592) as Float64).toSaturating[UInt128]() != wide(0x0, 0x0) { wrong += 1 }
+    if (word(593) as Float64).toSaturating[Int128]() != wide(0x8000000000000000, 0x0).toWrapping[Int128]() { wrong += 1 }
+    if ((word(594) as Float64) % (word(595) as Float64)) as UInt64 != 0x3FF8000000000000 { wrong += 1 }
+    wrong
+}
+
+func group25() -> Int {
+    var wrong = 0
+    if ((word(596) as Float64) % (word(597) as Float64)) as UInt64 != 0xBFF8000000000000 { wrong += 1 }
+    if ((word(598) as Float64) % (word(599) as Float64)) as UInt64 != 0x3FF8000000000000 { wrong += 1 }
+    if ((word(600) as Float64) % (word(601) as Float64)) as UInt64 != 0x0 { wrong += 1 }
+    if ((word(602) as Float64) % (word(603) as Float64)) as UInt64 != 0x3FB9999999999996 { wrong += 1 }
+    if ((word(604) as Float64) % (word(605) as Float64)) as UInt64 != 0x0 { wrong += 1 }
+    if ((word(606) as Float64) % (word(607) as Float64)) as UInt64 != 0x8000000000000000 { wrong += 1 }
+    if ((word(608) as Float64) % (word(609) as Float64)) as UInt64 != 0x4000000000000000 { wrong += 1 }
+    if ((word(610) as Float64) % (word(611) as Float64)) as UInt64 != 0x0 { wrong += 1 }
+    if ((word(612) as Float64) % (word(613) as Float64)) as UInt64 != 0x1 { wrong += 1 }
+    if ((word(614) as Float64) % (word(615) as Float64)) as UInt64 != 0x11DA { wrong += 1 }
+    wrong
+}
+
+func group26() -> Int {
+    var wrong = 0
+    if ((word(616) as Float64) % (word(617) as Float64)) as UInt64 != 0x10000000000000 { wrong += 1 }
+    if ((word(618) as Float64) % (word(619) as Float64)) as UInt64 != 0x0 { wrong += 1 }
+    if ((word(620) as Float64) % (word(621) as Float64)) as UInt64 != 0x1AC7541F04 { wrong += 1 }
+    if ((word(622) as Float64) % (word(623) as Float64)) as UInt64 != 0x4008000000000000 { wrong += 1 }
+    if ((word(624) as Float64) % (word(625) as Float64)) as UInt64 != 0x0 { wrong += 1 }
+    if ((word(626) as Float64) % (word(627) as Float64)) as UInt64 != 0x8000000000000000 { wrong += 1 }
+    if ((word(628) as Float64) % (word(629) as Float64)) as UInt64 != 0x19CA7D9BBB2D420F { wrong += 1 }
+    if ((word(630) as Float64) % (word(631) as Float64)) as UInt64 != 0x3496A7E7A9E0392C { wrong += 1 }
+    if ((word(632) as Float64) % (word(633) as Float64)) as UInt64 != 0x18AA461BA2953A70 { wrong += 1 }
+    if ((word(634) as Float64) % (word(635) as Float64)) as UInt64 != 0x169C391DE027E68 { wrong += 1 }
+    wrong
+}
+
+func group27() -> Int {
+    var wrong = 0
+    if ((word(636) as Float64) % (word(637) as Float64)) as UInt64 != 0xAB4DA67EEDFEE32 { wrong += 1 }
+    if ((word(638) as Float64) % (word(639) as Float64)) as UInt64 != 0x3B3368D8FB4690C { wrong += 1 }
+    if ((word(640) as Float64) % (word(641) as Float64)) as UInt64 != 0x830A64D5A75CA38 { wrong += 1 }
+    if ((word(642) as Float64) % (word(643) as Float64)) as UInt64 != 0x1903E810065DE0F0 { wrong += 1 }
+    if isNumber((word(644) as Float64) % (word(645) as Float64)) != false { wrong += 1 }
+    if isNumber((word(646) as Float64) % (word(647) as Float64)) != false { wrong += 1 }
+    if isNumber((word(648) as Float64) % (word(649) as Float64)) != false { wrong += 1 }
+    if isNumber((word(650) as Float64) % (word(651) as Float64)) != false { wrong += 1 }
+    if ((word(652).toWrapping[UInt32]() as Float32) % (word(653).toWrapping[UInt32]() as Float32)) as UInt32 != 0x3FC00000 { wrong += 1 }
+    if ((word(654).toWrapping[UInt32]() as Float32) % (word(655).toWrapping[UInt32]() as Float32)) as UInt32 != 0xBE800000 { wrong += 1 }
+    wrong
+}
+
+func group28() -> Int {
+    var wrong = 0
+    if ((word(656).toWrapping[UInt32]() as Float32) % (word(657).toWrapping[UInt32]() as Float32)) as UInt32 != 0x40000000 { wrong += 1 }
+    if ((word(658).toWrapping[UInt32]() as Float32) % (word(659).toWrapping[UInt32]() as Float32)) as UInt32 != 0x0 { wrong += 1 }
+    if ((word(660).toWrapping[UInt32]() as Float32) % (word(661).toWrapping[UInt32]() as Float32)) as UInt32 != 0x4 { wrong += 1 }
+    if ((word(662).toWrapping[UInt32]() as Float32) % (word(663).toWrapping[UInt32]() as Float32)) as UInt32 != 0x40000000 { wrong += 1 }
+    if ((word(664).toWrapping[UInt32]() as Float32) % (word(665).toWrapping[UInt32]() as Float32)) as UInt32 != 0x80000000 { wrong += 1 }
+    if (word(666) as Float64).mulAdd(word(667) as Float64, word(668) as Float64) as UInt64 != 0xB970000000000000 { wrong += 1 }
+    if (word(669) as Float64).mulAdd(word(670) as Float64, word(671) as Float64) as UInt64 != 0x3C90000000000000 { wrong += 1 }
+    if (word(672) as Float64).mulAdd(word(673) as Float64, word(674) as Float64) as UInt64 != 0x4031000000000000 { wrong += 1 }
+    if (word(675) as Float64).mulAdd(word(676) as Float64, word(677) as Float64) as UInt64 != 0x7FF0000000000000 { wrong += 1 }
+    if (word(678) as Float64).mulAdd(word(679) as Float64, word(680) as Float64) as UInt64 != 0x7FF0000000000000 { wrong += 1 }
+    wrong
+}
+
+func group29() -> Int {
+    var wrong = 0
+    if (word(681) as Float64).mulAdd(word(682) as Float64, word(683) as Float64) as UInt64 != 0x2 { wrong += 1 }
+    if (word(684) as Float64).mulAdd(word(685) as Float64, word(686) as Float64) as UInt64 != 0x0 { wrong += 1 }
+    if (word(687) as Float64).mulAdd(word(688) as Float64, word(689) as Float64) as UInt64 != 0x8000000000000000 { wrong += 1 }
+    if (word(690) as Float64).mulAdd(word(691) as Float64, word(692) as Float64) as UInt64 != 0x2 { wrong += 1 }
+    if (word(693) as Float64).mulAdd(word(694) as Float64, word(695) as Float64) as UInt64 != 0x8000000000000000 { wrong += 1 }
+    if (word(696) as Float64).mulAdd(word(697) as Float64, word(698) as Float64) as UInt64 != 0x0 { wrong += 1 }
+    if (word(699) as Float64).mulAdd(word(700) as Float64, word(701) as Float64) as UInt64 != 0x7FEFFFFFFFFFFFFF { wrong += 1 }
+    if (word(702) as Float64).mulAdd(word(703) as Float64, word(704) as Float64) as UInt64 != 0x4340000000000000 { wrong += 1 }
+    if (word(705) as Float64).mulAdd(word(706) as Float64, word(707) as Float64) as UInt64 != 0x3FF0000000000000 { wrong += 1 }
+    if (word(708) as Float64).mulAdd(word(709) as Float64, word(710) as Float64) as UInt64 != 0x3FF0000000000001 { wrong += 1 }
+    wrong
+}
+
+func group30() -> Int {
+    var wrong = 0
+    if (word(711) as Float64).mulAdd(word(712) as Float64, word(713) as Float64) as UInt64 != 0xC69D1BC5230D977E { wrong += 1 }
+    if (word(714) as Float64).mulAdd(word(715) as Float64, word(716) as Float64) as UInt64 != 0xD85AA2763626B998 { wrong += 1 }
+    if (word(717) as Float64).mulAdd(word(718) as Float64, word(719) as Float64) as UInt64 != 0x3558D70B64D58A { wrong += 1 }
+    if (word(720) as Float64).mulAdd(word(721) as Float64, word(722) as Float64) as UInt64 != 0x2D882F3F5E54D3F1 { wrong += 1 }
+    if (word(723) as Float64).mulAdd(word(724) as Float64, word(725) as Float64) as UInt64 != 0xBFBDEF88E647FA27 { wrong += 1 }
+    if (word(726) as Float64).mulAdd(word(727) as Float64, word(728) as Float64) as UInt64 != 0x341996802E5EE250 { wrong += 1 }
+    if (word(729) as Float64).mulAdd(word(730) as Float64, word(731) as Float64) as UInt64 != 0x27B2D8EE48336 { wrong += 1 }
+    if (word(732) as Float64).mulAdd(word(733) as Float64, word(734) as Float64) as UInt64 != 0x19F9919C895FD7B3 { wrong += 1 }
+    if (word(735) as Float64).mulAdd(word(736) as Float64, word(737) as Float64) as UInt64 != 0xBCCF3069AE87D435 { wrong += 1 }
+    if (word(738) as Float64).mulAdd(word(739) as Float64, word(740) as Float64) as UInt64 != 0xD967C6B09FD9FD4A { wrong += 1 }
+    wrong
+}
+
+func group31() -> Int {
+    var wrong = 0
+    if (word(741) as Float64).mulAdd(word(742) as Float64, word(743) as Float64) as UInt64 != 0x80001B29B91D4414 { wrong += 1 }
+    if (word(744) as Float64).mulAdd(word(745) as Float64, word(746) as Float64) as UInt64 != 0xBD93F4F8B1CC036F { wrong += 1 }
+    if (word(747) as Float64).mulAdd(word(748) as Float64, word(749) as Float64) as UInt64 != 0x4494C4F987322E25 { wrong += 1 }
+    if (word(750) as Float64).mulAdd(word(751) as Float64, word(752) as Float64) as UInt64 != 0x2B81B6030F47CDA8 { wrong += 1 }
+    if (word(753) as Float64).mulAdd(word(754) as Float64, word(755) as Float64) as UInt64 != 0x800000BF775ED49C { wrong += 1 }
+    if (word(756) as Float64).mulAdd(word(757) as Float64, word(758) as Float64) as UInt64 != 0x7E26F36A8483F8B8 { wrong += 1 }
+    if (word(759) as Float64).mulAdd(word(760) as Float64, word(761) as Float64) as UInt64 != 0xC2883D0D4E2468C5 { wrong += 1 }
+    if (word(762) as Float64).mulAdd(word(763) as Float64, word(764) as Float64) as UInt64 != 0xB441E4ECC41828CC { wrong += 1 }
+    if (word(765) as Float64).mulAdd(word(766) as Float64, word(767) as Float64) as UInt64 != 0x80000007376E2BB2 { wrong += 1 }
+    if (word(768) as Float64).mulAdd(word(769) as Float64, word(770) as Float64) as UInt64 != 0x3A6188D58E42C7B3 { wrong += 1 }
+    wrong
+}
+
+func group32() -> Int {
+    var wrong = 0
+    if (word(771) as Float64).mulAdd(word(772) as Float64, word(773) as Float64) as UInt64 != 0x451551FDA2C68E45 { wrong += 1 }
+    if (word(774) as Float64).mulAdd(word(775) as Float64, word(776) as Float64) as UInt64 != 0xD84EA6960AF339C7 { wrong += 1 }
+    if (word(777) as Float64).mulAdd(word(778) as Float64, word(779) as Float64) as UInt64 != 0x9E368F9 { wrong += 1 }
+    if (word(780) as Float64).mulAdd(word(781) as Float64, word(782) as Float64) as UInt64 != 0x7FF0000000000000 { wrong += 1 }
+    if (word(783) as Float64).mulAdd(word(784) as Float64, word(785) as Float64) as UInt64 != 0x40DEF020BFDEFC15 { wrong += 1 }
+    if (word(786) as Float64).mulAdd(word(787) as Float64, word(788) as Float64) as UInt64 != 0xD8F62906186C539E { wrong += 1 }
+    if (word(789) as Float64).mulAdd(word(790) as Float64, word(791) as Float64) as UInt64 != 0x4A4DF72B { wrong += 1 }
+    if (word(792) as Float64).mulAdd(word(793) as Float64, word(794) as Float64) as UInt64 != 0x634B78997E3AD876 { wrong += 1 }
+    if (word(795) as Float64).mulAdd(word(796) as Float64, word(797) as Float64) as UInt64 != 0xC2DC9CDBBC599331 { wrong += 1 }
+    if (word(798) as Float64).mulAdd(word(799) as Float64, word(800) as Float64) as UInt64 != 0xC38CFDCFF9519E40 { wrong += 1 }
+    wrong
+}
+
+func group33() -> Int {
+    var wrong = 0
+    if (word(801) as Float64).mulAdd(word(802) as Float64, word(803) as Float64) as UInt64 != 0x80000000C265C988 { wrong += 1 }
+    if (word(804) as Float64).mulAdd(word(805) as Float64, word(806) as Float64) as UInt64 != 0x68F475E53A881E48 { wrong += 1 }
+    if (word(807) as Float64).mulAdd(word(808) as Float64, word(809) as Float64) as UInt64 != 0xC25ECD7FCB4E8640 { wrong += 1 }
+    if (word(810) as Float64).mulAdd(word(811) as Float64, word(812) as Float64) as UInt64 != 0xAD33BD74E408C20F { wrong += 1 }
+    if (word(813) as Float64).mulAdd(word(814) as Float64, word(815) as Float64) as UInt64 != 0x17290C0EA { wrong += 1 }
+    if (word(816) as Float64).mulAdd(word(817) as Float64, word(818) as Float64) as UInt64 != 0x5061D4EE6A5CCA70 { wrong += 1 }
+    if (word(819) as Float64).mulAdd(word(820) as Float64, word(821) as Float64) as UInt64 != 0xC6C2789DC6E50DF2 { wrong += 1 }
+    if (word(822) as Float64).mulAdd(word(823) as Float64, word(824) as Float64) as UInt64 != 0xC8F9CC04364AF2EC { wrong += 1 }
+    if (word(825) as Float64).mulAdd(word(826) as Float64, word(827) as Float64) as UInt64 != 0x8000000369A32035 { wrong += 1 }
+    if (word(828) as Float64).mulAdd(word(829) as Float64, word(830) as Float64) as UInt64 != 0x321C52966BD8C676 { wrong += 1 }
+    wrong
+}
+
+func group34() -> Int {
+    var wrong = 0
+    if (word(831) as Float64).mulAdd(word(832) as Float64, word(833) as Float64) as UInt64 != 0xBF704A10B401BA7E { wrong += 1 }
+    if (word(834) as Float64).mulAdd(word(835) as Float64, word(836) as Float64) as UInt64 != 0xB4E1EFA4997BAF04 { wrong += 1 }
+    if (word(837) as Float64).mulAdd(word(838) as Float64, word(839) as Float64) as UInt64 != 0x79FA3C263 { wrong += 1 }
+    if (word(840) as Float64).mulAdd(word(841) as Float64, word(842) as Float64) as UInt64 != 0xD97E967B6C18D982 { wrong += 1 }
+    if (word(843) as Float64).mulAdd(word(844) as Float64, word(845) as Float64) as UInt64 != 0xC3A16E6F53B97377 { wrong += 1 }
+    if (word(846) as Float64).mulAdd(word(847) as Float64, word(848) as Float64) as UInt64 != 0x57EE5FE281F32000 { wrong += 1 }
+    if (word(849) as Float64).mulAdd(word(850) as Float64, word(851) as Float64) as UInt64 != 0xA1D980886 { wrong += 1 }
+    if (word(852) as Float64).mulAdd(word(853) as Float64, word(854) as Float64) as UInt64 != 0x6AF257488D959C31 { wrong += 1 }
+    if (word(855).toWrapping[UInt32]() as Float32).mulAdd((word(856).toWrapping[UInt32]() as Float32), (word(857).toWrapping[UInt32]() as Float32)) as UInt32 != 0x337FFFFE { wrong += 1 }
+    if (word(858).toWrapping[UInt32]() as Float32).mulAdd((word(859).toWrapping[UInt32]() as Float32), (word(860).toWrapping[UInt32]() as Float32)) as UInt32 != 0x41880000 { wrong += 1 }
+    wrong
+}
+
+func group35() -> Int {
+    var wrong = 0
+    if (word(861).toWrapping[UInt32]() as Float32).mulAdd((word(862).toWrapping[UInt32]() as Float32), (word(863).toWrapping[UInt32]() as Float32)) as UInt32 != 0x7F7FFFFF { wrong += 1 }
+    if (word(864).toWrapping[UInt32]() as Float32).mulAdd((word(865).toWrapping[UInt32]() as Float32), (word(866).toWrapping[UInt32]() as Float32)) as UInt32 != 0x7F800000 { wrong += 1 }
+    if (word(867).toWrapping[UInt32]() as Float32).mulAdd((word(868).toWrapping[UInt32]() as Float32), (word(869).toWrapping[UInt32]() as Float32)) as UInt32 != 0x2 { wrong += 1 }
+    if (word(870).toWrapping[UInt32]() as Float32).mulAdd((word(871).toWrapping[UInt32]() as Float32), (word(872).toWrapping[UInt32]() as Float32)) as UInt32 != 0x3F800002 { wrong += 1 }
+    if (word(873).toWrapping[UInt32]() as Float32).mulAdd((word(874).toWrapping[UInt32]() as Float32), (word(875).toWrapping[UInt32]() as Float32)) as UInt32 != 0x3F801001 { wrong += 1 }
+    if (word(876).toWrapping[UInt32]() as Float32).mulAdd((word(877).toWrapping[UInt32]() as Float32), (word(878).toWrapping[UInt32]() as Float32)) as UInt32 != 0x3F801000 { wrong += 1 }
+    if (word(879).toWrapping[UInt32]() as Float32).mulAdd((word(880).toWrapping[UInt32]() as Float32), (word(881).toWrapping[UInt32]() as Float32)) as UInt32 != 0xC48A66E3 { wrong += 1 }
+    if (word(882).toWrapping[UInt32]() as Float32).mulAdd((word(883).toWrapping[UInt32]() as Float32), (word(884).toWrapping[UInt32]() as Float32)) as UInt32 != 0xA28 { wrong += 1 }
+    if (word(885).toWrapping[UInt32]() as Float32).mulAdd((word(886).toWrapping[UInt32]() as Float32), (word(887).toWrapping[UInt32]() as Float32)) as UInt32 != 0xC4C8BE82 { wrong += 1 }
+    if (word(888).toWrapping[UInt32]() as Float32).mulAdd((word(889).toWrapping[UInt32]() as Float32), (word(890).toWrapping[UInt32]() as Float32)) as UInt32 != 0x80000A45 { wrong += 1 }
+    wrong
+}
+
+func group36() -> Int {
+    var wrong = 0
+    if (word(891).toWrapping[UInt32]() as Float32).mulAdd((word(892).toWrapping[UInt32]() as Float32), (word(893).toWrapping[UInt32]() as Float32)) as UInt32 != 0x42C9AC55 { wrong += 1 }
+    if (word(894).toWrapping[UInt32]() as Float32).mulAdd((word(895).toWrapping[UInt32]() as Float32), (word(896).toWrapping[UInt32]() as Float32)) as UInt32 != 0x80000C2F { wrong += 1 }
+    if (word(897).toWrapping[UInt32]() as Float32).mulAdd((word(898).toWrapping[UInt32]() as Float32), (word(899).toWrapping[UInt32]() as Float32)) as UInt32 != 0xC3198DC1 { wrong += 1 }
+    if (word(900).toWrapping[UInt32]() as Float32).mulAdd((word(901).toWrapping[UInt32]() as Float32), (word(902).toWrapping[UInt32]() as Float32)) as UInt32 != 0x1F11 { wrong += 1 }
+    if (word(903).toWrapping[UInt32]() as Float32).mulAdd((word(904).toWrapping[UInt32]() as Float32), (word(905).toWrapping[UInt32]() as Float32)) as UInt32 != 0xBBE9E762 { wrong += 1 }
+    if (word(906).toWrapping[UInt32]() as Float32).mulAdd((word(907).toWrapping[UInt32]() as Float32), (word(908).toWrapping[UInt32]() as Float32)) as UInt32 != 0x336A { wrong += 1 }
+    if (word(909).toWrapping[UInt32]() as Float32).mulAdd((word(910).toWrapping[UInt32]() as Float32), (word(911).toWrapping[UInt32]() as Float32)) as UInt32 != 0x41C43079 { wrong += 1 }
+    if (word(912).toWrapping[UInt32]() as Float32).mulAdd((word(913).toWrapping[UInt32]() as Float32), (word(914).toWrapping[UInt32]() as Float32)) as UInt32 != 0x80007E17 { wrong += 1 }
+    if (word(915).toWrapping[UInt32]() as Float32).mulAdd((word(916).toWrapping[UInt32]() as Float32), (word(917).toWrapping[UInt32]() as Float32)) as UInt32 != 0xBDB39FC8 { wrong += 1 }
+    if (word(918).toWrapping[UInt32]() as Float32).mulAdd((word(919).toWrapping[UInt32]() as Float32), (word(920).toWrapping[UInt32]() as Float32)) as UInt32 != 0x274 { wrong += 1 }
+    wrong
+}
+
+func group37() -> Int {
+    var wrong = 0
+    if (word(921).toWrapping[UInt32]() as Float32).mulAdd((word(922).toWrapping[UInt32]() as Float32), (word(923).toWrapping[UInt32]() as Float32)) as UInt32 != 0x3CE273B1 { wrong += 1 }
+    if (word(924).toWrapping[UInt32]() as Float32).mulAdd((word(925).toWrapping[UInt32]() as Float32), (word(926).toWrapping[UInt32]() as Float32)) as UInt32 != 0x8000069B { wrong += 1 }
+    if (word(927).toWrapping[UInt32]() as Float32).mulAdd((word(928).toWrapping[UInt32]() as Float32), (word(929).toWrapping[UInt32]() as Float32)) as UInt32 != 0xBCD9FB9C { wrong += 1 }
+    if (word(930).toWrapping[UInt32]() as Float32).mulAdd((word(931).toWrapping[UInt32]() as Float32), (word(932).toWrapping[UInt32]() as Float32)) as UInt32 != 0x153B { wrong += 1 }
+    if (word(933).toWrapping[UInt32]() as Float32).mulAdd((word(934).toWrapping[UInt32]() as Float32), (word(935).toWrapping[UInt32]() as Float32)) as UInt32 != 0xBCD814C0 { wrong += 1 }
+    if (word(936).toWrapping[UInt32]() as Float32).mulAdd((word(937).toWrapping[UInt32]() as Float32), (word(938).toWrapping[UInt32]() as Float32)) as UInt32 != 0x1C8E { wrong += 1 }
+    if (word(939).toWrapping[UInt32]() as Float32).mulAdd((word(940).toWrapping[UInt32]() as Float32), (word(941).toWrapping[UInt32]() as Float32)) as UInt32 != 0x4C775C58 { wrong += 1 }
+    if (word(942).toWrapping[UInt32]() as Float32).mulAdd((word(943).toWrapping[UInt32]() as Float32), (word(944).toWrapping[UInt32]() as Float32)) as UInt32 != 0x269F { wrong += 1 }
+    if (word(945).toWrapping[UInt32]() as Float32).mulAdd((word(946).toWrapping[UInt32]() as Float32), (word(947).toWrapping[UInt32]() as Float32)) as UInt32 != 0xBDE4E5AF { wrong += 1 }
+    if (word(948).toWrapping[UInt32]() as Float32).mulAdd((word(949).toWrapping[UInt32]() as Float32), (word(950).toWrapping[UInt32]() as Float32)) as UInt32 != 0x719A { wrong += 1 }
+    wrong
+}
+
+func group38() -> Int {
+    var wrong = 0
+    if (word(951).toWrapping[UInt32]() as Float32).mulAdd((word(952).toWrapping[UInt32]() as Float32), (word(953).toWrapping[UInt32]() as Float32)) as UInt32 != 0x3C272AC7 { wrong += 1 }
+    if (word(954).toWrapping[UInt32]() as Float32).mulAdd((word(955).toWrapping[UInt32]() as Float32), (word(956).toWrapping[UInt32]() as Float32)) as UInt32 != 0x80000254 { wrong += 1 }
+    if (word(957).toWrapping[UInt32]() as Float32).mulAdd((word(958).toWrapping[UInt32]() as Float32), (word(959).toWrapping[UInt32]() as Float32)) as UInt32 != 0xBE538AD3 { wrong += 1 }
+    if (word(960).toWrapping[UInt32]() as Float32).mulAdd((word(961).toWrapping[UInt32]() as Float32), (word(962).toWrapping[UInt32]() as Float32)) as UInt32 != 0x7D7 { wrong += 1 }
+    if (word(963).toWrapping[UInt32]() as Float32).mulAdd((word(964).toWrapping[UInt32]() as Float32), (word(965).toWrapping[UInt32]() as Float32)) as UInt32 != 0xC280D10F { wrong += 1 }
+    if (word(966).toWrapping[UInt32]() as Float32).mulAdd((word(967).toWrapping[UInt32]() as Float32), (word(968).toWrapping[UInt32]() as Float32)) as UInt32 != 0xF3F { wrong += 1 }
+    if (word(969).toWrapping[UInt32]() as Float32).mulAdd((word(970).toWrapping[UInt32]() as Float32), (word(971).toWrapping[UInt32]() as Float32)) as UInt32 != 0xBD30DEE8 { wrong += 1 }
+    if (word(972).toWrapping[UInt32]() as Float32).mulAdd((word(973).toWrapping[UInt32]() as Float32), (word(974).toWrapping[UInt32]() as Float32)) as UInt32 != 0x800013C1 { wrong += 1 }
+    wrong
+}
+
+/// How many results of the arithmetic that LLVM leaves to helpers are not
+/// what exact arithmetic gives.
+package func wrong() -> Int {
+    var all = 0
+    all += group0()
+    all += group1()
+    all += group2()
+    all += group3()
+    all += group4()
+    all += group5()
+    all += group6()
+    all += group7()
+    all += group8()
+    all += group9()
+    all += group10()
+    all += group11()
+    all += group12()
+    all += group13()
+    all += group14()
+    all += group15()
+    all += group16()
+    all += group17()
+    all += group18()
+    all += group19()
+    all += group20()
+    all += group21()
+    all += group22()
+    all += group23()
+    all += group24()
+    all += group25()
+    all += group26()
+    all += group27()
+    all += group28()
+    all += group29()
+    all += group30()
+    all += group31()
+    all += group32()
+    all += group33()
+    all += group34()
+    all += group35()
+    all += group36()
+    all += group37()
+    all += group38()
+    all
+}

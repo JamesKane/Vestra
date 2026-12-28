@@ -6,7 +6,7 @@ import VestraCore
 // that `Suspend` is.
 
 public struct FiberRuntime: Sendable {
-    public enum Arch: Sendable { case aarch64, riscv64 }
+    public enum Arch: Sendable { case aarch64, riscv64, x86_64 }
 
     public let arch: Arch
     /// A Mach-O symbol, which carries a `_`.
@@ -29,9 +29,10 @@ public struct FiberRuntime: Sendable {
         switch target.archName {
         case "aarch64": arch = .aarch64
         case "riscv64": arch = .riscv64
+        case "x86_64": arch = .x86_64
         default: return nil
         }
-        // The riscv64 and aarch64 assembly is for Mach-O and ELF only.
+        // The assembly is for Mach-O and ELF, and `x86_64` for System V only.
         guard ["macos", "linux", "freestanding"].contains(target.osName) else { return nil }
         isMachO = target.triple.contains("apple")
         self.noFloat = noFloat
@@ -42,6 +43,9 @@ public struct FiberRuntime: Sendable {
         switch arch {
         case .aarch64: return noFloat ? 96 : 160
         case .riscv64: return noFloat ? 112 : 208
+        // Six registers and, on top, where a `ret` goes: no vector register is
+        // kept across a call.
+        case .x86_64: return 56
         }
     }
 
@@ -55,6 +59,9 @@ public struct FiberRuntime: Sendable {
         case .riscv64:
             names = ["ra"] + (0...11).map { "s\($0)" }
             if !noFloat { names += (0...11).map { "fs\($0)" } }
+        case .x86_64:
+            // In the order they are popped.
+            names = ["r15", "r14", "r13", "r12", "rbx", "rbp", "ret"]
         }
         return names.enumerated().map { ($0.element, $0.offset * 8) }
     }
@@ -71,7 +78,7 @@ public struct FiberRuntime: Sendable {
     public static let onWorkerName = "__vestra_on_worker"
 
     public var assembly: String {
-        var out = ".text\n.p2align 2\n"
+        var out = ".text\n.p2align \(arch == .x86_64 ? 4 : 2)\n"
         func begin(_ name: String) {
             let symbol = symbolPrefix + name
             out += ".globl \(symbol)\n"
@@ -87,6 +94,7 @@ public struct FiberRuntime: Sendable {
             for (name, offset) in saved {
                 switch arch {
                 case .aarch64: line("\(store ? "str" : "ldr") \(name), [sp, #\(offset)]")
+                case .x86_64: break  // Pushed and popped.
                 case .riscv64:
                     let op = name.hasPrefix("f") ? (store ? "fsd" : "fld") : (store ? "sd" : "ld")
                     line("\(op) \(name), \(offset)(sp)")
@@ -101,7 +109,49 @@ public struct FiberRuntime: Sendable {
             registers(false)
             line(arch == .aarch64 ? "add sp, sp, #\(savedSize)" : "addi sp, sp, \(savedSize)")
         }
+        /// `x86_64`: the call has pushed where to go back to.
+        func push() { for (name, _) in saved.reversed() where name != "ret" { line("pushq %\(name)") } }
+        func pop() { for (name, _) in saved where name != "ret" { line("popq %\(name)") } }
         switch arch {
+        case .x86_64:
+            // Whatever a module-level `asm` before this left.
+            out += ".att_syntax\n"
+            begin(Self.resumeName)
+            push()
+            line("movq %rsp, \(Self.callerSPOffset)(%rdi)")
+            line("movq (%rdi), %rsp")
+            pop()
+            line("retq")
+            end(Self.resumeName)
+            // `resume` gives what `pause` was given.
+            begin(Self.pauseName)
+            push()
+            line("movq %rsp, (%rdi)")
+            line("movq \(Self.callerSPOffset)(%rdi), %rsp")
+            pop()
+            line("movq %rdi, %rax")
+            line("retq")
+            end(Self.pauseName)
+            // rbx is the record, r12 the body and r13 its environment.
+            begin(Self.entryName)
+            line("movq %r13, %rdi")
+            line("movq %rbx, %rsi")
+            line("callq *%r12")
+            line("movq \(Self.callerSPOffset)(%rbx), %rsp")
+            pop()
+            line("xorl %eax, %eax")
+            line("retq")
+            end(Self.entryName)
+            begin(Self.onWorkerName)
+            line("pushq %rbp")
+            line("movq %rsp, %rbp")
+            line("movq \(Self.callerSPOffset)(%rdx), %rsp")
+            line("andq $-16, %rsp")
+            line("callq *%rsi")
+            line("movq %rbp, %rsp")
+            line("popq %rbp")
+            line("retq")
+            end(Self.onWorkerName)
         case .aarch64:
             // `x0` passes through: `resume` gives what `pause` was given.
             begin(Self.resumeName)
@@ -193,6 +243,7 @@ public struct FiberRuntime: Sendable {
         switch arch {
         case .aarch64: return ("x19", "x20", "x21", "x30")
         case .riscv64: return ("s1", "s2", "s3", "ra")
+        case .x86_64: return ("rbx", "r12", "r13", "ret")
         }
     }
 }

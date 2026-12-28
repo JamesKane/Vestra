@@ -1,5 +1,8 @@
-// stdout: 1
+// stdout: 3
+// stdout: 4
 // stdout: 2
+// stdout: 1
+// stdout: 3
 // stdout: 1
 module fiber_worker
 
@@ -73,7 +76,18 @@ func large(_ n: Int) -> Int {
     total + n
 }
 
+/// What LLVM leaves to a helper is not called on the fiber's stack either,
+/// lane by lane included.
+func thirds(_ a: [2]Int128, _ b: [2]Int128, _ x: Float64) using Suspend {
+    Fiber.pause()
+    let lanes = a / b
+    line(lanes[0].to[Int]())
+    line(lanes[1].to[Int]())
+    line((x % 3.0).to[Int]())
+}
+
 func body(_ seed: Int) using Suspend {
+    thirds([9, 20], [3, 5], 8.5)
     let before = large(seed)
     Fiber.pause()
     line(if large(seed) == before { 1 } else { 0 })

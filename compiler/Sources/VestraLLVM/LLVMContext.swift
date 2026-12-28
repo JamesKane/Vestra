@@ -183,6 +183,9 @@ public final class LLVMModuleContext {
             throw LLVMBackendError.emissionFailed(msg)
         }
         if let emitError { LLVMDisposeMessage(emitError) }
+        // On `x86_64` a call pushes where to go back to, which the report of
+        // a frame leaves out and is part of the stack it takes.
+        if triple.hasPrefix("x86_64") { frames?.addToEach(8) }
     }
 
     /// Helper for Phase 0 smoke testing: constructs `define i32 @main() { entry: ret i32 0 }`.

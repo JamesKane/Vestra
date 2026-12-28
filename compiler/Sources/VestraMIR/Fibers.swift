@@ -58,6 +58,8 @@ extension FunctionBuilder {
         var operands: [Operand] = []
         var body = types.unitType
         var entry: InstanceID? = nil
+        // A closure written only to be measured, which nothing else consumes.
+        var measured: MIRPlace? = nil
         switch operation {
         case .pause, .stackAddress:
             let row = lowering.passed(lowering.substitutedRow(function.capabilities, [:]))
@@ -84,12 +86,16 @@ extension FunctionBuilder {
             // Only borrowed.
             body = type(of: args[0].expr)
             if !properties.isSuspendingValue(body) { entry = try fiberEntry(body, span) }
-            operands = [.copy(try unconverted(args[0].expr, body, span))]
+            let named = try place(of: args[0].expr)
+            let held = try named ?? unconverted(args[0].expr, body, span)
+            if named == nil && properties.isLinear(body) && !properties.needsDrop(body) { measured = held }
+            operands = [.copy(held)]
         }
         let id = lowering.instance(.fiber(operation, body: body), span: span)
         lowering.out.functions[id].fiberEntry = entry
         let header = lowering.out.functions[id]
         emitCall(Call(callee: id, arguments: operands), header, into: destination, span)
+        if let measured { try drop(measured, span) }
         return true
     }
 
