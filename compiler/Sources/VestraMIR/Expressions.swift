@@ -89,6 +89,7 @@ extension FunctionBuilder {
             guard let inner = try lazyPlace(value) else { return nil }
             return { b in try b.unwrap(try inner(&b), node.span) }
         case .bracketApply(let base, let args):
+            if let found = try reflectedPlace(base, args, node.span) { return found }
             return try element(base, args, node.span)
         default:
             return nil
@@ -300,6 +301,8 @@ extension FunctionBuilder {
         }
         switch node.kind {
         case .ident, .selfLower, .member:
+            if case .member(let base, let name) = node.kind,
+               try lowerFieldFact(base, name, into: destination, span) { return }
             if let place = try place(of: expr) {
                 if destination != nil { store(.use(consumption(place)), &self) }
                 return
@@ -387,6 +390,9 @@ extension FunctionBuilder {
         case .comptimeBlock:
             break
 
+        case .comptimeExpr(let inner):
+            guard try lowerFieldChoice(inner, into: destination) else { throw Unlowered(span: span, what: "this expression") }
+
         case .copy(let inner):
             if let place = try place(of: inner) {
                 store(.use(.copy(place)), &self)
@@ -409,6 +415,7 @@ extension FunctionBuilder {
             try lowerBinary(op, lhs, rhs, into: destination, span)
 
         case .if(let condition, let thenBlock, let elseBranch):
+            if try lowerFieldChoice(expr, into: destination) { return }
             guard case .expr(let test) = condition else {
                 guard case .let(let pattern, let isSink, let scrutinee) = condition else { return }
                 try lowerIfLet(pattern, isSink: isSink, scrutinee, then: thenBlock, else: elseBranch, into: destination, span)
@@ -429,6 +436,7 @@ extension FunctionBuilder {
             go(to: after)
 
         case .match(let isSink, let scrutinee, let arms):
+            if try lowerFieldChoice(expr, into: destination) { return }
             try scoped(block: false, span) {
                 try $0.lowerMatch(expr, isSink: isSink, scrutinee: scrutinee, arms: arms, into: destination, span: span)
             }
@@ -704,6 +712,7 @@ extension FunctionBuilder {
 
     private mutating func lowerCall(_ expr: ExprID, callee: ExprID, args: [CallArg], into destination: MIRPlace?) throws {
         let span = ast.arena[expr].span
+        if try lowerMake(callee, args, into: destination) { return }
         guard let info = program.lowering.calls[file]?[callee] else { throw Unlowered(span: span, what: "this call") }
         var named = callee
         if case .bracketApply(let inner, _) = ast.arena[callee].kind { named = inner }

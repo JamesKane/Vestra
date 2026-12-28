@@ -83,6 +83,9 @@ public final class TypedProgram {
     public var predicateObligations: [PredicateObligation] = []
     /// What code generation reads of each expression and pattern.
     public var lowering = LoweringTables()
+    /// For each field of a type that adopted a reflective default, the file
+    /// number under which the tables of that field's copy are (§10).
+    public var reflectiveCopies: [ReflectiveDefaultKey: [Int: FileID]] = [:]
     public var build = BuildInputs()
     /// The files `embedBytes` and `embedSize` name, by path.
     public var embedded: [String: [UInt8]] = [:]

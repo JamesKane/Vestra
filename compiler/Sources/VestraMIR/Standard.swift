@@ -47,7 +47,7 @@ extension MIRLowering {
             return (candidate, result)
         }
         // The protocol's default, with `Self` now known.
-        guard bodies[requirement]?.decl.body != nil, !function.isComptime else {
+        guard bodies[requirement]?.decl.body != nil, !function.isComptime || isReflectiveDefault(requirement) else {
             throw Unlowered(span: span, what: "the derived or adopted `\(function.name)`")
         }
         var result = found

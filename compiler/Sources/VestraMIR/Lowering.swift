@@ -96,6 +96,9 @@ public final class MIRLowering {
                     }
                 case .extension(let e):
                     for member in e.members { if case .decl(let m) = member { function(m) } }
+                // A reflective default is the one body a protocol has (§10).
+                case .protocol(let p):
+                    for member in p.members { if case .decl(let m) = member { function(m) } }
                 default:
                     break
                 }
@@ -518,7 +521,11 @@ public final class MIRLowering {
         // A declaration of something defined elsewhere.
         guard let (file, decl) = bodies[symbol], let body = decl.body else { return }
         try requireNoSuspend(substitutedRow(f.capabilities, arguments), f.span)
-        var builder = FunctionBuilder(lowering: self, function: out.functions[id], file: file, arguments: arguments)
+        let reflection = reflection(of: symbol, arguments)
+        // What is outside its walks reads as in the first field's copy.
+        var builder = FunctionBuilder(
+            lowering: self, function: out.functions[id], file: reflection?.copies[0] ?? file, arguments: arguments)
+        builder.reflection = reflection
         out.functions[id] = try builder.lower(body: body, symbol: f)
     }
 

@@ -678,11 +678,13 @@ extension TypeChecker {
                 case .if(.expr(let condition), _, let otherwise):
                     comptimeHeads.insert(condition)
                     decidedIfs[current] = decidedByField(condition)
+                    tables.fieldChoices[currentFile, default: [:]][current] = decidedIfs[current].map { $0 ? 0 : 1 }
                     isBranch = true
                     if case .expr(let chained) = otherwise { head = chained }
                 case .match(_, let scrutinee, let arms):
                     comptimeHeads.insert(scrutinee)
                     decidedArms[current] = armDecidedByField(scrutinee, arms)
+                    tables.fieldChoices[currentFile, default: [:]][current] = decidedArms[current]
                     isBranch = true
                 default:
                     break
