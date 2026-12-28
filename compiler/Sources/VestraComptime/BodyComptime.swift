@@ -13,12 +13,14 @@ extension ComptimeEvaluator {
         let ast: SourceFileAST
         let module: ModuleID
         let typeSubst: [SymbolID: TypeArg]
-        let selfType: TypeID?
+        var selfType: TypeID?
         let label: String?
         var reportAt: SourceSpan? = nil
     }
 
     func runComptime(in body: Block, _ context: BodyContext) {
+        var context = context
+        context.selfType = context.selfType ?? enclosingSelf(at: body.span, typeSubst: context.typeSubst)
         let ast = context.ast
         var found: [(ExprID, SourceSpan)] = []
         for (index, node) in ast.arena.exprs.enumerated() {

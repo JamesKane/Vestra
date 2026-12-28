@@ -87,7 +87,7 @@ public indirect enum ConstArgValue: Hashable, Sendable, CustomStringConvertible 
     case list([ConstArgValue])
     case unevaluated(String)
     /// Arithmetic over `const` parameters, worked out once they are fixed (§7.2).
-    case op(String, [ConstArgValue])
+    case op(String, PrimitiveKind, [ConstArgValue])
 
     /// Whether it waits for a `const` parameter.
     public var isSymbolic: Bool {
@@ -100,37 +100,38 @@ public indirect enum ConstArgValue: Hashable, Sendable, CustomStringConvertible 
     public func mentions(_ parameters: Set<SymbolID>) -> Bool {
         switch self {
         case .param(let symbol): return parameters.contains(symbol)
-        case .op(_, let operands): return operands.contains { $0.mentions(parameters) }
+        case .op(_, _, let operands): return operands.contains { $0.mentions(parameters) }
         default: return false
         }
     }
 
-    /// `op` applied to integers or to what will be integers; `nil` if it has no value.
-    public static func applying(_ op: String, _ operands: [ConstArgValue]) -> ConstArgValue? {
-        if operands.contains(where: \.isSymbolic) { return .op(op, operands) }
-        let ints = operands.compactMap { if case .int(let v) = $0 { return v } else { return nil } }
+    /// The value in `kind`, if that holds it.
+    public func integer(as kind: PrimitiveKind, pointerBits: Int) -> TargetInt? {
+        switch self {
+        case .int(let v):
+            let value = TargetInt(signed: v, kind: kind, pointerBits: pointerBits)
+            return value.asInt64 == v ? value : nil
+        case .uint(let v):
+            let value = TargetInt(unsigned: v, kind: kind, pointerBits: pointerBits)
+            return value.asUInt64 == v ? value : nil
+        default:
+            return nil
+        }
+    }
+
+    public init?(_ value: TargetInt) {
+        if let v = value.asInt64 { self = .int(v) } else if let v = value.asUInt64 { self = .uint(v) } else { return nil }
+    }
+
+    /// `op` applied in `kind` to integers or to what will be integers; `nil` if it
+    /// has no value. `kind` is never pointer-sized.
+    public static func applying(_ op: String, _ kind: PrimitiveKind, _ operands: [ConstArgValue]) -> ConstArgValue? {
+        if operands.contains(where: \.isSymbolic) { return .op(op, kind, operands) }
+        let ints = operands.compactMap { $0.integer(as: kind, pointerBits: 64) }
         guard ints.count == operands.count, let l = ints.first else { return nil }
-        if ints.count == 1 { return op == "neg" && l != .min ? .int(-l) : nil }
-        let r = ints[1]
-        func checked(_ result: (partialValue: Int64, overflow: Bool)) -> ConstArgValue? {
-            result.overflow ? nil : .int(result.partialValue)
-        }
-        switch op {
-        case "+": return checked(l.addingReportingOverflow(r))
-        case "-": return checked(l.subtractingReportingOverflow(r))
-        case "*": return checked(l.multipliedReportingOverflow(by: r))
-        case "/": return r == 0 ? nil : checked(l.dividedReportingOverflow(by: r))
-        case "%": return r == 0 ? nil : checked(l.remainderReportingOverflow(dividingBy: r))
-        case "&+": return .int(l &+ r)
-        case "&-": return .int(l &- r)
-        case "&*": return .int(l &* r)
-        case "<<": return r >= 0 && r < 64 ? .int(l << r) : nil
-        case ">>": return r >= 0 && r < 64 ? .int(l >> r) : nil
-        case "&": return .int(l & r)
-        case "|": return .int(l | r)
-        case "^": return .int(l ^ r)
-        default: return nil
-        }
+        if ints.count == 1 { return op == "neg" ? l.negated(pointerBits: 64).flatMap { ConstArgValue($0) } : nil }
+        guard let binary = BinaryOp(rawValue: op) else { return nil }
+        return l.applying(binary, ints[1], pointerBits: 64).flatMap { ConstArgValue($0) }
     }
 
     public func substituting(_ subst: [SymbolID: TypeArg]) -> ConstArgValue {
@@ -138,8 +139,8 @@ public indirect enum ConstArgValue: Hashable, Sendable, CustomStringConvertible 
         case .param(let symbol):
             if case .const(let value) = subst[symbol] { return value }
             return self
-        case .op(let op, let operands):
-            return .applying(op, operands.map { $0.substituting(subst) }) ?? .unevaluated("overflow")
+        case .op(let op, let kind, let operands):
+            return .applying(op, kind, operands.map { $0.substituting(subst) }) ?? .unevaluated("overflow")
         default:
             return self
         }
@@ -159,7 +160,7 @@ public indirect enum ConstArgValue: Hashable, Sendable, CustomStringConvertible 
         case .uint(let v): return "\(v)"
         case .bool(let b): return b ? "true" : "false"
         case .param(let sym): return "const#\(sym.rawValue)"
-        case .op(let op, let operands):
+        case .op(let op, _, let operands):
             return operands.count == 1 ? "-\(operands[0])" : "(\(operands.map(\.description).joined(separator: " \(op) ")))"
         case .unevaluated(let s): return s
         case .list(let values): return "[\(values.map(\.description).joined(separator: ", "))]"
