@@ -265,23 +265,25 @@ public enum MemberResolution: Hashable, Sendable {
     case enumCase(SymbolID, index: Int)
     case constant(SymbolID)           // associated or module constant
     case moduleMember(SymbolID)
-    case builtin(BuiltinMember)       // count, rawValue, to, span, take, atomic and pointer operations, ...
+    case builtin(String)            // count, rawValue, to, span, take, atomic and pointer operations, ...
 }
 public struct CallInfo: Sendable {
     public enum Callee: Sendable {
-        case function(SymbolID), requirementOrMethod(SymbolID), enumCase(SymbolID, index: Int)
-        case construction(TypeID), value(TypeID), builtin(BuiltinMember)
+        case function(SymbolID), method(SymbolID), enumCase(SymbolID, index: Int)
+        case construction(TypeID), value(TypeID), builtin(String)
     }
-    public enum Argument: Sendable { case written(Int), defaulted, variadic([Int]) }
+    public enum Argument: Sendable { case written(Int), defaulted, omitted }   // omitted: an empty `...`
     public let callee: Callee
     public let substitution: [SymbolID: TypeArg]   // owner's and own parameters, rows and error sets too
     public let parameters: [Argument]              // one for each parameter or field, in order
+    public let variadic: [Int]                     // written arguments beyond the parameters
     public let signature: TypeID                   // the instantiated function type
 }
 public struct Coercion: Sendable {
     public enum Step: Sendable { case wrapOptional, formDyn, viewMutSpanAsSpan, functionValue }
     public let source: TypeID, target: TypeID
     public let steps: [Step]                       // innermost first
+    // A literal's source has no width: it takes what is left of target under the steps.
 }
 public struct PatternBinding: Sendable {
     public let type: TypeID
@@ -294,6 +296,7 @@ public struct Capture: Sendable {                  // in the order the body firs
     public let isMutated: Bool, isMoved: Bool
 }
 
+// All of them are in `TypedProgram.lowering`, a `LoweringTables`.
 public let names: [FileID: [ExprID: NameResolution]]
 public let members: [FileID: [ExprID: MemberResolution]]
 public let calls: [FileID: [ExprID: CallInfo]]          // keyed by the callee expression
@@ -301,6 +304,8 @@ public let conversions: [FileID: [ExprID: Coercion]]
 public let patternBindings: [FileID: [PatternID: PatternBinding]]
 public let patternReferences: [FileID: [PatternID: PatternReference]]
 public let closureCaptures: [FileID: [ExprID: [Capture]]]
+public let instantiations: [FileID: [ExprID: [SymbolID: TypeArg]]]  // generic functions named or bracketed
+public let capturedRows: [FileID: [ExprID: [TypeID]]]               // `using (...)` of a closure head
 ```
 
 Already exported and used as they are: `exprTypes`, `declaredTypes`, `constantNames`, `staticNames`, `iteratorLoops`, `catchTypes`, `calleeFuncSymbols`, `boundCapabilities`, `trappingStores`, `symbols.conformances`.

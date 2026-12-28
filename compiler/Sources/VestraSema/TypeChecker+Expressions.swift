@@ -32,6 +32,7 @@ extension TypeChecker {
         }
         exprTypes[currentFile]?[exprID] = ty
         if let expected, changesShape(ty, to: expected) { coercions[currentFile, default: [:]][exprID] = expected }
+        if let expected { noteConversion(exprID, from: ty, to: expected) }
         requireNoFloat(ty, at: currentAST.arena[exprID].span)
         return ty
     }
@@ -137,7 +138,7 @@ extension TypeChecker {
             return instantiatedFunctionValue(exprID, resolved, expected: expected, at: node.span) ?? resolved
 
         case .implicitMember(let name):
-            return resolveImplicitMember(name, expected: expected, at: node.span)
+            return resolveImplicitMember(name, exprID: exprID, expected: expected, at: node.span)
 
         case .member(let baseExpr, let name):
             defer { requireRawMemoryForUnion(exprID, baseExpr, at: node.span) }
@@ -146,7 +147,10 @@ extension TypeChecker {
                 diagnostics.error(.typeMismatch, "a `@thread_local static` is reached only by `\(local.info.name).access(f)` (§4.3)", at: node.span)
                 return types.errorType
             }
-            if let module = fullModuleName(baseExpr, name) { return types.intern(.module(module)) }
+            if let module = fullModuleName(baseExpr, name) {
+                tables.names[currentFile, default: [:]][exprID] = .module(module)
+                return types.intern(.module(module))
+            }
             let found = checkMemberAccess(exprID: exprID, baseExpr: baseExpr, name: name, isOptionalChain: false, at: node.span)
             return caseWithoutPayload(found, exprID: exprID, expected: expected, at: node.span)
 
@@ -356,6 +360,7 @@ extension TypeChecker {
             let savedBrandScope = genericScope
             for skolem in freshSkolems { genericScope[symbols.name(of: skolem)] = skolem }
             captureStack.append([:])
+            captureOrder.append([:])
             mutatedCaptureStack.append([:])
             movedCaptureStack.append([])
             scopeDepthAtClosure.append(scopes.count)
@@ -404,8 +409,10 @@ extension TypeChecker {
             }
             activeCapabilities = Dictionary(expectedRow.map { ($0.cap, $0.isInout) }, uniquingKeysWith: { $0 || $1 })
             // `using (...)` in the head captures capabilities of the place it is written.
+            var capturedRow: [TypeID] = []
             for item in head?.capturedRow ?? [] {
                 let cap = resolveType(item.type)
+                capturedRow.append(cap)
                 let at = currentAST.arena[item.type].span
                 if !isExpectedNonescaping {
                     diagnostics.error(.rowCapture, "only a closure passed to a `nonescaping` parameter can capture a row", at: at)
@@ -491,6 +498,11 @@ extension TypeChecker {
             let movedCaptures = movedCaptureStack.popLast() ?? []
             activeSkolems = savedSkolems
             genericScope = savedBrandScope
+            let firstNamed = captureOrder.popLast() ?? [:]
+            tables.closureCaptures[currentFile, default: [:]][exprID] = captures
+                .sorted { (firstNamed[$0.key] ?? 0, $0.key) < (firstNamed[$1.key] ?? 0, $1.key) }
+                .map { Capture(name: $0.key, type: $0.value.type, isMutated: mutatedCaptures[$0.key] != nil, isMoved: movedCaptures.contains($0.key)) }
+            tables.capturedRows[currentFile, default: [:]][exprID] = capturedRow
 
             // Check brand escape: closure result type cannot mention its own skolem brands (§7.4).
             if !freshSkolems.isEmpty {
@@ -732,6 +744,7 @@ extension TypeChecker {
         unifyGeneric(pattern: generic, concrete: expected, genericParams: Set(f.genericParams.map(\.symbol)), subst: &subst)
         guard f.genericParams.allSatisfy({ subst[$0.symbol] != nil }) else { return nil }
         pendingGenericFunc[exprID] = nil
+        tables.instantiations[currentFile, default: [:]][exprID] = subst
         verifyGenericBounds(params: f.genericParams, subst: subst, at: span)
         checkPredicates(f.wherePredicates, in: f.declFileID, params: f.genericParams, subst: subst, at: span)
         genericCalls.append(GenericCall(callee: symbol, arguments: subst, span: span))
@@ -743,13 +756,19 @@ extension TypeChecker {
     }
 
     func resolveIdentExpr(_ name: String, exprID: ExprID, at span: SourceSpan) -> TypeID {
+        func resolves(_ resolution: NameResolution) { tables.names[currentFile, default: [:]][exprID] = resolution }
         if let local = lookupLocal(name, at: span) {
+            resolves(.local(name))
             return local.type
         }
         if let gpSym = genericScope[name] {
             switch symbols[gpSym] {
-            case .genericConstParam(_, let ty): return ty
-            case .genericTypeParam: return types.metatype(types.intern(.typeParam(gpSym)))
+            case .genericConstParam(_, let ty):
+                resolves(.constParameter(gpSym))
+                return ty
+            case .genericTypeParam:
+                resolves(.typeParameter(gpSym))
+                return types.metatype(types.intern(.typeParam(gpSym)))
             default: break
             }
         }
@@ -762,15 +781,19 @@ extension TypeChecker {
                     at: span
                 )
             }
+            resolves(.symbol(sym))
             return valueTypeOfSymbol(sym, exprID: exprID)
         }
         if let modID = importedModule(name, at: span) {
+            resolves(.module(modID))
             return types.intern(.module(modID))
         }
         if let prim = PrimitiveKind(rawValue: name) {
+            resolves(.primitiveType(prim))
             return types.metatype(types.primitive(prim))
         }
         if let sym = symbols[symbols.coreModuleID].members[name] {
+            resolves(.symbol(sym))
             return valueTypeOfSymbol(sym, exprID: exprID)
         }
         diagnostics.error(.noMember, "cannot find `\(name)` in scope", at: span)
@@ -804,6 +827,7 @@ extension TypeChecker {
             let protoTy = types.intern(.nominal(sym, []))
             useWhileInferring(protoTy)
             if activeCapabilities[protoTy] != nil {
+                tables.names[currentFile, default: [:]][exprID] = .capability(protoTy)
                 return types.intern(.dynBound([protoTy]))
             }
             return types.metatype(protoTy)
@@ -812,6 +836,7 @@ extension TypeChecker {
             // is its value (§8.1).
             let own = types.intern(.nominal(sym, []))
             useWhileInferring(own)
+            if activeCapabilities[own] != nil { tables.names[currentFile, default: [:]][exprID] = .capability(own) }
             return activeCapabilities[own] != nil ? own : types.metatype(own)
         case .struct, .enum:
             return types.metatype(types.intern(.nominal(sym, [])))
@@ -848,7 +873,7 @@ extension TypeChecker {
         }
     }
 
-    func resolveImplicitMember(_ name: String, expected: TypeID?, at span: SourceSpan) -> TypeID {
+    func resolveImplicitMember(_ name: String, exprID: ExprID, expected: TypeID?, at span: SourceSpan) -> TypeID {
         guard let exp = expected else {
             diagnostics.error(.typeMismatch, "cannot infer enum type for `.\(name)` without context", at: span)
             return types.errorType
@@ -859,6 +884,7 @@ extension TypeChecker {
                 if !found.payloads.isEmpty {
                     diagnostics.error(.typeMismatch, "`.\(name)` takes \(found.payloads.count) value(s): write them (§6.2)", at: span)
                 }
+                noteImplicitCase(exprID, sym, name)
                 return target
             }
             diagnostics.error(.noMember, "enum `\(e.name)` has no case `.\(name)`", at: span)
@@ -896,6 +922,7 @@ extension TypeChecker {
         }
 
         let memberTy = lookupMember(on: baseTy, name: name, exprID: exprID, at: span)
+        if memberTy != types.errorType { noteMember(exprID, of: baseTy, name: name) }
         return isOptionalChain ? types.optional(memberTy) : memberTy
     }
 

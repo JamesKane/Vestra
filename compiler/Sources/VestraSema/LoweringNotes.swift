@@ -1,0 +1,143 @@
+import VestraCore
+import VestraSyntax
+
+// Recording what code generation reads (`LoweringTables`). Nothing here judges a
+// program.
+extension TypeChecker {
+    /// `from` is used where `to` is expected.
+    func noteConversion(_ expr: ExprID, from source: TypeID, to target: TypeID) {
+        let isLiteral = source == types.intLiteralType || source == types.floatLiteralType
+        let steps = conversionSteps(from: source, to: target)
+        guard !steps.isEmpty || isLiteral && target != source && target != types.errorType else { return }
+        tables.conversions[currentFile, default: [:]][expr] = Coercion(source: source, target: target, steps: steps)
+    }
+
+    private func conversionSteps(from source: TypeID, to target: TypeID) -> [Coercion.Step] {
+        if source == target || source == types.errorType || source == types.neverType { return [] }
+        switch types[target] {
+        case .dynBound:
+            if case .dynBound = types[source] { return [] }
+            return [.formDyn]
+        case .optional(let inner):
+            if case .optional = types[source] { return [] }
+            return conversionSteps(from: source, to: inner) + [.wrapOptional]
+        case .nominal(let sym, _) where sym == symbols.spanSym:
+            if case .nominal(let from, _) = types[source], from == symbols.mutSpanSym { return [.viewMutSpanAsSpan] }
+            return []
+        case .function(let traits, _, let isNonescaping, _, _, _, _, _):
+            // Any other function type is a bound, which no value has (§7.2).
+            guard isNonescaping || traits.contains(.pointer) else { return [] }
+            switch types[source] {
+            case .function, .closure: return [.functionValue]
+            default: return []
+            }
+        default:
+            return []
+        }
+    }
+
+    /// What `base.name` turned out to be. It mirrors the order of `lookupMember`.
+    func noteMember(_ expr: ExprID, of base: TypeID, name: String) {
+        tables.members[currentFile, default: [:]][expr] = resolvedMember(expr, of: base, name: name)
+    }
+
+    private func resolvedMember(_ expr: ExprID, of base: TypeID, name: String) -> MemberResolution {
+        func called() -> MemberResolution? {
+            guard let symbol = calleeFuncSymbol[expr], case .func(let f) = symbols[symbol] else { return nil }
+            return f.isStatic ? .staticMethod(symbol) : .method(symbol)
+        }
+        var isStaticAccess = false
+        var type = base
+        switch types[base] {
+        case .module(let module):
+            return symbols[module].members[name].map { .moduleMember($0) } ?? .builtin(name)
+        case .metatype(let inner):
+            isStaticAccess = true
+            type = inner
+        default:
+            break
+        }
+        if case .nominal(let owner, _) = types[type] {
+            switch symbols[owner] {
+            case .struct(let s):
+                if isStaticAccess {
+                    if let method = s.staticMethods[name] { return .staticMethod(method) }
+                    if let constant = s.consts[name] { return .constant(constant) }
+                }
+                // Also through the name of a capability in scope (§8.1).
+                if let index = s.fields.firstIndex(where: { $0.name == name }) { return .field(owner: owner, index: index) }
+                if let method = s.methods[name] { return .method(method) }
+            case .enum(let e):
+                if isStaticAccess {
+                    if let index = e.cases.firstIndex(where: { $0.name == name }) { return .enumCase(owner, index: index) }
+                    if let method = e.staticMethods[name] { return .staticMethod(method) }
+                    if let constant = e.consts[name] { return .constant(constant) }
+                } else if let method = e.methods[name] {
+                    return .method(method)
+                }
+            default:
+                break
+            }
+        }
+        return called() ?? .builtin(name)
+    }
+
+    func noteImplicitCase(_ expr: ExprID, _ owner: SymbolID, _ name: String) {
+        guard case .enum(let e) = symbols[owner], let index = e.cases.firstIndex(where: { $0.name == name }) else { return }
+        tables.members[currentFile, default: [:]][expr] = .enumCase(owner, index: index)
+    }
+
+    /// The callee without the arguments written in brackets.
+    private func bare(_ callee: ExprID) -> ExprID {
+        if case .bracketApply(let inner, _) = currentAST.arena[callee].kind { return inner }
+        return callee
+    }
+
+    func builtinCallee(_ callee: ExprID) -> CallInfo.Callee {
+        if case .builtin(let name)? = tables.members[currentFile]?[bare(callee)] { return .builtin(name) }
+        // `volatileLoad` and `volatileStore` are named as functions are.
+        if let symbol = calleeFuncSymbol[bare(callee)] { return .function(symbol) }
+        if case .local(let name)? = tables.names[currentFile]?[bare(callee)] { return .builtin(name) }
+        return .builtin("")
+    }
+
+    func noteCall(
+        _ expr: ExprID, _ callee: CallInfo.Callee, substitution: [SymbolID: TypeArg] = [:],
+        parameters: [CallInfo.Argument], variadic: [Int] = [], signature: TypeID
+    ) {
+        tables.calls[currentFile, default: [:]][expr] = CallInfo(
+            callee: callee, substitution: substitution, parameters: parameters, variadic: variadic, signature: signature)
+    }
+
+    /// A call of a function, a method, a case or a function value.
+    func noteFunctionCall(
+        _ expr: ExprID, _ signature: TypeID, args: [CallArg], slots: [Int],
+        function: FuncSymbol?, substitution: [SymbolID: TypeArg]
+    ) {
+        guard case .function(_, _, _, _, let params, _, _, _) = types[callableSignature(signature)] else { return }
+        var all = substitution
+        if let explicit = tables.instantiations[currentFile]?[expr] { all.merge(explicit) { inferred, _ in inferred } }
+
+        let callee: CallInfo.Callee
+        switch tables.members[currentFile]?[bare(expr)] {
+        case .enumCase(let owner, let index): callee = .enumCase(owner, index: index)
+        case .builtin(let name): callee = .builtin(name)
+        default:
+            if let symbol = calleeFuncSymbol[expr] ?? calleeFuncSymbol[bare(expr)], function != nil {
+                callee = function?.ownerType == nil ? .function(symbol) : .method(symbol)
+            } else {
+                callee = .value(signature)
+            }
+        }
+        let written = Dictionary(slots.enumerated().map { ($0.element, $0.offset) }) { first, _ in first }
+        let parameters = params.indices.map { index -> CallInfo.Argument in
+            if let argument = written[index], argument < args.count { return .written(argument) }
+            if let function, index < function.params.count, function.params[index].hasDefault { return .defaulted }
+            return .omitted
+        }
+        noteCall(
+            expr, callee, substitution: all, parameters: parameters,
+            variadic: args.indices.filter { slots[$0] >= params.count },
+            signature: rules.substitute(signature, with: all))
+    }
+}

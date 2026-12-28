@@ -14,6 +14,9 @@ extension TypeChecker {
               let found = e.cases.first(where: { $0.name == name }), !found.payloads.isEmpty else { return nil }
         let subst = rules.buildSubstitution(params: e.genericParams, args: targs)
         exprTypes[currentFile, default: [:]][calleeExpr] = target
+        noteImplicitCase(calleeExpr, sym, name)
+        noteCall(calleeExpr, .enumCase(sym, index: e.cases.firstIndex { $0.name == name } ?? 0),
+                 parameters: args.indices.map { .written($0) }, signature: target)
         if args.count != found.payloads.count {
             diagnostics.error(.typeMismatch, "`.\(name)` takes \(found.payloads.count) value(s), found \(args.count)", at: span)
         }
@@ -70,6 +73,9 @@ extension TypeChecker {
 
         // Special built-in calls
         if let special = pendingBuiltinCalls[calleeExpr] {
+            if case .none = special {} else {
+                noteCall(calleeExpr, builtinCallee(calleeExpr), parameters: args.indices.map { .written($0) }, signature: calleeTy)
+            }
             switch special {
             case .numericConvert(let targetTy):
                 if targetTy == nil {
@@ -190,7 +196,9 @@ extension TypeChecker {
 
         // Type construction / numeric literal typing: `UInt8(0)`, `Point(x: 1, y: 2)`, `RawCell(0)`
         if case .metatype(let constructedTy) = types[calleeTy] {
-            return checkTypeConstruction(constructedTy, args: args, expected: expected, at: span)
+            let built = checkTypeConstruction(constructedTy, args: args, expected: expected, at: span)
+            noteCall(calleeExpr, .construction(built), parameters: args.indices.map { .written($0) }, signature: calleeTy)
+            return built
         }
 
         // Regular function / method / closure call
@@ -507,6 +515,7 @@ extension TypeChecker {
         for (i, argTy) in argTypes.sorted(by: { $0.key < $1.key }) {
             let finalParamTy = rules.substitute(fnParams[slots[i]].type, with: inferredSubst)
             checkAssignable(from: argTy, to: finalParamTy, at: args[i].span)
+            noteConversion(args[i].expr, from: argTy, to: finalParamTy)
             checkFunctionValueViewBounds(exprID: args[i].expr, targetType: finalParamTy, at: args[i].span)
         }
 
@@ -590,7 +599,8 @@ extension TypeChecker {
             }
         }
 
-        noteGenericCall(calleeExpr, inferredSubst, at: span)
+        let substitution = noteGenericCall(calleeExpr, inferredSubst, at: span)
+        noteFunctionCall(calleeExpr, signature, args: args, slots: slots, function: funcInfo, substitution: substitution)
         if let f = funcInfo, let callee = calleeFuncSymbol[calleeExpr] {
             for (index, arg) in args.enumerated() where index < slots.count && slots[index] < f.params.count {
                 guard case .someBound(_, nil) = types[f.params[slots[index]].type],
@@ -1141,9 +1151,9 @@ extension TypeChecker {
     }
 
     /// What the parameters of the callee, and of the type it is a member of, stand for.
-    private func noteGenericCall(_ calleeExpr: ExprID, _ inferred: [SymbolID: TypeArg], at span: SourceSpan) {
-        guard let callee = calleeFuncSymbol[calleeExpr] else { return }
+    private func noteGenericCall(_ calleeExpr: ExprID, _ inferred: [SymbolID: TypeArg], at span: SourceSpan) -> [SymbolID: TypeArg] {
         var arguments = inferred
+        guard let callee = calleeFuncSymbol[calleeExpr] else { return arguments }
         var target = calleeExpr
         if case .bracketApply(let inner, _) = currentAST.arena[target].kind { target = inner }
         if case .member(let receiver, _) = currentAST.arena[target].kind, var type = exprTypes[currentFile]?[receiver] {
@@ -1161,6 +1171,7 @@ extension TypeChecker {
         if !arguments.isEmpty {
             genericCalls.append(GenericCall(callee: callee, arguments: arguments, span: span))
         }
+        return arguments
     }
 
     /// A method with no parameters of its own is still made for each instantiation

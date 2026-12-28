@@ -49,7 +49,7 @@ extension TypeChecker {
         let node = currentAST.arena[patID]
         switch node.kind {
         case .path(let path):
-            bindPathPattern(path, type: type, at: node.span)
+            bindPathPattern(path, patID, type: type, at: node.span)
         case .inoutBinding(let inner):
             if !inInoutPattern {
                 diagnostics.error(.typeMismatch, "an `inout` binding belongs to `match inout`, `if inout`, `while inout` or `for inout` (§5.6)", at: node.span)
@@ -114,6 +114,8 @@ extension TypeChecker {
             var mutable = isMutable
             if case .letBinding = node.kind, inInoutPattern { mutable = false }
             bindLocal(name, type: type, isMutable: mutable, isOwned: bindsOwned)
+            tables.patternBindings[currentFile, default: [:]][patID] = PatternBinding(
+                type: type, isMutable: mutable, isOwned: bindsOwned, inInoutPattern: inInoutPattern)
             localFunctions[name] = nil
         case .tuple(let subpats):
             if case .tuple(let elemTys) = types[type] {
@@ -212,7 +214,7 @@ extension TypeChecker {
     }
 
     /// `Type.CONST`, `module.CONST` or `Enum.case` (§14).
-    private func bindPathPattern(_ path: DottedName, type: TypeID, at span: SourceSpan) {
+    private func bindPathPattern(_ path: DottedName, _ patID: PatternID, type: TypeID, at span: SourceSpan) {
         guard let name = path.parts.last else { return }
         let owner = DottedName(parts: Array(path.parts.dropLast()), span: path.span)
         var constant: SymbolID? = nil
@@ -223,7 +225,9 @@ extension TypeChecker {
             case .struct(let s):
                 constant = s.consts[name]
             case .enum(let e):
-                if let c = e.cases.first(where: { $0.name == name }) {
+                if let index = e.cases.firstIndex(where: { $0.name == name }) {
+                    let c = e.cases[index]
+                    tables.patternReferences[currentFile, default: [:]][patID] = .enumCase(sym, index: index)
                     if case .nominal(let scrutinee, _) = types[type], scrutinee == sym {
                         if !c.payloads.isEmpty {
                             diagnostics.error(.typeMismatch, "case `.\(name)` has a payload, which the pattern does not take", at: span)
@@ -244,6 +248,7 @@ extension TypeChecker {
             diagnostics.error(.noMember, "`\(path.parts.joined(separator: "."))` is not a constant or a case", at: span)
             return
         }
+        tables.patternReferences[currentFile, default: [:]][patID] = .constant(constant)
         checkVisibility(of: constant, name: name, at: span)
         checkAssignable(from: c.type, to: type, at: span)
     }
@@ -323,13 +328,16 @@ extension TypeChecker {
         caseReferences[currentFile, default: []].insert(patID)
         let target = unwrapOptionalIfNeeded(type)
         if case .nominal(let sym, _) = types[target], case .enum(let e) = symbols[sym],
-           let found = e.cases.first(where: { $0.name == name }) {
+           let index = e.cases.firstIndex(where: { $0.name == name }) {
+            let found = e.cases[index]
+            tables.patternReferences[currentFile, default: [:]][patID] = .enumCase(sym, index: index)
             if !found.payloads.isEmpty {
                 diagnostics.error(.typeMismatch, "`.\(name)` carries a payload, which the pattern must list", at: span)
             }
             return
         }
         if lookupLocal(name) == nil, let sym = symbols[currentModule].members[name], case .const(let c) = symbols[sym] {
+            tables.patternReferences[currentFile, default: [:]][patID] = .constant(sym)
             checkAssignable(from: c.type, to: type, at: span)
             return
         }

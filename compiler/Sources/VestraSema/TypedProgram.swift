@@ -81,6 +81,8 @@ public struct ProtocolComptimeCheck: Sendable {
 /// Side-table output of semantic analysis (Phase 2+), consumed by Comptime (Phase 4) and VIL (Phase 5).
 public final class TypedProgram {
     public var predicateObligations: [PredicateObligation] = []
+    /// What code generation reads of each expression and pattern.
+    public var lowering = LoweringTables()
     public var build = BuildInputs()
     /// The files `embedBytes` and `embedSize` name, by path.
     public var embedded: [String: [UInt8]] = [:]

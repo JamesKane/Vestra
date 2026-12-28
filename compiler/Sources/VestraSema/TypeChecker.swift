@@ -255,6 +255,9 @@ public final class TypeChecker {
     var typingConsts: Set<SymbolID> = []
     var constCycles: [(symbol: SymbolID, span: SourceSpan)] = []
     var calleeFuncSymbol: [ExprID: SymbolID] = [:]
+    var tables = LoweringTables()
+    /// Where each enclosing closure first names each of its captures.
+    var captureOrder: [[String: UInt32]] = []
 
     public init(diagnostics: DiagnosticEngine, target: TargetConfig = .macOSArm64) {
         self.diagnostics = diagnostics
@@ -445,6 +448,7 @@ public final class TypeChecker {
             protocolComptimeChecks: protocolComptimeChecks
         )
         program.build = build
+        program.lowering = tables
         program.predicateObligations = predicateObligations
         program.embedded = embedded
         program.boundCapabilities = boundCapabilities

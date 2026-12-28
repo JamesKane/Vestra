@@ -441,6 +441,8 @@ extension TypeChecker {
                     for cIdx in 0..<captureStack.count {
                         if idx < scopeDepthAtClosure[cIdx] {
                             captureStack[cIdx][name] = (entry.type, span)
+                            let start = span.start
+                            if captureOrder[cIdx][name].map({ start < $0 }) ?? true { captureOrder[cIdx][name] = start }
                         }
                     }
                 }
