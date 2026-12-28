@@ -1,0 +1,40 @@
+// stdout: 1
+// stdout: 2
+// stdout: 3
+// stdout: 101
+// stdout: 2
+// stdout: 103
+// stdout: 4
+// stdout: 105
+module iterators
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+struct Count { var n: Int; let end: Int }
+extension Count: Iterator {
+    type Element = Int
+    inout func next() -> Int? { if self.n >= self.end { return nil }; self.n += 1; self.n }
+}
+struct Tag { let n: Int; deinit { line(900 + self.n) } }
+func main() {
+    for x in Count(n: 0, end: 3) { line(x) }
+    var buf = [1, 2, 3, 4, 5]
+    for c in buf.mutSpan().chunks(2) { c[0] += 100 }
+    for x in buf { line(x) }
+}

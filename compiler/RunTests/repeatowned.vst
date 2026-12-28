@@ -1,0 +1,28 @@
+// stdout: 19
+module repeatowned
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+struct Slot { var n: Int; var lock: Atomic[UInt32] }
+extension Slot { static func empty() -> Slot { Slot(n: 7, lock: Atomic[UInt32](0)) } }
+func main() {
+    var a: [4]Slot = [Slot.empty(); 4]
+    a[2].n += 1
+    line(a[0].n + a[2].n + a.count)
+}

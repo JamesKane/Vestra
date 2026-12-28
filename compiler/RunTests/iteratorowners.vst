@@ -1,0 +1,66 @@
+// stdout: 1
+// stdout: 901
+// stdout: 902
+// stdout: 903
+// stdout: 3
+// stdout: 8
+// stdout: 908
+// stdout: 9
+// stdout: 909
+// stdout: 4
+// stdout: 3
+// stdout: 2
+// stdout: 0
+// stdout: 40
+module iteratorowners
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+struct Tag { let n: Int; deinit { line(900 + self.n) } }
+struct Tags { var n: Int; let end: Int }
+extension Tags: Iterator {
+    type Element = Tag
+    inout func next() -> Tag? { if self.n >= self.end { return nil }; self.n += 1; Tag(n: self.n) }
+}
+struct Count { var n: Int; let end: Int }
+extension Count: Iterator {
+    type Element = Int
+    inout func next() -> Int? { if self.n >= self.end { return nil }; self.n += 1; self.n }
+}
+func main() {
+    var t = Tags(n: 0, end: 4)
+    for x in t { if x.n == 2 { continue }; if x.n == 3 { break }; line(x.n) }
+    line(t.n)
+    for x in Tags(n: 7, end: 9) { line(x.n) }
+    pieces()
+}
+func pieces() {
+    var c = Count(n: 0, end: 10)
+    for x in c { if x == 3 { break } }
+    for x in c { line(x); break }
+    cut()
+}
+func cut() {
+    var buf = [1, 2, 3, 4, 5]
+    var pieces = buf.mutSpan().chunks(3)
+    if let a = pieces.next() { line(a.count) }
+    if let b = pieces.next() { line(b.count); var d = b; d[0] = 40 }
+    if let z = pieces.next() { line(z.count) } else { line(0) }
+    line(buf[3])
+}

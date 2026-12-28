@@ -322,12 +322,21 @@ extension FunctionBuilder {
             store(.aggregate(type(of: expr), case: nil, parts), &self)
 
         case .arrayRepeat(let value, _):
-            guard let array = properties.array(type(of: expr)), properties.isCopyable(array.element),
-                  !properties.needsDrop(array.element) else {
+            guard let array = properties.array(type(of: expr)) else {
                 throw Unlowered(span: span, what: "repeating a value that is not copied")
             }
-            let element = try operand(value)
-            store(.repeatElement(element, count: array.count), &self)
+            if properties.isCopyable(array.element) && !properties.needsDrop(array.element) {
+                let element = try operand(value)
+                store(.repeatElement(element, count: array.count), &self)
+                return
+            }
+            // What is not copied is evaluated anew for each element (§11). It
+            // could be evaluated at compile time, so no element depends on another.
+            guard array.count <= 1024 else {
+                throw Unlowered(span: span, what: "repeating a value that is not copied more than 1024 times")
+            }
+            let parts = try (0..<array.count).map { _ in try consume(value) }
+            store(.aggregate(type(of: expr), case: nil, parts), &self)
 
         case .bitCast(let value, _):
             let source = try operand(value)

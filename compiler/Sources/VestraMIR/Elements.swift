@@ -141,10 +141,144 @@ extension FunctionBuilder {
             emit(.assign(.local(first), .makeView(data: elements, count: .copy(.local(at)))), span)
             emit(.assign(.local(second), .makeView(data: elements.appending(.element(at)), count: .copy(.local(rest)))), span)
             emit(.assign(result, .aggregate(target, case: nil, [.copy(.local(first)), .copy(.local(second))])), span)
+        case .chunks:
+            let whole = type(of: base)
+            guard let view = properties.span(whole), args.count == 1 else { return false }
+            let place = try materialize(base)
+            let size = try indexValue(args[0].expr)
+            try require(.gt, .copy(.local(size)), constant(0), .splitRange, span)
+            let pointer = types.intern(.nominal(symbols.mutPtrSym, [.type(view.element)]))
+            let elements = addressTemporary(data(of: place, element: view.element, span), writable: true, span)
+            let data = scratch(pointer, span), length = scratch(indexType, span)
+            emit(.assign(.local(data), .reinterpret(.copy(.local(elements)), pointer)), span)
+            emit(.assign(.local(length), .length(place)), span)
+            let parts = chunksParts(view.element)
+            let made = scratch(parts, span)
+            emit(.assign(.local(made), .aggregate(parts, case: nil, [.copy(.local(data)), .copy(.local(length)), .copy(.local(size))])), span)
+            emit(.assign(result, .reinterpret(.copy(.local(made)), target)), span)
+        case .next:
+            guard let element = chunksElement(type(of: base)) else { return false }
+            guard let chunks = try self.place(of: base) else { throw Unlowered(span: span, what: "`next` of this") }
+            try nextChunk(chunks, element: element, target, into: result, span)
         default:
             return false
         }
         return true
+    }
+
+    /// The element of a `MutChunks[T]`.
+    func chunksElement(_ type: TypeID) -> TypeID? {
+        guard case .nominal(let sym, let args) = types[type], sym == symbols.mutChunksSym,
+              case .type(let element)? = args.first else { return nil }
+        return element
+    }
+
+    /// What a `MutChunks` holds: where what is left begins, how much that is,
+    /// and the size of a piece.
+    private func chunksParts(_ element: TypeID) -> TypeID {
+        let pointer = types.intern(.nominal(symbols.mutPtrSym, [.type(element)]))
+        return types.intern(.tuple([pointer, indexType, indexType]))
+    }
+
+    /// The next piece of `chunks`, or `nil`, put in `result` of type `target`.
+    private mutating func nextChunk(
+        _ chunks: MIRPlace, element: TypeID, _ target: TypeID, into result: MIRPlace, _ span: SourceSpan
+    ) throws {
+        let parts = chunksParts(element)
+        let whole = addressTemporary(chunks, writable: true, span)
+        let held = newLocal(.address(parts, writable: true), .temporary, span)
+        emit(.assign(.local(held), .reinterpret(.copy(.local(whole)), parts)), span)
+        let data = MIRPlace(.pointee(held), [.tupleElement(0)]), rest = MIRPlace(.pointee(held), [.tupleElement(1)])
+        let size = MIRPlace(.pointee(held), [.tupleElement(2)])
+        let more = scratch(types.boolType, span)
+        emit(.assign(.local(more), .binary(.gt, .copy(rest), .constant(.int(0, indexType)), mode: .wrapping)), span)
+        let some = newBlock(span), none = newBlock(span), after = newBlock(span)
+        terminate(.branch(.copy(.local(more)), then: some, else: none))
+        current = some
+        let count = scratch(indexType, span), short = scratch(types.boolType, span)
+        emit(.assign(.local(count), .use(.copy(size))), span)
+        emit(.assign(.local(short), .binary(.lt, .copy(rest), .copy(size), mode: .wrapping)), span)
+        let last = newBlock(span), taken = newBlock(span)
+        terminate(.branch(.copy(.local(short)), then: last, else: taken))
+        current = last
+        emit(.assign(.local(count), .use(.copy(rest))), span)
+        go(to: taken)
+        let elements = newLocal(.address(element, writable: true), .temporary, span)
+        emit(.assign(.local(elements), .reinterpret(.copy(data), element)), span)
+        let piece = types.intern(.nominal(symbols.mutSpanSym, [.type(element)]))
+        let view = scratch(piece, span)
+        emit(.assign(.local(view), .makeView(data: MIRPlace(.pointee(elements)), count: .copy(.local(count)))), span)
+        let following = addressTemporary(MIRPlace(.pointee(elements), [.element(count)]), writable: true, span)
+        emit(.assign(data, .reinterpret(.copy(.local(following)), properties.type(of: data, in: f))), span)
+        let left = scratch(indexType, span)
+        emit(.assign(.local(left), .binary(.sub, .copy(rest), .copy(.local(count)), mode: .wrapping)), span)
+        emit(.assign(rest, .use(.copy(.local(left)))), span)
+        emit(.assign(result, .aggregate(target, case: 1, [.copy(.local(view))])), span)
+        terminate(.goto(after))
+        current = none
+        emit(.assign(result, .aggregate(target, case: 0, [])), span)
+        go(to: after)
+    }
+
+    /// `for` over what has a `next`: each value is the loop's to keep (§7.5).
+    private mutating func lowerNextLoop(
+        label: String?, pattern: PatternID, iterable: ExprID, body: Block, span: SourceSpan
+    ) throws {
+        let whole = type(of: iterable)
+        let source = try materialize(iterable)
+        let item: TypeID
+        var method: (id: InstanceID, header: MIRFunction)? = nil
+        if let element = chunksElement(whole) {
+            item = types.intern(.nominal(symbols.mutSpanSym, [.type(element)]))
+        } else {
+            guard case .protocol(let iterator) = symbols[symbols.iteratorProtoSym],
+                  let requirement = iterator.methods["next"], case .func(let next) = symbols[requirement] else {
+                throw Unlowered(span: span, what: "`for` over this")
+            }
+            let target = try lowering.implementation(
+                of: requirement, next, protocol: symbols.iteratorProtoSym, for: whole, [:], span)
+            let id = lowering.instance(.function(target.symbol, target.arguments), span: span)
+            let header = lowering.out.functions[id]
+            guard case .optional(let inner) = types[header.result], header.parameters.count == 1,
+                  header.parameters[0].byPointer else { throw Unlowered(span: span, what: "`for` over this iterator") }
+            item = inner
+            method = (id, header)
+        }
+        let optional = types.optional(item)
+        let header = frames.count - 1
+        let head = newBlock(span), inside = newBlock(span), after = newBlock(span)
+        go(to: head)
+        // What a round leaves unbound goes with it, and its bindings are a block.
+        frames.append(Frame(isBlock: false))
+        let found = newLocal(.value(optional), .temporary, span)
+        if let method {
+            let address = addressTemporary(source, writable: true, span)
+            emit(.call(Call(callee: method.id, arguments: [.copy(.local(address))]), destination: .local(found)), span)
+        } else {
+            try nextChunk(source, element: chunksElement(whole)!, optional, into: .local(found), span)
+        }
+        let tag = scratch(types.intType, span), some = scratch(types.boolType, span)
+        emit(.assign(.local(tag), .discriminant(.local(found))), span)
+        emit(.assign(.local(some), .binary(.neq, .copy(.local(tag)), .constant(.int(0, types.intType)), mode: .wrapping)), span)
+        let ended = newBlock(span)
+        terminate(.branch(.copy(.local(some)), then: inside, else: ended))
+        current = ended
+        // `nil` ends without running anything.
+        emit(.dissolve(.local(found)), span)
+        terminate(.goto(after))
+        current = inside
+        let taken = temporary(item, span)
+        emit(.assign(.local(taken), .use(consumption(MIRPlace.local(found).appending(.payload(case: 1, field: 0))))), span)
+        emit(.dissolve(.local(found)), span)
+        frames.append(Frame(isBlock: true))
+        try bind(pattern, .local(taken), .owned)
+        loops.append(Loop(label: label, continueTo: head, breakTo: after, breakDepth: header + 1, continueDepth: header + 1))
+        try lowerBlock(body, into: nil)
+        loops.removeLast()
+        try leave(to: header + 1, span)
+        frames.removeLast(2)
+        terminate(.goto(head))
+        current = after
     }
 
     // MARK: - Loops over elements (§7.5)
@@ -154,6 +288,10 @@ extension FunctionBuilder {
     ) throws {
         let whole = type(of: iterable)
         let array = properties.array(whole), view = properties.span(whole)
+        if array == nil && view == nil && !isSink {
+            try lowerNextLoop(label: label, pattern: pattern, iterable: iterable, body: body, span: span)
+            return
+        }
         guard array != nil || view != nil && !isSink else { throw Unlowered(span: span, what: "`for` over this") }
         let cursor = scratch(indexType, span), end = scratch(indexType, span)
         emit(.assign(.local(cursor), .use(.constant(.int(0, indexType)))), span)
