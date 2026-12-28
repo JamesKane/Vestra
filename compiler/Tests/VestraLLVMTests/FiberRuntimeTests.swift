@@ -9,7 +9,137 @@ import VestraLLVM
 struct FiberRuntimeTests {
     private static let llvm = ProcessInfo.processInfo.environment["LLVM_BIN"] ?? "/opt/homebrew/opt/llvm/bin"
 
-    private func driver(_ runtime: FiberRuntime) -> String {
+    /// `probe(arg, f, seed, &result, floats)` sets every register that a callee
+    /// saves, calls `f(arg)` and counts those that came back changed.
+    private static let probe = """
+            .text
+            .p2align 2
+            .globl _probe
+        _probe:
+            stp x29, x30, [sp, #-192]!
+            mov x29, sp
+            stp x19, x20, [sp, #16]
+            stp x21, x22, [sp, #32]
+            stp x23, x24, [sp, #48]
+            stp x25, x26, [sp, #64]
+            stp x27, x28, [sp, #80]
+            stp d8, d9, [sp, #96]
+            stp d10, d11, [sp, #112]
+            stp d12, d13, [sp, #128]
+            stp d14, d15, [sp, #144]
+            stp x2, x3, [sp, #160]
+            str x4, [sp, #176]
+            add x19, x2, #1
+            add x20, x2, #2
+            add x21, x2, #3
+            add x22, x2, #4
+            add x23, x2, #5
+            add x24, x2, #6
+            add x25, x2, #7
+            add x26, x2, #8
+            add x27, x2, #9
+            add x28, x2, #10
+            cbz x4, 1f
+            add x9, x2, #11
+            fmov d8, x9
+            add x9, x2, #12
+            fmov d9, x9
+            add x9, x2, #13
+            fmov d10, x9
+            add x9, x2, #14
+            fmov d11, x9
+            add x9, x2, #15
+            fmov d12, x9
+            add x9, x2, #16
+            fmov d13, x9
+            add x9, x2, #17
+            fmov d14, x9
+            add x9, x2, #18
+            fmov d15, x9
+        1:  blr x1
+            ldp x2, x3, [sp, #160]
+            str x0, [x3]
+            mov x0, #0
+            add x9, x2, #1
+            cmp x19, x9
+            cinc x0, x0, ne
+            add x9, x2, #2
+            cmp x20, x9
+            cinc x0, x0, ne
+            add x9, x2, #3
+            cmp x21, x9
+            cinc x0, x0, ne
+            add x9, x2, #4
+            cmp x22, x9
+            cinc x0, x0, ne
+            add x9, x2, #5
+            cmp x23, x9
+            cinc x0, x0, ne
+            add x9, x2, #6
+            cmp x24, x9
+            cinc x0, x0, ne
+            add x9, x2, #7
+            cmp x25, x9
+            cinc x0, x0, ne
+            add x9, x2, #8
+            cmp x26, x9
+            cinc x0, x0, ne
+            add x9, x2, #9
+            cmp x27, x9
+            cinc x0, x0, ne
+            add x9, x2, #10
+            cmp x28, x9
+            cinc x0, x0, ne
+            ldr x4, [sp, #176]
+            cbz x4, 2f
+            add x9, x2, #11
+            fmov x10, d8
+            cmp x10, x9
+            cinc x0, x0, ne
+            add x9, x2, #12
+            fmov x10, d9
+            cmp x10, x9
+            cinc x0, x0, ne
+            add x9, x2, #13
+            fmov x10, d10
+            cmp x10, x9
+            cinc x0, x0, ne
+            add x9, x2, #14
+            fmov x10, d11
+            cmp x10, x9
+            cinc x0, x0, ne
+            add x9, x2, #15
+            fmov x10, d12
+            cmp x10, x9
+            cinc x0, x0, ne
+            add x9, x2, #16
+            fmov x10, d13
+            cmp x10, x9
+            cinc x0, x0, ne
+            add x9, x2, #17
+            fmov x10, d14
+            cmp x10, x9
+            cinc x0, x0, ne
+            add x9, x2, #18
+            fmov x10, d15
+            cmp x10, x9
+            cinc x0, x0, ne
+        2:
+            ldp x19, x20, [sp, #16]
+            ldp x21, x22, [sp, #32]
+            ldp x23, x24, [sp, #48]
+            ldp x25, x26, [sp, #64]
+            ldp x27, x28, [sp, #80]
+            ldp d8, d9, [sp, #96]
+            ldp d10, d11, [sp, #112]
+            ldp d12, d13, [sp, #128]
+            ldp d14, d15, [sp, #144]
+            ldp x29, x30, [sp], #192
+            ret
+
+        """
+
+    private func driver(_ runtime: FiberRuntime, floats: Bool) -> String {
         """
         #include <stdint.h>
         #include <stdio.h>
@@ -18,6 +148,7 @@ struct FiberRuntimeTests {
         void __vestra_pause(void *);
         void __vestra_fiber_entry(void);
         void __vestra_on_worker(void *, void (*)(void *), void *);
+        long probe(void *, void *, long, void **, long);
         static _Alignas(16) char stack[65536];
         static uintptr_t low = (uintptr_t)stack, high = (uintptr_t)stack + sizeof stack;
         static int failures;
@@ -30,7 +161,9 @@ struct FiberRuntimeTests {
             long a = *count + 10, b = a * 3, c = b * 5;
             for (int i = 0; i < 3; i++) {
                 __vestra_on_worker(count, thunk, rec);
-                __vestra_pause(rec);
+                void *unused;
+                check(probe(rec, (void *)__vestra_pause, 1000 + i, &unused, \(floats ? 1 : 0)) == 0,
+                      "the fiber's registers survive a pause");
                 check(on_fiber(), "resumed on the fiber");
             }
             check(a == 10 && b == 30 && c == 150, "locals survive");
@@ -48,7 +181,10 @@ struct FiberRuntimeTests {
             void *fiber = record;
             int resumes = 0;
             while (fiber) {
-                fiber = __vestra_resume(fiber);
+                void *next;
+                check(probe(fiber, (void *)__vestra_resume, 2000 + resumes, &next, \(floats ? 1 : 0)) == 0,
+                      "the resumer's registers survive the fiber");
+                fiber = next;
                 resumes++;
                 check(!fiber || fiber == record, "resume gives the record");
             }
@@ -87,8 +223,10 @@ struct FiberRuntimeTests {
         let assembly = folder.appendingPathComponent("r.s"), source = folder.appendingPathComponent("d.c")
         let binary = folder.appendingPathComponent("d")
         try runtime.assembly.write(to: assembly, atomically: true, encoding: .utf8)
-        try driver(runtime).write(to: source, atomically: true, encoding: .utf8)
-        let built = try run("/usr/bin/cc", ["-O1", assembly.path, source.path, "-o", binary.path])
+        try driver(runtime, floats: !noFloat).write(to: source, atomically: true, encoding: .utf8)
+        let probe = folder.appendingPathComponent("p.s")
+        try Self.probe.write(to: probe, atomically: true, encoding: .utf8)
+        let built = try run("/usr/bin/cc", ["-O1", assembly.path, probe.path, source.path, "-o", binary.path])
         #expect(built.0 == 0, "\(built.1)")
         let ran = try run(binary.path, [])
         #expect(ran.0 == 0, "\(ran.1)")

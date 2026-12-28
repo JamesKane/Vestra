@@ -1,4 +1,5 @@
-// trap: 70
+// trap: 73
+// stdout: 1
 // stdout: 1
 module fiber_trap
 
@@ -66,6 +67,8 @@ func drive(_ first: sink Fiber) -> Int {
 func body(_ n: Int) using Suspend {
     line(1)
     Fiber.pause()
+    // Nothing of the panic runs on this stack.
+    line(if intact() { 1 } else { 0 })
     var x = 9223372036854775807
     x += n
     line(x)
