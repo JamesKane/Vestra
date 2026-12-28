@@ -409,15 +409,16 @@ VIL has no drop instruction, so its drops are what these give once the state alo
 
 ## 9.11 Steps, and what finishes each
 
-**Run tests** are `compiler/RunTests/<name>.vst`, run by `compiler/RunTests/run.py`, which makes a package of each, with a `Vestra.toml` that names `<module>.main` and `panic = "abort"`, builds it for the host, runs it and compares what the header says:
+**Run tests** are `compiler/RunTests/<name>.vst`, run by `compiler/RunTests/run.py`, which builds each for the host as one file without a manifest, runs it and compares what the header says:
 
 ```text
-// exit: 0
-// stdout: 3 2 1
-// trap: overflow 12        (exit by abort; the line is checked)
+// exit: 3
+// stdout: 55              one header for each line
+// trap: 12                exit by abort; the line reported is checked
+// probes: large           this function's frame is touched in steps
 ```
 
-Output is through `@extern("C") putchar`. Every run test is also compiled for `aarch64-freestanding`, where a program has an `entry` and not a `main` (`main` and `panic = "abort"` are errors there, §13.2, so the manifest made for it has `entry` and `panic = "hang"`), and its object may have no undefined symbol beyond those the program declares and the §13 list. Every step keeps `swift test`, the conformance suite, the verifier and the event comparison green.
+Output is through `@extern("C") putchar`. Every run test is also compiled for `aarch64-freestanding` as a package, where a program has an `entry` and not a `main` (`main` and `panic = "abort"` are errors there, §13.2, so the manifest made for it has `entry` and `panic = "hang"`), and its object may have no undefined symbol beyond those the program declares and the §13 list. Every step keeps `swift test`, the conformance suite, the verifier and the event comparison green.
 
 | Step | Content | Exit criterion |
 |---|---|---|
