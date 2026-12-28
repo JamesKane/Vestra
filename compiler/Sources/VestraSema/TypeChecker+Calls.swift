@@ -73,8 +73,8 @@ extension TypeChecker {
 
         // Special built-in calls
         if let special = pendingBuiltinCalls[calleeExpr] {
-            if case .none = special {} else {
-                noteCall(calleeExpr, builtinCallee(calleeExpr), parameters: args.indices.map { .written($0) }, signature: calleeTy)
+            if case .none = special {} else if let callee = builtinCallee(calleeExpr) {
+                noteCall(calleeExpr, callee, parameters: args.indices.map { .written($0) }, signature: calleeTy)
             }
             switch special {
             case .numericConvert(let targetTy):

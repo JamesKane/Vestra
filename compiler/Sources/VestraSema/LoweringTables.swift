@@ -6,9 +6,26 @@ import VestraSyntax
 // Tables are per file, keyed by the file's own numbers, and what they hold is
 // written in terms of the generic parameters in scope.
 
+/// The members and operations the compiler knows. Closed: a name that is not
+/// here and resolves to nothing else is recorded as nothing, which the
+/// coverage test reports.
+public enum BuiltinMember: String, Hashable, Sendable {
+    case address, to, toWrapping, toChecked, toSaturating, mulAdd, addingChecked, subtractingChecked, multiplyingChecked, addingSaturating, subtractingSaturating, multiplyingSaturating, dividingChecked, remainderChecked, shiftedWrapping, str, count, bytes, baseAddress, laneEq, laneNe, laneLt, laneLe, laneGt, laneGe, sum, min, max, shuffle, span, mutSpan, take, put, replace, isNil, asFunction, kind, name, element, members, field, fields, cases, size, alignment, type, offset, bitOffset, bitSize, arch, os, endian, pointerBits, profile, has, option, load, store, initialize, loadUnaligned, storeUnaligned, byteOffset, cast, loadAs, pointer, get, split, chunks, next, unwrap, ptr, rawValue, mapError, withElement, withMutElement, compareExchange, compareExchangeWeak, exchange, fetchAdd, fetchAnd, fetchOr, fetchSub, fetchXor, of, fromAddress, typeOf, volatileLoad, volatileStore, raw, bitWidth, make, from
+}
+
+/// What declares a local: the pattern or statement, or the parameter's place.
+public enum BindingID: Hashable, Sendable {
+    case pattern(PatternID)
+    /// A `var x: T` without a value.
+    case declaration(StmtID)
+    /// Of the function being checked, the receiver first.
+    case parameter(Int)
+    case closureParameter(ExprID, Int)
+}
+
 /// What a name, written as an expression, stands for.
 public enum NameResolution: Hashable, Sendable {
-    case local(String)
+    case local(BindingID)
     case constParameter(SymbolID)
     case typeParameter(SymbolID)
     /// A function, static, constant, type, alias or protocol.
@@ -28,8 +45,7 @@ public enum MemberResolution: Hashable, Sendable {
     case enumCase(SymbolID, index: Int)
     case constant(SymbolID)
     case moduleMember(SymbolID)
-    /// A member the compiler knows, by name: `count`, `rawValue`, `to`, `span`.
-    case builtin(String)
+    case builtin(BuiltinMember)
 }
 
 /// A call, keyed by its callee expression.
@@ -42,8 +58,7 @@ public struct CallInfo: Sendable, Equatable {
         case construction(TypeID)
         /// A function value of this type.
         case value(TypeID)
-        /// An operation the compiler knows, by name.
-        case builtin(String)
+        case builtin(BuiltinMember)
     }
     public enum Argument: Sendable, Equatable {
         /// The position of the argument as written.
@@ -95,6 +110,7 @@ public enum PatternReference: Sendable, Equatable {
 
 /// What a closure captures.
 public struct Capture: Sendable, Equatable {
+    public let root: BindingID
     public let name: String
     public let type: TypeID
     public let isMutated: Bool

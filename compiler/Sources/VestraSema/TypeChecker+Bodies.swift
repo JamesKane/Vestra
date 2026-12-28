@@ -520,7 +520,7 @@ extension TypeChecker {
             if case .someBound(let bounds, nil) = types[type] {
                 type = types.intern(.someBound(bounds, of: OpaqueOrigin(function: symID, arguments: [], parameter: i)))
             }
-            bindLocal(p.name, type: type, isMutable: p.mode == .inout, isOwned: p.mode == .sink)
+            bindLocal(p.name, type: type, isMutable: p.mode == .inout, isOwned: p.mode == .sink, id: .parameter(i))
             if p.mode == .inout { readDynBindings.remove(p.name) }
             localFunctions[p.name] = .parameter(symID, i)
         }
@@ -1049,7 +1049,7 @@ extension TypeChecker {
             let declared = resolveType(typeExpr)
             declaredTypes[currentFile, default: [:]][stmtID] = declared
             requireUnbound(name, at: node.span)
-            bindLocal(name, type: declared, isMutable: isMutable)
+            bindLocal(name, type: declared, isMutable: isMutable, id: .declaration(stmtID))
             lateNames.append((scopes.count - 1, name))
             return types.unitType
 

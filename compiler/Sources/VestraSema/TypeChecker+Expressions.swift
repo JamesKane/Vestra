@@ -390,7 +390,7 @@ extension TypeChecker {
                     diagnostics.error(.typeMismatch, "nothing gives the type of `\(pName)`: write it (§7.4)", at: node.span)
                 }
                 requireUnbound(pName, at: node.span)
-                bindLocal(pName, type: pTy, isMutable: mode == .inout, isOwned: mode == .sink)
+                bindLocal(pName, type: pTy, isMutable: mode == .inout, isOwned: mode == .sink, id: .closureParameter(exprID, i))
                 if mode == .inout { readDynBindings.remove(pName) }
                 paramFnTypes.append(FnParamType(mode: mode, type: pTy))
             }
@@ -501,7 +501,7 @@ extension TypeChecker {
             let firstNamed = captureOrder.popLast() ?? [:]
             tables.closureCaptures[currentFile, default: [:]][exprID] = captures
                 .sorted { (firstNamed[$0.key] ?? 0, $0.key) < (firstNamed[$1.key] ?? 0, $1.key) }
-                .map { Capture(name: $0.key, type: $0.value.type, isMutated: mutatedCaptures[$0.key] != nil, isMoved: movedCaptures.contains($0.key)) }
+                .map { Capture(root: lookupLocal($0.key)?.id ?? .parameter(0), name: $0.key, type: $0.value.type, isMutated: mutatedCaptures[$0.key] != nil, isMoved: movedCaptures.contains($0.key)) }
             tables.capturedRows[currentFile, default: [:]][exprID] = capturedRow
 
             // Check brand escape: closure result type cannot mention its own skolem brands (§7.4).
@@ -758,7 +758,7 @@ extension TypeChecker {
     func resolveIdentExpr(_ name: String, exprID: ExprID, at span: SourceSpan) -> TypeID {
         func resolves(_ resolution: NameResolution) { tables.names[currentFile, default: [:]][exprID] = resolution }
         if let local = lookupLocal(name, at: span) {
-            resolves(.local(name))
+            resolves(.local(local.id))
             return local.type
         }
         if let gpSym = genericScope[name] {

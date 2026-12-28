@@ -397,14 +397,14 @@ extension TypeChecker {
         }
     }
 
-    func bindLocal(_ name: String, type: TypeID, isMutable: Bool, isOwned: Bool = false) {
+    func bindLocal(_ name: String, type: TypeID, isMutable: Bool, isOwned: Bool = false, id: BindingID) {
         if name == "_" { return }
         if scopes.isEmpty { scopes.append([:]) }
         lateNames.removeAll { $0.scope >= scopes.count || ($0.scope == scopes.count - 1 && $0.name == name) }
         // A binding of a `dyn` is a read view, `var` or not (§7.3); an `inout`
         // parameter takes its name out again.
         if case .dynBound = types[type] { readDynBindings.insert(name) } else { readDynBindings.remove(name) }
-        scopes[scopes.count - 1][name] = (type, isMutable, isOwned)
+        scopes[scopes.count - 1][name] = (type, isMutable, isOwned, id)
     }
 
     func localScopeDepth(of name: String) -> Int? {
@@ -431,7 +431,7 @@ extension TypeChecker {
         }
     }
 
-    func lookupLocal(_ name: String, at span: SourceSpan? = nil) -> (type: TypeID, isMutable: Bool, isOwned: Bool)? {
+    func lookupLocal(_ name: String, at span: SourceSpan? = nil) -> (type: TypeID, isMutable: Bool, isOwned: Bool, id: BindingID)? {
         for idx in stride(from: scopes.count - 1, through: 0, by: -1) {
             if let entry = scopes[idx][name] {
                 if idx < comptimeFloor, let span {

@@ -208,7 +208,7 @@ public final class TypeChecker {
     /// Names declared without a value, in the scope that declares them (§4).
     var lateNames: [(scope: Int, name: String)] = []
     var genericScope: [String: SymbolID] = [:]
-    var scopes: [[String: (type: TypeID, isMutable: Bool, isOwned: Bool)]] = []
+    var scopes: [[String: (type: TypeID, isMutable: Bool, isOwned: Bool, id: BindingID)]] = []
     /// Set while the pattern of a loop that owns what it is given is bound (§7.5).
     var bindsOwned = false
     /// Scopes below this one hold run-time values, which a `comptime` expression cannot read.

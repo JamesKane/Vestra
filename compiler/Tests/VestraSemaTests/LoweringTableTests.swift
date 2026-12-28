@@ -63,7 +63,7 @@ struct LoweringTableTests {
         func f[const N: Int](p: P) -> Int { p.b + K + N }
         """)
         let names = Array((program.lowering.names[file] ?? [:]).values)
-        #expect(names.contains(.local("p")))
+        #expect(names.contains(.local(.parameter(0))))
         #expect(names.contains { if case .constParameter(let s) = $0 { return named(s, program) == "N" }; return false })
         #expect(names.contains { if case .symbol(let s) = $0 { return named(s, program) == "K" }; return false })
         let members = Array((program.lowering.members[file] ?? [:]).values)

@@ -953,7 +953,7 @@ private final class FnLowerCtx {
                 case .shrAssign: .shr
                 default: nil
                 }
-                if binary.map({ !cannotTrap($0, by: valueExpr, of: exprType(targetExpr)) }) ?? true {
+                if binary.map({ !trapRules.cannotTrap($0, by: valueExpr, of: exprType(targetExpr)) }) ?? true {
                     emitCheckedAssignOp(op, span: node.span)
                 }
             }
@@ -1435,7 +1435,7 @@ private final class FnLowerCtx {
                 rejectUnconsumedTemporary(right, of: rhs, at: ast.arena[rhs].span)
             }
             if let held { emit(.loanUse(held, span: node.span)) }
-            if !cannotTrap(op, by: rhs, of: exprType(lhs)) {
+            if !trapRules.cannotTrap(op, by: rhs, of: exprType(lhs)) {
                 emitBinaryArithInst(op: op, type: exprType(lhs), span: node.span)
             }
             return LoweredValue(operand: .constant("binop"), type: ty)
@@ -1838,7 +1838,7 @@ private final class FnLowerCtx {
            ["to", "toWrapping", "toChecked", "toSaturating"].contains(mName)
         {
             _ = lowerExpr(recvExpr, mode: .read)
-            if mName == "to" && !isLosslessConversion(from: exprType(recvExpr), to: resultType) { emit(.checkedCast(span: span)) }
+            if mName == "to" && !trapRules.isLossless(from: exprType(recvExpr), to: resultType) { emit(.checkedCast(span: span)) }
             return LoweredValue(operand: .constant(mName), type: resultType)
         }
 
@@ -2833,68 +2833,11 @@ private final class FnLowerCtx {
     // MARK: - Helpers
 
     /// §9.1: every value of the source fits the target.
-    private func isLosslessConversion(from source: TypeID, to target: TypeID) -> Bool {
-        let types = builder.program.types, rules = builder.program.rules
-        guard types.isInteger(source), types.isInteger(target),
-              let from = rules.layout(of: source), let to = rules.layout(of: target) else { return false }
-        let fromSigned = types.format(source, symbols: builder.program.symbols).hasPrefix("Int")
-        let toSigned = types.format(target, symbols: builder.program.symbols).hasPrefix("Int")
-        if fromSigned == toSigned { return from.size <= to.size }
-        return !fromSigned && from.size < to.size
-    }
-
-    /// The value of an expression made of literals and `const` names.
-    private func constantInt(_ exprID: ExprID) -> Int64? {
-        switch ast.arena[exprID].kind {
-        case .intLiteral(let text):
-            let digits = text.filter { $0 != "_" }
-            for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] where digits.hasPrefix(prefix) {
-                return Int64(digits.dropFirst(2), radix: radix)
-            }
-            return Int64(digits)
-        case .ident:
-            return builder.program.constantNames[fileID]?[exprID]
-        case .unary(.negate, let inner):
-            return constantInt(inner).flatMap { $0 == .min ? nil : -$0 }
-        case .binary(let op, let lhs, let rhs):
-            guard let a = constantInt(lhs), let b = constantInt(rhs) else { return nil }
-            let result: (Int64, Bool)
-            switch op {
-            case .add: result = a.addingReportingOverflow(b)
-            case .sub: result = a.subtractingReportingOverflow(b)
-            case .mul: result = a.multipliedReportingOverflow(by: b)
-            default: return nil
-            }
-            return result.1 ? nil : result.0
-        default:
-            return nil
-        }
-    }
-
-    /// §9.1: a shift by a constant in `0..<T.bitWidth` cannot trap, nor a division
-    /// by a non-zero constant, other than `-1` for a signed type.
-    private func cannotTrap(_ op: BinaryOp, by operand: ExprID, of type: TypeID) -> Bool {
-        guard let n = constantInt(operand) else { return false }
-        switch op {
-        case .shl, .shr:
-            guard let layout = builder.program.rules.layout(of: type) else { return false }
-            return n >= 0 && n < layout.size * 8
-        case .div, .rem:
-            let signed = builder.program.types.format(type, symbols: builder.program.symbols).hasPrefix("Int")
-            return n != 0 && !(signed && n == -1)
-        default:
-            return false
-        }
-    }
+    private var trapRules: TrapRules { TrapRules(program: builder.program, file: fileID, ast: ast) }
 
     /// §9.1: a fixed array indexed by a constant in `0..<N` needs no check.
     private func emitBoundsCheck(_ base: ExprID, _ args: [BracketArg], span: SourceSpan) {
-        if case .array(_, let count) = builder.program.types[exprType(base)], let n = count.asInt,
-           args.count == 1, case .arg(let index) = args[0].kind,
-           let i = constantInt(index.expr), i >= 0, i < n {
-            return
-        }
-        emit(.boundsCheck(span: span))
+        if !trapRules.indexCannotTrap(of: exprType(base), args) { emit(.boundsCheck(span: span)) }
     }
 
     private func emitBinaryArithInst(op: BinaryOp, type: TypeID, span: SourceSpan) {

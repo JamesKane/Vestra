@@ -41,7 +41,8 @@ extension TypeChecker {
         tables.members[currentFile, default: [:]][expr] = resolvedMember(expr, of: base, name: name)
     }
 
-    private func resolvedMember(_ expr: ExprID, of base: TypeID, name: String) -> MemberResolution {
+    private func resolvedMember(_ expr: ExprID, of base: TypeID, name: String) -> MemberResolution? {
+        let builtin = BuiltinMember(rawValue: name).map { MemberResolution.builtin($0) }
         func called() -> MemberResolution? {
             guard let symbol = calleeFuncSymbol[expr], case .func(let f) = symbols[symbol] else { return nil }
             return f.isStatic ? .staticMethod(symbol) : .method(symbol)
@@ -50,7 +51,7 @@ extension TypeChecker {
         var type = base
         switch types[base] {
         case .module(let module):
-            return symbols[module].members[name].map { .moduleMember($0) } ?? .builtin(name)
+            return symbols[module].members[name].map { .moduleMember($0) }
         case .metatype(let inner):
             isStaticAccess = true
             type = inner
@@ -79,7 +80,7 @@ extension TypeChecker {
                 break
             }
         }
-        return called() ?? .builtin(name)
+        return called() ?? builtin
     }
 
     func noteImplicitCase(_ expr: ExprID, _ owner: SymbolID, _ name: String) {
@@ -93,12 +94,16 @@ extension TypeChecker {
         return callee
     }
 
-    func builtinCallee(_ callee: ExprID) -> CallInfo.Callee {
-        if case .builtin(let name)? = tables.members[currentFile]?[bare(callee)] { return .builtin(name) }
+    /// The callee of an operation the compiler knows, or `nil` if it has no name.
+    func builtinCallee(_ callee: ExprID) -> CallInfo.Callee? {
+        let named = bare(callee)
+        if case .builtin(let member)? = tables.members[currentFile]?[named] { return .builtin(member) }
         // `volatileLoad` and `volatileStore` are named as functions are.
-        if let symbol = calleeFuncSymbol[bare(callee)] { return .function(symbol) }
-        if case .local(let name)? = tables.names[currentFile]?[bare(callee)] { return .builtin(name) }
-        return .builtin("")
+        if let symbol = calleeFuncSymbol[named] { return .function(symbol) }
+        switch currentAST.arena[named].kind {
+        case .member(_, let name), .ident(let name): return BuiltinMember(rawValue: name).map { .builtin($0) }
+        default: return nil
+        }
     }
 
     func noteCall(

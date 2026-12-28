@@ -113,7 +113,7 @@ extension TypeChecker {
             boundByPattern[name] = type
             var mutable = isMutable
             if case .letBinding = node.kind, inInoutPattern { mutable = false }
-            bindLocal(name, type: type, isMutable: mutable, isOwned: bindsOwned)
+            bindLocal(name, type: type, isMutable: mutable, isOwned: bindsOwned, id: .pattern(patID))
             tables.patternBindings[currentFile, default: [:]][patID] = PatternBinding(
                 type: type, isMutable: mutable, isOwned: bindsOwned, inInoutPattern: inInoutPattern)
             localFunctions[name] = nil
