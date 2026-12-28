@@ -1,0 +1,16 @@
+module kernel.clock
+
+// A driver: the timer can only be armed from its idle state.
+forbid RawMemory, Mmio, Asm, Extern
+
+import kernel.hal
+
+public func start(_ period: UInt) {
+    let armed = hal.timer(period).arm()
+}
+
+/// What `raw_arm` does, through the two states.
+
+@nopanic @nopanic public func arm(_ period: UInt) {
+    let armed = hal.timer(period).arm()
+}

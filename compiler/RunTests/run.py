@@ -18,7 +18,10 @@ undefined only what it declares and what SPEC §13 lets the compiler call.
 `cabi/` passes values between C and Vestra, on each host architecture that can
 run. `boot/` is a program without an operating system for two targets, linked
 with the same C; where QEMU is installed it is booted and its serial output
-compared.
+compared. `kernel/` is an `aarch64` kernel whose drivers forbid raw memory,
+devices, assembly and C: it takes timer interrupts, and in an optimized build
+its typestate and capability wrappers must be the same instructions as the code
+that has none.
 
 Set VESTRAC to the compiler; names given as arguments select the tests.
 """
@@ -220,6 +223,41 @@ def booted(vestrac: str, here: pathlib.Path, scratch: str, arch: str) -> list:
     return []
 
 
+KERNEL = ["kernel up", "tick 1", "tick 2", "tick 3", "stray 0", "page 4096", "OK", "bounds 4", "panic kernel/kernel.vst"]
+# Each wrapper through a driver, and what it must compile to.
+UNWRAPPED = {"wrapped_greet": "raw_greet", "wrapped_arm": "raw_arm"}
+
+
+def instructions(binary: str, name: str) -> list:
+    listed = subprocess.run(
+        [LLVM / "llvm-objdump", "-d", "--no-show-raw-insn", binary], capture_output=True, text=True, check=True)
+    body = re.search(rf"<{name}>:\n(.*?)\n\n", listed.stdout + "\n\n", re.S)
+    return [one.split(":", 1)[1].strip() for one in body.group(1).splitlines()] if body else []
+
+
+def kernel(vestrac: str, here: pathlib.Path, scratch: str) -> list:
+    for flags in [(), ("--release",)]:
+        image = os.path.join(scratch, "kernel" + "".join(flags))
+        built = subprocess.run(
+            [vestrac, "build", "--package", str(here / "kernel"), "--target", "aarch64-freestanding", "-o", image,
+             *flags], capture_output=True, text=True)
+        if built.returncode != 0:
+            return [f"{' '.join(flags)} does not link\n{built.stderr}{built.stdout}"]
+        command = MACHINES["aarch64"] + ["-display", "none", "-monitor", "none", "-serial", "stdio", "-kernel", image]
+        try:
+            ran = subprocess.run(command, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired as hung:
+            return [f"{' '.join(flags)} did not power off; it wrote {hung.stdout!r}"]
+        if ran.stdout.splitlines() != KERNEL:
+            return [f"{' '.join(flags)} output {ran.stdout.splitlines()}\n  expected {KERNEL}\n  {ran.stderr}"]
+    problems = []
+    for wrapped, raw in UNWRAPPED.items():
+        through, direct = instructions(image, wrapped), instructions(image, raw)
+        if not direct or through != direct:
+            problems.append(f"`{wrapped}` is not `{raw}`: {through} against {direct}")
+    return problems
+
+
 def probed(binary: str, name: str) -> list:
     listed = subprocess.run(
         [LLVM / "llvm-objdump", "-d", "--no-show-raw-insn", binary], capture_output=True, text=True, check=True)
@@ -392,6 +430,15 @@ def main() -> int:
             if problems:
                 failed += 1
                 print(f"boot-{arch}: " + "\n  ".join(problems))
+        if not wanted or "kernel" in wanted:
+            if not (shutil.which(MACHINES["aarch64"][0]) and shutil.which("ld.lld")):
+                print("kernel: skipped, qemu-system-aarch64 or ld.lld is not installed")
+            else:
+                total += 1
+                problems = kernel(vestrac, here, scratch)
+                if problems:
+                    failed += 1
+                    print("kernel: " + "\n  ".join(problems))
     print(f"{total - failed} of {total} passed")
     return 1 if failed else 0
 
