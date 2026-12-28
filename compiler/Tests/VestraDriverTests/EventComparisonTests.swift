@@ -35,6 +35,10 @@ struct EventComparisonTests {
         guard !diagnostics.hasErrors else { return [] }
         let lowering = MIRLowering(program: typed, diagnostics: diagnostics)
         let mir = lowering.lower(files: parsed.map(\.fileID), main: nil)
+        // What lowering cannot do yet it says, and nothing else goes wrong.
+        for diagnostic in diagnostics.diagnostics where diagnostic.severity == .error && diagnostic.tag != .unimplemented {
+            Issue.record("\(files.last!.lastPathComponent): \(diagnostic.message)")
+        }
         for violation in MIRVerifier(properties: lowering.properties).verify(mir) {
             Issue.record("\(files.last!.lastPathComponent): \(violation)")
         }
