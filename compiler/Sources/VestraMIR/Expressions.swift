@@ -27,25 +27,24 @@ extension FunctionBuilder {
     /// How many times a value is wrapped in an Optional where it is used (§9).
     private func wraps(_ expr: ExprID) throws -> Int {
         let steps = program.lowering.conversions[file]?[expr]?.steps ?? []
-        if steps.contains(where: { $0 != .wrapOptional && $0 != .viewMutSpanAsSpan }) {
-            throw Unlowered(span: ast.arena[expr].span, what: "this conversion")
-        }
         return steps.filter { $0 == .wrapOptional }.count
     }
 
     /// The type a value has once it is wrapped.
     private func wrappedType(of expr: ExprID) throws -> TypeID {
-        if isViewed(expr) { return concrete(program.lowering.conversions[file]![expr]!.target) }
+        if isConverted(expr) { return concrete(program.lowering.conversions[file]![expr]!.target) }
         var result = type(of: expr)
         for _ in 0..<(try wraps(expr)) { result = types.optional(result) }
         return result
     }
 
-    private func isViewed(_ expr: ExprID) -> Bool {
-        program.lowering.conversions[file]?[expr]?.steps.first == .viewMutSpanAsSpan
+    /// Whether the value is made into another where it is used (§9).
+    private func isConverted(_ expr: ExprID) -> Bool {
+        let first = program.lowering.conversions[file]?[expr]?.steps.first
+        return first == .viewMutSpanAsSpan || first == .functionValue || first == .formDyn
     }
 
-    private mutating func wrapped(_ expr: ExprID) throws -> MIRPlace {
+    mutating func wrapped(_ expr: ExprID) throws -> MIRPlace {
         let local = temporary(try wrappedType(of: expr), ast.arena[expr].span)
         try lower(expr, into: .local(local))
         return .local(local)
@@ -61,8 +60,13 @@ extension FunctionBuilder {
     mutating func lazyPlace(_ expr: ExprID) throws -> LazyPlace? {
         let node = ast.arena[expr]
         func found(_ place: MIRPlace) -> LazyPlace { { _ in place } }
+        if !capturedParts.isEmpty, let held = capturedPlace(expr) { return found(held) }
         switch node.kind {
         case .ident(let name):
+            if case .capability(let named)? = program.lowering.names[file]?[expr] {
+                guard let binding = capabilities[concrete(named)] else { return nil }
+                return found(MIRPlace(binding.isAddress ? .pointee(binding.local) : .local(binding.local)))
+            }
             if program.staticNames[file]?.contains(expr) == true, case .symbol(let symbol)? = program.lowering.names[file]?[expr] {
                 return try staticPlace(symbol, node.span)
             }
@@ -121,7 +125,7 @@ extension FunctionBuilder {
 
     /// A place that holds the value: the one named, or a temporary.
     mutating func materialize(_ expr: ExprID) throws -> MIRPlace {
-        if try wraps(expr) > 0 || isViewed(expr) { return try wrapped(expr) }
+        if try wraps(expr) > 0 || isConverted(expr) { return try wrapped(expr) }
         if let place = try place(of: expr) { return place }
         let local = temporary(type(of: expr), ast.arena[expr].span)
         try lower(expr, into: .local(local))
@@ -212,7 +216,7 @@ extension FunctionBuilder {
 
     /// A value to compute with, taken now: what follows cannot change it.
     mutating func operand(_ expr: ExprID) throws -> Operand {
-        if try wraps(expr) > 0 || isViewed(expr) { return .copy(try wrapped(expr)) }
+        if try wraps(expr) > 0 || isConverted(expr) { return .copy(try wrapped(expr)) }
         if let value = try constant(expr) { return .constant(value) }
         let type = type(of: expr)
         let local = scratch(type, ast.arena[expr].span)
@@ -227,7 +231,7 @@ extension FunctionBuilder {
 
     /// A value handed over: to a `sink` parameter or into an aggregate.
     mutating func consume(_ expr: ExprID) throws -> Operand {
-        if try wraps(expr) > 0 || isViewed(expr) {
+        if try wraps(expr) > 0 || isConverted(expr) {
             let place = try wrapped(expr)
             return consumption(place)
         }
@@ -240,6 +244,11 @@ extension FunctionBuilder {
     // MARK: - Expressions
 
     mutating func lower(_ expr: ExprID, into destination: MIRPlace?) throws {
+        if let destination, let first = program.lowering.conversions[file]?[expr]?.steps.first,
+           first == .functionValue || first == .formDyn {
+            try lowerConverted(expr, first, into: destination)
+            return
+        }
         // A `MutSpan` read as a `Span` is the same two words.
         if let destination, program.lowering.conversions[file]?[expr]?.steps.first == .viewMutSpanAsSpan {
             let span = ast.arena[expr].span
@@ -279,7 +288,7 @@ extension FunctionBuilder {
         emit(.assign(destination!, .use(consumption(.local(value)))), span)
     }
 
-    private mutating func lowerUnwrapped(_ expr: ExprID, into destination: MIRPlace?) throws {
+    mutating func lowerUnwrapped(_ expr: ExprID, into destination: MIRPlace?) throws {
         let node = ast.arena[expr]
         let span = node.span
         func store(_ rvalue: Rvalue, _ builder: inout FunctionBuilder) {
@@ -301,6 +310,10 @@ extension FunctionBuilder {
             try lowerName(expr, into: destination)
 
         case .bracketApply:
+            if let (symbol, function) = namedSymbol(expr) {
+                if let destination { try namedFunction(symbol, function, expr, as: type(of: expr), into: destination) }
+                return
+            }
             guard let place = try place(of: expr) else { throw Unlowered(span: span, what: "this expression") }
             if destination != nil { store(.use(consumption(place)), &self) }
 
@@ -357,6 +370,9 @@ extension FunctionBuilder {
 
         case .call(let callee, let args):
             try lowerCall(expr, callee: callee, args: args, into: destination)
+
+        case .closure:
+            try lowerClosureLiteral(expr, into: destination)
 
         // Run when the instance was checked (§10); nothing is left to do.
         case .comptimeBlock:
@@ -447,8 +463,7 @@ extension FunctionBuilder {
         case .statement(let id):
             let statement = ast.arena.stmts[Int(id.rawValue)]
             if case .with(let bindings, let body, _) = statement.kind {
-                try requireMarkers(bindings)
-                try lowerBlock(body, into: destination)
+                try lowerWith(bindings, body, into: destination, statement.span)
             } else {
                 try lowerStatement(id)
             }
@@ -497,6 +512,11 @@ extension FunctionBuilder {
             return
         default:
             if case .symbol(let found)? = program.lowering.names[file]?[expr] { symbol = found }
+        }
+        if let symbol, case .func(let named) = symbols[symbol] {
+            // A function named as a value is its code (§7.3).
+            if let destination { try namedFunction(symbol, named, expr, as: type, into: destination) }
+            return
         }
         if let symbol, case .const = symbols[symbol], let value = lowering.evaluator.evaluateConst(symID: symbol) {
             let constant: Constant?
@@ -721,15 +741,23 @@ extension FunctionBuilder {
                 try lowerFence(function.name, args: args, span)
                 return
             }
+            if function.isBuiltin && function.name == "mapError", case .member(let base, _) = ast.arena[named].kind {
+                try lowerMapError(expr, base: base, args: args, into: destination)
+                return
+            }
             if function.isBuiltin { throw Unlowered(span: span, what: "`\(function.name)`") }
             var base: ExprID? = nil
             if case .member(let found, _) = ast.arena[named].kind { base = found }
+            if let base, try lowerDynamicCall(expr, symbol, function, info, base: base, args: args, into: destination) { return }
             let target = try resolve(symbol, function, info, base: base, span)
             guard case .func(let chosen) = symbols[target.symbol] else { throw Unlowered(span: span, what: "this call") }
             let id = lowering.instance(.function(target.symbol, target.arguments), span: chosen.span)
             let header = lowering.out.functions[id]
             var parameters = header.parameters[...]
             var operands: [Operand] = []
+            // The capabilities follow the declared parameters, as the header has them.
+            let row = lowering.passed(lowering.substitutedRow(chosen.capabilities, target.arguments))
+            parameters = parameters.dropLast(row.count)
             if let receiver = lowering.receiver(of: chosen) {
                 guard let base else { throw Unlowered(span: span, what: "this receiver") }
                 let parameter = parameters.removeFirst()
@@ -740,7 +768,9 @@ extension FunctionBuilder {
                 let pointer = parameters[parameters.startIndex + index].byPointer
                 switch source {
                 case .written(let position):
-                    operands.append(try argument(args[position].expr, mode: mode, byPointer: pointer))
+                    let local = parameters[parameters.startIndex + index].local
+                    operands.append(try argument(
+                        args[position].expr, mode: mode, byPointer: pointer, expected: header.locals[local].type.type))
                 case .defaulted:
                     operands.append(try defaultArgument(symbol, index, mode: mode, byPointer: pointer, target.arguments, span))
                 case .omitted:
@@ -749,39 +779,51 @@ extension FunctionBuilder {
             }
             // The arguments of a `...` follow, as C takes them (§12.3).
             for position in info.variadic { operands.append(try operand(args[position].expr)) }
-            let call = Call(callee: id, arguments: operands)
-            // A call that fixes an abstract error set as empty gives the value alone (§9).
-            if let parts = properties.result(header.result), parts.error == types.neverType, type(of: expr) == parts.ok {
-                let local = temporary(header.result, span)
-                emit(.call(call, destination: .local(local)), span)
-                if let destination, parts.ok != types.unitType {
-                    emit(.assign(destination, .reinterpret(consumption(.local(local)), parts.ok)), span)
-                }
-                return
-            }
-            if header.returnsNever {
-                emit(.call(call, destination: nil), span)
-                cut(.unreachable, span)
-            } else if header.result == types.unitType {
-                emit(.call(call, destination: nil), span)
-            } else if let destination {
-                emit(.call(call, destination: destination), span)
-            } else {
-                let local = temporary(header.result, span)
-                emit(.call(call, destination: .local(local)), span)
-            }
+            operands += try capabilityArguments(row, span)
+            finishCall(Call(callee: id, arguments: operands), header, expr, into: destination, span)
         case .value:
-            throw Unlowered(span: span, what: "calls of function values")
+            try lowerValueCall(expr, named: named, info: info, args: args, into: destination)
+        }
+    }
+
+    /// The call itself, and what becomes of its result.
+    mutating func finishCall(_ call: Call, _ header: MIRFunction, _ expr: ExprID, into destination: MIRPlace?, _ span: SourceSpan) {
+        // A call that fixes an abstract error set as empty gives the value alone (§9).
+        if let parts = properties.result(header.result), parts.error == types.neverType, type(of: expr) == parts.ok {
+            let local = temporary(header.result, span)
+            emit(.call(call, destination: .local(local)), span)
+            if let destination, parts.ok != types.unitType {
+                emit(.assign(destination, .reinterpret(consumption(.local(local)), parts.ok)), span)
+            }
+            return
+        }
+        emitCall(call, header, into: destination, span)
+    }
+
+    mutating func emitCall(_ call: Call, _ header: MIRFunction, into destination: MIRPlace?, _ span: SourceSpan) {
+        if header.returnsNever {
+            emit(.call(call, destination: nil), span)
+            cut(.unreachable, span)
+        } else if header.result == types.unitType {
+            emit(.call(call, destination: nil), span)
+        } else if let destination {
+            emit(.call(call, destination: destination), span)
+        } else {
+            let local = temporary(header.result, span)
+            emit(.call(call, destination: .local(local)), span)
         }
     }
 
     /// What a call of `symbol` runs here, and the arguments of that instance:
     /// a requirement is the method of the conformance of the now concrete `Self`.
-    private mutating func resolve(
+    mutating func resolve(
         _ symbol: SymbolID, _ function: FuncSymbol, _ info: CallInfo, base: ExprID?, _ span: SourceSpan
     ) throws -> (symbol: SymbolID, arguments: MIRLowering.Arguments) {
         var found: MIRLowering.Arguments = [:]
-        for (param, value) in info.substitution { found[param] = program.rules.substitute(argument: value, with: arguments) }
+        for (param, value) in info.substitution {
+            if case .type(let given) = value { found[param] = .type(concrete(given)) }
+            else { found[param] = program.rules.substitute(argument: value, with: arguments) }
+        }
         guard let owner = function.ownerType else { return (symbol, found) }
         // The receiver, or the type a static method is named through.
         var receiver: TypeID? = nil
@@ -800,7 +842,7 @@ extension FunctionBuilder {
     }
 
     /// The method that stands for a requirement of `proto` in `type` (§7.3).
-    private func implementation(
+    func implementation(
         of requirement: SymbolID, _ function: FuncSymbol, protocol proto: SymbolID, for type: TypeID,
         _ found: MIRLowering.Arguments, _ span: SourceSpan
     ) throws -> (symbol: SymbolID, arguments: MIRLowering.Arguments) {
@@ -856,12 +898,25 @@ extension FunctionBuilder {
     }
 
     /// One argument, as its parameter takes it (§9.7).
-    mutating func argument(_ expr: ExprID, mode: ParamMode, byPointer pointer: Bool) throws -> Operand {
+    mutating func argument(
+        _ expr: ExprID, mode: ParamMode, byPointer pointer: Bool, expected: TypeID? = nil
+    ) throws -> Operand {
         let span = ast.arena[expr].span
+        if let expected, case .function(_, _, true, _, _, _, _, _) = types[expected] { expectedTypes[expr] = expected }
         switch mode {
         case .inout:
             if try wraps(expr) > 0 { throw Unlowered(span: span, what: "this conversion") }
-            guard let place = try place(of: expr) else { throw Unlowered(span: span, what: "this `inout` argument") }
+            // A `dyn P` view formed here has its two words here.
+            let place: MIRPlace
+            if isConverted(expr) { place = try wrapped(expr) }
+            else if let found = try self.place(of: expr) { place = found }
+            else { throw Unlowered(span: span, what: "this `inout` argument") }
+            // What goes as its two words has nothing to write back.
+            if !pointer {
+                let local = scratch(properties.type(of: place, in: f), span)
+                emit(.assign(.local(local), .use(.copy(place))), span)
+                return .copy(.local(local))
+            }
             return .copy(.local(addressTemporary(place, writable: true, span)))
         case .sink:
             return try consume(expr)
@@ -869,7 +924,7 @@ extension FunctionBuilder {
             if pointer {
                 return .copy(.local(addressTemporary(try materialize(expr), writable: false, span)))
             }
-            if try wraps(expr) > 0 || isViewed(expr) { return .copy(try wrapped(expr)) }
+            if try wraps(expr) > 0 || isConverted(expr) { return .copy(try wrapped(expr)) }
             if let value = try constant(expr) { return .constant(value) }
             let local = scratch(type(of: expr), span)
             emit(.assign(.local(local), .use(.copy(try materialize(expr)))), span)
@@ -878,7 +933,7 @@ extension FunctionBuilder {
     }
 
     /// An omitted default is evaluated at its parameter's place (§7.2).
-    private mutating func defaultArgument(
+    mutating func defaultArgument(
         _ symbol: SymbolID, _ index: Int, mode: ParamMode, byPointer: Bool, _ callee: MIRLowering.Arguments, _ span: SourceSpan
     ) throws -> Operand {
         guard let (declFile, decl) = lowering.bodies[symbol], index < decl.params.count,
@@ -902,6 +957,10 @@ extension FunctionBuilder {
         let target = type(of: expr)
         func store(_ rvalue: Rvalue, _ builder: inout FunctionBuilder) {
             if let destination { builder.emit(.assign(destination, rvalue), span) }
+        }
+        if member == .mapError {
+            try lowerMapError(expr, base: base, args: args, into: destination)
+            return
         }
         if case .optional(let inner) = types[source], [.take, .put, .replace].contains(member) {
             guard let place = try place(of: base) else { throw Unlowered(span: span, what: "`\(member.rawValue)` of this") }

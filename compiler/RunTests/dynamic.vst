@@ -1,0 +1,90 @@
+// stdout: 1009
+// stdout: 18
+// stdout: 2010
+// stdout: 20
+// stdout: 1016
+// stdout: 32
+// stdout: 1025
+// stdout: 50
+// stdout: 2015
+// stdout: 30
+// stdout: 2020
+// stdout: 40
+// stdout: 5
+// stdout: 4
+// stdout: 25
+// stdout: 7
+module dynamic
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+protocol Named { func id() -> Int }
+protocol Shape: Named {
+    func area() -> Int
+    inout func grow(_ by: Int)
+}
+struct Square { var side: Int }
+extension Square: Named { func id() -> Int { 1 } }
+extension Square: Shape {
+    func area() -> Int { self.side * self.side }
+    inout func grow(_ by: Int) { self.side += by }
+}
+struct Rect { var w: Int; var h: Int; var pad: Int; var more: Int }
+extension Rect: Named { func id() -> Int { 2 } }
+extension Rect: Shape {
+    func area() -> Int { self.w * self.h }
+    inout func grow(_ by: Int) { self.w += by }
+}
+
+func show(_ s: dyn Shape) {
+    line(s.id() * 1000 + s.area())
+    line(s.area() * 2)
+}
+func enlarge(_ s: inout dyn Shape) {
+    s.grow(1)
+    show(s)
+}
+func twice(_ s: inout dyn Shape) {
+    enlarge(&s)
+    enlarge(&s)
+}
+struct Bytes { var data: [4]UInt8 }
+protocol Source { func span() -> Span[UInt8] }
+extension Bytes: Source { func span() -> Span[UInt8] { self.data.span() } }
+func view(_ s: inout dyn Source) -> Span[UInt8] { s.span() }
+func forward(_ s: inout dyn Source) -> Span[UInt8] { view(&s) }
+
+func third(_ s: inout dyn Source) -> Int {
+    let v = forward(&s)
+    v[2].to[Int]()
+}
+func main() {
+    var a = Square(side: 3)
+    var b = Rect(w: 2, h: 5, pad: 0, more: 0)
+    show(a)
+    show(b)
+    twice(&a)
+    twice(&b)
+    line(a.side)
+    line(b.w)
+    let d: dyn Shape = a
+    line(d.area())
+    var c = Bytes(data: [5, 6, 7, 8])
+    line(third(&c))
+}

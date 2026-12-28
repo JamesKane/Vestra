@@ -1,0 +1,82 @@
+// stdout: 101
+// stdout: 1
+// stdout: 111
+// stdout: 11
+// stdout: 107
+// stdout: 109
+// stdout: 111
+// stdout: 201
+// stdout: 41
+// stdout: 101
+// stdout: 2
+// stdout: 150
+// stdout: 2
+// stdout: 11
+// stdout: 5
+// stdout: 4
+module capabilities
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+protocol Log { func log(_ x: Int); inout func count() -> Int }
+struct Printer { var n: Int; let base: Int }
+extension Printer: Log {
+    func log(_ x: Int) { line(self.base + x) }
+    inout func count() -> Int { self.n += 1; self.n }
+}
+capability struct Counter { var n: Int }
+struct Oops { let code: Int }
+struct Wrapped { let code: Int }
+
+func inner() using inout Log { Log.log(1); line(Log.count()) }
+func outer() using inout Log, inout Counter { Counter.n += 1; inner(); Log.log(Counter.n) }
+func readCounter() using Counter { line(Counter.n) }
+func helper(_ l: dyn Log) { l.log(7) }
+func passes() using Log { helper(Log) }
+func run(_ f: nonescaping () -> Unit) { f() }
+func rows[using C](_ f: nonescaping () using C -> Unit) using C { f() }
+func fail(_ x: Int) throws(Oops) -> Int { if x > 0 { throw Oops(code: x) }; 5 }
+func wrap(_ x: Int) -> Result[Int, Wrapped] { fail(x).mapError({ e => Wrapped(code: e.code + 1) }) }
+
+func main() {
+    var p = Printer(n: 0, base: 100)
+    var c = Counter(n: 10)
+    with Log = &p, Counter = &c {
+        outer()
+        readCounter()
+        passes()
+        run({ using (Log) => Log.log(9) })
+        rows({ Log.log(Counter.n) })
+        defer { Log.log(50) }
+        with Log = Printer(n: 40, base: 200) {
+            inner()
+        }
+        inner()
+    }
+    line(p.n)
+    line(c.n)
+    match wrap(0) {
+        case .ok(let v): line(v)
+        case .err(let e): line(e.code)
+    }
+    match wrap(3) {
+        case .ok(let v): line(v)
+        case .err(let e): line(e.code)
+    }
+}

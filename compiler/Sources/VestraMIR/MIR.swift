@@ -43,6 +43,9 @@ public enum Projection: Hashable, Sendable {
     case index(LocalID)
     /// The element of a span so many after the one `pointee` names.
     case element(LocalID)
+    /// A word of a `dyn P` or of a `nonescaping` function value, as a pointer:
+    /// the data or code, then the table or environment.
+    case word(Int)
 }
 
 public struct MIRPlace: Hashable, Sendable {
@@ -121,6 +124,20 @@ public enum Rvalue: Sendable {
     case length(MIRPlace)
     /// A span of `count` values from where `data` is.
     case makeView(data: MIRPlace, count: Operand)
+    /// A `nonescaping` function value: the code and the address of its captures.
+    case makeFunction(InstanceID, FunctionEnvironment)
+    /// A `dyn P`: the address of a value and the table of its methods.
+    case makeDyn(data: MIRPlace, table: Int)
+    /// The method at `index` in the table that `table` points to.
+    case tableSlot(Operand, index: Int)
+}
+
+public enum FunctionEnvironment: Sendable {
+    case none
+    case place(MIRPlace)
+    /// What is there now belongs to the function value, which runs once (§7.4).
+    case moved(MIRPlace)
+    case pointer(Operand)
 }
 
 public enum TrapKind: String, Hashable, Sendable {
@@ -128,8 +145,15 @@ public enum TrapKind: String, Hashable, Sendable {
 }
 
 public struct Call: Sendable {
+    /// The function called, or, with `code`, the one whose signature the call has.
     public let callee: InstanceID
     public var arguments: [Operand]
+    /// The address of the code, for a call through a value or a table.
+    public var code: Operand? = nil
+    /// A `linear` function value that this call runs, and so ends.
+    public var consumed: MIRPlace? = nil
+    /// Whether the fiber may stop here (§12.7), for the frame's account.
+    public var isSuspending = false
 }
 
 public enum Statement: Sendable {
@@ -213,6 +237,8 @@ public struct MIRFunction: Sendable {
     /// LLVM's `target-features`, from `@cpu` and `@nofp`.
     public var features: [String] = []
     public var usesNoFloat = false
+    /// Only the signature of calls through values, not a function.
+    public var isShape = false
     public var span: SourceSpan
 
     public init(symbolName: String, convention: Convention, result: TypeID, span: SourceSpan) {
@@ -250,6 +276,12 @@ public struct MIRStatic: Sendable {
     }
 }
 
+/// The methods of one type as one `dyn` type has them (§7.3, §9.7).
+public struct MIRWitnessTable: Sendable {
+    public var symbolName: String
+    public var methods: [InstanceID] = []
+}
+
 public struct MIRProgram: Sendable {
     public var functions: [MIRFunction] = []
     public var statics: [MIRStatic] = []
@@ -257,6 +289,7 @@ public struct MIRProgram: Sendable {
     public var assembly: [String] = []
     /// The function that destroys a value of each type that needs it.
     public var dropGlue: [TypeID: InstanceID] = [:]
+    public var witnessTables: [MIRWitnessTable] = []
     public var main: InstanceID? = nil
     public var panicHandler: InstanceID? = nil
     public init() {}
@@ -283,6 +316,7 @@ public enum MIRPrinter {
                 case .payload(let c, let i): out += ".case\(c).\(i)"
                 case .index(let l): out += "[_\(l)]"
                 case .element(let l): out += "[+_\(l)]"
+                case .word(let i): out += ".word\(i)"
                 }
             }
             return out
@@ -315,6 +349,15 @@ public enum MIRPrinter {
             case .spanData(let p): return "data(\(place(p)))"
             case .length(let p): return "length(\(place(p)))"
             case .makeView(let p, let n): return "view(&\(place(p)), \(operand(n)))"
+            case .makeFunction(let id, let environment):
+                switch environment {
+                case .none: return "function #\(id)"
+                case .place(let p): return "function #\(id) over &\(place(p))"
+                case .moved(let p): return "function #\(id) over move &\(place(p))"
+                case .pointer(let p): return "function #\(id) over \(operand(p))"
+                }
+            case .makeDyn(let p, let t): return "dyn(&\(place(p)), table\(t))"
+            case .tableSlot(let t, let i): return "\(operand(t))[\(i)]"
             }
         }
         var out = "func \(f.symbolName) {\n"
@@ -324,7 +367,9 @@ public enum MIRPrinter {
             for (statement, _) in block.statements {
                 switch statement {
                 case .assign(let p, let r): out += "  \(place(p)) = \(rvalue(r))\n"
-                case .call(let c, let d): out += "  \(d.map { "\(place($0)) = " } ?? "")call #\(c.callee)(\(c.arguments.map(operand).joined(separator: ", ")))\n"
+                case .call(let c, let d):
+                    out += "  \(d.map { "\(place($0)) = " } ?? "")call \(c.code.map(operand) ?? "#\(c.callee)")"
+                    out += "(\(c.arguments.map(operand).joined(separator: ", ")))\(c.consumed.map { " consuming \(place($0))" } ?? "")\n"
                 case .drop(let p): out += "  drop \(place(p))\n"
                 case .dissolve(let p): out += "  dissolve \(place(p))\n"
                 case .forget(let p): out += "  forget \(place(p))\n"

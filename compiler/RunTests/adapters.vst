@@ -1,0 +1,101 @@
+// stdout: 4
+// stdout: 6
+// stdout: 23
+// stdout: 23
+// stdout: 20
+// stdout: 1
+// stdout: 1
+// stdout: 702
+// stdout: 1
+// stdout: 2
+// stdout: 5
+// stdout: 3
+// stdout: 3
+// stdout: 42
+// stdout: 4
+// stdout: 4
+// stdout: 901
+module adapters
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+struct Tag { let n: Int; deinit { line(900 + self.n) } }
+struct A { let code: Int }
+struct B { let code: Int }
+struct Printer { let base: Int }
+protocol Log { func log(_ x: Int) }
+extension Printer: Log { func log(_ x: Int) { line(self.base + x) } }
+
+func first[T: Primitive](_ x: T) -> T { x }
+func big(_ t: (Int, Int, Int)) -> Int {
+    let (a, b, c) = t
+    a + b + c
+}
+func second[T: Primitive](_ x: T, _ y: T) -> T { y }
+func apply(_ f: fn(Int) -> Int, _ x: Int) -> Int { f(x) }
+func quiet(_ x: Int) { line(x) }
+func logged(_ f: nonescaping (Int) using Log -> Unit) using Log { f(1) }
+func throwsA(_ x: Int) throws(A) -> Int { if x > 0 { throw A(code: x) }; 1 }
+func both(_ f: nonescaping (Int) throws(A | B) -> Int, _ x: Int) {
+    do { line(try f(x)) }
+    catch A(let a) { line(700 + a.code) }
+    catch B(let b) { line(800 + b.code) }
+}
+func narrow(_ f: nonescaping (Int) throws(A) -> Int) { both(f, 0); both(f, 2) }
+func onceOnly(_ job: sink nonescaping linear () -> Unit) { job() }
+func passOn(_ job: sink nonescaping linear () -> Unit) { onceOnly(job) }
+func generic[T: Primitive](_ v: T) -> Int {
+    let h = { => v }
+    let w = h()
+    var n = 0
+    each(3, { i => n += i })
+    n
+}
+func each(_ n: Int, _ f: nonescaping (Int) -> Unit) { for i in 0..<n { f(i) } }
+func useFn(_ g: nonescaping (Int) -> Int) { line(g(20)) }
+func viaValue(_ g: fn(Int) -> Int) { useFn(g) }
+func same(_ x: Int) -> Int { x + 3 }
+func count(_ f: nonescaping () -> Unit) { f(); f() }
+
+func main() {
+    line(apply(first[Int], 4))
+    let h: fn((Int, Int, Int)) -> Int = big
+    line(h((1, 2, 3)))
+    viaValue(same)
+    useFn(same)
+    useFn(first[Int])
+    with Log = Printer(base: 10) { logged(quiet) }
+    narrow(throwsA)
+    let t = Tag(n: 1)
+    let keep = { => line(t.n) }
+    onceOnly(keep)
+    line(2)
+    var x = 0
+    passOn({ x += 5 })
+    line(x)
+    line(generic(true))
+    line(generic(7))
+    let zero: fn() -> Int = { => 42 }
+    line(zero())
+    let name = same
+    line(name(1))
+    var n = 0
+    count({ count({ n += 1 }) })
+    line(n)
+}

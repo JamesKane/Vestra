@@ -124,7 +124,8 @@ extension Statement {
     var operands: [Operand] {
         switch self {
         case .assign(_, let rvalue): return rvalue.operands
-        case .call(let call, _): return call.arguments
+        case .call(let call, _):
+            return (call.code.map { [$0] } ?? []) + call.arguments + (call.consumed.map { [.move($0)] } ?? [])
         case .drop, .dissolve, .forget, .scopeEnd: return []
         case .volatileStore(_, let value), .storeUnaligned(_, let value): return [value]
         case .atomic(let a): return [a.expected, a.value].compactMap { $0 }
@@ -141,7 +142,16 @@ extension Rvalue {
         case .binary(_, let a, let b, _), .overflows(_, let a, let b): return [a, b]
         case .aggregate(_, _, let parts): return parts
         case .repeatElement(let a, _), .reinterpret(let a, _), .makeView(_, let a): return [a]
-        case .addressOf, .volatileLoad, .loadUnaligned, .discriminant, .spanData, .length, .staticAddress, .functionAddress: return []
+        case .addressOf, .volatileLoad, .loadUnaligned, .discriminant, .spanData, .length, .staticAddress, .functionAddress,
+             .makeDyn:
+            return []
+        case .makeFunction(_, let environment):
+            switch environment {
+            case .none, .place: return []
+            case .moved(let place): return [.move(place)]
+            case .pointer(let operand): return [operand]
+            }
+        case .tableSlot(let table, _): return [table]
         }
     }
 }

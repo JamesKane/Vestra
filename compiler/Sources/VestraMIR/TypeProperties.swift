@@ -50,6 +50,7 @@ public final class TypeProperties {
     public func fields(of type: TypeID) -> [TypeID] {
         switch types[type] {
         case .tuple(let elements): return elements
+        case .closure(let index): return types.closures[index].captures.map(\.type)
         case .nominal(let sym, let args):
             guard case .struct(let s) = symbols[sym] else { return [] }
             let subst = program.rules.buildSubstitution(params: s.genericParams, args: args)
@@ -92,12 +93,16 @@ public final class TypeProperties {
         return type == types.neverType ? [] : [type]
     }
 
+    /// A type's qualified name and arguments, which order what has no other order.
+    func orderName(_ type: TypeID) -> String { qualified(type) }
+
     private func qualified(_ type: TypeID) -> String {
         var module = ""
         if case .nominal(let sym, _) = types[type] {
             switch symbols[sym] {
             case .struct(let s): module = symbols[s.declModuleID].fullName
             case .enum(let e): module = symbols[e.declModuleID].fullName
+            case .protocol(let p): module = symbols[p.declModuleID].fullName
             default: break
             }
         }
@@ -138,6 +143,7 @@ public final class TypeProperties {
         case .payload(let c, let i): return cases(of: type)![c][i]
         case .index: return array(type)!.element
         case .element: return type
+        case .word: return types.intern(.nominal(symbols.mutPtrSym, [.type(types.uint8Type)]))
         }
     }
 

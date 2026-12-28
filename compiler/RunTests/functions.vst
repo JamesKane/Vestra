@@ -1,0 +1,62 @@
+// stdout: 8
+// stdout: 10
+// stdout: 5
+// stdout: 6
+// stdout: 22
+// stdout: 12
+// stdout: 12
+// stdout: 21
+// stdout: 40
+// stdout: 200
+// stdout: 9
+module functions
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+func double(_ x: Int) -> Int { x * 2 }
+func apply(_ f: fn(Int) -> Int, _ x: Int) -> Int { f(x) }
+func each(_ xs: Span[Int], _ f: nonescaping (Int) -> Unit) {
+    for x in xs { f(x) }
+}
+func twice(_ f: nonescaping (Int) -> Int, _ x: Int) -> Int {
+    let y = f(x)
+    f(y)
+}
+func forward(_ f: nonescaping (Int) -> Int) -> Int { twice(f, 1) }
+func id[T: Primitive](_ x: T) -> T { x }
+
+func main() {
+    line(apply(double, 4))
+    let g: fn(Int) -> Int = double
+    line(g(5))
+    line(apply({ x => x + 1 }, 4))
+    var sum = 0
+    let a = [1, 2, 3]
+    each(a.span(), { x => sum += x })
+    line(sum)
+    let k = 10
+    line(twice({ x => x + k }, 2))
+    line(twice(double, 3))
+    line(twice(g, 3))
+    line(forward({ x => x + k }))
+    let h = { x: Int => x * k }
+    line(h(4))
+    line(twice(h, 2))
+    line(apply(id[Int], 9))
+}

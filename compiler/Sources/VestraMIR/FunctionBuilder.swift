@@ -7,7 +7,8 @@ struct FunctionBuilder {
     struct Frame {
         enum Item {
             case local(LocalID)
-            case deferred(Block)
+            /// With the capabilities in scope where it was written.
+            case deferred(Block, [TypeID: Binding])
             /// The elements a consuming loop has not reached (§5.5).
             case remaining(LocalID, LocalID)
         }
@@ -39,8 +40,18 @@ struct FunctionBuilder {
     var throwing: (ok: TypeID, error: TypeID)? = nil
     var names: [BindingID: Binding] = [:]
     var receiver: Binding? = nil
+    /// Where each capability in scope is (§8.1).
+    var capabilities: [TypeID: Binding] = [:]
+    /// The places an escaping closure holds of a variable it does not hold whole.
+    var capturedParts: [BindingID: [(path: [CaptureStep], binding: Binding)]] = [:]
     /// What the generic parameters in scope are here.
     var arguments: MIRLowering.Arguments
+
+    /// The function type the parameter has that an argument is given to, which
+    /// says more than the checker's record where the callee is generic.
+    var expectedTypes: [ExprID: TypeID] = [:]
+    /// The type of `self` where the closure being lowered is written.
+    var outerReceiverType: TypeID = TypeID(0)
 
     init(lowering: MIRLowering, function: MIRFunction, file: FileID, arguments: MIRLowering.Arguments) {
         self.lowering = lowering
@@ -162,9 +173,11 @@ struct FunctionBuilder {
                     if case .value = f.locals[local].type { try drop(.local(local), span) }
                 case .remaining(let array, let cursor):
                     try dropRemaining(array, from: cursor, span)
-                case .deferred(let block):
+                case .deferred(let block, let written):
                     // As if written here, with what was declared before it.
-                    let saved = frames
+                    let saved = frames, inScope = capabilities
+                    capabilities = written
+                    defer { capabilities = inScope }
                     frames = Array(frames[0...index])
                     frames[index].items = Array(frames[index].items[0..<position])
                     try lowerBlock(block, into: nil)
@@ -177,7 +190,7 @@ struct FunctionBuilder {
 
     // MARK: - Functions
 
-    private mutating func open(_ span: SourceSpan) {
+    mutating func open(_ span: SourceSpan) {
         current = newBlock(span)
         let body = newBlock(span)
         go(to: body)
@@ -188,7 +201,9 @@ struct FunctionBuilder {
         let span = body.span
         open(span)
         if symbol.throwsType != nil { throwing = properties.result(f.result) }
-        var parameters = f.parameters[...]
+        let row = lowering.passed(lowering.substitutedRow(symbol.capabilities, arguments))
+        var parameters = f.parameters.dropLast(row.count)
+        for (entry, parameter) in zip(row, f.parameters.suffix(row.count)) { capabilities[entry.cap] = bind(parameter) }
         if lowering.receiver(of: symbol) != nil {
             let parameter = parameters.removeFirst()
             receiver = bind(parameter)
@@ -209,12 +224,12 @@ struct FunctionBuilder {
         return f
     }
 
-    private func bind(_ parameter: MIRParameter) -> Binding {
+    func bind(_ parameter: MIRParameter) -> Binding {
         if case .address = f.locals[parameter.local].type { return Binding(local: parameter.local, isAddress: true) }
         return Binding(local: parameter.local, isAddress: false)
     }
 
-    private mutating func finish(_ body: Block, _ span: SourceSpan) throws {
+    mutating func finish(_ body: Block, _ span: SourceSpan) throws {
         if let throwing {
             // The value of the body is what `.ok` holds.
             let ok = newLocal(.value(throwing.ok), .temporary, span)
@@ -250,8 +265,7 @@ struct FunctionBuilder {
                     try b.scoped(block: false, node.span) { try $0.lower(value, into: destination) }
                 } else if let destination, index == block.statements.count - 1, case .with(let bindings, let body, _) = node.kind {
                     // A `with` block at the end gives the block its value.
-                    try b.requireMarkers(bindings)
-                    try b.lowerBlock(body, into: destination)
+                    try b.lowerWith(bindings, body, into: destination, node.span)
                 } else {
                     try b.lowerStatement(id)
                 }
@@ -341,25 +355,61 @@ struct FunctionBuilder {
             }
 
         case .with(let bindings, let body, _):
-            try requireMarkers(bindings)
-            try lowerBlock(body, into: nil)
+            try lowerWith(bindings, body, into: nil, span)
 
         case .defer(let block):
             let index = frames.lastIndex { $0.isBlock }!
-            frames[index].items.append(.deferred(block))
+            frames[index].items.append(.deferred(block, capabilities))
 
         case .asm(let args, let templates):
             try scoped(block: false, span) { try $0.lowerAsm(args, templates: templates, span) }
         }
     }
 
-    func requireMarkers(_ bindings: [WithBinding]) throws {
-        for binding in bindings {
-            guard binding.value == nil, let capability = program.boundCapabilities[binding.span],
-                  lowering.isErased(concrete(capability)) else {
-                throw Unlowered(span: binding.span, what: "capabilities that have a value")
+    /// What `with` binds is in scope for its block, and a temporary it binds
+    /// lives to the block's end (§8.2).
+    mutating func lowerWith(_ bindings: [WithBinding], _ body: Block, into destination: MIRPlace?, _ span: SourceSpan) throws {
+        let outer = capabilities
+        defer { capabilities = outer }
+        try scoped(block: false, span) { b in
+            for binding in bindings {
+                guard let named = b.program.boundCapabilities[binding.span] else {
+                    throw Unlowered(span: binding.span, what: "this capability")
+                }
+                let capability = b.concrete(named)
+                guard let value = binding.value else {
+                    if b.lowering.isErased(capability) { continue }
+                    throw Unlowered(span: binding.span, what: "this capability")
+                }
+                // A capability of no size is not kept, though its value is made.
+                b.capabilities[capability] = try b.lowerCapability(capability, value, isInout: binding.isInout, binding.span)
             }
+            try b.lowerBlock(body, into: destination)
         }
+    }
+
+    private mutating func lowerCapability(_ capability: TypeID, _ value: ExprID, isInout: Bool, _ span: SourceSpan) throws -> Binding {
+        let type = self.type(of: value)
+        var source: MIRPlace
+        if let place = try place(of: value) {
+            source = place
+        } else {
+            let local = temporary(type, span)
+            try lower(value, into: .local(local))
+            source = .local(local)
+        }
+        if lowering.protocolOf(capability) == nil {
+            return Binding(local: addressTemporary(source, writable: true, span), isAddress: true)
+        }
+        let dynType = lowering.capabilityValueType(capability)
+        let pair = scratch(dynType, span)
+        if case .dynBound = types[type] {
+            guard type == dynType else { throw Unlowered(span: span, what: "this capability's value") }
+            emit(.assign(.local(pair), .use(.copy(source))), span)
+        } else {
+            emit(.assign(.local(pair), .makeDyn(data: source, table: try lowering.table(type, dynType, span: span))), span)
+        }
+        return Binding(local: pair, isAddress: false)
     }
 
     /// A condition's temporaries end before what it chooses (§5.5).

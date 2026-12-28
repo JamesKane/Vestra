@@ -3,8 +3,13 @@ import VestraDiagnostics
 import VestraSyntax
 
 // §12.3: what an `@extern` signature may hold, and `p.asFunction[F]()`.
+extension SemaRules {
+    /// The conventions `@extern` names, as a function type counts them from 1.
+    public static let foreignConventionNames = ["C", "efiapi", "sysv64", "win64", "aapcs", "aapcs64"]
+}
+
 extension TypeChecker {
-    static let conventions = ["C", "efiapi", "sysv64", "win64", "aapcs", "aapcs64"]
+    static let conventions = SemaRules.foreignConventionNames
 
     /// The convention of an `@extern` attribute, counted from 1; 0 when there is none.
     func conventionIndex(_ attributes: [Attribute], in ast: SourceFileAST) -> Int {

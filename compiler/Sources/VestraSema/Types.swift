@@ -247,6 +247,13 @@ public struct ClosureCapture: Sendable {
     public let type: TypeID
     /// The type of the variable the place is in.
     public let rootType: TypeID
+
+    public init(name: String, path: [CaptureStep], type: TypeID, rootType: TypeID) {
+        self.name = name
+        self.path = path
+        self.type = type
+        self.rootType = rootType
+    }
 }
 
 public struct ClosureInfo: Sendable {
@@ -254,6 +261,13 @@ public struct ClosureInfo: Sendable {
     public let captures: [ClosureCapture]
     public let isLinear: Bool
     public let changesCaptures: Bool
+
+    public init(signature: TypeID, captures: [ClosureCapture], isLinear: Bool, changesCaptures: Bool) {
+        self.signature = signature
+        self.captures = captures
+        self.isLinear = isLinear
+        self.changesCaptures = changesCaptures
+    }
 }
 
 /// The function a `some` result belongs to, at the arguments it is called with.

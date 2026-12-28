@@ -1,0 +1,90 @@
+// stdout: 21
+// stdout: 21
+// stdout: 902
+// stdout: 901
+// stdout: 100
+// stdout: 3
+// stdout: 903
+// stdout: 101
+// stdout: 4
+// stdout: 904
+// stdout: 102
+// stdout: 5
+// stdout: 905
+// stdout: 103
+// stdout: 12
+// stdout: 6
+// stdout: 7
+// stdout: 8
+// stdout: 1
+// stdout: 1
+module closures
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+struct Tag {
+    let n: Int
+    deinit { line(900 + self.n) }
+}
+struct Pair { var a: Int; var b: Int }
+struct Job[F: () -> Unit] { let run: F }
+
+func runLater[F: linear () -> Unit](_ job: sink F) { job() }
+func call[F: () -> Int](_ f: sink F) -> Int { f() + f() }
+func once(_ job: sink nonescaping linear () -> Unit) { job() }
+func adder(_ n: Int) -> some (Int) -> Int { { x: Int => x + n } }
+func generic[T: Primitive](_ v: T, _ f: nonescaping (T) -> Unit) { f(v) }
+func boxed[T: Primitive](_ v: T) -> some () -> T { { => v } }
+func use(_ t: sink Tag) { line(t.n) }
+
+func escaping() {
+    let first = Tag(n: 1)
+    let second = Tag(n: 2)
+    let f: some () -> Int = { => second.n * 10 + first.n }
+    line(f())
+    line(f())
+}
+
+func main() {
+    escaping()
+    line(100)
+    let t = Tag(n: 3)
+    runLater({ use(t) })
+    line(101)
+    let u = Tag(n: 4)
+    once({ use(u) })
+    line(102)
+    let v = Tag(n: 5)
+    runLater({ line(v.n) })
+    line(103)
+    var p = Pair(a: 1, b: 2)
+    line(call({ => p.b * 3 }))
+    let add = adder(5)
+    line(add(1))
+    var got = 0
+    generic(7, { x => got = x })
+    line(got)
+    line(boxed(8)())
+    let j = Job(run: { line(p.a) })
+    j.run()
+    var held: Int? = nil
+    var count = 0
+    once({ count += 1 })
+    line(count)
+}

@@ -34,6 +34,7 @@ public final class CodeGenerator {
     private var functionTypes: [LLVMTypeRef] = []
     private var strings: [[UInt8]: LLVMValueRef] = [:]
     private var statics: [LLVMValueRef] = []
+    private var tables: [LLVMValueRef] = []
     private var panic: (value: LLVMValueRef, type: LLVMTypeRef)!
 
     var types: TypeTable { properties.types }
@@ -114,6 +115,14 @@ public final class CodeGenerator {
             return [0]
         case .primitive(.str), .primitive(.strConst):
             return [0]
+        case .dynBound:
+            return [0, pointerBytes]
+        case .function(_, _, let isNonescaping, _, _, _, _, _):
+            return isNonescaping ? [0, pointerBytes] : [0]
+        case .closure:
+            return (properties.layout.layout(of: type)?.fields ?? []).reduce(into: []) { out, field in
+                out.formUnion(addressOffsets(field.type).map { $0 + field.offset })
+            }
         case .optional(let inner):
             let offset = properties.layout.enumShape(of: type)?.payloadOffset ?? 0
             return Set(addressOffsets(inner).map { $0 + offset })
@@ -174,6 +183,7 @@ public final class CodeGenerator {
         for text in program.assembly { LLVMAppendModuleInlineAsm(module.module, text, text.utf8.count) }
         for function in program.functions { declare(function) }
         for one in program.statics { statics.append(define(one)) }
+        for table in program.witnessTables { tables.append(define(table)) }
         declarePanic(panicChoice)
         for (index, function) in program.functions.enumerated() where !function.blocks.isEmpty {
             define(index, function)
@@ -259,9 +269,25 @@ public final class CodeGenerator {
         if !targetFeatures.isEmpty { attribute(function, functionIndex, "target-features", targetFeatures) }
     }
 
+    private func define(_ table: MIRWitnessTable) -> LLVMValueRef {
+        var values: [LLVMValueRef?] = table.methods.map { functions[$0] }
+        let type = LLVMArrayType2(pointerType, UInt64(values.count))
+        let made = LLVMAddGlobal(module.module, type, table.symbolName)!
+        LLVMSetInitializer(made, LLVMConstArray2(pointerType, &values, UInt64(values.count)))
+        LLVMSetGlobalConstant(made, 1)
+        LLVMSetLinkage(made, LLVMInternalLinkage)
+        return made
+    }
+
     private func declare(_ f: MIRFunction) {
         let made = signature(of: f)
         var name = f.symbolName
+        if f.isShape {
+            // Nothing is declared: only the type of the calls is wanted.
+            functions.append(LLVMConstNull(pointerType))
+            functionTypes.append(made.type)
+            return
+        }
         // Two declarations of one foreign function are one symbol.
         if f.blocks.isEmpty, let existing = LLVMGetNamedFunction(module.module, name) {
             functions.append(existing)
@@ -591,6 +617,8 @@ public final class CodeGenerator {
             guard case .nominal(let sym, let args) = types[type] else { return 0 }
             return properties.layout.enumShape(of: type)!.payloadOffset
                 + properties.layout.enumCaseFields(enumSym: sym, typeArgs: args, caseIndex: c)[i].offset
+        case .word(let i):
+            return i * pointerBytes
         case .index, .element:
             fatalError("an offset known only when it runs")
         }
@@ -756,6 +784,9 @@ public final class CodeGenerator {
                     store(load(pointerType, location(pointer, frame), pointerBytes), frame.slots[place.localID], pointerBytes)
                 } else if case .spanData(let source) = rvalue {
                     store(load(pointerType, address(of: source, frame).0, pointerBytes), frame.slots[place.localID], pointerBytes)
+                } else if case .use(let pointer) = rvalue {
+                    // An address taken from where one is held.
+                    store(load(pointerType, location(pointer, frame), pointerBytes), frame.slots[place.localID], pointerBytes)
                 }
                 return
             }
@@ -906,7 +937,8 @@ public final class CodeGenerator {
                 }
             }
         }
-        let result = LLVMBuildCall2(builder, functionTypes[call.callee], functions[call.callee], &arguments, UInt32(arguments.count), "")!
+        let code = call.code.map { load(pointerType, location($0, frame), pointerBytes) } ?? functions[call.callee]
+        let result = LLVMBuildCall2(builder, functionTypes[call.callee], code, &arguments, UInt32(arguments.count), "")!
         guard !made.indirectResult, !callee.returnsNever, properties.size(callee.result) > 0, let destination else { return }
         let target = address(of: destination, frame).0
         let parts = words(callee.result)
@@ -951,8 +983,8 @@ public final class CodeGenerator {
                 for part in values[position].parts { arguments.append(load(part.type, gep(room, part.offset), aligned(16, part.offset))) }
             }
         }
-        let made = LLVMBuildCall2(
-            builder, functionTypes[call.callee], functions[call.callee], &arguments, UInt32(arguments.count), "")!
+        let code = call.code.map { load(pointerType, location($0, frame), pointerBytes) } ?? functions[call.callee]
+        let made = LLVMBuildCall2(builder, functionTypes[call.callee], code, &arguments, UInt32(arguments.count), "")!
         markForeign(made, callee, isCall: true)
         guard let result, !callee.returnsNever, let destination else { return }
         let target = address(of: destination, frame).0
@@ -1152,6 +1184,21 @@ public final class CodeGenerator {
             store(functions[id], destination, pointerBytes)
         case .spanData(let place):
             store(load(pointerType, address(of: place, frame).0, pointerBytes), destination, pointerBytes)
+        case .makeFunction(let id, let environment):
+            store(functions[id], destination, pointerBytes)
+            let data: LLVMValueRef
+            switch environment {
+            case .none: data = LLVMConstNull(pointerType)
+            case .place(let place), .moved(let place): data = address(of: place, frame).0
+            case .pointer(let operand): data = load(pointerType, location(operand, frame), pointerBytes)
+            }
+            store(data, gep(destination, pointerBytes), pointerBytes)
+        case .makeDyn(let place, let table):
+            store(address(of: place, frame).0, destination, pointerBytes)
+            store(tables[table], gep(destination, pointerBytes), pointerBytes)
+        case .tableSlot(let table, let index):
+            let slot = gep(load(pointerType, location(table, frame), pointerBytes), index * pointerBytes)
+            store(load(pointerType, slot, pointerBytes), destination, pointerBytes)
         case .length(let place):
             var length = load(wordType, gep(address(of: place, frame).0, pointerBytes), pointerBytes)
             if properties.size(type) * 8 > target.pointerBits { length = LLVMBuildZExt(builder, length, intType(properties.size(type) * 8), "")! }

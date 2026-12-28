@@ -267,6 +267,20 @@ public struct SemaRules {
         return instantiate(hidden, of: origin.function, at: origin.arguments)
     }
 
+    /// What a `some` result hides, as written in its function, and what that
+    /// function's parameters are here. Code generation substitutes it itself.
+    public func hiddenDefinition(of origin: OpaqueOrigin) -> (type: TypeID, substitution: [SymbolID: TypeArg])? {
+        guard origin.parameter == nil, let hidden = hiddenTypes[origin.key],
+              case .func(let f) = symbols[origin.function] else { return nil }
+        var params: [GenericParamInfo] = []
+        switch f.ownerType.map({ symbols[$0] }) {
+        case .struct(let s): params = s.genericParams
+        case .enum(let e): params = e.genericParams
+        default: break
+        }
+        return (hidden, buildSubstitution(params: params + f.genericParams, args: origin.arguments))
+    }
+
     /// A type written in the terms of `function`'s parameters, at `arguments`.
     func instantiate(_ hidden: TypeID, of function: SymbolID, at arguments: [TypeArg]) -> TypeID {
         guard case .func(let f) = symbols[function] else { return hidden }

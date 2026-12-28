@@ -1,0 +1,42 @@
+// stdout: 3
+// stdout: 5
+// stdout: 7
+// stdout: 2
+module effectrows
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+struct Bad { let at: Int }
+func retry[A: Primitive, using C, throws E: Discardable](_ n: Int, _ body: nonescaping () using C throws(E) -> A) using C throws(E) -> A {
+    var left = n
+    while left > 0 { do { return try body() } catch { left -= 1 } }
+    try body()
+}
+func parse(_ x: Int) throws(Bad) -> Int { if x > 0 { x } else { throw Bad(at: 5) } }
+func twice(_ x: Int) throws(Bad) -> Int { try retry(2, { try parse(x) }) }
+func always() -> Int { retry(2, { 7 }) }
+capability struct Count { var n: Int }
+func tick() using inout Count { Count.n += 1 }
+func main() {
+    do { line(try twice(3)); line(try twice(0)) } catch let e { line(e.at) }
+    line(always())
+    var c = Count(n: 1)
+    with Count = &c { retry(3, { tick() }) }
+    line(c.n)
+}

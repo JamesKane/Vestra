@@ -1,0 +1,92 @@
+// stdout: 235
+// stdout: 4
+// stdout: 506
+// stdout: 3
+// stdout: 901
+// stdout: 5
+// stdout: 5
+// stdout: 371
+// stdout: 2
+// stdout: 902
+// stdout: 36
+// stdout: 3
+// stdout: 903
+// stdout: 2
+// stdout: 4
+// stdout: 904
+// stdout: 3
+// stdout: 21
+// stdout: 5
+module boundcalls
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+struct Tag { let n: Int; deinit { line(900 + self.n) } }
+struct Big { var a: Int; var b: Int; var c: Int }
+struct Table { let op: fn(Int, Int) -> Int; let maybe: (fn(Int) -> Int)? }
+struct Oops { let code: Int }
+protocol Maker { func make(_ k: Int) -> Big; func check(_ k: Int) throws(Oops) -> Int; func eat(_ t: sink Tag) }
+struct M { let base: Int }
+extension M: Maker {
+    func make(_ k: Int) -> Big { Big(a: self.base, b: k, c: self.base + k) }
+    func check(_ k: Int) throws(Oops) -> Int { if k > 5 { throw Oops(code: k) }; k }
+    func eat(_ t: sink Tag) { line(t.n + self.base) }
+}
+func use(_ m: dyn Maker) {
+    let b = m.make(3)
+    line(b.a * 100 + b.b * 10 + b.c)
+    do { line(try m.check(4)); line(try m.check(6)) } catch let e { line(e.code + 500) }
+    m.eat(Tag(n: 1))
+}
+func add(_ a: Int, _ b: Int) -> Int { a + b }
+func inc(_ a: Int) -> Int { a + 1 }
+func mutate(_ f: nonescaping (inout Big) -> Unit) -> Int { var b = Big(a: 1, b: 2, c: 3); f(&b); b.a + b.b * 10 + b.c * 100 }
+func give(_ f: nonescaping (sink Tag) -> Unit) { f(Tag(n: 2)) }
+func make(_ f: nonescaping (Int) -> Big) -> Int { f(9).c }
+func onceOnly(_ job: sink nonescaping linear () -> Unit) { job() }
+func peek(_ t: Tag) -> Int { t.n }
+func keepBoth() {
+    let t = Tag(n: 3)
+    let keep = { => line(peek(t)) }
+    onceOnly(keep)
+    line(2)
+}
+func consume(_ t: sink Tag) { line(t.n) }
+func moveIn() {
+    let t = Tag(n: 4)
+    onceOnly({ consume(t) })
+    line(3)
+}
+func apply(_ f: nonescaping (Int) -> Int) -> Int { f(1) }
+func through[F: (Int) -> Int](_ f: sink F) -> Int { apply(f) + f(2) }
+
+func main() {
+    use(M(base: 2))
+    let table = Table(op: add, maybe: inc)
+    line(table.op(2, 3))
+    if let f = table.maybe { line(f(4)) }
+    line(mutate({ b => b.b += 5 }))
+    give({ t => consume(t) })
+    var k = 4
+    line(make({ x => Big(a: x, b: k, c: x * k) }))
+    keepBoth()
+    moveIn()
+    line(through({ x => x * 7 }))
+    line(through(inc))
+}

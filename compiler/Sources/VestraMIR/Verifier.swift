@@ -49,7 +49,8 @@ public struct MIRVerifier {
                     places.append(p)
                     if case .addressOf(let q) = r { places.append(q) }
                     switch r {
-                    case .volatileLoad(let q), .loadUnaligned(let q), .discriminant(let q), .spanData(let q), .length(let q), .makeView(let q, _):
+                    case .volatileLoad(let q), .loadUnaligned(let q), .discriminant(let q), .spanData(let q), .length(let q), .makeView(let q, _),
+                         .makeDyn(let q, _), .makeFunction(_, .place(let q)), .makeFunction(_, .moved(let q)):
                         places.append(q)
                     default: break
                     }
@@ -168,7 +169,8 @@ public struct MIRVerifier {
                 case .assign(let p, let r):
                     if case .addressOf(let q) = r, q.path.isEmpty == false { read(q) }
                     switch r {
-                    case .discriminant(let q), .spanData(let q), .length(let q), .makeView(let q, _): read(q)
+                    case .discriminant(let q), .spanData(let q), .length(let q), .makeView(let q, _), .makeDyn(let q, _),
+                         .makeFunction(_, .place(let q)): read(q)
                     default: break
                     }
                     written(p)
@@ -245,6 +247,11 @@ public struct MIRVerifier {
                 guard properties.array(type) != nil, f.locals.indices.contains(l) else { return false }
             case .element(let l):
                 guard case .pointee = place.base, f.locals.indices.contains(l) else { return false }
+            case .word:
+                switch properties.types[type] {
+                case .dynBound, .function: break
+                default: return false
+                }
             }
             type = properties.type(of: step, in: type)
         }

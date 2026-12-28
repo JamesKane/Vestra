@@ -226,6 +226,7 @@ private struct MIRSide {
             case .tupleElement(let i): out += ".\(i)"
             case .payload(let c, let i): out += ".case\(c).\(i)"
             case .index, .element: out += "[]"
+            case .word: break
             }
             type = properties.type(of: step, in: type)
         }
@@ -278,8 +279,14 @@ private struct MIRSide {
                 for part in parts { use(part, &state) }
             case .spanData(let view):
                 if case .local(let target) = place.base { state.viewed[target] = name(view, state) }
-            case .addressOf, .discriminant, .length, .volatileLoad, .loadUnaligned, .staticAddress, .functionAddress:
+            case .addressOf, .discriminant, .length, .volatileLoad, .loadUnaligned, .staticAddress, .functionAddress,
+                 .makeDyn:
                 break
+            case .makeFunction(_, let environment):
+                if case .moved(let place) = environment { use(.move(place), &state) }
+                if case .pointer(let operand) = environment { use(operand, &state) }
+            case .tableSlot(let table, _):
+                use(table, &state)
             }
             if place.path.isEmpty, case .local(let target) = place.base {
                 if case .use(.constant(.bool(let known))) = value { state.constants[target] = known }
@@ -291,6 +298,7 @@ private struct MIRSide {
             initialize(place, &state)
         case .call(let call, let destination):
             for argument in call.arguments { use(argument, &state) }
+            if let consumed = call.consumed { use(.move(consumed), &state) }
             if let destination { initialize(destination, &state) }
         case .drop(let place):
             let type = properties.type(of: place, in: function)
@@ -352,7 +360,8 @@ private struct VILSide {
         }
         for local in function.locals
         where local.kind == .temp && defined.contains(local.id.rawValue)
-            && EventComparison.relevant(properties.program.rules.substitute(local.type, with: arguments), properties) {
+            && EventComparison.relevant(
+                properties.program.rules.reveal(properties.program.rules.substitute(local.type, with: arguments)), properties) {
             temporaries.insert(local.declSpan)
         }
     }
@@ -397,7 +406,10 @@ private struct VILSide {
         return type
     }
 
-    private func concrete(_ type: TypeID) -> TypeID { properties.program.rules.substitute(type, with: arguments) }
+    private func concrete(_ type: TypeID) -> TypeID {
+        let rules = properties.program.rules
+        return rules.reveal(rules.substitute(type, with: arguments))
+    }
 
     private func name(_ place: Place) -> String {
         info(place.root).name + place.projections.map {

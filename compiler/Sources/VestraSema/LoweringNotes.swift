@@ -35,6 +35,8 @@ extension TypeChecker {
             guard isNonescaping || traits.contains(.pointer) else { return [] }
             switch types[source] {
             case .function, .closure: return [.functionValue]
+            // What a bound stands for is made into one in each instance.
+            case .typeParam, .someBound: return functionBound(of: source) == nil ? [] : [.functionValue]
             default: return []
             }
         default:
