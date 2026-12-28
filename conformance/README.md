@@ -141,6 +141,7 @@ code), **blocked** (rests on something the spec does not define),
 | X32, A133 | Written for the standard protocols at compile time (SPEC.md §10); the author's reading only. The build at `82c30fb` agrees on neither: it ignores a written `eq` there |
 | X33, A134–A138 | Written for the corrections after a fourth review (SPEC.md §4.3, §5.4, §7.3, §7.4, §8.2, §12.7); the author's reading only. The build at `dbd2df6`, from before those corrections, agrees on X33 only |
 | X34, A139 | Written for what may leave a `comptime` block (SPEC.md §10); the author's reading only. The build at `000d185` agrees on neither: it accepts the mistake, and cannot yet evaluate a `try` that is caught in the block |
+| X35, A140–A142 | Written for the values of enum cases (SPEC.md §6.2) and for reductions and `select` on lanes (§11); the author's reading only. The build at `ec75b3f`, from before those rules, agrees on X35 only |
 | X2 | The control is accepted, as in Rust: a type holding a `RawCell` may be moved to another core, but not shared (§7.3). It was rejected when the build above was run |
 
 ## Holes in the specification

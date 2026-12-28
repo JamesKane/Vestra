@@ -1,0 +1,12 @@
+// A140: leave out the value of a case in an enum with a raw type
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+enum Status: UInt32 {
+    case ok = 0
+    case busy = 1 // @ok
+    case busy // @bad
+    case gone = 2
+}
+
+public func caseBody() { _ = Status.busy.rawValue }
