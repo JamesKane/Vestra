@@ -1,0 +1,35 @@
+// X34: jump inside a `comptime` block, and out of a `comptime if`
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+const BIG: Bool = false
+
+struct Odd { let n: Int }
+
+comptime func half(_ n: Int) throws(Odd) -> Int {
+    if n % 2 == 1 { throw Odd(n: n) }
+    n / 2
+}
+
+func first() -> Int {
+    let n = comptime {
+        var sum = 0
+        for i in 0..<9 {
+            if i == 3 { break }
+            sum += i
+        }
+        sum
+    }
+    n
+}
+
+func second() -> Int {
+    comptime if BIG { return 1 } else { return 2 }
+}
+
+func third() -> Int {
+    let n = comptime { do { try half(3) } catch { 0 } }
+    n
+}
+
+public func caseBody() { _ = first() + second() + third() }
