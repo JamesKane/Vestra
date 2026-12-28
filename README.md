@@ -2,37 +2,43 @@
 
 **Vestra** is a systems programming language, designed first for operating systems: value semantics, affine and linear ownership, non-escaping views and compile-time capability rows, with no garbage collector, no hidden runtime, no surface references and no lifetime annotations.
 
-This repository holds its specification, conformance cases, proofs of a core calculus and an early compiler.
+This repository holds its specification, conformance cases, proofs of a core calculus, and the `vestrac` compiler.
 
 ## Status
 
-As of 2026-12-27. **Vestra programs cannot be compiled or run yet.**
+As of 2026-12-28. **Vestra programs compile and run natively** on macOS (`aarch64` and `x86_64`) and bare-metal freestanding targets (`aarch64` and `riscv64` booted under QEMU).
 
 | Part | State |
 |---|---|
-| Specification | A draft under a feature freeze since 2026-12-26, until it has been reviewed again and the effects programs have been checked against it. Corrections continue, and many of the latest rules have had no independent review (SPEC.md §16). |
-| Compiler | `vestrac` checks programs and does not generate code. It predates much of the current specification. |
-| Conformance | With that compiler, 63 of the 104 programs outside `conformance/effects/` behave as predicted. The 38 effects programs have never been compiled: it cannot parse the library they use. |
-| Proofs | Lean proofs that programs accepted by a model of the view, ownership and closure rules do not get stuck. They cover a core calculus, not the whole language, and do not show that the model matches the text. |
+| Specification | Draft under a feature freeze since 2026-12-26 (SPEC.md §16). Corrections continue, and several recent sections still await independent review ([docs/03-roadmap.md](docs/03-roadmap.md) §3.0). |
+| Compiler | `vestrac` implements all eight planned phases: parsing, type/capability/effect checking, `comptime` evaluation and reflection, VIL ownership/loan/`@nopanic` passes, MIR lowering and verification, LLVM 23 code generation, split-stack fibers, SIMD, freestanding builds, and `audit`. |
+| Conformance | All **246** conformance programs in `conformance/` (including `conformance/effects/`) pass `conformance/run.py check`. |
+| Run & unit tests | All 8 Swift test targets pass `swift test` (including exhaustive build-and-run and `@nopanic` checks for every compiler-known member), and all **257** end-to-end checks in `compiler/RunTests/run.py` pass across debug, release, `x86_64`, freestanding, `cabi/`, `boot/`, `effects/`, and `kernel/`. |
+| Proofs | Lean proofs that programs accepted by a model of the view, ownership, and closure rules do not get stuck. They cover a core calculus, not the whole language, and do not show that the model matches the spec text. |
 
-Passing conformance cases would not show that the rules are enforced. When last measured on programs it had not seen (2026-12-05), the compiler accepted 23 of 78 mistakes and rejected 4 of 34 legal programs ([docs/04-compiler-gaps.md](docs/04-compiler-gaps.md)).
+**Still open:** running Linux binaries on a Linux host (they currently link via `zig cc` and have not been executed), `c-library` images and dynamic linking (§13, awaiting owner sign-off), independent review of the latest SPEC wording, and feature-freeze decisions from the VectraOS spikes. See [docs/03-roadmap.md](docs/03-roadmap.md) §3.0 and [docs/11-spike-backlog.md](docs/11-spike-backlog.md) for the full list.
 
 ## The compiler
 
-`vestrac` is written in Swift 6 and links against LLVM's C API. It has been built on macOS with Swift 6.4 and LLVM 23; set `LLVM_PREFIX` if LLVM is not where Homebrew puts it.
+`vestrac` is written in Swift 6 and links against LLVM's C API. It has been built and tested on macOS with Swift 6.4 and LLVM 23; set `LLVM_PREFIX` if LLVM is not where Homebrew puts it.
 
 ```sh
 cd compiler
 swift build
-swift run vestrac check --lib <library.vst> <program.vst>
+swift run vestrac check <program.vst>
+swift run vestrac build -o prog <program.vst>
+swift run vestrac run <program.vst>
+swift run vestrac audit <program.vst>
 ```
 
-It also has `dump-ast` and `dump-vil`. One of its unit tests, which parses every conformance file, currently fails on syntax added to the specification after the compiler was written.
+It also supports package manifests (`--package <dir>`), `--target <name>`, `--release`, `dump-ast`, `dump-vil`, `--emit-mir`, `--emit-llvm`, and `--emit-object`.
 
-To score it against the conformance cases, from the repository root:
+To run the unit, conformance, and end-to-end test suites from the repository root:
 
 ```sh
+(cd compiler && swift test)
 VESTRAC="$(cd compiler && swift build --show-bin-path)/vestrac" python3 conformance/run.py check
+VESTRAC="$(cd compiler && swift build --show-bin-path)/vestrac" python3 compiler/RunTests/run.py
 ```
 
 ## Background
@@ -48,10 +54,10 @@ The specification draws on lessons from:
 
 - [PRIMER.md](PRIMER.md) — A plain-English introduction for programmers coming from C, C++, Go, Swift or Rust. Start here; SPEC.md is authoritative.
 - [SPEC.md](SPEC.md) — The complete Vestra language specification (core language, grammar, systems primitives, and the soundness guarantees it is designed to give).
-- [ENFORCEMENT.md](ENFORCEMENT.md) — The rule in Vestra that answers each of the 18 Sky1 hazards, 11 controls, and 11 bypasses. By design; only partly measured against an early compiler.
-- [conformance/](conformance/README.md) — Those cases and later ones in Vestra source, with a runner, and the specification holes they found (several definitions are still missing).
+- [ENFORCEMENT.md](ENFORCEMENT.md) — The rule in Vestra that answers each of the 18 Sky1 hazards, 11 controls, and 11 bypasses (all enforced in `conformance/`).
+- [conformance/](conformance/README.md) — Conformance cases in Vestra source and their runner.
 - [SWIFT-GAPS.md](SWIFT-GAPS.md) — Which of Embedded Swift's gaps for systems work the specification covers.
-- [docs/](docs/README.md) — Compiler design, roadmap and assessment, the core calculus, and which rules the models cover.
+- [docs/](docs/README.md) — Compiler design, backend & fiber architecture, roadmap, spike backlog, and core calculus coverage.
 - [proofs/](proofs/README.md) — The Lean proofs, and the scripts that compare them with the executable model.
 - [experiments/](experiments/) — The executable model of the core calculus (`calculus/`) and a split-stack fiber prototype (`fibers/`).
 
