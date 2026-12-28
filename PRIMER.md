@@ -500,17 +500,17 @@ While `using Alloc` tells you a function asks its caller for an allocator, a fun
 
 ### Protocols: Three Ways to Use Them, Three Clear Costs
 
-Define an interface with `protocol` and implement it with `extension`. (`Hasher` is a standard one that is always in scope; it is written out here to show the form.)
+Define an interface with `protocol` and implement it with `extension`.
 
 ```vestra
-protocol Hasher {
+protocol Checksum {
     inout func write(_ bytes: Span[UInt8])
     func finish() -> UInt64
 }
 
 struct Fnv1a { var state: UInt64 }
 
-extension Fnv1a: Hasher {
+extension Fnv1a: Checksum {
     inout func write(_ bytes: Span[UInt8]) {
         for b in bytes {
             self.state = (self.state ^ b.to[UInt64]()) &* 0x100000001b3
@@ -522,9 +522,9 @@ extension Fnv1a: Hasher {
 
 When using a protocol, you choose the exact performance trade-off:
 
-1. **`[T: Hasher]` (Generic parameter):** The compiler generates a specialized version for each concrete type. Direct calls, zero overhead.
-2. **`some Hasher` (Opaque return type):** Return a specific concrete type without naming it in your public API. Still zero overhead.
-3. **`dyn Hasher` (Borrowed interface view):** Two machine words (pointer to the value + method table). Calls go through the table, **never allocates**, and borrows the value in place (it is a `nonescaping` view). If the protocol leaves a type open, you must fill it in, even one it inherits: `dyn Source[Item = UInt8]`.
+1. **`[T: Checksum]` (Generic parameter):** The compiler generates a specialized version for each concrete type. Direct calls, zero overhead.
+2. **`some Checksum` (Opaque return type):** Return a specific concrete type without naming it in your public API. Still zero overhead.
+3. **`dyn Checksum` (Borrowed interface view):** Two machine words (pointer to the value + method table). Calls go through the table, **never allocates**, and borrows the value in place (it is a `nonescaping` view). If the protocol leaves a type open, you must fill it in, even one it inherits: `dyn Source[Item = UInt8]`.
 
 You can also pass compile-time constants as generic parameters (`struct Ring[T, const N: Int] where N > 0`) and validate invariants with `where` clauses. A `where` can also reach inside a type: `where I.Element: Eq`.
 

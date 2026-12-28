@@ -1,0 +1,13 @@
+// A126: hash a pointer
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+func need[T: Hash](_ x: T) {}
+
+func f(_ p: Ptr[Int]) {
+    _ = p == p
+    need(p.address) // @ok
+    need(p) // @bad
+}
+
+public func caseBody() {}

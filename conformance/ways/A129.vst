@@ -1,0 +1,19 @@
+// A129: match a constant whose `eq` is not `@nopanic`
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+struct Id { let n: Int }
+extension Id: Eq {
+    @nopanic func eq(_ other: Id) -> Bool { self.n == other.n } // @ok
+    func eq(_ other: Id) -> Bool { self.n + 1 == other.n + 1 } // @bad
+}
+const ZERO: Id = Id(n: 0)
+
+@nopanic func isZero(_ id: Id) -> Bool {
+    match id {
+        case ZERO: true
+        case _: false
+    }
+}
+
+public func caseBody() { _ = isZero(Id(n: 1)) }
