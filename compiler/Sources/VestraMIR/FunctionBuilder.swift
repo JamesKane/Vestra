@@ -59,8 +59,10 @@ struct FunctionBuilder {
         f.blocks[current].statements.append((statement, span))
     }
 
-    mutating func terminate(_ terminator: Terminator) {
+    mutating func terminate(_ terminator: Terminator, _ span: SourceSpan? = nil) {
         f.blocks[current].terminator = terminator
+        // The place a panic names.
+        if let span { f.blocks[current].span = span }
     }
 
     /// Ends the block with a jump and goes on in the target.
@@ -71,7 +73,7 @@ struct FunctionBuilder {
 
     /// What follows cannot be reached.
     mutating func cut(_ terminator: Terminator, _ span: SourceSpan) {
-        terminate(terminator)
+        terminate(terminator, span)
         current = newBlock(span)
     }
 

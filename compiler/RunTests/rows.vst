@@ -1,0 +1,78 @@
+// stdout: 2
+// stdout: 1
+// stdout: 3
+// stdout: 4
+// stdout: 5
+// stdout: 6
+// stdout: 6
+// stdout: 6
+// stdout: 6
+// stdout: 7
+// stdout: 8
+// stdout: 9
+// stdout: 11
+// stdout: 13
+// stdout: 12
+// stdout: 14
+// stdout: 15
+module rows
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+/// Says its number when it is destroyed.
+struct Noisy {
+    let n: Int
+    deinit { line(self.n) }
+}
+
+func make(_ n: Int) -> Noisy { Noisy(n: n) }
+
+func both(_ a: sink Noisy, _ b: sink Noisy) {}
+
+func view(_ a: Noisy) -> Int { a.n }
+
+func pick(_ n: Int) -> Int {
+    match n {
+    case 0 where view(make(3)) == 3: 4
+    case _: 0
+    }
+}
+
+func two() {
+    let _t = (Noisy(n: 1), Noisy(n: 2))
+}
+
+func kept(_ a: sink Noisy, _ b: sink Noisy) {
+    let _c = Noisy(n: 11)
+}
+
+func main() {
+    two()
+    line(pick(0))
+    both(make(6), make(5))
+    for i in 0..<view(make(6)) - 4 {
+        line(6)
+    }
+    line(7)
+    line(8)
+    line(9)
+    kept(make(12), make(13))
+    line(14)
+    line(15)
+}

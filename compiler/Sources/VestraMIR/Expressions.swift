@@ -244,6 +244,13 @@ extension FunctionBuilder {
         case .enumCase(_, let index):
             if let destination { emit(.assign(destination, .aggregate(type, case: index, [])), node.span) }
             return
+        case .builtin(.max), .builtin(.min):
+            guard types.isInteger(type), case .member(_, let which) = node.kind else { break }
+            let bits = properties.size(type) * 8
+            let most = UInt64.max >> (64 - bits + (trapRules.isSigned(type) ? 1 : 0))
+            let value = which == "max" ? most : trapRules.isSigned(type) ? ~most : 0
+            if let destination { emit(.assign(destination, .use(.constant(.int(value, type)))), node.span) }
+            return
         case .constant(let found), .moduleMember(let found):
             symbol = found
         case .builtin(.rawValue):
@@ -276,7 +283,7 @@ extension FunctionBuilder {
         let local = scratch(types.boolType, span)
         emit(.assign(.local(local), rvalue), span)
         let next = newBlock(span)
-        terminate(.check(.copy(.local(local)), expected: expected, kind, then: next))
+        terminate(.check(.copy(.local(local)), expected: expected, kind, then: next), span)
         current = next
     }
 

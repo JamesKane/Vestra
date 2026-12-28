@@ -1,0 +1,29 @@
+// trap: 27
+module trapshr
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+/// Keeps the compiler from seeing a value.
+func of(_ n: Int) -> Int { n }
+
+func main() {
+    let n = of(0)
+    _ = of(1) >> of(-1) // here
+    line(n)
+}

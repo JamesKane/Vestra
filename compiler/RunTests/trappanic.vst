@@ -1,0 +1,34 @@
+// trap: 33
+module trappanic
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+/// Says its number when it is destroyed.
+struct Noisy {
+    let n: Int
+    deinit { line(self.n) }
+}
+
+func make(_ n: Int) -> Noisy { Noisy(n: n) }
+
+func main() {
+    let _a = Noisy(n: 1)
+    defer { line(2) }
+    panic("stop") // here
+}

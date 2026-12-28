@@ -1,0 +1,66 @@
+// stdout: 1
+// stdout: 2
+// stdout: 3
+// stdout: 4
+// stdout: 5
+// stdout: 6
+// stdout: 7
+// stdout: 8
+module conditional
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+/// Says its number when it is destroyed.
+struct Noisy {
+    let n: Int
+    deinit { line(self.n) }
+}
+
+func make(_ n: Int) -> Noisy { Noisy(n: n) }
+
+func late(_ c: Bool) {
+    let a: Noisy
+    if c {
+        line(1)
+        return
+    }
+    a = Noisy(n: 3)
+    line(2)
+}
+
+func take(_ a: sink Noisy) {}
+
+func maybe(_ c: Bool, _ n: Int) {
+    let a = Noisy(n: n)
+    if c { take(a) }
+    line(n + 1)
+}
+
+func reassign() {
+    var a = Noisy(n: 6)
+    a = Noisy(n: 7)
+}
+
+func main() {
+    late(true)
+    late(false)
+    maybe(true, 4)
+    reassign()
+    line(8)
+}

@@ -1,0 +1,80 @@
+// stdout: 3
+// stdout: 1
+// stdout: 2
+// stdout: 4
+// stdout: 5
+// stdout: 7
+// stdout: 6
+// stdout: 8
+// stdout: 11
+// stdout: 10
+// stdout: 11
+// stdout: 12
+// stdout: 13
+module exits
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+/// Says its number when it is destroyed.
+struct Noisy {
+    let n: Int
+    deinit { line(self.n) }
+}
+
+func make(_ n: Int) -> Noisy { Noisy(n: n) }
+
+func early(_ stop: Bool) {
+    let _a = Noisy(n: 2)
+    defer { line(1) }
+    if stop {
+        let _b = Noisy(n: 3)
+        return
+    }
+}
+
+func deferred() {
+    let _a = Noisy(n: 5)
+    defer { line(4) }
+}
+
+func inside() -> Int {
+    let _a = Noisy(n: 6)
+    defer { line(7) }
+    let r = 8
+    r
+}
+
+func rounds() {
+    var i = 0
+    while i < 3 {
+        let _r = Noisy(n: 10 + i)
+        i += 1
+        if i == 2 { continue }
+        if i == 3 { break }
+        line(11)
+    }
+}
+
+func main() {
+    early(true)
+    deferred()
+    line(inside())
+    rounds()
+    line(13)
+}

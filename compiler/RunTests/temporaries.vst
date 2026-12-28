@@ -1,0 +1,75 @@
+// stdout: 10
+// stdout: 2
+// stdout: 1
+// stdout: 3
+// stdout: 20
+// stdout: 4
+// stdout: 30
+// stdout: 5
+// stdout: 40
+// stdout: 6
+// stdout: 50
+// stdout: 7
+// stdout: 8
+module temporaries
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+/// Says its number when it is destroyed.
+struct Noisy {
+    let n: Int
+    deinit { line(self.n) }
+}
+
+func make(_ n: Int) -> Noisy { Noisy(n: n) }
+
+func look(_ a: Noisy, _ b: Noisy, _ said: Int) -> Int {
+    line(said)
+    a.n + b.n
+}
+
+func peek(_ a: Noisy) -> Bool { a.n > 0 }
+
+func last() -> Int {
+    let _local = Noisy(n: 40)
+    peek_value(make(5))
+}
+
+func peek_value(_ a: Noisy) -> Int { a.n }
+
+func main() {
+    _ = look(make(1), make(2), 10)
+    if peek(make(3)) { line(3 + 17) }
+    ordered()
+}
+
+func ordered() {
+    var k = 0
+    while k == 0 && peek(make(4)) {
+        line(30)
+        k = 1
+        break
+    }
+    _ = last()
+    match make(50) {
+    case _: line(6)
+    }
+    _ = make(7)
+    line(8)
+}

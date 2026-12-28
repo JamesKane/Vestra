@@ -1,0 +1,89 @@
+// exit: 3
+// stdout: 10
+// stdout: 55
+// stdout: 25
+// stdout: -7
+// stdout: 2
+// stdout: 3
+module control
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    if n < 0 {
+        put(45)
+        digits(0 - n)
+    } else {
+        digits(n)
+    }
+    put(10)
+}
+
+func fib(_ n: Int) -> Int {
+    if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+}
+
+struct Point {
+    let x: Int
+    let y: Int
+}
+
+struct Big {
+    let a: Int
+    let b: Int
+    let c: Int
+}
+
+enum Shape {
+    case dot
+    case square(Int)
+    case rect(Int, Int)
+}
+
+func area(_ s: Shape) -> Int {
+    match s {
+    case .dot: 0
+    case .square(let side) where side > 100: 100
+    case .square(let side): side * side
+    case .rect(let w, let h): w * h
+    }
+}
+
+func make(_ a: Int) -> Big { Big(a: a, b: a + 1, c: a + 2) }
+
+func bump(_ p: inout Point) { p = Point(x: p.x + 1, y: p.y) }
+
+func add(_ p: Point, _ b: Big) -> Int { p.x + p.y + b.a + b.b + b.c }
+
+func main() -> Int32 {
+    var total = 0
+    for i in 0..<5 { total += i }
+    line(total)
+    line(fib(10))
+    var p = Point(x: 1, y: 2)
+    bump(&p)
+    line(add(p, make(6)) + area(.dot))
+    line(area(.square(1)) - area(.rect(2, 4)))
+    var k = 0
+    while true {
+        k += 1
+        if k == 1 { continue }
+        break
+    }
+    line(k)
+    let pair = (1, 2)
+    let (a, b) = pair
+    line(a + b)
+    3
+}

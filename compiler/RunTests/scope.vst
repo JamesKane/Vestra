@@ -1,0 +1,72 @@
+// stdout: 1
+// stdout: 3
+// stdout: 2
+// stdout: 4
+// stdout: 6
+// stdout: 5
+// stdout: 9
+// stdout: 8
+// stdout: 7
+module scope
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+/// Says its number when it is destroyed.
+struct Noisy {
+    let n: Int
+    deinit { line(self.n) }
+}
+
+func make(_ n: Int) -> Noisy { Noisy(n: n) }
+
+struct Pair {
+    let first: Noisy
+    let second: Noisy
+    deinit { line(9) }
+}
+
+enum Box {
+    case two(Noisy, Noisy)
+    case none
+}
+
+func locals() {
+    let _a = Noisy(n: 2)
+    let _b = Noisy(n: 3)
+    line(1)
+}
+
+func main() {
+    locals()
+    do_parts()
+    do_payload()
+    do_pair()
+}
+
+func do_parts() {
+    let _p = (Noisy(n: 4), 0)
+}
+
+func do_payload() {
+    let _b = Box.two(Noisy(n: 5), Noisy(n: 6))
+}
+
+func do_pair() {
+    let _p = Pair(first: Noisy(n: 7), second: Noisy(n: 8))
+}

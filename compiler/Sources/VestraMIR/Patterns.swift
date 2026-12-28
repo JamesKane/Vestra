@@ -160,14 +160,10 @@ extension FunctionBuilder {
     private mutating func discard(_ place: MIRPlace, _ span: SourceSpan) {
         let type = properties.type(of: place, in: f)
         guard properties.needsDrop(type) else { return }
-        // Under the statement, not the arm: below the innermost block frame.
         let local = newLocal(.value(type), .temporary, span)
-        let block = frames.lastIndex { $0.isBlock }!
-        if let statement = frames[..<frames.count].indices.reversed().first(where: { !frames[$0].isBlock && $0 < block }) {
-            frames[statement].items.append(.local(local))
-        } else {
-            frames[block].items.append(.local(local))
-        }
+        // The statement's frame; in a match arm, which is a block, the match's.
+        let statement = frames.lastIndex { !$0.isBlock }
+        frames[statement ?? frames.count - 1].items.append(.local(local))
         emit(.assign(.local(local), .use(.move(place))), span)
     }
 
