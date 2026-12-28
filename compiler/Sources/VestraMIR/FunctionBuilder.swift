@@ -363,8 +363,13 @@ struct FunctionBuilder {
             }
             let head = newBlock(span), inside = newBlock(span), after = newBlock(span)
             go(to: head)
-            let value = try lowerCondition(test)
-            terminate(.branch(value, then: inside, else: after))
+            // `while true` is left only by a `break`, so it has no other way out.
+            if case .boolLiteral(true) = ast.arena[test].kind {
+                terminate(.goto(inside))
+            } else {
+                let value = try lowerCondition(test)
+                terminate(.branch(value, then: inside, else: after))
+            }
             current = inside
             loops.append(Loop(label: label, continueTo: head, breakTo: after, breakDepth: frames.count, continueDepth: frames.count))
             try lowerBlock(body, into: nil)
