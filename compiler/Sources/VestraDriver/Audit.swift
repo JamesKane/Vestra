@@ -181,8 +181,9 @@ struct Audit {
         return lines
     }
 
-    /// Types with unsafe code of their own that are neither `Sendable` nor
-    /// `@threadbound`: §12.7 asks their authors whether one should be.
+    /// Types that wrap unsafe code and are neither `Sendable` nor `@threadbound`:
+    /// §12.7 asks their authors whether one should be. A method, a `deinit`
+    /// included, or a function of the type's module whose result holds it, wraps.
     private func unmarkedWrappers() -> [String] {
         var sites: [SourceSpan] = []
         for ast in asts {
@@ -191,10 +192,39 @@ struct Audit {
                 if case .asm = stmt.kind { sites.append(stmt.span) }
             }
         }
+        func wraps(_ span: SourceSpan) -> Bool { sites.contains { contains(span, $0) } }
+        /// The structs and enums that a value of `type` holds, itself among them.
+        func held(_ type: TypeID, _ seen: inout Set<TypeID>) -> [SymbolID] {
+            guard seen.insert(type).inserted, seen.count < 64 else { return [] }
+            var found: [SymbolID] = []
+            if case .nominal(let symbol, _) = typed.types[type] { found.append(symbol) }
+            for part in typed.rules.directHeldTypes(of: type) { found += held(part, &seen) }
+            return found
+        }
         var owners: Set<SymbolID> = []
         for symbol in typed.symbols.symbols {
-            guard case .func(let f) = symbol, let owner = f.ownerType else { continue }
-            if sites.contains(where: { contains(f.span, $0) }) { owners.insert(owner) }
+            guard case .func(let f) = symbol, wraps(f.span) else { continue }
+            if let owner = f.ownerType { owners.insert(owner) }
+            var seen: Set<TypeID> = []
+            for made in held(f.returnType, &seen) {
+                switch typed.symbols[made] {
+                case .struct(let s) where s.declModuleID == f.declModuleID: owners.insert(made)
+                case .enum(let e) where e.declModuleID == f.declModuleID: owners.insert(made)
+                default: break
+                }
+            }
+        }
+        // A `deinit` is no symbol of its own.
+        for ast in asts {
+            for (decl, symbol) in typed.declSymbols[ast.fileID] ?? [:] {
+                let deinits: [SourceSpan]
+                switch ast.arena[decl].kind {
+                case .struct(let s): deinits = s.members.compactMap { if case .deinit(_, _, _, let span) = $0 { return span }; return nil }
+                case .enum(let e): deinits = e.members.compactMap { if case .deinit(_, _, _, let span) = $0 { return span }; return nil }
+                default: continue
+                }
+                if deinits.contains(where: wraps) { owners.insert(symbol) }
+            }
         }
         var found: [(String, SourceSpan)] = []
         for owner in owners {
