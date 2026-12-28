@@ -600,8 +600,59 @@ public final class CodeGenerator {
             if size > 0 {
                 LLVMBuildMemCpy(builder, destination, 1, location(operand, frame), UInt32(alignment(type)), constant(wordType, UInt64(size)))
             }
+        case .atomic(let op):
+            emit(op, frame)
+        case .fence(let order):
+            _ = LLVMBuildFence(builder, order.map(atomicOrdering) ?? LLVMAtomicOrderingSequentiallyConsistent, order == nil ? 1 : 0, "")
         case .dissolve, .forget, .scopeEnd:
             break
+        }
+    }
+
+    private func atomicOrdering(_ position: Int) -> LLVMAtomicOrdering {
+        [LLVMAtomicOrderingMonotonic, LLVMAtomicOrderingAcquire, LLVMAtomicOrderingRelease,
+         LLVMAtomicOrderingAcquireRelease, LLVMAtomicOrderingSequentiallyConsistent][position]
+    }
+
+    private func emit(_ op: AtomicOp, _ frame: Frame) {
+        let (address, whole) = address(of: op.place, frame)
+        guard case .nominal(_, let arguments) = types[whole], case .type(let element)? = arguments.first else {
+            fatalError("an atomic access of what is not an `Atomic`")
+        }
+        let width = alignment(element)
+        let order = atomicOrdering(op.order)
+        func keep(_ made: LLVMValueRef, at offset: Int = 0) {
+            guard let destination = op.destination else { return }
+            store(made, gep(self.address(of: destination, frame).0, offset), width)
+        }
+        switch op.kind {
+        case .load:
+            let made = load(scalar(element)!, address, width)
+            LLVMSetOrdering(made, order)
+            keep(made)
+        case .store:
+            let made = LLVMBuildStore(builder, value(op.value!, frame), address)!
+            LLVMSetAlignment(made, UInt32(width))
+            LLVMSetOrdering(made, order)
+        case .exchange, .fetchAdd, .fetchSub, .fetchAnd, .fetchOr, .fetchXor:
+            let operation: LLVMAtomicRMWBinOp
+            switch op.kind {
+            case .fetchAdd: operation = LLVMAtomicRMWBinOpAdd
+            case .fetchSub: operation = LLVMAtomicRMWBinOpSub
+            case .fetchAnd: operation = LLVMAtomicRMWBinOpAnd
+            case .fetchOr: operation = LLVMAtomicRMWBinOpOr
+            case .fetchXor: operation = LLVMAtomicRMWBinOpXor
+            default: operation = LLVMAtomicRMWBinOpXchg
+            }
+            keep(LLVMBuildAtomicRMW(builder, operation, address, value(op.value!, frame), order, 0)!)
+        case .compareExchange, .compareExchangeWeak:
+            let pair = LLVMBuildAtomicCmpXchg(
+                builder, address, value(op.expected!, frame), value(op.value!, frame), order, atomicOrdering(op.failure), 0)!
+            if op.kind == .compareExchangeWeak { LLVMSetWeak(pair, 1) }
+            guard let destination = op.destination else { return }
+            let tuple = self.address(of: destination, frame).1
+            store(boolean(LLVMBuildExtractValue(builder, pair, 1, "")!), gep(self.address(of: destination, frame).0, offset(of: .tupleElement(0), in: tuple)), 1)
+            keep(LLVMBuildExtractValue(builder, pair, 0, "")!, at: offset(of: .tupleElement(1), in: tuple))
         }
     }
 

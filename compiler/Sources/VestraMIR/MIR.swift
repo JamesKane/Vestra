@@ -124,7 +124,7 @@ public enum Rvalue: Sendable {
 }
 
 public enum TrapKind: String, Hashable, Sendable {
-    case overflow, divideByZero, shiftRange, conversion, nilUnwrap, occupied, bounds, splitRange, tryForce
+    case overflow, divideByZero, shiftRange, conversion, nilUnwrap, occupied, bounds, splitRange, tryForce, atomicOrder
 }
 
 public struct Call: Sendable {
@@ -145,6 +145,9 @@ public enum Statement: Sendable {
     case scopeEnd([LocalID])
     case volatileStore(MIRPlace, Operand)
     case storeUnaligned(MIRPlace, Operand)
+    case atomic(AtomicOp)
+    /// Without an ordering, only the compiler is ordered.
+    case fence(Int?)
 }
 
 public enum Terminator: Sendable {
@@ -309,6 +312,10 @@ public enum MIRPrinter {
                 case .forget(let p): out += "  forget \(place(p))\n"
                 case .volatileStore(let p, let v): out += "  volatile \(place(p)) = \(operand(v))\n"
                 case .storeUnaligned(let p, let v): out += "  unaligned \(place(p)) = \(operand(v))\n"
+                case .atomic(let a):
+                    out += "  \(a.destination.map { place($0) + " = " } ?? "")atomic \(a.kind.rawValue) \(place(a.place))"
+                    out += [a.expected, a.value].compactMap { $0 }.map { " " + operand($0) }.joined() + " \(a.order) \(a.failure)\n"
+                case .fence(let order): out += "  fence \(order.map(String.init) ?? "compiler")\n"
                 case .scopeEnd(let ls): out += "  end \(ls.map { "_\($0)" }.joined(separator: ", "))\n"
                 }
             }

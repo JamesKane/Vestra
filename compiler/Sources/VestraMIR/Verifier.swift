@@ -68,7 +68,10 @@ public struct MIRVerifier {
                     places.append(p)
                 case .volatileStore(let p, _), .storeUnaligned(let p, _):
                     places.append(p)
-                case .scopeEnd:
+                case .atomic(let a):
+                    places.append(a.place)
+                    if let p = a.destination { places.append(p) }
+                case .scopeEnd, .fence:
                     break
                 }
             }
@@ -173,7 +176,9 @@ public struct MIRVerifier {
                     read(p)
                 case .scopeEnd(let locals):
                     for local in locals { leak(local) }
-                case .call, .drop, .forget, .volatileStore, .storeUnaligned:
+                case .atomic(let a):
+                    if let p = a.destination { written(p) }
+                case .call, .drop, .forget, .volatileStore, .storeUnaligned, .fence:
                     break
                 }
                 state = moving

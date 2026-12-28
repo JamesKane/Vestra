@@ -686,6 +686,14 @@ extension FunctionBuilder {
             if let destination { emit(.assign(destination, .aggregate(type(of: expr), case: index, parts)), span) }
         case .construction(let written):
             let built = concrete(written)
+            // `Atomic(v)` and `RawCell(v)` have the layout of `v` (§12.1).
+            if case .nominal(let sym, let typeArgs) = types[built], sym == symbols.atomicSym || sym == symbols.rawCellSym,
+               case .type(let element)? = typeArgs.first, args.count == 1 {
+                if properties.needsDrop(element) { throw Unlowered(span: span, what: "a `RawCell` of a value with a `deinit`") }
+                let value = try consume(args[0].expr)
+                if let destination { emit(.assign(destination, .reinterpret(value, built)), span) }
+                return
+            }
             guard properties.cases(of: built) == nil, case .nominal(let sym, _) = types[built], case .struct = symbols[sym] else {
                 throw Unlowered(span: span, what: "constructing this type")
             }
@@ -703,6 +711,10 @@ extension FunctionBuilder {
             if function.isBuiltin, let member = BuiltinMember(rawValue: function.name),
                member == .volatileLoad || member == .volatileStore,
                try lowerPointerBuiltin(member, expr, named: named, args: args, into: destination) { return }
+            if function.isBuiltin && (function.name == "atomicFence" || function.name == "compilerFence") {
+                try lowerFence(function.name, args: args, span)
+                return
+            }
             if function.isBuiltin { throw Unlowered(span: span, what: "`\(function.name)`") }
             if info.variadic.count > 0 { throw Unlowered(span: span, what: "variadic arguments") }
             var base: ExprID? = nil
@@ -874,6 +886,8 @@ extension FunctionBuilder {
 
     private mutating func lowerBuiltin(_ member: BuiltinMember, _ expr: ExprID, named: ExprID, args: [CallArg], into destination: MIRPlace?) throws {
         let span = ast.arena[expr].span
+        if case .member(let base, _) = ast.arena[named].kind,
+           try lowerAtomicBuiltin(member, expr, base: base, args: args, into: destination) { return }
         if try lowerPointerBuiltin(member, expr, named: named, args: args, into: destination) { return }
         guard case .member(let base, _) = ast.arena[named].kind else { throw Unlowered(span: span, what: "`\(member.rawValue)`") }
         if try lowerViewBuiltin(member, expr, base: base, args: args, into: destination) { return }

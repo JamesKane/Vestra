@@ -1,0 +1,97 @@
+// stdout: 5
+// stdout: 10
+// stdout: 10
+// stdout: 20
+// stdout: 25
+// stdout: 24
+// stdout: 8
+// stdout: 11
+// stdout: 10
+// stdout: 10
+// stdout: 11
+// stdout: 12
+// stdout: 1013
+// stdout: 100
+// stdout: 101
+// stdout: 0
+// stdout: 1
+// stdout: 250
+// stdout: 4
+// stdout: 15
+// stdout: 9
+// trap: 95
+module atomics
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+static COUNTER: Atomic[Int] = Atomic(5)
+static FLAG: Atomic[Bool] = Atomic(false)
+static SMALL: Atomic[UInt8] = Atomic(250)
+const STRICT: MemoryOrder = .seqCst
+
+func flag(_ b: Bool) -> Int { if b { 1 } else { 0 } }
+
+/// Every ordering held in a variable runs the access once.
+func stepwise(_ order: MemoryOrder) -> Int {
+    COUNTER.fetchAdd(1, order: order)
+}
+
+func main() {
+    line(COUNTER.load())
+    COUNTER.store(10, order: .release)
+    line(COUNTER.load(order: .acquire))
+    line(COUNTER.exchange(20, order: STRICT))
+    line(COUNTER.fetchAdd(5))
+    line(COUNTER.fetchSub(1, order: .relaxed))
+    line(COUNTER.fetchAnd(12))
+    line(COUNTER.fetchOr(3))
+    line(COUNTER.fetchXor(1))
+    line(COUNTER.load(order: MemoryOrder.relaxed))
+    line(stepwise(.relaxed))
+    line(stepwise(.acqRel))
+    line(stepwise(.seqCst))
+
+    let (stored, found) = COUNTER.compareExchange(expected: 13, desired: 100, failure: .relaxed)
+    line(flag(stored) * 1000 + found)
+    let (again, seen) = COUNTER.compareExchange(expected: 13, desired: 200, success: .acqRel, failure: .acquire)
+    line(flag(again) * 1000 + seen)
+    var done = false
+    while !done {
+        let (ok, _) = COUNTER.compareExchangeWeak(expected: 100, desired: 101, failure: .relaxed)
+        done = ok
+    }
+    line(COUNTER.load())
+
+    line(flag(FLAG.exchange(true)))
+    line(flag(FLAG.load()))
+    line(SMALL.fetchAdd(10).to[Int]())
+    line(SMALL.load().to[Int]())
+
+    let local = Atomic(7)
+    line(local.fetchAdd(1) + local.load())
+
+    compilerFence()
+    atomicFence(.seqCst)
+    var order: MemoryOrder = .release
+    atomicFence(order)
+    order = .relaxed
+    line(9)
+    atomicFence(order)
+    line(10)
+}
