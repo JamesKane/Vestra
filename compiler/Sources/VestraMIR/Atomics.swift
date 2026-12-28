@@ -114,7 +114,11 @@ extension FunctionBuilder {
         let span = ast.arena[expr].span
         guard case .nominal(let sym, let typeArgs) = types[type(of: base)], sym == symbols.atomicSym,
               case .type(let element)? = typeArgs.first, let kind = AtomicOp.Kind(rawValue: member.rawValue) else { return false }
-        if case .array = types[element] { throw Unlowered(span: span, what: "a double-word atomic") }
+        // `[2]UInt` needs a double-word compare-and-swap, which only `aarch64`
+        // gives without a library's lock (§12.2).
+        if case .array = types[element], lowering.architecture != "aarch64" {
+            throw Unlowered(span: span, what: "a double-word atomic on a target without a double-word compare-and-swap")
+        }
         var op = AtomicOp(kind: kind, place: try materialize(base))
         var success: Ordering = .fixed(4)
         var failure: Ordering? = nil

@@ -1,0 +1,22 @@
+module atomicpair
+
+// A double-word atomic (§12.2).
+// exit: 0
+
+static PAIR: Atomic[[2]UInt] = Atomic([1, 2])
+
+func main() -> Int32 {
+    let start = PAIR.load()
+    if start[0] != 1 || start[1] != 2 { return 1 }
+    let next: [2]UInt = [3, 4]
+    PAIR.store(next)
+    let five: [2]UInt = [5, 6]
+    let old = PAIR.exchange(five, order: .acqRel)
+    if old[0] != 3 || old[1] != 4 { return 2 }
+    let seven: [2]UInt = [7, 8]
+    let (stored, found) = PAIR.compareExchange(expected: next, desired: seven, failure: .relaxed)
+    if stored || found[0] != 5 || found[1] != 6 { return 3 }
+    let (again, was) = PAIR.compareExchange(expected: five, desired: seven, failure: .relaxed)
+    if !again || was[1] != 6 || PAIR.load(order: .acquire)[1] != 8 { return 4 }
+    return 0
+}

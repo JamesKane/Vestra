@@ -1096,14 +1096,25 @@ public final class CodeGenerator {
             guard let destination = op.destination else { return }
             store(made, gep(self.address(of: destination, frame).0, offset), width)
         }
+        // A double word, `[2]UInt`, is accessed as one integer of 128 bits.
+        let double: LLVMTypeRef? = scalar(element) == nil ? LLVMInt128TypeInContext(context) : nil
+        let access = double == nil ? width : 16
+        func word(_ operand: Operand) -> LLVMValueRef {
+            guard let double else { return value(operand, frame) }
+            guard case .copy(let place) = operand else {
+                guard case .move(let place) = operand else { fatalError("a double word that is not in memory") }
+                return load(double, self.address(of: place, frame).0, width)
+            }
+            return load(double, self.address(of: place, frame).0, width)
+        }
         switch op.kind {
         case .load:
-            let made = load(scalar(element)!, address, width)
+            let made = load(double ?? scalar(element)!, address, access)
             LLVMSetOrdering(made, order)
             keep(made)
         case .store:
-            let made = LLVMBuildStore(builder, value(op.value!, frame), address)!
-            LLVMSetAlignment(made, UInt32(width))
+            let made = LLVMBuildStore(builder, word(op.value!), address)!
+            LLVMSetAlignment(made, UInt32(access))
             LLVMSetOrdering(made, order)
         case .exchange, .fetchAdd, .fetchSub, .fetchAnd, .fetchOr, .fetchXor:
             let operation: LLVMAtomicRMWBinOp
@@ -1115,10 +1126,10 @@ public final class CodeGenerator {
             case .fetchXor: operation = LLVMAtomicRMWBinOpXor
             default: operation = LLVMAtomicRMWBinOpXchg
             }
-            keep(LLVMBuildAtomicRMW(builder, operation, address, value(op.value!, frame), order, 0)!)
+            keep(LLVMBuildAtomicRMW(builder, operation, address, word(op.value!), order, 0)!)
         case .compareExchange, .compareExchangeWeak:
             let pair = LLVMBuildAtomicCmpXchg(
-                builder, address, value(op.expected!, frame), value(op.value!, frame), order, atomicOrdering(op.failure), 0)!
+                builder, address, word(op.expected!), word(op.value!), order, atomicOrdering(op.failure), 0)!
             if op.kind == .compareExchangeWeak { LLVMSetWeak(pair, 1) }
             guard let destination = op.destination else { return }
             let tuple = self.address(of: destination, frame).1
