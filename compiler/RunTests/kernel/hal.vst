@@ -66,12 +66,19 @@ public func enableTimerInterrupt() {
 }
 
 public func unmaskInterrupts() {
-    // Safety: the vector table is in place before anything calls this.
-    with Asm { asm(options: []) { "msr daifclr, #2" } }
+    // Safety: the vector table is in place before anything calls this. A
+    // pending interrupt is taken before the next instruction.
+    with Asm { asm(options: []) { "msr daifclr, #2\nisb" } }
+}
+
+public func maskInterrupts() {
+    // Safety: masking changes nothing but when an interrupt is taken.
+    with Asm { asm(options: []) { "msr daifset, #2" } }
 }
 
 @nopanic public func waitForInterrupt() {
-    // Safety: waiting changes nothing.
+    // Safety: waiting changes nothing. A pending interrupt ends the wait even
+    // while it is masked.
     with Asm { asm(options: []) { "wfi" } }
 }
 

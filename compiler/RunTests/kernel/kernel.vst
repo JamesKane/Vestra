@@ -70,6 +70,10 @@ import kernel.clock
             "stp q26, q27, [sp, #464]"
             "stp q28, q29, [sp, #496]"
             "stp q30, q31, [sp, #528]"
+            "stp q8, q9, [sp, #560]"
+            "stp q10, q11, [sp, #592]"
+            "stp q12, q13, [sp, #624]"
+            "stp q14, q15, [sp, #656]"
             "mov x0, sp"
             "bl {handler}"
             "ldp q0, q1, [sp, #176]"
@@ -84,6 +88,10 @@ import kernel.clock
             "ldp q26, q27, [sp, #464]"
             "ldp q28, q29, [sp, #496]"
             "ldp q30, q31, [sp, #528]"
+            "ldp q8, q9, [sp, #560]"
+            "ldp q10, q11, [sp, #592]"
+            "ldp q12, q13, [sp, #624]"
+            "ldp q14, q15, [sp, #656]"
             "ldp x0, x1, [sp, #0]"
             "ldp x2, x3, [sp, #16]"
             "ldp x4, x5, [sp, #32]"
@@ -142,7 +150,15 @@ static STRAY: Atomic[Int] = Atomic(0)
         hal.unmaskInterrupts()
         for turn in 1..<4 {
             clock.start(1000)
-            while TICKS.load() < turn { hal.waitForInterrupt() }
+            // Masked while looking, so that the one interrupt cannot come
+            // between the test and the wait and leave the core asleep.
+            hal.maskInterrupts()
+            while TICKS.load() < turn {
+                hal.waitForInterrupt()
+                hal.unmaskInterrupts()
+                hal.maskInterrupts()
+            }
+            hal.unmaskInterrupts()
             serial.line("tick", turn)
         }
         serial.line("stray", STRAY.load())
