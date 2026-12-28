@@ -166,8 +166,9 @@ extension FunctionBuilder {
         if let choice = lowering.evaluator.evaluateChoice(of: expr, in: ast.fileID, typeSubst: arguments) {
             return try lowerChoice(choice, of: expr, into: destination)
         }
-        try lower(expr, into: destination)
-        return true
+        // What could not be decided is not decided when the program runs.
+        if lowering.diagnostics.hasErrors { return true }
+        throw Unlowered(span: ast.arena[expr].span, what: "the choice of this `comptime if` or `match`")
     }
 
     private mutating func lowerChoice(_ choice: Int, of expr: ExprID, into destination: MIRPlace?) throws -> Bool {

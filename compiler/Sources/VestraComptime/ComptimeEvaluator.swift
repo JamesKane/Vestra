@@ -296,19 +296,9 @@ public final class ComptimeEvaluator {
 
             let argDesc = inst.typeArgs.map { formatTypeArg($0) }.joined(separator: ", ")
             let label = "\(fSym.name)[\(argDesc)]"
-            let blocks = collectComptimeBlocks(in: body, ast: ast)
-            for block in blocks {
-                runTopLevelComptimeBlock(
-                    block,
-                    fileID: declFileID,
-                    ast: ast,
-                    moduleID: fSym.declModuleID,
-                    typeSubst: subst,
-                    selfType: selfTy,
-                    instantiationLabel: label,
-                    reportSpanOverride: inst.span
-                )
-            }
+            runComptime(in: body, BodyContext(
+                file: declFileID, ast: ast, module: fSym.declModuleID, typeSubst: subst, selfType: selfTy,
+                label: label, reportAt: inst.span))
         }
 
         // 6. Evaluate protocol `comptime { ... }` conformance requirements (§7.3, §10).
@@ -334,18 +324,16 @@ public final class ComptimeEvaluator {
         switch ast.arena[declID].kind {
         case .function(let fn):
             if fn.generics.isEmpty, let body = fn.body {
-                for block in collectComptimeBlocks(in: body, ast: ast) {
-                    runTopLevelComptimeBlock(block, fileID: fileID, ast: ast, moduleID: moduleID, typeSubst: [:], selfType: nil, instantiationLabel: fn.name)
-                }
+                runComptime(in: body, BodyContext(
+                    file: fileID, ast: ast, module: moduleID, typeSubst: [:], selfType: nil, label: fn.name))
             }
         case .struct(let s):
             guard s.generics.isEmpty, let symID = program.declSymbols[fileID]?[declID] else { return }
             let selfTy = program.types.intern(.nominal(symID, []))
             for m in s.members {
                 if case .decl(let mDeclID) = m, case .function(let fn) = ast.arena[mDeclID].kind, fn.generics.isEmpty, let body = fn.body {
-                    for block in collectComptimeBlocks(in: body, ast: ast) {
-                        runTopLevelComptimeBlock(block, fileID: fileID, ast: ast, moduleID: moduleID, typeSubst: [:], selfType: selfTy, instantiationLabel: "\(s.name).\(fn.name)")
-                    }
+                    runComptime(in: body, BodyContext(
+                    file: fileID, ast: ast, module: moduleID, typeSubst: [:], selfType: selfTy, label: "\(s.name).\(fn.name)"))
                 }
             }
         case .enum(let e):
@@ -353,9 +341,8 @@ public final class ComptimeEvaluator {
             let selfTy = program.types.intern(.nominal(symID, []))
             for m in e.members {
                 if case .decl(let mDeclID) = m, case .function(let fn) = ast.arena[mDeclID].kind, fn.generics.isEmpty, let body = fn.body {
-                    for block in collectComptimeBlocks(in: body, ast: ast) {
-                        runTopLevelComptimeBlock(block, fileID: fileID, ast: ast, moduleID: moduleID, typeSubst: [:], selfType: selfTy, instantiationLabel: "\(e.name).\(fn.name)")
-                    }
+                    runComptime(in: body, BodyContext(
+                    file: fileID, ast: ast, module: moduleID, typeSubst: [:], selfType: selfTy, label: "\(e.name).\(fn.name)"))
                 }
             }
         case .extension(let ext):
@@ -363,73 +350,11 @@ public final class ComptimeEvaluator {
             if case .named(_, let gargs) = ast.arena[ext.targetType].kind, gargs.isEmpty {
                 for m in ext.members {
                     if case .decl(let mDeclID) = m, case .function(let fn) = ast.arena[mDeclID].kind, fn.generics.isEmpty, let body = fn.body {
-                        for block in collectComptimeBlocks(in: body, ast: ast) {
-                            runTopLevelComptimeBlock(block, fileID: fileID, ast: ast, moduleID: moduleID, typeSubst: [:], selfType: nil, instantiationLabel: fn.name)
-                        }
+                        runComptime(in: body, BodyContext(
+                    file: fileID, ast: ast, module: moduleID, typeSubst: [:], selfType: nil, label: fn.name))
                     }
                 }
             }
-        default:
-            break
-        }
-    }
-
-    private func collectComptimeBlocks(in block: Block, ast: SourceFileAST) -> [Block] {
-        var found: [Block] = []
-        for stmtID in block.statements {
-            switch ast.arena[stmtID].kind {
-            case .expr(let eID):
-                collectComptimeBlocks(inExpr: eID, ast: ast, into: &found)
-            case .binding(_, _, _, let val):
-                collectComptimeBlocks(inExpr: val, ast: ast, into: &found)
-            case .discard(let eID):
-                collectComptimeBlocks(inExpr: eID, ast: ast, into: &found)
-            case .return(let eID):
-                if let eID { collectComptimeBlocks(inExpr: eID, ast: ast, into: &found) }
-            case .for(_, _, _, let iter, let body):
-                collectComptimeBlocks(inExpr: iter, ast: ast, into: &found)
-                found.append(contentsOf: collectComptimeBlocks(in: body, ast: ast))
-            case .while(_, let cond, let body):
-                switch cond {
-                case .expr(let e): collectComptimeBlocks(inExpr: e, ast: ast, into: &found)
-                case .let(_, _, let s): collectComptimeBlocks(inExpr: s, ast: ast, into: &found)
-                }
-                found.append(contentsOf: collectComptimeBlocks(in: body, ast: ast))
-            case .with(_, let body, _):
-                found.append(contentsOf: collectComptimeBlocks(in: body, ast: ast))
-            case .assign(_, _, let rhs):
-                collectComptimeBlocks(inExpr: rhs, ast: ast, into: &found)
-            default:
-                break
-            }
-        }
-        return found
-    }
-
-    private func collectComptimeBlocks(inExpr exprID: ExprID, ast: SourceFileAST, into found: inout [Block]) {
-        switch ast.arena[exprID].kind {
-        case .comptimeBlock(let b):
-            found.append(b)
-        case .if(let cond, let thenB, let elseBr):
-            switch cond {
-            case .expr(let e): collectComptimeBlocks(inExpr: e, ast: ast, into: &found)
-            case .let(_, _, let s): collectComptimeBlocks(inExpr: s, ast: ast, into: &found)
-            }
-            found.append(contentsOf: collectComptimeBlocks(in: thenB, ast: ast))
-            if case .block(let eb) = elseBr { found.append(contentsOf: collectComptimeBlocks(in: eb, ast: ast)) }
-            if case .expr(let ee) = elseBr { collectComptimeBlocks(inExpr: ee, ast: ast, into: &found) }
-        case .match(_, let scrut, let arms):
-            collectComptimeBlocks(inExpr: scrut, ast: ast, into: &found)
-            for arm in arms {
-                switch arm.body {
-                case .block(let b): found.append(contentsOf: collectComptimeBlocks(in: b, ast: ast))
-                case .stmt(let s):
-                    if case .expr(let e) = ast.arena[s].kind { collectComptimeBlocks(inExpr: e, ast: ast, into: &found) }
-                }
-            }
-        case .do(let body, let catches):
-            found.append(contentsOf: collectComptimeBlocks(in: body, ast: ast))
-            for c in catches { found.append(contentsOf: collectComptimeBlocks(in: c.body, ast: ast)) }
         default:
             break
         }
@@ -543,7 +468,7 @@ public final class ComptimeEvaluator {
         }
     }
 
-    private func runTopLevelComptimeBlock(
+    func runTopLevelComptimeBlock(
         _ block: Block,
         fileID: FileID,
         ast: SourceFileAST,
@@ -580,20 +505,33 @@ public final class ComptimeEvaluator {
 
     /// Which way the `if` or `match` after a `comptime` goes in one instantiation:
     /// 0 for `then`, 1 for `else`, or the arm. `nil` if it cannot be told.
-    public func evaluateChoice(of expr: ExprID, in fileID: FileID, typeSubst: [SymbolID: TypeArg]) -> Int? {
-        withRoom { choice(of: expr, in: fileID, typeSubst: typeSubst) }
+    /// A condition that fails to evaluate is reported.
+    public func evaluateChoice(
+        of expr: ExprID, in fileID: FileID, typeSubst: [SymbolID: TypeArg], selfType: TypeID? = nil
+    ) -> Int? {
+        withRoom { choice(of: expr, in: fileID, typeSubst: typeSubst, selfType: selfType) }
     }
 
-    private func choice(of expr: ExprID, in fileID: FileID, typeSubst: [SymbolID: TypeArg]) -> Int? {
+    private func choice(of expr: ExprID, in fileID: FileID, typeSubst: [SymbolID: TypeArg], selfType: TypeID?) -> Int? {
         guard let ast = program.asts[fileID], let module = program.fileModules[fileID] else { return nil }
         startSteps(in: fileID)
-        let frame = EvalFrame(fileID: fileID, ast: ast, moduleID: module, typeSubst: typeSubst)
+        let frame = EvalFrame(fileID: fileID, ast: ast, moduleID: module, typeSubst: typeSubst, selfType: selfType)
+        func reported(_ head: ExprID, _ expected: TypeID?) -> ComptimeValue? {
+            do {
+                return try evalExpr(head, frame: frame, expectedType: expected)
+            } catch EvalSignal.fail(let tag, let message, let span) {
+                diagnostics.error(tag, message, at: span)
+            } catch {
+                diagnostics.error(.comptimeAssert, "this `comptime` condition cannot be evaluated (§10)", at: ast.arena[head].span)
+            }
+            return nil
+        }
         switch ast.arena[expr].kind {
         case .if(.expr(let condition), _, _):
-            guard case .bool(let value)? = try? evalExpr(condition, frame: frame, expectedType: program.types.boolType) else { return nil }
+            guard case .bool(let value)? = reported(condition, program.types.boolType) else { return nil }
             return value ? 0 : 1
         case .match(_, let scrutinee, let arms):
-            guard let value = try? evalExpr(scrutinee, frame: frame, expectedType: nil) else { return nil }
+            guard let value = reported(scrutinee, nil) else { return nil }
             for (index, arm) in arms.enumerated() {
                 if arm.guardExpr != nil { return nil }
                 if arm.isDefault || (try? arm.patterns.contains(where: { try matchPattern($0, against: value, frame: frame, bindVariables: false) })) == true {
