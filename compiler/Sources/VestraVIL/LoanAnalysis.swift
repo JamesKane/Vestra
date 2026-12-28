@@ -45,6 +45,20 @@ struct LoanState: Equatable {
     }
 }
 
+/// What a lent closure stores into a view it captured: it may, where the function
+/// around it already has each source within that view's bound (§5.4).
+struct CaptureStore {
+    enum Source {
+        /// A place inside a captured variable.
+        case place(name: String, projections: [PlaceProjection], access: BorrowMode)
+        /// What a captured view already viewed.
+        case own(name: String)
+    }
+    let into: String
+    let from: [Source]
+    let span: SourceSpan
+}
+
 struct LoanAnalysis {
     let fn: VILFunction
     let program: TypedProgram
@@ -53,6 +67,12 @@ struct LoanAnalysis {
     let isUnionPlace: (Place) -> Bool
     let typeOfPlace: (Place) -> TypeID
 
+    /// Whether the closure is lent where it is written, so that the function around
+    /// it judges what it stores into its captures.
+    var isLent = false
+    private(set) var captureStores: [CaptureStore] = []
+    /// Those of the closures lent in this function, by where each is written.
+    var lentStores: [SourceSpan: [CaptureStore]] = [:]
     private var state = LoanState()
     private var reporting = false
     private var reported: Set<LocalID> = []
@@ -125,9 +145,12 @@ struct LoanAnalysis {
             access(p, .inoutMut, cause: .moved, at: span)
         case .destructure(let p, let span), .optTake(let p, _, let span):
             access(p, .inoutMut, at: span)
-        case .assignPlace(let p, _, _, let span), .optPut(let p, _, let span), .optReplace(let p, _, _, let span):
+        case .assignPlace(let p, _, _, let span), .optReplace(let p, _, _, let span):
             // Writing an `inout` binding uses it: its storage is borrowed.
             access(p, .inoutMut, overwrite: p.projections.isEmpty && !isInoutPattern(p.root), at: span)
+        case .optPut(let p, _, let span):
+            // `put` looks at the slot, so it uses what the slot holds (§5.5).
+            access(p, .inoutMut, at: span)
         case .loanBorrow(let dest, let place, let mode, let span):
             access(place, mode, at: span)
             state.locals[dest] = LocalLoans(bound: held(place, mode))
@@ -144,6 +167,10 @@ struct LoanAnalysis {
                 access(capture.place, capture.mode, at: span)
                 bound.formUnion(held(capture.place, capture.mode))
             }
+            // A closure cannot change what another of its captures views,
+            // whichever of the two its body names first.
+            for capture in captures { use(capture.place.root, at: span) }
+            for store in lentStores[span] ?? [] { check(store, captures) }
             state.locals[dest] = LocalLoans(bound: bound)
         case .loanLend(let dest, let place, let span):
             if !place.projections.isEmpty && !fn.locals[place.root.rawValue].isMutable && !goesThroughView(place) {
@@ -205,7 +232,13 @@ struct LoanAnalysis {
         var bound: Set<Held> = []
         // What is reached through a `Span` is copied out of its view, not borrowed from the `Span`.
         if !reachesThroughSpan(p) {
-            bound.insert(Held(source: .place(p), access: mode))
+            // What a read binding reaches through a view it holds is no storage
+            // of the binding's: it is kept alive by what the binding borrows.
+            if case .borrowedPattern(let source?) = root.kind, goesThroughView(p) {
+                bound.formUnion(held(source, mode))
+            } else {
+                bound.insert(Held(source: .place(p), access: mode))
+            }
         }
         // A field that can hold no view is borrowed without what its struct views (§5.4).
         let plainField = !p.projections.isEmpty && !goesThroughView(p)
@@ -242,7 +275,7 @@ struct LoanAnalysis {
             bound = state.locals[value]?.bound ?? []
         }
         if whole {
-            checkStore(bound, into: dest.root, at: span)
+            checkStore(bound, into: dest.root, at: span, direct: true)
             state.locals[dest.root] = LocalLoans(bound: bound)
         } else if !bound.isEmpty {
             // A store through a view is a store into what that view views.
@@ -283,18 +316,27 @@ struct LoanAnalysis {
                 }
             }
             for id in destinations {
-                checkStore(bound, into: id, at: span)
+                checkStore(bound, into: id, at: span, direct: !goesThroughView(dest))
                 state.locals[id, default: LocalLoans()].bound.formUnion(bound)
             }
         }
     }
 
     /// §5.4 "Storing a view": what the caller sees may only be given what it already views.
-    private mutating func checkStore(_ bound: Set<Held>, into id: LocalID, at span: SourceSpan) {
+    private mutating func checkStore(_ bound: Set<Held>, into id: LocalID, at span: SourceSpan, direct: Bool = false) {
         if bound.contains(where: { if case .place(let p) = $0.source { return p.root == id }; return false }) {
             refuse(bound, at: span)
         }
         switch fn.locals[id.rawValue].kind {
+        case .closureCapture(let name, _, _) where isLent && direct:
+            let foreign = bound.filter { $0.source != .own(id) }
+            guard reporting, !foreign.isEmpty else { break }
+            let sources = foreign.compactMap { captureSource($0, besides: id) }
+            if sources.count == foreign.count {
+                captureStores.append(CaptureStore(into: name, from: sources, span: span))
+            } else {
+                refuse(foreign, at: span)
+            }
         case .param(mode: .read), .param(mode: .inout), .closureCapture:
             refuse(bound.filter { $0.source != .own(id) }, at: span)
         default:
@@ -302,8 +344,70 @@ struct LoanAnalysis {
         }
     }
 
+    private func captureSource(_ held: Held, besides dest: LocalID) -> CaptureStore.Source? {
+        switch held.source {
+        case .place(let p):
+            guard p.root != dest, case .closureCapture(let name, _, _) = fn.locals[p.root.rawValue].kind else { return nil }
+            return .place(name: name, projections: p.projections, access: held.access)
+        case .own(let id):
+            guard case .closureCapture(let name, _, _) = fn.locals[id.rawValue].kind else { return nil }
+            return .own(name: name)
+        }
+    }
+
+    /// Whether all that the store names is captured here too, so that the function
+    /// around this closure can judge it.
+    private func isPassedOn(_ store: CaptureStore, _ captured: (String) -> LocalID?) -> Bool {
+        func isCapture(_ name: String) -> Bool {
+            guard let id = captured(name), case .closureCapture = fn.locals[id.rawValue].kind else { return false }
+            return true
+        }
+        return isLent && isCapture(store.into) && store.from.allSatisfy { source in
+            switch source {
+            case .place(let name, _, _), .own(let name): return isCapture(name)
+            }
+        }
+    }
+
+    /// The store a closure lent here makes: each source is in the destination's bound.
+    private mutating func check(_ store: CaptureStore, _ captures: [LoanCapture]) {
+        func captured(_ name: String) -> LocalID? {
+            captures.first { fn.locals[$0.place.root.rawValue].name == name }?.place.root
+        }
+        func isWithin(_ held: Held, _ bound: Set<Held>) -> Bool {
+            bound.contains { had in
+                guard had.access == .inoutMut || held.access == .read else { return false }
+                if had.source == held.source { return true }
+                guard case .place(let q) = had.source, case .place(let p) = held.source else { return false }
+                return p.root == q.root && p.projections.starts(with: q.projections)
+            }
+        }
+        let allowed = captured(store.into).map { state.locals[$0]?.bound ?? [] } ?? []
+        let isMet = store.from.allSatisfy { source in
+            switch source {
+            case .place(let name, let projections, let access):
+                guard let root = captured(name) else { return false }
+                return isWithin(Held(source: .place(Place(root: root, projections: projections)), access: access), allowed)
+            case .own(let name):
+                guard let root = captured(name) else { return false }
+                return (state.locals[root]?.bound ?? []).allSatisfy { isWithin($0, allowed) }
+            }
+        }
+        if isMet { return }
+        if !isPassedOn(store, captured) {
+            refuse(at: store.span)
+        } else if reporting {
+            captureStores.append(store)
+        }
+    }
+
     private func refuse(_ bound: Set<Held>, at span: SourceSpan) {
-        guard !bound.isEmpty, reporting, !diagnostics.diagnostics.contains(where: { $0.primarySpan == span }) else { return }
+        guard !bound.isEmpty else { return }
+        refuse(at: span)
+    }
+
+    private func refuse(at span: SourceSpan) {
+        guard reporting, !diagnostics.diagnostics.contains(where: { $0.primarySpan == span }) else { return }
         diagnostics.error(.viewEscapes, "this view cannot be stored here: it may not live as long as where it would be put (§5.4)", at: span)
     }
 

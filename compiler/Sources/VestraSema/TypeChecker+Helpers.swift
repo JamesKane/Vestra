@@ -250,6 +250,90 @@ extension TypeChecker {
         return ty
     }
 
+    /// Whether `expr` is `Type.of(Self).fields`.
+    func isFieldsOfSelf(_ expr: ExprID) -> Bool {
+        guard case .member(let typeOf, "fields") = currentAST.arena[expr].kind,
+              case .typeOf(let type) = currentAST.arena[typeOf].kind,
+              case .named(let path, let args) = currentAST.arena[type].kind else { return false }
+        return path.joined == "Self" && args.isEmpty
+    }
+
+    func isSelfName(_ expr: ExprID) -> Bool {
+        switch currentAST.arena[expr].kind {
+        case .selfUpper: return true
+        case .ident(let name): return name == "Self"
+        default: return false
+        }
+    }
+
+    /// Enters a walk of `Self`'s fields whose field is bound to `name`, just now.
+    func enterWalk(_ name: String?) {
+        walk = walkDepth == 0 ? name.map { (scopes.count - 1, $0) } : nil
+        walkDepth += 1
+    }
+
+    /// Whether `expr` is `f.type.kind`, `f` being the field a walk is at.
+    private func isKindOfWalkField(_ expr: ExprID) -> Bool {
+        guard case .member(let type, "kind") = currentAST.arena[expr].kind,
+              case .member(let field, "type") = currentAST.arena[type].kind else { return false }
+        return isWalkField(field)
+    }
+
+    /// The kind of the field's type, if it is known where the copy is checked.
+    private var walkFieldKind: String? {
+        guard let field = reflectedField else { return nil }
+        switch types[field] {
+        case .typeParam, .assocType, .someBound, .error: return nil
+        default: return symbols.reflectionKind(of: field, in: types)
+        }
+    }
+
+    /// What a `comptime if` on the kind of the walk's field comes to (§10).
+    func decidedByField(_ condition: ExprID) -> Bool? {
+        switch currentAST.arena[condition].kind {
+        case .unary(.logicalNot, let inner):
+            return decidedByField(inner).map { !$0 }
+        case .binary(let op, let lhs, let rhs):
+            if op == .logicalAnd || op == .logicalOr {
+                guard let l = decidedByField(lhs), let r = decidedByField(rhs) else { return nil }
+                return op == .logicalAnd ? l && r : l || r
+            }
+            guard op == .eq || op == .neq, let kind = walkFieldKind else { return nil }
+            for (side, other) in [(lhs, rhs), (rhs, lhs)] where isKindOfWalkField(side) {
+                if case .implicitMember(let name) = currentAST.arena[other].kind {
+                    return (kind == name) == (op == .eq)
+                }
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    /// The arm a `comptime match` on the kind of the walk's field takes.
+    func armDecidedByField(_ scrutinee: ExprID, _ arms: [MatchArm]) -> Int? {
+        guard isKindOfWalkField(scrutinee), let kind = walkFieldKind else { return nil }
+        for (index, arm) in arms.enumerated() {
+            if arm.guardExpr != nil { return nil }
+            if arm.isDefault { return index }
+            for pattern in arm.patterns {
+                switch currentAST.arena[pattern].kind {
+                case .wildcard: return index
+                case .enumCase(let name, let parts) where parts.isEmpty:
+                    if name == kind { return index }
+                default: return nil
+                }
+            }
+        }
+        return nil
+    }
+
+    func isWalkField(_ expr: ExprID) -> Bool {
+        guard case .ident(let name) = currentAST.arena[expr].kind, let walk, walk.name == name,
+              localScopeDepth(of: name) == walk.scope else { return false }
+        return lookupLocal(name)?.isMutable == false
+    }
+
     func pushScope() {
         scopes.append([:])
     }
@@ -400,6 +484,7 @@ extension TypeChecker {
     func bindLocal(_ name: String, type: TypeID, isMutable: Bool, isOwned: Bool = false, id: BindingID) {
         if name == "_" { return }
         if scopes.isEmpty { scopes.append([:]) }
+        if let walk, walk.name == name, walk.scope == scopes.count - 1 { self.walk = nil }
         lateNames.removeAll { $0.scope >= scopes.count || ($0.scope == scopes.count - 1 && $0.name == name) }
         // A binding of a `dyn` is a read view, `var` or not (§7.3); an `inout`
         // parameter takes its name out again.
@@ -431,6 +516,36 @@ extension TypeChecker {
         }
     }
 
+    /// `expr` is the part `step` of `base`, which may be part of a named variable.
+    func noteFieldChain(_ expr: ExprID, of base: ExprID, _ step: CaptureStep, type: TypeID) {
+        let node = currentAST.arena[base]
+        var chain: (root: SourceSpan, path: [CaptureStep])
+        if case .ident = node.kind {
+            chain = (node.span, [step])
+        } else if let outer = fieldChains[currentFile]?[base] {
+            chain = (outer.root, outer.path + [step])
+        } else {
+            return
+        }
+        fieldChains[currentFile, default: [:]][expr] = chain
+        namedPlaces[chain.root] = (chain.path, type)
+    }
+
+    /// The places of `name` that an escaping closure holds: each that its body
+    /// names, unless it names one they are in (§7.4).
+    func capturedPlaces(_ name: String, rootType: TypeID, uses: Set<SourceSpan>, isWhole: Bool) -> [ClosureCapture] {
+        let whole = [ClosureCapture(name: name, path: [], type: rootType, rootType: rootType)]
+        if isWhole || uses.isEmpty { return whole }
+        var places: [ClosureCapture] = []
+        for use in uses.sorted(by: { $0.start < $1.start }) {
+            guard let named = namedPlaces[use] else { return whole }
+            if places.contains(where: { named.path.starts(with: $0.path) }) { continue }
+            places.removeAll { $0.path.starts(with: named.path) }
+            places.append(ClosureCapture(name: name, path: named.path, type: named.type, rootType: rootType))
+        }
+        return places
+    }
+
     func lookupLocal(_ name: String, at span: SourceSpan? = nil) -> (type: TypeID, isMutable: Bool, isOwned: Bool, id: BindingID)? {
         for idx in stride(from: scopes.count - 1, through: 0, by: -1) {
             if let entry = scopes[idx][name] {
@@ -441,8 +556,7 @@ extension TypeChecker {
                     for cIdx in 0..<captureStack.count {
                         if idx < scopeDepthAtClosure[cIdx] {
                             captureStack[cIdx][name] = (entry.type, span)
-                            let start = span.start
-                            if captureOrder[cIdx][name].map({ start < $0 }) ?? true { captureOrder[cIdx][name] = start }
+                            captureUses[cIdx][name, default: []].insert(span)
                         }
                     }
                 }

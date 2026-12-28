@@ -67,6 +67,13 @@ public final class TypeChecker {
     var isInReflectiveDefault: Bool = false
     /// The field type a reflective default is being checked for (§10).
     var reflectedField: TypeID?
+    /// The binding that holds the field the walk of `Self` is at: the only one
+    /// `value[field]` takes. A walk within a walk has none, since one field's type
+    /// stands for both.
+    var walk: (scope: Int, name: String)?
+    var walkDepth = 0
+    /// The closure handed to `Self.make`, which is such a walk.
+    var makeClosure: ExprID?
     /// The records that adopt each protocol's reflective defaults, and where.
     var adoptions: [(protocolSym: SymbolID, target: TypeID, bounds: [SymbolID: [TypeID]], span: SourceSpan)] = []
     var headerScopes: Set<Int> = []
@@ -116,6 +123,12 @@ public final class TypeChecker {
     var activeSkolems: Set<SymbolID> = []
     var protocolAssocScope: [String: (protocolSym: SymbolID, selfType: TypeID)] = [:]
     var captureStack: [[String: (type: TypeID, span: SourceSpan)]] = []
+    /// Where each capture is named, for each closure being checked.
+    var captureUses: [[String: Set<SourceSpan>]] = []
+    /// The chains of fields and constant elements that start at a name.
+    var fieldChains: [FileID: [ExprID: (root: SourceSpan, path: [CaptureStep])]] = [:]
+    /// The longest such chain from the name written at each span.
+    var namedPlaces: [SourceSpan: (path: [CaptureStep], type: TypeID)] = [:]
     var mutatedCaptureStack: [[String: SourceSpan]] = []
     var scopeDepthAtClosure: [Int] = []
     /// What the `try`s of the innermost `do` propagate; `nil` outside a `do`.
@@ -177,6 +190,10 @@ public final class TypeChecker {
     var allowsRowProjection = false
     /// The conditions of `comptime if` and `comptime match`.
     var comptimeHeads: Set<ExprID> = []
+    /// The one branch checked of a `comptime if` or `match` that the type of a
+    /// walk's field decides.
+    var decidedIfs: [ExprID: Bool] = [:]
+    var decidedArms: [ExprID: Int] = [:]
     /// The `@when` guards that `cfg` and literals do not decide.
     var undecidedGuards: Set<SourceSpan> = []
     /// The constraints a method or an extension's method adds to parameters declared
@@ -256,8 +273,6 @@ public final class TypeChecker {
     var constCycles: [(symbol: SymbolID, span: SourceSpan)] = []
     var calleeFuncSymbol: [ExprID: SymbolID] = [:]
     var tables = LoweringTables()
-    /// Where each enclosing closure first names each of its captures.
-    var captureOrder: [[String: UInt32]] = []
 
     public init(diagnostics: DiagnosticEngine, target: TargetConfig = .macOSArm64) {
         self.diagnostics = diagnostics

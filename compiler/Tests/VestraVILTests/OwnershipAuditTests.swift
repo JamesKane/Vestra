@@ -516,3 +516,91 @@ struct OwnershipAuditTests {
         #expect(accepted(base + "extension Z: W { func go() using Suspend { take([0; 100000], 1)\n _ = tick() } }"))
     }
 }
+
+extension OwnershipAuditTests {
+    @Test("A closure cannot change what another of its captures views, in either order")
+    func captureOfAViewAndItsSource() {
+        let base = "func run(_ f: nonescaping () -> Unit) { f() }\nfunc say(_ x: Int) {}\nfunc f() { var x: [2]Int = [1, 2]\n var v = Span.of(x[0])\n "
+        #expect(!accepted(base + "run({ say(v[0])\n x[0] = 9\n say(v[0]) }) }"))
+        #expect(!accepted(base + "run({ x[0] = 9\n say(v[0]) }) }"))
+        #expect(accepted(base + "run({ say(v[0])\n say(x[0]) })\n x[0] = 9 }"))
+    }
+}
+
+extension OwnershipAuditTests {
+    @Test("A lent closure stores into a captured view within that view's bound (§5.4)")
+    func storeIntoACapturedView() {
+        let base = "func run(_ f: nonescaping () -> Unit) { f() }\nfunc say(_ x: Int) {}\nfunc f() { var x: [2]Int = [1, 2]\n var y: [2]Int = [1, 2]\n var v = Span.of(x[0])\n "
+        for body in [
+            "run({ v = Span.of(x[0]) })\n say(v[0])",
+            "var w = Span.of(x[0])\n run({ v = w })\n say(v[0])",
+            "run({ run({ run({ v = Span.of(x[0]) }) }) })\n say(v[0])",
+        ] {
+            #expect(accepted(base + body + " }"), "\(body)")
+        }
+        for body in [
+            "run({ v = Span.of(y[0]) })\n say(v[0])",
+            "run({ var z: [2]Int = [1, 2]\n v = Span.of(z[0]) })\n say(v[0])",
+            "var w = Span.of(y[0])\n run({ v = w })",
+            "var w = Span.of(x[0])\n run({ w = Span.of(y[0])\n v = w })",
+            "run({ v = Span.of(x[0]) })\n x[0] = 3\n say(v[0])",
+            "run({ run({ v = Span.of(y[0]) }) })",
+            "run({ v = Span.of(x[0])\n x[0] = 2 })",
+        ] {
+            #expect(!accepted(base + body + " }"), "\(body)")
+        }
+    }
+}
+
+extension OwnershipAuditTests {
+    @Test("What a read loop binding reaches through its view outlives the binding")
+    func viewThroughALoopBinding() {
+        let base = "func say(_ x: Int) {}\nfunc f(_ a: inout [3]MutSpan[Span[Int]]) { var x: [1]Int = [1]\n var v = a[0][0]\n for e in a { v = Span.of(e[0][0]) }\n "
+        #expect(accepted(base + "say(v[0]) }"))
+        #expect(!accepted(base + "a[0][0] = Span.of(x[0])\n say(v[0]) }"))
+        let local = "func say(_ x: Int) {}\nfunc f() { var y: [1]Int = [1]\n var v = Span.of(y[0])\n "
+        let loop = "var x: [1]Int = [1]\n var a: [1]MutSpan[Int] = [MutSpan.of(&x[0])]\n for e in a { v = Span.of(e[0]) }\n "
+        #expect(!accepted(local + loop + "a[0][0] = 4\n say(v[0]) }"))
+        #expect(!accepted(local + "if true { " + loop + "}\n say(v[0]) }"))
+    }
+}
+
+extension OwnershipAuditTests {
+    @Test("A closure captures the place it names, not the whole variable (§7.4)")
+    func capturedPlace() {
+        let base = "nonescaping struct X { var r: Span[Int]\n var m: MutSpan[Span[Int]] }\nfunc say(_ x: Int) {}\nfunc run(_ x: sink X, _ f: nonescaping () -> Unit) { f() }\n"
+        #expect(accepted(base + "func f(_ a: sink X, _ b: Span[Int]) { run(X(r: b, m: a.m), { say(a.r[0]) }) }"))
+        #expect(!accepted(base + "func f(_ a: sink X, _ b: Span[Int]) { run(X(r: b, m: a.m), { say(a.m[0][0]) }) }"))
+    }
+}
+
+extension OwnershipAuditTests {
+    @Test("`put` looks at the slot, so it uses what the slot holds (§5.5)")
+    func putUsesTheSlot() {
+        let gone = "func f() { var v: Span[Int]? = nil\n if true { var x = 1\n v.put(Span.of(x)) }\n var y = 1\n "
+        #expect(!accepted(gone + "v.put(Span.of(y)) }"))
+        #expect(accepted(gone + "v = nil\n v.put(Span.of(y)) }"))
+    }
+}
+
+extension OwnershipAuditTests {
+    @Test("An escaping closure captures the place its body names (§7.4)")
+    func escapingCapturedPlace() {
+        let base = "struct P { var u: U\n var w: U }\nfunc see(_ u: U) {}\nfunc keep[F: () -> Unit](_ f: sink F) { f() }\n"
+        #expect(accepted(base + "func f(_ p: sink P) { keep({ see(p.u) })\n eatU(p.w) }"))
+        #expect(!accepted(base + "func f(_ p: sink P) { keep({ see(p.u) })\n see(p.u) }"))
+        #expect(!accepted(base + "func f(_ p: P) { keep({ see(p.u) }) }"))
+        #expect(!accepted("func keep[F: () -> Unit](_ f: sink F) { f() }\nfunc see(_ u: U) {}\nfunc f(_ i: Int) { var a: [2]U = [U(n: 1), U(n: 2)]\n keep({ see(a[i]) })\n see(a[0]) }"))
+    }
+}
+
+extension OwnershipAuditTests {
+    @Test("`put` into a slot beside a part that was moved (§5.7)")
+    func putBesideAMovedPart() {
+        let base = "unique struct Two { var l: U\n var r: U? }\n"
+        #expect(accepted(base + "func f(_ s: sink Two) { var v = s\n eatU(v.l)\n v.r.put(U(n: 1)) }"))
+        #expect(accepted(base + "func f(_ s: sink Two) { var v = s\n eatU(v.l)\n _ = v.r.replace(U(n: 1)) }"))
+        #expect(!accepted(base + "func f(_ s: sink Two) { var v = s\n let w = v\n v.r.put(U(n: 1)) }"))
+        #expect(!accepted(base + "func f(_ s: sink Two) { var v = s\n if let u = v.r { eatU(u) }\n v.r.put(U(n: 1)) }"))
+    }
+}

@@ -1340,41 +1340,7 @@ public final class ComptimeEvaluator {
 
     /// Maps any `TypeID` to its exact SPEC §10 12-case `TypeKind` enum case name.
     public func reflectionTypeKindCase(of typeID: TypeID) -> String {
-        switch program.types[typeID] {
-        case .primitive(let p):
-            if p == .str || p == .strConst { return "view" }
-            return "primitive"
-        case .intLiteral, .floatLiteral:
-            return "primitive"
-        case .array:
-            return "array"
-        case .optional:
-            return "optional"
-        case .tuple:
-            return "tuple"
-        case .function:
-            return "function"
-        case .dynBound:
-            return "existential"
-        case .errorSet:
-            return "errors"
-        case .closure:
-            return "function"
-        case .nominal(let sym, _):
-            if sym == program.symbols.ptrSym || sym == program.symbols.mutPtrSym { return "pointer" }
-            if sym == program.symbols.spanSym || sym == program.symbols.mutSpanSym { return "view" }
-            if sym == program.symbols.fiberSym { return "fiber" }
-            if sym == program.symbols.rawCellSym { return "cell" }
-            if sym == program.symbols.atomicSym { return "atomic" }
-            if sym == program.symbols.resultSym { return "sum" }
-            switch program.symbols[sym] {
-            case .struct: return "record"
-            case .enum: return "sum"
-            default: return "record"
-            }
-        default:
-            return "primitive"
-        }
+        program.symbols.reflectionKind(of: typeID, in: program.types)
     }
 
     private func evalCfgMember(name: String, span: SourceSpan) throws -> ComptimeValue {

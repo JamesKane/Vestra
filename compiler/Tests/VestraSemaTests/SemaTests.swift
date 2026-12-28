@@ -1501,3 +1501,86 @@ func auditRejected(source: String, expected: String) {
 func auditAccepted(source: String) {
     #expect(auditErrors(source).isEmpty, "\(auditErrors(source))")
 }
+
+@Test func anExtensionOfOneArgumentIsOfThatTypeAlone() {
+    let prelude = """
+    struct Box[T] { let v: T }
+    protocol Shout { func shout() -> Int }
+    extension Box[Int]: Shout {
+        func shout() -> Int { self.v + 1 }
+        static func make() -> Box[Int] { Box(v: 0) }
+    }
+    func use[S: Shout](_ s: S) -> Int { s.shout() }
+
+    """
+    func messages(_ body: String) -> [String] { auditErrors(prelude + body) }
+    #expect(auditErrors("protocol P { func p() }\nextension UInt8: P { func p() {} }") == [])
+    #expect(messages("func f() -> Int { let a = Box(v: 1)\n let d: dyn Shout = a\n a.shout() + use(a) + d.shout() }") == [])
+    for body in [
+        "func f(_ b: Box[Bool]) -> Int { b.shout() }",
+        "func f(_ b: Box[Bool]) -> Int { use(b) }",
+        "func f(_ b: Box[Bool]) { let d: dyn Shout = b }",
+        "func f[T](_ b: Box[T]) -> Int { b.shout() }",
+        "func f() -> Box[Int] { Box[Bool].make() }",
+        "extension[T] Box[T] { func g() -> Int { self.shout() } }",
+        "extension Box[Bool]: Shout { func loud() {} }",
+        "@asserted\n// Safety: no.\nextension Box[Int]: Sendable {}",
+        "protocol Base { func b() }\nprotocol Sub: Base {}\nstruct C[T] { let v: T }\nextension C[Int]: Base { func b() {} }\nextension C[Bool]: Sub {}",
+    ] {
+        #expect(!messages(body).isEmpty, "\(body)")
+    }
+}
+
+@Test func reflectiveIndexingTakesTheFieldOfTheWalk() {
+    func messages(_ body: String) -> [String] {
+        auditErrors("""
+        struct Q { let z: Int
+            let y: Int }
+        protocol W { comptime func b(_ o: Self) -> Self { \(body) } }
+        struct P { let a: Int
+            let c: Int }
+        derive(W) for P
+        """)
+    }
+    for body in [
+        "for f in Type.of(Self).fields { if self[f] != o[f] { return o } }\n o",
+        "Self.make({ f => self[f] })",
+        "for f in Type.of(Self).fields { for i in 0..<2 { _ = self[f] + i } }\n o",
+    ] {
+        #expect(messages(body) == [], "\(body)")
+    }
+    for body in [
+        "for f in Type.of(Q).fields { _ = self[f] }\n o",
+        "_ = self[Type.of(Q).field(\"y\")]\n o",
+        "_ = self[Type.of(Self).field(\"c\")]\n o",
+        "for f in Type.of(Self).fields { let g = Type.of(Q).fields[1]\n _ = self[g] }\n o",
+        "for f in Type.of(Self).fields { let f = Type.of(Q).fields[1]\n _ = self[f] }\n o",
+        "for f in Type.of(Self).fields { for g in Type.of(Self).fields { if self[f] != self[g] { return o } } }\n o",
+        "Self.make({ f => self[Type.of(Q).fields[0]] })",
+    ] {
+        #expect(!messages(body).isEmpty, "\(body)")
+    }
+}
+
+@Test func aLiteralInASetOfErrorsIsAnInt() {
+    let base = "struct V {}\n"
+    #expect(auditErrors(base + "func f() -> Result[Int, Int | V] { .err(1) }") == [])
+    #expect(auditErrors(base + "func f() -> Result[Int, Int | V] { .err(2 + -3) }") == [])
+    #expect(auditErrors(base + "func f() -> Result[Int, Float64 | V] { .err(1.5) }") == [])
+    #expect(!auditErrors(base + "func f() -> Result[Int, UInt8 | V] { .err(1) }").isEmpty)
+}
+
+@Test func aComptimeBranchOnAFieldsKindIsTakenForThatFieldAlone() {
+    let base = """
+    protocol Tally { comptime func plain() -> Int {
+        var n = 0
+        for f in Type.of(Self).fields { comptime if f.type.kind == .primitive { n += 1 } else { n += self[f].plain() } }
+        n } }
+    struct A { let x: Int }
+    derive(Tally) for A
+    struct No {}
+
+    """
+    #expect(auditErrors(base + "struct B { let a: A\n let k: Int }\nderive(Tally) for B") == [])
+    #expect(!auditErrors(base + "struct B { let x: No }\nderive(Tally) for B").isEmpty)
+}

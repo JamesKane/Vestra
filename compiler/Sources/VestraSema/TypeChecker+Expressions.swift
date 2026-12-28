@@ -71,7 +71,9 @@ extension TypeChecker {
         switch node.kind {
         case .intLiteral:
             if let exp = expected {
-                let target = unwrapOptionalIfNeeded(exp)
+                var target = unwrapOptionalIfNeeded(exp)
+                // A set is not a type to adopt: among its members the literal is an `Int` (§9).
+                if case .errorSet(let members) = types[target], members.contains(types.intType) { target = types.intType }
                 if case .primitive(let p) = types[target], p.isInteger {
                     if case .intLiteral(let raw) = node.kind {
                         checkLiteralRange(raw, negated: negatedLiteral == exprID, target, at: node.span)
@@ -89,7 +91,8 @@ extension TypeChecker {
 
         case .floatLiteral(let raw):
             if let exp = expected {
-                let target = unwrapOptionalIfNeeded(exp)
+                var target = unwrapOptionalIfNeeded(exp)
+                if case .errorSet(let members) = types[target], let own = members.first(where: { $0 == types.defaultLiteralType(types.floatLiteralType) }) { target = own }
                 if case .primitive(let p) = types[target], p.isFloat {
                     let value = Double(raw.replacingOccurrences(of: "_", with: "")) ?? 0
                     if value.isInfinite || (p == .float32 && Float(value).isInfinite) {
@@ -215,6 +218,23 @@ extension TypeChecker {
             return targetTy
 
         case .if(let cond, let thenBlock, let elseBranch):
+            if case .expr(let c) = cond, let taken = decidedIfs.removeValue(forKey: exprID) {
+                checkAssignable(from: checkExpr(c, expected: types.boolType), to: types.boolType, at: currentAST.arena[c].span)
+                var branchTy = types.unitType
+                if taken {
+                    pushScope()
+                    joinNextBlock()
+                    branchTy = checkBlock(thenBlock, expected: expected)
+                    popScope()
+                } else {
+                    switch elseBranch {
+                    case .block(let b): branchTy = checkBlock(b, expected: expected)
+                    case .expr(let e): branchTy = checkExpr(e, expected: expected)
+                    case nil: break
+                    }
+                }
+                return elseBranch == nil ? types.unitType : branchTy
+            }
             pushScope()
             switch cond {
             case .expr(let c):
@@ -256,7 +276,8 @@ extension TypeChecker {
             var resultTy = expected
             let isInout = currentAST.arena.inoutMatches.contains(exprID)
             if isInout { checkInoutScrutinee(scrut) }
-            for arm in arms {
+            let only = decidedArms.removeValue(forKey: exprID)
+            for (index, arm) in arms.enumerated() where only == nil || only == index {
                 pushScope()
                 let savedInout = inInoutPattern
                 inInoutPattern = isInout
@@ -360,7 +381,7 @@ extension TypeChecker {
             let savedBrandScope = genericScope
             for skolem in freshSkolems { genericScope[symbols.name(of: skolem)] = skolem }
             captureStack.append([:])
-            captureOrder.append([:])
+            captureUses.append([:])
             mutatedCaptureStack.append([:])
             movedCaptureStack.append([])
             scopeDepthAtClosure.append(scopes.count)
@@ -458,8 +479,11 @@ extension TypeChecker {
             isReturnOpen = expectedRet == nil
             returnedType = nil
             currentReturnType = expectedRet ?? types.errorType
+            let savedWalk = walk, savedWalkDepth = walkDepth
+            if makeClosure == exprID { enterWalk(params.count == 1 ? params[0] : nil) }
             joinNextBlock()
             var bodyTy = checkBlock(body, expected: expectedRet)
+            (walk, walkDepth) = (savedWalk, savedWalkDepth)
             let bodyEnd = body.statements.last.map { currentAST.arena[$0].span } ?? body.span
             if let ret = expectedRet {
                 // An empty body, or one that ends in a statement, gives `Unit`.
@@ -496,9 +520,21 @@ extension TypeChecker {
             let captures = captureStack.popLast() ?? [:]
             let mutatedCaptures = mutatedCaptureStack.popLast() ?? [:]
             let movedCaptures = movedCaptureStack.popLast() ?? []
+            // What the closure holds: a lent one borrows, as its accesses say, and a
+            // `linear` one owns whole variables, whose other parts it must consume.
+            let uses = captureUses.popLast() ?? [:]
+            let places = captures.sorted(by: { $0.key < $1.key }).flatMap { name, info in
+                capturedPlaces(name, rootType: info.type, uses: uses[name] ?? [], isWhole: expectedTraits.contains(.linear))
+                    .map { (capture: $0, span: info.span) }
+            }
+            /// What is judged of the closure: its places if it escapes, and else
+            /// the variables it borrows.
+            let held: [(name: String, type: TypeID, span: SourceSpan)] = isEscaping
+                ? places.map { ($0.capture.name, $0.capture.type, $0.span) }
+                : captures.sorted(by: { $0.key < $1.key }).map { ($0.key, $0.value.type, $0.value.span) }
             activeSkolems = savedSkolems
             genericScope = savedBrandScope
-            let firstNamed = captureOrder.popLast() ?? [:]
+            let firstNamed = uses.mapValues { $0.map(\.start).min() ?? 0 }
             tables.closureCaptures[currentFile, default: [:]][exprID] = captures
                 .sorted { (firstNamed[$0.key] ?? 0, $0.key) < (firstNamed[$1.key] ?? 0, $1.key) }
                 .map { Capture(root: lookupLocal($0.key)?.id ?? .parameter(0), name: $0.key, type: $0.value.type, isMutated: mutatedCaptures[$0.key] != nil, isMoved: movedCaptures.contains($0.key)) }
@@ -522,7 +558,8 @@ extension TypeChecker {
                 // must be `Shareable`. What it moves in, or borrows `inout`, must be
                 // `Sendable`. Only a `linear` closure may change a capture (§7.3).
                 let isOnce = expectedTraits.contains(.linear)
-                for (capName, capInfo) in captures {
+                for capInfo in held {
+                    let capName = capInfo.name
                     let isBorrowedRead = isExpectedNonescaping
                         && !(isOnce && (mutatedCaptures[capName] != nil || movedCaptures.contains(capName)))
                     if isBorrowedRead && !rules.isShareable(capInfo.type, bounds: typeParamBounds) {
@@ -553,7 +590,8 @@ extension TypeChecker {
             // A `@shareable` closure is read by many at once: every capture is
             // `Shareable`, and its body changes none (§7.3).
             if isExpectedShareable {
-                for (capName, capInfo) in captures where !rules.isShareable(capInfo.type, bounds: typeParamBounds) {
+                for capInfo in held where !rules.isShareable(capInfo.type, bounds: typeParamBounds) {
+                    let capName = capInfo.name
                     diagnostics.error(
                         .notShareable,
                         "`@shareable` closure captures `\(capName)`, whose type `\(types.format(capInfo.type, symbols: symbols))` is not `Shareable`",
@@ -582,8 +620,8 @@ extension TypeChecker {
             }
 
             let isLinear = expectedTraits.contains(.linear)
-            for (name, info) in captures.sorted(by: { $0.key < $1.key }) where !rules.conforms(info.type, to: symbols.escapableProtoSym, typeParamBounds: typeParamBounds) {
-                diagnostics.error(.viewEscapes, "an escaping closure cannot capture `\(name)`, which is `nonescaping` (§7.4)", at: info.span)
+            for info in held where !rules.conforms(info.type, to: symbols.escapableProtoSym, typeParamBounds: typeParamBounds) {
+                diagnostics.error(.viewEscapes, "an escaping closure cannot capture `\(info.name)`, which is `nonescaping` (§7.4)", at: info.span)
             }
             if !isLinear {
                 for (name, mutSpan) in mutatedCaptures.sorted(by: { $0.key < $1.key }) {
@@ -603,7 +641,7 @@ extension TypeChecker {
             }
             return types.closure(ClosureInfo(
                 signature: signature,
-                captures: captures.sorted(by: { $0.key < $1.key }).map { (name: $0.key, type: $0.value.type) },
+                captures: places.map(\.capture),
                 isLinear: isLinear,
                 changesCaptures: !mutatedCaptures.isEmpty
             ))
@@ -626,10 +664,12 @@ extension TypeChecker {
                 switch currentAST.arena[current].kind {
                 case .if(.expr(let condition), _, let otherwise):
                     comptimeHeads.insert(condition)
+                    decidedIfs[current] = decidedByField(condition)
                     isBranch = true
                     if case .expr(let chained) = otherwise { head = chained }
-                case .match(_, let scrutinee, _):
+                case .match(_, let scrutinee, let arms):
                     comptimeHeads.insert(scrutinee)
+                    decidedArms[current] = armDecidedByField(scrutinee, arms)
                     isBranch = true
                 default:
                     break
@@ -923,6 +963,14 @@ extension TypeChecker {
 
         let memberTy = lookupMember(on: baseTy, name: name, exprID: exprID, at: span)
         if memberTy != types.errorType { noteMember(exprID, of: baseTy, name: name) }
+        if !isOptionalChain && calleeFuncSymbol[exprID] == nil {
+            if case .nominal(let sym, _) = types[baseTy], case .struct(let s) = symbols[sym],
+               let index = s.fields.firstIndex(where: { $0.name == name }) {
+                noteFieldChain(exprID, of: baseExpr, .field(name: name, index: index), type: memberTy)
+            } else if case .tuple = types[baseTy], let index = Int(name) {
+                noteFieldChain(exprID, of: baseExpr, .field(name: name, index: index), type: memberTy)
+            }
+        }
         return isOptionalChain ? types.optional(memberTy) : memberTy
     }
 

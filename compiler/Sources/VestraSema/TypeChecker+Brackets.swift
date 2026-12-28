@@ -142,6 +142,13 @@ extension TypeChecker {
                 if baseTy != currentSelfType && baseTy != types.errorType {
                     diagnostics.error(.typeMismatch, "`value[field]` needs a value of `Self`, which the field belongs to (§10)", at: span)
                 }
+                if isInReflectiveDefault && !isWalkField(callArg.expr) {
+                    diagnostics.error(
+                        .typeMismatch,
+                        "`value[field]` takes the field a walk of `Self` is at: the `f` of `for f in Type.of(Self).fields` or of `Self.make`, and of no walk within another (§10)",
+                        at: span
+                    )
+                }
                 return reflectedField ?? types.errorType
             }
             if !types.isInteger(idxTy) && idxTy != types.errorType {
@@ -152,6 +159,11 @@ extension TypeChecker {
         case .array(let elem, let count):
             if let n = count.asInt, args.count == 1, case .arg(let index) = args[0].kind {
                 checkConstantIndex(index.expr, of: n)
+            }
+            // Only a literal names one element before the body runs (§7.4).
+            if args.count == 1, case .arg(let index) = args[0].kind,
+               case .intLiteral(let raw) = currentAST.arena[index.expr].kind, let at = Int(raw) {
+                noteFieldChain(exprID, of: baseExpr, .element(at), type: elem)
             }
             return elem
         case .nominal(let sym, let typeArgs) where sym == symbols.spanSym || sym == symbols.mutSpanSym:

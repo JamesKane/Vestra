@@ -1003,8 +1003,18 @@ extension TypeChecker {
             bindPattern(pat, type: elemTy, isMutable: false)
             bindsOwned = savedOwned
             inInoutPattern = savedInout
+            let savedWalk = walk, savedWalkDepth = walkDepth
+            if isFieldsOfSelf(iterExpr) {
+                var name: String? = nil
+                switch currentAST.arena[pat].kind {
+                case .ident(let bound), .letBinding(let bound): name = bound
+                default: break
+                }
+                enterWalk(name)
+            }
             joinNextBlock()
             _ = checkBlock(body, expected: types.unitType)
+            (walk, walkDepth) = (savedWalk, savedWalkDepth)
             _ = loopStack.popLast()
             popScope()
             return types.unitType

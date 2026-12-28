@@ -99,12 +99,24 @@ public final class VILBuilder {
                    fn.body != nil,
                    let mSymID = program.declSymbols[fileID]?[mDeclID]
                 {
-                    out.append(buildFunction(fn, symID: mSymID, ownerType: selfTy, fileID: fileID, ast: ast, moduleID: moduleID))
+                    out.append(buildFunction(fn, symID: mSymID, ownerType: selfTy.map { writtenSelfType($0, of: mSymID) }, fileID: fileID, ast: ast, moduleID: moduleID))
                 }
             }
         default:
             break
         }
+    }
+
+    /// `self` in a method of `extension Box[Int]` is a `Box[Int]`.
+    private func writtenSelfType(_ selfType: TypeID, of method: SymbolID) -> TypeID {
+        guard case .func(let f) = program.symbols[method], !f.extensionArguments.isEmpty,
+              case .nominal(let sym, let args) = program.types[selfType] else { return selfType }
+        let written = args.map { argument -> TypeArg in
+            guard case .type(let t) = argument, case .typeParam(let param) = program.types[t],
+                  let wanted = f.extensionArguments[param] else { return argument }
+            return .type(wanted)
+        }
+        return program.types.intern(.nominal(sym, written))
     }
 
     private func nominalSelfType(_ symID: SymbolID) -> TypeID {
@@ -2193,10 +2205,12 @@ private final class FnLowerCtx {
             // If this argument is a closure, emit borrows for every outer place it captures! (§5.6, A6)
             if case .closure = ast.arena[arg.expr].kind, builder.program.types.closureInfo(exprType(arg.expr)) == nil,
                let nested = fn.nestedClosures.last {
-                for cap in nested.capturedOuterAccesses {
-                    if let outerLocal = lookupLocal(cap.outerName) {
+                // Each place the body names, not the whole variable (§7.4).
+                let borrowed = Set(nested.capturedOuterAccesses.map(\.outerName))
+                for access in captureLog(nested) where borrowed.contains(access.name) {
+                    if let outerLocal = lookupLocal(access.name) {
                         let b = freshBorrow()
-                        emit(.beginBorrow(b, Place(root: outerLocal), mode: cap.mode, span: arg.span))
+                        emit(.beginBorrow(b, Place(root: outerLocal, projections: access.projections), mode: access.mode, span: arg.span))
                         activeBorrows.append(b)
                     }
                 }
@@ -2592,13 +2606,13 @@ private final class FnLowerCtx {
 
         cCtx.pushScope()
         // A `linear` closure owns what it captured, and must consume the `linear` part.
-        for cap in info?.captures ?? [] {
+        for cap in info?.captures ?? [] where cCtx.captureLocals[cap.name] == nil {
             guard let outer = lookupLocal(cap.name) else { continue }
             let isMutable = fn.locals[outer.rawValue].isMutable
             let kind: LocalKind = info?.isLinear == true
                 ? .local
-                : .closureCapture(outerName: cap.name, isMutable: isMutable, outerType: cap.type)
-            let local = cCtx.declareLocal(name: cap.name, type: cap.type, isMutable: isMutable, kind: kind, span: span)
+                : .closureCapture(outerName: cap.name, isMutable: isMutable, outerType: cap.rootType)
+            let local = cCtx.declareLocal(name: cap.name, type: cap.rootType, isMutable: isMutable, kind: kind, span: span)
             cCtx.emit(.initPlace(Place(root: local), value: .constant("capture"), isNilInit: false, span: span))
             cCtx.captureLocals[cap.name] = local
         }
@@ -2648,10 +2662,16 @@ private final class FnLowerCtx {
         // The captures of an escaping closure are copied or moved in where it is written.
         for cap in info?.captures ?? [] {
             guard let outer = lookupLocal(cap.name) else { continue }
+            let place = Place(root: outer, projections: cap.path.map { step in
+                switch step {
+                case .field(let name, let index): return .field(name: name, index: index)
+                case .element(let index): return .constIndex(index)
+                }
+            })
             if builder.isImplicitlyCopyable(cap.type, typeParamBounds: typeParamBounds) {
-                emit(.copyPlace(Place(root: outer), explicit: false, dest: nil, span: span))
+                emit(.copyPlace(place, explicit: false, dest: nil, span: span))
             } else {
-                emit(.movePlace(Place(root: outer), dest: nil, span: span))
+                emit(.movePlace(place, dest: nil, span: span))
             }
         }
 
@@ -2666,7 +2686,10 @@ private final class FnLowerCtx {
                 }
             }
         }
-        for cap in closureFn.locals where !isOnce && (info != nil || movedByBody.contains(cap.id)) {
+        for cap in info?.captures ?? [] where !isOnce && info?.isLinear != true && builder.isLinearType(cap.type, typeParamBounds: typeParamBounds) {
+            builder.diagnostics.error(.linearNotConsumed, "closure cannot capture `linear` value `\(cap.name)` (§5.5)", at: span)
+        }
+        for cap in closureFn.locals where !isOnce && info == nil && movedByBody.contains(cap.id) {
             if case .closureCapture(let oName, _, let oTy) = cap.kind,
                builder.isLinearType(oTy, typeParamBounds: typeParamBounds)
             {

@@ -815,17 +815,35 @@ extension TypeChecker {
                 needs.append(AssertedNeed(argument: position, marker: nil, steps: steps, equals: wanted))
             }
         }
+        let owned = ownerParams(of: target)
+        for (position, param) in owned.enumerated() {
+            if let written = constraints.arguments[param.symbol] {
+                needs.append(AssertedNeed(argument: position, marker: nil, equals: written))
+            }
+        }
         for predicate in constraints.predicates {
             needs.append(AssertedNeed(argument: 0, marker: nil, predicate: predicate, file: currentFile, positions: at))
         }
         return needs
     }
 
+    private func ownerParams(of target: TypeExprID) -> [GenericParamInfo] {
+        guard case .named(let path, let args) = currentAST.arena[target].kind, !args.isEmpty,
+              let sym = resolveTypeSymbol(path: path, span: path.span) else { return [] }
+        switch symbols[sym] {
+        case .struct(let s): return s.genericParams
+        case .enum(let e): return e.genericParams
+        default: return []
+        }
+    }
+
     /// What `extension[T: P] Box[T] where ...` asks of the parameters of `Box`. Each
     /// parameter the extension declares is by itself an argument of the target, once,
-    /// and it declares every parameter it names (§7.2).
+    /// and it declares every parameter it names (§7.2). An extension of one `written`
+    /// type, `Box[Int]`, may also write an argument outright.
     func extensionBounds(
-        _ generics: [GenericParam], of target: TypeExprID, where whereClause: [WhereConstraint], at span: SourceSpan
+        _ generics: [GenericParam], of target: TypeExprID, where whereClause: [WhereConstraint], at span: SourceSpan,
+        written: TypeID? = nil
     ) -> EnclosingConstraints {
         var constraints = EnclosingConstraints()
         guard case .named(_, let targetArgs) = currentAST.arena[target].kind else {
@@ -872,7 +890,20 @@ extension TypeChecker {
             !declared.contains(name) && (PrimitiveKind(rawValue: name) != nil
                 || symbols[currentModule].members[name] != nil || symbols[symbols.coreModuleID].members[name] != nil)
         }
-        if arguments.contains(where: { $0.map(isOther) ?? true }) {
+        var resolved: [TypeArg] = []
+        if let written, case .nominal(_, let args) = types[written] { resolved = args }
+        let owned = resolved.isEmpty ? [] : ownerParams(of: target)
+        var isRefused = false
+        for (position, name) in arguments.enumerated() where name.map(isOther) ?? true {
+            if position < resolved.count, position < owned.count, case .type = owned[position].kind,
+               case .type(let argument) = resolved[position], argument != types.errorType,
+               !typeContainsAnyUnresolvedParam(argument) {
+                constraints.arguments[owned[position].symbol] = argument
+            } else {
+                isRefused = true
+            }
+        }
+        if isRefused {
             diagnostics.error(.typeMismatch, "an argument of an extended type is one of the extension's own parameters (§7.2)", at: currentAST.arena[target].span)
         }
         for case .some(let name) in arguments where !declared.contains(name) && genericScope[name] != nil {
@@ -891,12 +922,17 @@ extension TypeChecker {
         let savedBounds = typeParamBounds
         defer { typeParamBounds = savedBounds }
         var addedBounds: [SymbolID: [TypeID]] = [:]
+        var writtenArguments: [SymbolID: TypeID] = [:]
         var needs: [AssertedNeed] = []
         var constraints = EnclosingConstraints()
         let savedProjections = rules.projectionBounds, savedPins = rules.projectionPins
         defer { rules.projectionBounds = savedProjections; rules.projectionPins = savedPins }
         if !isMarkerAssertion {
-            constraints = extensionBounds(ext.generics, of: ext.targetType, where: ext.whereClause, at: ext.span)
+            // An `@asserted` conformance speaks for every argument it does not bound.
+            constraints = extensionBounds(
+                ext.generics, of: ext.targetType, where: ext.whereClause, at: ext.span,
+                written: ext.attributes.contains { $0.name == "asserted" } ? nil : targetTy)
+            writtenArguments = constraints.arguments
             addedBounds = constraints.bounds
             needs = assertedNeeds(ext.generics, of: ext.targetType, constraints)
         }
@@ -1023,6 +1059,14 @@ extension TypeChecker {
                         symbols.updateSymbol(mSymID) { kind in
                             if case .func(var f) = kind {
                                 f.extensionBounds.merge(addedBounds) { $0 + $1 }
+                                kind = .func(f)
+                            }
+                        }
+                    }
+                    if !writtenArguments.isEmpty {
+                        symbols.updateSymbol(mSymID) { kind in
+                            if case .func(var f) = kind {
+                                f.extensionArguments = writtenArguments
                                 kind = .func(f)
                             }
                         }
@@ -1603,6 +1647,10 @@ extension TypeChecker {
                 }
                 if !met { asksMore("`\(ip.name)` to be `\(types.format(bound, symbols: symbols))`") }
             }
+        }
+        // A method of `Box[Int]` alone conforms no other `Box`.
+        if implFn.extensionArguments.contains(where: { given.arguments[$0.key] != $0.value }) {
+            asksMore("its type's arguments to be those of its own `extension`")
         }
         var declared: [GenericParamInfo] = []
         if let owner = implFn.ownerType {
