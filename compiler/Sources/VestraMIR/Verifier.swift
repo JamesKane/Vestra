@@ -246,6 +246,13 @@ public struct MIRVerifier {
         case .tuple(let elements): return elements.allSatisfy { isConcrete($0) }
         case .optional(let inner), .array(let inner, _): return isConcrete(inner)
         case .errorSet(let members): return members.allSatisfy { isConcrete($0) }
+        // A row parameter is an entry whose capability is its type parameter.
+        case .function(_, _, _, _, let params, let row, let thrown, let result):
+            return params.allSatisfy { isConcrete($0.type) } && row.allSatisfy { isConcrete($0.cap) }
+                && thrown.map(isConcrete) != false && isConcrete(result)
+        case .closure:
+            guard let info = properties.types.closureInfo(type) else { return true }
+            return isConcrete(info.signature) && info.captures.allSatisfy { isConcrete($0.type) }
         default: return true
         }
     }
