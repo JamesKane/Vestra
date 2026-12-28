@@ -634,11 +634,17 @@ extension FunctionBuilder {
 
     /// `a ?? b`: `b` is evaluated only if `a` is `nil`.
     private mutating func lowerCoalesce(_ lhs: ExprID, _ rhs: ExprID, into destination: MIRPlace?, _ span: SourceSpan) throws {
-        let named = try place(of: lhs)
-        let optional = try named ?? materialize(lhs)
+        var named = try place(of: lhs)
+        var optional = try named ?? materialize(lhs)
         let whole = properties.type(of: optional, in: f)
         guard case .optional(let inner) = types[whole] else { throw Unlowered(span: span, what: "`??` here") }
-        if named != nil && !properties.isCopyable(inner) { throw Unlowered(span: span, what: "moving out with `??`") }
+        if let place = named, !properties.isCopyable(inner) {
+            // The left operand is moved, whether or not it is `nil` (§5.6).
+            let taken = temporary(whole, span)
+            emit(.assign(.local(taken), .use(.move(place))), span)
+            optional = .local(taken)
+            named = nil
+        }
         let result = destination ?? .local(temporary(inner, span))
         let after = newBlock(span)
         let branch = branchOnNil(optional, span)

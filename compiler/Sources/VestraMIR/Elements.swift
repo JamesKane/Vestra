@@ -186,12 +186,13 @@ extension FunctionBuilder {
         let element = place.appending(array != nil ? .index(index) : .element(index))
         // What a round leaves unbound goes with it, and its bindings are a block.
         frames.append(Frame(isBlock: false))
-        frames.append(Frame(isBlock: true))
         if isSink {
-            let taken = newLocal(.value(array!.element), .temporary, span)
+            let taken = temporary(array!.element, span)
             emit(.assign(.local(taken), .use(consumption(element))), span)
+            frames.append(Frame(isBlock: true))
             try bind(pattern, .local(taken), .owned)
         } else {
+            frames.append(Frame(isBlock: true))
             try bind(pattern, element, .borrow)
         }
         loops.append(Loop(label: label, continueTo: head, breakTo: after, breakDepth: header + 1, continueDepth: header + 1))
