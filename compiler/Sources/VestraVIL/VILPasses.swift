@@ -88,10 +88,20 @@ public final class VILVerifier {
                 $0.span.fileID == span.fileID && $0.span.start <= span.start && span.end <= $0.span.end
             })?.symbol
         }
+        func holdsOpaque(_ type: TypeID) -> Bool {
+            switch program.types[type] {
+            case .someBound(_, let origin): return origin == nil || origin?.parameter != nil
+            case .nominal(_, let args):
+                return args.contains { if case .type(let t) = $0 { return holdsOpaque(t) }; return false }
+            case .optional(let inner), .array(let inner, _): return holdsOpaque(inner)
+            case .tuple(let elements): return elements.contains { holdsOpaque($0) }
+            default: return false
+            }
+        }
         // Whether what stands for an abstract type here must itself not be threadbound.
         func passOn(_ argument: TypeID, _ span: SourceSpan) {
             guard let caller = enclosing(span) else { return }
-            if case .someBound(_, let origin) = program.types[argument], origin == nil || origin?.parameter != nil, opaqueHolders.insert(caller).inserted { changed = true }
+            if holdsOpaque(argument), opaqueHolders.insert(caller).inserted { changed = true }
             for inner in typeParameters(of: argument) where obligations[caller, default: []].insert(inner).inserted {
                 changed = true
             }

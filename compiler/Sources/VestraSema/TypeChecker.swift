@@ -265,6 +265,8 @@ public final class TypeChecker {
     var hiddenBindings: [Int: [HiddenBinding]] = [:]
     /// The generic arguments the function's own `some`s are written at.
     var hiddenArguments: [TypeArg] = []
+    /// The types of the body's parameters that have a `some`, in order.
+    var hiddenParameterTypes: [TypeArg] = []
     /// The slot of the next `some` written on a local.
     var nextHiddenSlot = 0
     /// Where the value now being converted is written.

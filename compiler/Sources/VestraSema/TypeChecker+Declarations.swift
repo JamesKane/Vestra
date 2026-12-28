@@ -1737,6 +1737,11 @@ extension TypeChecker {
         holdsSome(type) { $0 == nil }
     }
 
+    /// Whether `type` mentions a `some` of a parameter, seen from inside its function.
+    func holdsParameterSome(_ type: TypeID) -> Bool {
+        holdsSome(type) { $0?.parameter != nil }
+    }
+
     private func holdsSome(_ type: TypeID, _ counts: (OpaqueOrigin?) -> Bool) -> Bool {
         func inner(_ part: TypeID) -> Bool { holdsSome(part, counts) }
         func argument(_ arg: TypeArg) -> Bool {
@@ -1748,7 +1753,7 @@ extension TypeChecker {
         }
         switch types[type] {
         case .someBound(let bounds, let origin):
-            return counts(origin) || bounds.contains(where: inner)
+            return counts(origin) || bounds.contains(where: inner) || (origin?.arguments.contains(where: argument) ?? false)
         case .nominal(_, let args): return args.contains(where: argument)
         case .optional(let part), .array(let part, _): return inner(part)
         case .tuple(let elements): return elements.contains(where: inner)
@@ -1759,13 +1764,15 @@ extension TypeChecker {
     }
 
     /// Makes each `some` in `type` a type of its own, numbered as written.
-    func numberSomes(_ type: TypeID, function: SymbolID, arguments: [TypeArg], next: inout Int) -> TypeID {
+    func numberSomes(
+        _ type: TypeID, function: SymbolID, arguments: [TypeArg], parameter: Int? = nil, next: inout Int
+    ) -> TypeID {
         func inner(_ part: TypeID) -> TypeID {
-            numberSomes(part, function: function, arguments: arguments, next: &next)
+            numberSomes(part, function: function, arguments: arguments, parameter: parameter, next: &next)
         }
         switch types[type] {
         case .someBound(let bounds, nil):
-            var origin = OpaqueOrigin(function: function, arguments: arguments)
+            var origin = OpaqueOrigin(function: function, arguments: arguments, parameter: parameter)
             origin.slot = next
             next += 1
             return types.intern(.someBound(bounds, of: origin))
@@ -1830,6 +1837,13 @@ extension TypeChecker {
         }
         sym.throwsType = resolveThrows(fn.effects.throwsType)
         sym.returnType = fn.returnType.map { resolveType($0) } ?? types.unitType
+        // Each `some` of a parameter is numbered where its body is checked.
+        for (written, param) in zip(fn.params, sym.params) where holdsSome(param.type) {
+            var next = 0
+            if holdsUnnumberedSome(numberSomes(param.type, function: symID, arguments: [], next: &next)) {
+                diagnostics.error(.unimplemented, "`some` inside a function type or a bound is not checked for one concrete type, so this compiler does not accept it (§7.3)", at: currentAST.arena[written.type].span)
+            }
+        }
         // Two functions' `some P` results are two types (§7.3).
         if let written = fn.returnType, holdsSome(sym.returnType) {
             var isRequirement = false

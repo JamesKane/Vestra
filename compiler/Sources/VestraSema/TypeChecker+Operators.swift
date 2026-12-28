@@ -32,7 +32,7 @@ extension TypeChecker {
     /// §7.3: on a type that is not built in, an operator counts as a call of its
     /// method, and is held to what the body promises.
     private func checkOperatorCall(_ method: String, on type: TypeID, _ op: BinaryOp, at span: SourceSpan) {
-        let called = standardCalls(method, on: type)
+        let (called, usesFloats) = standardCalls(method, on: type)
         func all(_ keeps: (FuncSymbol) -> Bool) -> Bool {
             called.allSatisfy { $0.map { $0.isBuiltin || keeps($0) } ?? false }
         }
@@ -43,7 +43,7 @@ extension TypeChecker {
         for cap in currentWithout where !all({ $0.without.contains(cap) }) {
             diagnostics.error(.forbiddenCapability, "\(what) `@without(\(types.format(cap, symbols: symbols)))` (§8.5)", at: span)
         }
-        if isInNoFloatFunction && !all({ $0.attributes.contains { $0.name == "nofp" } }) {
+        if isInNoFloatFunction && (usesFloats || !all({ $0.attributes.contains { $0.name == "nofp" } })) {
             diagnostics.error(.typeMismatch, "\(what) `@nofp` (§12.3)", at: span)
         }
     }
@@ -166,7 +166,7 @@ extension TypeChecker {
         }
         // §7.3: a type with `some`s inside is filled part by part, with no
         // conversion that would change its layout.
-        if holdsOwnSome(dst), fills(src, dst) { return true }
+        if holdsOpenSome(dst), fills(src, dst) { return true }
         // `dyn P` / `some P` existential & opaque coercion (§7.3)
         if case .dynBound(let bounds) = types[dst] {
             // Branded values cannot be erased into `dyn P` (§7.4).
@@ -368,27 +368,30 @@ extension TypeChecker {
         return functionBound(of: type) ?? type
     }
 
-    /// Whether `type` holds, but is not itself, a `some` of the body being checked.
-    private func holdsOwnSome(_ type: TypeID) -> Bool {
-        func own(_ part: TypeID) -> Bool {
-            if case .someBound(_, let origin?) = types[part] { return origin.function == opaqueOwner && origin.parameter == nil }
-            return holdsOwnSome(part)
-        }
+    /// A `some` that a value can fill: a result's or a local's own, or one of a
+    /// called function's parameters.
+    private func isOpenSome(_ type: TypeID) -> Bool {
+        guard case .someBound(_, let origin) = types[type] else { return false }
+        guard let origin else { return true }
+        return origin.function == opaqueOwner && origin.parameter == nil
+    }
+
+    /// Whether `type` holds, but is not itself, a `some` that a value can fill.
+    private func holdsOpenSome(_ type: TypeID) -> Bool {
+        func open(_ part: TypeID) -> Bool { isOpenSome(part) || holdsOpenSome(part) }
         switch types[type] {
         case .nominal(_, let args):
-            return args.contains { if case .type(let t) = $0 { return own(t) }; return false }
-        case .optional(let inner), .array(let inner, _): return own(inner)
-        case .tuple(let elements): return elements.contains(where: own)
+            return args.contains { if case .type(let t) = $0 { return open(t) }; return false }
+        case .optional(let inner), .array(let inner, _): return open(inner)
+        case .tuple(let elements): return elements.contains(where: open)
         default: return false
         }
     }
 
-    /// Whether `src` is `dst` with a type in the place of each of its own `some`s.
+    /// Whether `src` is `dst` with a type in the place of each `some`.
     private func fills(_ src: TypeID, _ dst: TypeID) -> Bool {
         if src == dst { return true }
-        if case .someBound(_, let origin?) = types[dst], origin.function == opaqueOwner, origin.parameter == nil {
-            return isAssignable(from: src, to: dst)
-        }
+        if isOpenSome(dst) { return isAssignable(from: src, to: dst) }
         switch (types[src], types[dst]) {
         case (.optional(let a), .optional(let b)):
             return a == types.errorType || fills(a, b)
