@@ -256,4 +256,13 @@ struct DecisionAuditTests {
     func viewsPassedOn(_ program: String) {
         #expect(diagnose(Self.dynP + program) == [])
     }
+
+    @Test("A count named by a `const` parameter is no other count (§7.2)", arguments: [
+        "func q(_ x: [4]Int) {}\nfunc r[const N: Int](_ x: [N]Int) { q(x) }",
+        "struct B[const N: Int] { var a: [N]Int }\nfunc q(_ x: B[4]) {}\nfunc r[const N: Int](_ x: B[N]) { q(x) }",
+        "func r[const N: Int, const M: Int](_ x: [N]Int) -> [M]Int { x }",
+    ])
+    func countsDiffer(_ program: String) {
+        #expect(diagnose(program).count == 1)
+    }
 }

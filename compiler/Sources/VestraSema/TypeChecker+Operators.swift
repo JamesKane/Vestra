@@ -157,10 +157,8 @@ extension TypeChecker {
     }
 
     /// Whether `src` is `dst` as it is stored, with no conversion. A literal has
-    /// yet to take its type, so it is that of any type it can take. With
-    /// `anyCount`, a count still named by a parameter matches any other.
-    func isSameType(_ src: TypeID, _ dst: TypeID, anyCount: Bool = true) -> Bool {
-        func isSameType(_ a: TypeID, _ b: TypeID) -> Bool { self.isSameType(a, b, anyCount: anyCount) }
+    /// yet to take its type, so it is that of any type it can take.
+    func isSameType(_ src: TypeID, _ dst: TypeID) -> Bool {
         if src == dst || src == types.errorType || dst == types.errorType || src == types.neverType {
             return true
         }
@@ -168,16 +166,11 @@ extension TypeChecker {
         if src == types.floatLiteralType { return types.isFloat(dst) }
         if src == types.strConstType { return dst == types.strType }
         func sameErrors(_ a: [TypeID], _ b: [TypeID]) -> Bool { Set(a) == Set(b) }
-        func sameCount(_ a: ConstArgValue, _ b: ConstArgValue) -> Bool {
-            if anyCount, case .param = a { return true }
-            if anyCount, case .param = b { return true }
-            return a == b
-        }
         switch (types[src], types[dst]) {
         case (.optional(let a), .optional(let b)):
             return a == types.errorType || isSameType(a, b)
         case (.array(let a, let m), .array(let b, let n)):
-            return sameCount(m, n) && isSameType(a, b)
+            return m == n && isSameType(a, b)
         case (.tuple(let a), .tuple(let b)):
             return a.count == b.count && zip(a, b).allSatisfy { isSameType($0, $1) }
         case (.errorSet(let a), .errorSet(let b)):
@@ -186,7 +179,7 @@ extension TypeChecker {
             return s == t && a.count == b.count && zip(a, b).allSatisfy { x, y in
                 switch (x, y) {
                 case (.type(let from), .type(let to)): return isSameType(from, to)
-                case (.const(let m), .const(let n)): return sameCount(m, n)
+                case (.const(let m), .const(let n)): return m == n
                 case (.errors(let m), .errors(let n)): return sameErrors(m, n)
                 default: return x == y
                 }
@@ -208,7 +201,7 @@ extension TypeChecker {
     func isLendable(_ src: TypeID, asInout dst: TypeID) -> Bool {
         if case .dynBound = types[dst] { return isAssignable(from: src, to: dst) }
         if isOpenSome(dst) || holdsOpenSome(dst) { return isAssignable(from: src, to: dst) }
-        return isSameType(src, dst, anyCount: false)
+        return isSameType(src, dst)
     }
 
     func isAssignable(from src: TypeID, to dst: TypeID) -> Bool {
@@ -296,8 +289,6 @@ extension TypeChecker {
                     if case .errorSet = types[t2] { return isAssignable(from: t1, to: t2) }
                     return isSameType(t1, t2)
                 case (.const(let c1), .const(let c2)):
-                    if case .param = c1 { return true }
-                    if case .param = c2 { return true }
                     return c1 == c2
                 default: return false
                 }
@@ -305,12 +296,7 @@ extension TypeChecker {
         }
         // Array compatibility
         if case .array(let e1, let c1) = types[src], case .array(let e2, let c2) = types[dst] {
-            let countOk: Bool
-            switch (c1, c2) {
-            case (.param, _), (_, .param): countOk = true
-            default: countOk = (c1 == c2)
-            }
-            return countOk && isAssignable(from: e1, to: e2)
+            return c1 == c2 && isAssignable(from: e1, to: e2)
         }
         // Tuple compatibility
         if case .tuple(let e1) = types[src], case .tuple(let e2) = types[dst], e1.count == e2.count {
