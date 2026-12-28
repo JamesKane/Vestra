@@ -301,4 +301,24 @@ struct DecisionAuditTests {
     func literalsSettle(_ program: String) {
         #expect(diagnose(program) == [])
     }
+
+    private static let held = "unique struct File { var fd: Int\n deinit {} }\nstruct Holder { var file: File\n var n: Int }\nfunc eat(_ f: sink File) {}\n"
+
+    @Test("A field is moved out of what only holds a value with a `deinit` (§5.7)", arguments: [
+        "func f(_ h: sink Holder) -> Int { eat(h.file)\n h.n }",
+        "func f() -> Int { let h = Holder(file: File(fd: 1), n: 2)\n eat(h.file)\n h.n }",
+        "struct O { var h: Holder }\nfunc f(_ o: sink O) { eat(o.h.file) }",
+    ])
+    func movedFromHolder(_ program: String) {
+        #expect(diagnose(Self.held + program) == [])
+    }
+
+    @Test("Nothing is moved out of a value whose type declares `deinit` (§5.7)", arguments: [
+        "struct Own { var file: File\n deinit {} }\nfunc f(_ o: sink Own) { eat(o.file) }",
+        "struct Own { var file: File\n deinit {} }\nstruct O { var o: Own }\nfunc f(_ o: sink O) { eat(o.o.file) }",
+        "struct I { var file: File }\nstruct Own { var i: I\n deinit {} }\nfunc f(_ o: sink Own) { eat(o.i.file) }",
+    ])
+    func movedFromDeinit(_ program: String) {
+        #expect(diagnose(Self.held + program).count == 1)
+    }
 }

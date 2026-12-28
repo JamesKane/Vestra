@@ -370,8 +370,9 @@ public final class VILBuilder {
         if visited.contains(ty) { return false }
         var next = visited
         next.insert(ty)
-        if case .nominal(let sym, _) = program.types[ty], case .struct(let s) = program.symbols[sym] {
-            if s.hasDeinit { return true }
+        if case .nominal(let sym, _) = program.types[ty] {
+            if case .struct(let s) = program.symbols[sym], s.hasDeinit { return true }
+            if case .enum(let e) = program.symbols[sym], e.hasDeinit { return true }
         }
         return program.rules.directHeldTypes(of: ty).contains { hasDeinitType($0, visited: next) }
     }

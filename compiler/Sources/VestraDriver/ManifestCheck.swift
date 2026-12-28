@@ -242,7 +242,9 @@ struct ManifestCheck {
         guard keep() else { return nil }
         if lower {
             let functions = VILBuilder(program: typed, diagnostics: found).buildAll()
-            VILVerifier(program: typed, diagnostics: found).verifyAll(functions)
+            let verifier = VILVerifier(program: typed, diagnostics: found)
+            verifier.stackFactor = graph.root.stackFactors[build.profile] ?? 1
+            verifier.verifyAll(functions)
             guard keep() else { return nil }
         }
         return typed
