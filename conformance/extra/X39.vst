@@ -1,18 +1,15 @@
 // X39: an element cannot be moved out of a static
 module probe.driver
 
-linear struct Frame {
+unique struct Ticket {
     let address: Int
 
-    sink func release() {
-        let Frame(address: a) = self
-        _ = a
-    }
+    sink func release() {}
 }
 
-static HELD: [2]Frame? = [nil, nil]
+static HELD: [2]Ticket? = [nil, nil]
 
-func look(_ frame: Frame) -> Int { frame.address }
+func look(_ frame: Ticket) -> Int { frame.address }
 
 public func caseBody() {
     _ = HELD[0] == nil // @ok

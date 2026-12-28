@@ -1,0 +1,16 @@
+// X40: a static keeps a linear value only inside a RawCell
+module probe.driver
+
+linear struct Frame {
+    let address: Int
+
+    sink func release() {
+        let Frame(address: a) = self
+        _ = a
+    }
+}
+
+static HELD: Frame? = nil // @bad
+static HELD: Int = 0 // @ok
+
+public func caseBody() {}

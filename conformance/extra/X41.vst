@@ -1,0 +1,13 @@
+// X41: a default argument is owned by the same rules
+module probe.driver
+
+unique struct Ticket {
+    let n: Int
+}
+
+static ONE: Ticket = Ticket(n: 1)
+
+func drain(_ t: sink Ticket = Ticket(n: 2)) {} // @ok
+func drain(_ t: sink Ticket = ONE) {} // @bad
+
+public func caseBody() { drain() }

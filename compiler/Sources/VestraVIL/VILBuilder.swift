@@ -41,6 +41,12 @@ public final class VILBuilder {
         into out: inout [VILFunction]
     ) {
         switch ast.arena[declID].kind {
+        case .static(let st):
+            if let value = st.value {
+                out.append(checked(value, owned: true, named: st.name, typeParamBounds: [:], fileID: fileID, ast: ast, moduleID: moduleID))
+            }
+        case .const(let c):
+            out.append(checked(c.value, owned: true, named: c.name, typeParamBounds: [:], fileID: fileID, ast: ast, moduleID: moduleID))
         case .function(let fn):
             if fn.body != nil, let symID = program.declSymbols[fileID]?[declID] {
                 out.append(buildFunction(fn, symID: symID, ownerType: nil, fileID: fileID, ast: ast, moduleID: moduleID))
@@ -106,6 +112,20 @@ public final class VILBuilder {
         default:
             break
         }
+    }
+
+    private func checked(
+        _ value: ExprID, owned: Bool, named name: String, typeParamBounds: [SymbolID: [TypeID]],
+        fileID: FileID, ast: SourceFileAST, moduleID: ModuleID
+    ) -> VILFunction {
+        let made = VILFunction(
+            name: name, symbol: nil, fileID: fileID, moduleID: moduleID,
+            returnType: program.types.unitType, throwsType: nil, span: ast.arena[value].span)
+        let ctx = FnLowerCtx(
+            builder: self, fn: made, ast: ast, fileID: fileID, moduleID: moduleID,
+            typeParamBounds: typeParamBounds, outerScopes: nil)
+        ctx.check(value: value, owned: owned)
+        return made
     }
 
     private func nominalSelfType(_ symID: SymbolID) -> TypeID {
@@ -273,6 +293,13 @@ public final class VILBuilder {
             ctx.emit(.initPlace(Place(root: pLocal), value: .constant("param"), isNilInit: false, span: fn.span))
         }
         ctx.declareRow(fSym.capabilities, span: fn.span)
+
+        for (index, written) in fn.params.enumerated() where index < fSym.params.count {
+            guard let value = written.defaultValue else { continue }
+            vilFn.nestedClosures.append(checked(
+                value, owned: fSym.params[index].mode == .sink, named: "\(vilFn.name).$default\(index)",
+                typeParamBounds: typeParamBounds, fileID: fileID, ast: ast, moduleID: moduleID))
+        }
 
         if let body = fn.body {
             var result = ctx.lowerBlock(body, expectedResult: fSym.returnType != program.types.unitType, resultIsDynBorrow: ctx.isDynBoundType(fSym.returnType))
@@ -443,6 +470,32 @@ private final class FnLowerCtx {
     /// How many `linear` values have been moved into a call or aggregate not yet
     /// made: leaving then would strand them (§5.5).
     var pendingLinear = 0
+
+    /// Lowers a whole body that stands by itself, for its ownership to be checked.
+    func check(block: Block) {
+        let result = lowerBlock(block, expectedResult: fn.returnType != builder.program.types.unitType)
+        if !currentBlockTerminated {
+            emitAllScopeExits(downTo: 0, span: block.span)
+            terminate(.returnValue(result?.operand, span: block.span))
+        }
+        finishCheck(at: block.span)
+    }
+
+    /// An expression that is evaluated where no body of this program holds it: a
+    /// default argument or an initializer. `owned` says that its value is taken.
+    func check(value expr: ExprID, owned: Bool) {
+        let result = lowerExpr(expr, mode: owned ? .sink : .read)
+        if !owned { rejectUnconsumedTemporary(result, of: expr, at: ast.arena[expr].span) }
+        finishCheck(at: ast.arena[expr].span)
+    }
+
+    private func finishCheck(at span: SourceSpan) {
+        if !currentBlockTerminated {
+            emitAllScopeExits(downTo: 0, span: span)
+            terminate(.returnValue(nil, span: span))
+        }
+        fn.computePredecessors()
+    }
 
     /// Notes a value moved toward a call or aggregate still being built.
     /// A result that is not a local yet, a closure say, gets one that holds what
@@ -652,11 +705,44 @@ private final class FnLowerCtx {
         )
         fn.addLocal(info)
         if kind == .temp { pendingTemps.append(id) }
-        if kind != .temp && kind != .dropFlag {
+        var isLent = false
+        if case .lent = kind { isLent = true }
+        if kind != .temp && kind != .dropFlag && !isLent {
             scopes[scopes.count - 1][name] = id
             scopeLocals[scopeLocals.count - 1].append(id)
         }
         return id
+    }
+
+    /// A place for storage that is only lent: in no scope, so never consumed or
+    /// dropped. A move out of it, or of a part, is refused.
+    func lentPlace(_ what: String, type: TypeID, from: [LocalID] = [], ends: Bool = false, span: SourceSpan) -> Place {
+        let id = declareLocal(name: "$lent\(fn.locals.count)", type: type, isMutable: false, kind: .lent(what, ends: ends), span: span)
+        if ends { pendingTemps.append(id) }
+        emit(.initPlace(Place(root: id), value: .constant("lent"), isNilInit: false, span: span))
+        if !from.isEmpty { emit(.loanDerive(dest: id, from: from, span: span)) }
+        return Place(root: id)
+    }
+
+    /// The place of the `static` that `exprID` names, if it names one.
+    private func staticPlace(_ exprID: ExprID) -> Place? {
+        guard builder.program.staticNames[fileID]?.contains(exprID) == true else { return nil }
+        let name: String
+        switch ast.arena[exprID].kind {
+        case .ident(let n), .member(_, let n): name = n
+        default: return nil
+        }
+        return lentPlace("the `static` `\(name)`", type: exprType(exprID), span: ast.arena[exprID].span)
+    }
+
+    private func constElement(_ args: [BracketArg]) -> Int? {
+        guard let first = args.first, case .arg(let index) = first.kind else { return nil }
+        return extractConstInt(index.expr)
+    }
+
+    private func isLent(_ place: Place) -> Bool {
+        if case .lent = fn.locals[place.root.rawValue].kind { return true }
+        return false
     }
 
     func makeTemp(type: TypeID, span: SourceSpan) -> LocalID {
@@ -1204,7 +1290,7 @@ private final class FnLowerCtx {
             if isInoutBinding(patID), let place = scrutVal.place {
                 holder = holdScrutinee(place, type: scrutVal.type, span: span)
             }
-            bindPattern(patID, value: innerVal, isMutable: false, isBorrowed: !isSink && (scrutVal.place != nil || staticRoot(scrutExpr) != nil), borrowSource: scrutVal.place, span: span, holder: holder)
+            bindPattern(patID, value: innerVal, isMutable: false, isBorrowed: !isSink && scrutVal.place != nil, borrowSource: scrutVal.place, span: span, holder: holder)
             loopStack.append(LoopTargets(label: label, headerBlock: headerBB, exitBlock: exitBB, scopeDepth: scopeDepth, isConsuming: false))
             _ = lowerBlock(body, expectedResult: false)
             loopStack.removeLast()
@@ -1225,6 +1311,11 @@ private final class FnLowerCtx {
         // An `Iterator` is changed by each step, and what it yields is owned.
         let yielded = builder.program.iteratorLoops[fileID]?[iterExpr]
         let elemTy = yielded ?? elementTypeOfIterable(iterVal.type)
+
+        if isSink, yielded == nil, case .nominal(let sym, _) = builder.program.types[iterVal.type],
+           sym == builder.program.symbols.spanSym || sym == builder.program.symbols.mutSpanSym {
+            builder.diagnostics.error(.moveOutOfBorrow, "`for x in sink` takes an array: a view does not own its elements (§7.5)", at: ast.arena[iterExpr].span)
+        }
 
         if isSink, let p = iterVal.place {
             emit(.consumingLoopBegin(place: p, span: span))
@@ -1257,7 +1348,7 @@ private final class FnLowerCtx {
         let elemLocal = makeTemp(type: elemTy, span: span)
         let elemVal = LoweredValue(operand: .local(elemLocal), type: elemTy, localID: elemLocal)
         derive(elemLocal, from: [iterVal], span: span)
-        bindPattern(patID, value: elemVal, isMutable: false, isBorrowed: !isSink && (yielded == nil || staticRoot(iterExpr) != nil), borrowSource: yielded == nil ? iterVal.place : nil, span: span,
+        bindPattern(patID, value: elemVal, isMutable: false, isBorrowed: !isSink && yielded == nil, borrowSource: yielded == nil ? iterVal.place : nil, span: span,
                     holder: isInoutBinding(patID) ? sequence : nil)
         loopStack.append(LoopTargets(label: label, headerBlock: headerBB, exitBlock: exitBB, scopeDepth: scopeDepth,
                                      // Only linear elements must all be taken (§7.5).
@@ -1319,9 +1410,6 @@ private final class FnLowerCtx {
     private func lowerExprPlain(_ exprID: ExprID, mode: ParamMode) -> LoweredValue {
         let node = ast.arena[exprID]
         let ty = exprType(exprID)
-        if mode == .sink, let name = staticRoot(exprID), !builder.isImplicitlyCopyable(ty, typeParamBounds: typeParamBounds) {
-            builder.diagnostics.error(.moveOutOfBorrow, "cannot move out of the `static` `\(name)` (§5.7)", at: node.span)
-        }
         if builder.program.trappingStores.contains(node.span) { emit(.bitsStore(span: node.span)) }
 
         switch node.kind {
@@ -1352,6 +1440,9 @@ private final class FnLowerCtx {
                    case .struct(let s) = builder.program.symbols[sym], s.modifiers.contains(.capability) {
                     builder.diagnostics.error(.typeMismatch, "the capability `\(name)` cannot be moved: it is borrowed from the row (§8.1)", at: node.span)
                 }
+                if let place = staticPlace(exprID) {
+                    return lowerPlaceUse(place, type: ty, mode: mode, span: node.span)
+                }
                 return LoweredValue(operand: .constant(name), type: ty)
             }
             return lowerPlaceUse(Place(root: localID), type: ty, mode: mode, span: node.span)
@@ -1374,6 +1465,10 @@ private final class FnLowerCtx {
             if fieldName == "count" { counted.insert(baseExpr) }
             let baseVal = lowerExpr(baseExpr, mode: .read)
             rejectUnconsumedTemporary(baseVal, of: baseExpr, at: node.span)
+            if let place = baseVal.place, isLent(place), !builder.isImplicitlyCopyable(ty, typeParamBounds: typeParamBounds) {
+                let part = place.appending(.field(name: fieldName, index: fieldIndex(of: fieldName, on: exprType(baseExpr))))
+                return lowerPlaceUse(part, type: ty, mode: mode, span: node.span)
+            }
             return LoweredValue(operand: .constant(".\(fieldName)"), type: ty, carried: baseVal.loanFrom)
 
         case .optionalMember(let baseExpr, let fieldName):
@@ -1383,6 +1478,15 @@ private final class FnLowerCtx {
             if case .optional(let w) = builder.program.types[ty] { wrapped = w }
             if mode == .sink, !builder.isImplicitlyCopyable(wrapped, typeParamBounds: typeParamBounds) {
                 builder.diagnostics.error(.moveOutOfBorrow, "cannot move `\(fieldName)` out through `?.`; bind the value with `if let` or `match` (§5.7)", at: node.span)
+            }
+            // A view of what it reaches ends with the statement, unless that is a view itself.
+            if !builder.isNonescapingType(ty, typeParamBounds: typeParamBounds) {
+                let place = lentPlace("what `?.` reaches", type: ty, from: baseVal.loanFrom, ends: true, span: node.span)
+                return lowerPlaceUse(place, type: ty, mode: .read, span: node.span)
+            }
+            if !builder.isImplicitlyCopyable(wrapped, typeParamBounds: typeParamBounds) {
+                let place = lentPlace("what `?.` reaches", type: ty, from: baseVal.loanFrom, span: node.span)
+                return lowerPlaceUse(place, type: ty, mode: .read, span: node.span)
             }
             return LoweredValue(operand: .constant("?.\(fieldName)"), type: ty, carried: baseVal.loanFrom)
 
@@ -1409,6 +1513,19 @@ private final class FnLowerCtx {
                 rejectUnconsumedTemporary(baseVal, of: baseExpr, at: node.span)
                 for a in args { if case .arg(let ca) = a.kind { _ = lowerExpr(ca.expr, mode: .read) } }
                 emitBoundsCheck(baseExpr, args, span: node.span)
+                // Nothing is moved out of an indexed element (§5.7), whatever holds it.
+                if let place = baseVal.place, isLent(place) {
+                    let element = place.appending(constElement(args).map { .constIndex($0) } ?? .dynIndex)
+                    return lowerPlaceUse(element, type: ty, mode: mode, span: node.span)
+                }
+                // An array that is a temporary ends with its statement, and so does a
+                // view of its element. A view's element lasts as the view's sources do.
+                var owned = false
+                if case .array = builder.program.types[baseTy] { owned = !builder.isNonescapingType(ty, typeParamBounds: typeParamBounds) }
+                if owned || !builder.isImplicitlyCopyable(ty, typeParamBounds: typeParamBounds) {
+                    let place = lentPlace("an indexed element", type: ty, from: baseVal.loanFrom, ends: owned, span: node.span)
+                    return lowerPlaceUse(place, type: ty, mode: mode, span: node.span)
+                }
                 return LoweredValue(operand: .constant("elem"), type: ty, carried: baseVal.loanFrom)
             }
             return LoweredValue(operand: .constant("inst"), type: ty)
@@ -1602,7 +1719,16 @@ private final class FnLowerCtx {
             return lowerClosure(exprID, params: params, body: body, closureType: ty, span: node.span)
 
         // Run by the compiler: it reads no local, and nothing leaves it.
-        case .comptimeBlock:
+        case .comptimeBlock(let block):
+            // Run by the compiler, and owned by the rules of §5 all the same.
+            let inner = VILFunction(
+                name: "\(fn.name).$comptime\(fn.nestedClosures.count)", symbol: nil, fileID: fileID, moduleID: moduleID,
+                returnType: ty, throwsType: nil, span: node.span)
+            let ctx = FnLowerCtx(
+                builder: builder, fn: inner, ast: ast, fileID: fileID, moduleID: moduleID,
+                typeParamBounds: typeParamBounds, outerScopes: nil)
+            ctx.check(block: block)
+            fn.nestedClosures.append(inner)
             return LoweredValue(operand: .constant("comptime"), type: ty)
 
         // What `comptime if` and `comptime match` choose is ordinary code (§10).
@@ -1734,23 +1860,8 @@ private final class FnLowerCtx {
 
     // MARK: - Place & LValue Lowering
 
-    /// The `static` that `exprID` names, or a part of it. It has no place, being
-    /// nobody's to move, so it is not to be taken for a temporary.
-    private func staticRoot(_ exprID: ExprID) -> String? {
-        let node = ast.arena[exprID]
-        if builder.program.staticNames[fileID]?.contains(exprID) == true {
-            if case .ident(let name) = node.kind { return name }
-            if case .member(_, let name) = node.kind { return name }
-        }
-        switch node.kind {
-        case .member(let base, _), .bracketApply(let base, _), .forceUnwrap(let base):
-            return staticRoot(base)
-        default:
-            return nil
-        }
-    }
-
     private func tryBuildPlace(_ exprID: ExprID) -> Place? {
+        if let place = staticPlace(exprID) { return place }
         switch ast.arena[exprID].kind {
         case .ident(let name):
             guard let id = lookupLocal(name) else { return nil }
@@ -2400,7 +2511,7 @@ private final class FnLowerCtx {
         let wantRes = resultType != builder.program.types.unitType
 
         var nilCheckPlace: (Place, isEqNil: Bool)? = nil
-        var ifLetInfo: (PatternID, Bool, LoweredValue, ofStatic: Bool)? = nil
+        var ifLetInfo: (PatternID, Bool, LoweredValue)? = nil
 
         switch condition {
         case .expr(let condExpr):
@@ -2426,7 +2537,7 @@ private final class FnLowerCtx {
                     )
                 }
             }
-            ifLetInfo = (patID, isSink, scrutVal, staticRoot(scrutExpr) != nil)
+            ifLetInfo = (patID, isSink, scrutVal)
             terminate(.condBr(thenBlock: thenBB, elseBlock: elseBB))
         }
 
@@ -2437,7 +2548,7 @@ private final class FnLowerCtx {
         if let (p, isEq) = nilCheckPlace, isEq {
             emit(.assumeKnownNil(p, span: span))
         }
-        if let (patID, isSink, scrutVal, ofStatic) = ifLetInfo {
+        if let (patID, isSink, scrutVal) = ifLetInfo {
             pushScope()
             let innerTy = unwrapOptionalType(scrutVal.type)
             let innerVal = LoweredValue(operand: .constant("unwrapped"), type: innerTy, carried: scrutVal.loanFrom)
@@ -2445,7 +2556,7 @@ private final class FnLowerCtx {
             if isInoutBinding(patID), let place = scrutVal.place {
                 holder = holdScrutinee(place, type: scrutVal.type, span: span)
             }
-            bindPattern(patID, value: innerVal, isMutable: false, isBorrowed: !isSink && (scrutVal.place != nil || ofStatic), borrowSource: scrutVal.place, span: span, holder: holder)
+            bindPattern(patID, value: innerVal, isMutable: false, isBorrowed: !isSink && (scrutVal.place != nil), borrowSource: scrutVal.place, span: span, holder: holder)
             if let tv = lowerBlock(thenBlock, expectedResult: wantRes) { forward([tv]); derive(dst, from: [tv], span: span) }
             if !currentBlockTerminated { popScope(span: span); terminate(.br(mergeBB)) }
             else { scopes.removeLast(); scopeLocals.removeLast() }
@@ -2475,7 +2586,7 @@ private final class FnLowerCtx {
 
         // Else branch for `if let`
         switchToBlock(elseBB)
-        if let (_, isSink, scrutVal, _) = ifLetInfo, isSink, let p = scrutVal.place {
+        if let (_, isSink, scrutVal) = ifLetInfo, isSink, let p = scrutVal.place {
             emit(.assumeKnownNil(p, span: span))
         }
         if let elseBranch {
@@ -2580,7 +2691,7 @@ private final class FnLowerCtx {
             if let pat = arm.patterns.first {
                 var holder: LocalID? = nil
                 if isInout, let place = scrutVal.place { holder = holdScrutinee(place, type: scrutVal.type, span: arm.span) }
-                bindPattern(pat, value: scrutVal, isMutable: false, isBorrowed: !isSink && (scrutVal.place != nil || staticRoot(scrutinee) != nil), borrowSource: scrutVal.place, span: arm.span, holder: holder)
+                bindPattern(pat, value: scrutVal, isMutable: false, isBorrowed: !isSink && scrutVal.place != nil, borrowSource: scrutVal.place, span: arm.span, holder: holder)
             } else if arm.isDefault && ownsScrutinee && builder.isLinearType(scrutVal.type, typeParamBounds: typeParamBounds)
                         && defaultMayDiscard(scrutVal.type, after: Array(arms[..<i])) {
                 builder.diagnostics.error(.linearNotConsumed, "`default` cannot discard a `linear` scrutinee (§5.5)", at: arm.span)

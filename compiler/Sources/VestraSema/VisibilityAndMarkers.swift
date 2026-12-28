@@ -997,6 +997,25 @@ public struct SemaRules {
         }
     }
 
+    /// Whether a value of this type holds a `linear` one that is not inside a
+    /// `RawCell`, where alone a `static` may keep it (§4.3).
+    public func holdsLinearOutsideCell(_ typeID: TypeID, visited: Set<TypeID> = []) -> Bool {
+        if conforms(typeID, to: symbols.discardableProtoSym) || visited.contains(typeID) { return false }
+        let next = visited.union([typeID])
+        if case .nominal(let sym, _) = types[typeID] {
+            if sym == symbols.rawCellSym { return false }
+            switch symbols[sym] {
+            case .struct(let s) where s.modifiers.contains(.linear): return true
+            case .enum(let e) where e.modifiers.contains(.linear): return true
+            default: break
+            }
+        }
+        let held = directHeldTypes(of: typeID)
+        // What is `linear` and holds nothing is so of itself, as a function value is.
+        if held.isEmpty { return true }
+        return held.contains { holdsLinearOutsideCell($0, visited: next) }
+    }
+
     /// Returns the name of the first struct capability held by value at any depth (§8.3), or `nil`.
     public func firstHeldStructCapability(in typeID: TypeID, visited: Set<TypeID> = []) -> String? {
         if visited.contains(typeID) { return nil }

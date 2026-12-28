@@ -17,7 +17,7 @@ struct Lock[T: Escapable] {
         Lock[T](cell: RawCell(value))
     }
 
-    func hold[R](_ body: sink nonescaping linear (inout T) -> R) -> R {
+    func hold[R: Escapable](_ body: sink nonescaping linear (inout T) -> R) -> R {
         // Safety: one thread only.
         with RawMemory {
             var data = MutSpan.raw(self.cell.ptr(), count: 1)

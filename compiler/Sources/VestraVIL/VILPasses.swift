@@ -534,6 +534,8 @@ public final class VILVerifier {
                         "cannot move out of borrowed pattern binding `\(rootInfo.name)` (§5.6, §6.2)",
                         at: span
                     )
+                case .lent(let what, _):
+                    diagnostics.error(.moveOutOfBorrow, "cannot move out of \(what) (§5.7)", at: span)
                 case .param(mode: .read):
                     diagnostics.error(
                         .moveOutOfBorrow,

@@ -1,0 +1,14 @@
+// X42: an element of a temporary view is not the function's to take
+module probe.driver
+
+unique struct Ticket {
+    let n: Int
+}
+
+func eat(_ t: sink Ticket) {}
+
+public func caseBody() {
+    let held: [2]Ticket = [Ticket(n: 1), Ticket(n: 2)]
+    match held.span()[0] { case let t: _ = t.n } // @ok
+    match held.span()[0] { case let t: eat(t) } // @bad
+}

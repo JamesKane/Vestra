@@ -39,6 +39,37 @@ public struct MIRVerifier {
         }
         if !found.isEmpty { return found }
 
+        // 10. Nothing that owns anything is moved out of a `static`. The checker
+        // answers for this; here its answer is checked again.
+        var statics: Set<LocalID> = []
+        var grew = true
+        while grew {
+            grew = false
+            for block in f.blocks {
+                for (statement, _) in block.statements {
+                    guard case .assign(let p, let r) = statement, case .local(let l) = p.base, p.path.isEmpty,
+                          !statics.contains(l) else { continue }
+                    switch r {
+                    // The image of a constant is no `static`: its user has a copy of it.
+                    case .staticAddress(let id): if program.statics[id].symbolName.hasPrefix("_Vconst.") { continue }
+                    case .addressOf(let q):
+                        guard case .pointee(let x) = q.base, statics.contains(x) else { continue }
+                    default: continue
+                    }
+                    statics.insert(l)
+                    grew = true
+                }
+            }
+        }
+        for block in f.blocks {
+            let operands = block.statements.flatMap { $0.0.operands } + block.terminator.operands
+            for operand in operands {
+                guard case .move(let q) = operand, case .pointee(let l) = q.base, statics.contains(l), isValid(q, f) else { continue }
+                let type = properties.type(of: q, in: f)
+                if properties.needsDrop(type) || properties.isLinear(type) { fail(10, "a move out of a `static`, through _\(l)") }
+            }
+        }
+
         // 2. Places and calls are well formed.
         for block in f.blocks {
             var places: [MIRPlace] = []

@@ -255,10 +255,12 @@ extension TypeChecker {
                 )
             }
             let isThreadLocal = st.attributes.contains { $0.name == "thread_local" }
-            // A `static` lives as long as the program, so it may keep a `linear`
-            // value. A thread's instance ends with the thread.
+            // A `static` lives as long as the program, so what its cells keep is not
+            // lost. A thread's instance ends with the thread.
             if isThreadLocal && !rules.conforms(expected, to: symbols.discardableProtoSym, typeParamBounds: typeParamBounds) {
                 diagnostics.error(.linearNotConsumed, "the instance of a `@thread_local static` ends with its thread, so the type of `\(st.name)` may not be `linear` (§4.3)", at: st.span)
+            } else if rules.holdsLinearOutsideCell(expected) {
+                diagnostics.error(.linearNotConsumed, "`static` `\(st.name)` is never consumed, so it may hold a `linear` value only inside a `RawCell`, as a lock does (§4.3)", at: st.span)
             }
             if !isThreadLocal && !rules.isShareable(expected) {
                 diagnostics.error(

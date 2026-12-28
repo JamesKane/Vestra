@@ -125,6 +125,11 @@ public enum LocalKind: Equatable, Sendable {
     case local
     case temp
     case borrowedPattern(source: Place?)
+    /// Storage that this function only looks at: a `static`, an element, or
+    /// what `?.` reaches. What it names is said in a diagnostic. It `ends` with
+    /// its statement where it is a temporary's, and else outlives the function
+    /// or lasts as long as the view it was reached through.
+    case lent(String, ends: Bool)
     /// An `inout` binding of a pattern: the storage is the scrutinee's (§5.6).
     case inoutPattern(source: Place)
     case closureCapture(outerName: String, isMutable: Bool, outerType: TypeID)

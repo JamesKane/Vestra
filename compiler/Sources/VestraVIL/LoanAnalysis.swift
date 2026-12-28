@@ -238,6 +238,13 @@ struct LoanAnalysis {
     /// The bound of a borrow of `p`: the place, and what the value there views.
     private func held(_ p: Place, _ mode: BorrowMode) -> Set<Held> {
         let root = fn.locals[p.root.rawValue]
+        // A view of lent storage lasts as long as what it was reached through,
+        // and one of a `static` for good. A temporary's ends with it.
+        if case .lent(_, let ends) = root.kind {
+            var bound = state.locals[p.root]?.bound ?? []
+            if ends { bound.insert(Held(source: .place(p), access: mode)) }
+            return bound
+        }
         var bound: Set<Held> = []
         // What is reached through a `Span` is copied out of its view, not borrowed from the `Span`.
         if !reachesThroughSpan(p) {
@@ -707,6 +714,7 @@ struct LoanAnalysis {
 
     private func displayName(_ id: LocalID) -> String {
         let local = fn.locals[id.rawValue]
+        if case .lent = local.kind, local.name.hasPrefix("$lent") { return "" }
         return local.kind == .temp ? "" : local.name
     }
 

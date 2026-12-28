@@ -153,15 +153,15 @@ struct SpikeBacklogTests {
         #expect(DriverTestRunner.run(["check", "--package", dir.path]) != 0)
     }
 
-    // MARK: - `linear` values in a `static`
+    // MARK: - What a `static` keeps
 
     private static let staticPrelude = """
     module m
-    linear struct T { let n: Int
+    unique struct T { let n: Int
         sink func free() { let T(n: n) = self
             _ = n } }
-    linear struct LO { var inner: T }
-    linear enum E { case one(T), none }
+    unique struct LO { var inner: T }
+    unique enum E { case one(T), none }
     struct W { var opt: T?
         var arr: [2]T? }
     func eat(_ t: sink T) { t.free() }
@@ -197,10 +197,126 @@ struct SpikeBacklogTests {
         #expect(!diags.hasErrors)
     }
 
-    @Test("a `@thread_local static` may not be `linear`")
-    func threadLocalLinear() {
-        let (diags, _) = check("module m\nlinear struct T { let n: Int }\n@thread_local static A: T = T(n: 1)\n")
+    @Test("a `static` holds a `linear` value only inside a `RawCell`", arguments: [
+        ("static A: T = T(n: 1)", false), ("static A: T? = nil", false), ("static A: [2]T? = [nil, nil]", false),
+        ("static A: RawCell[T] = RawCell(T(n: 1))", false), ("static A: B = B(cell: RawCell(nil))", true),
+        ("@thread_local static A: B = B(cell: RawCell(nil))", false),
+    ])
+    func linearOnlyInCells(_ declaration: String, accepted: Bool) {
+        let (diags, _) = check("""
+        module m
+        linear struct T { let n: Int }
+        struct B { let cell: RawCell[T?] }
+        // Safety: nothing reaches the cell.
+        @asserted extension B: Shareable {}
+        \(declaration)
+
+        """)
+        #expect(diags.hasErrors != accepted)
+    }
+
+    @Test("what is only lent is not moved out, by any route", arguments: [
+        "func f(_ t: sink U = ONE) {}",
+        "func f(_ t: sink U = OUT.inner) {}",
+        "func f() { if let t = Span.of(OPT)[0] { eat(t) } }",
+        "func f() { match Span.of(ONE)[0] { case let t: eat(t) } }",
+        "func f() { eat(Span.of(ONE)[0]) }",
+        "func f() { eat(Span.of(OUT)[0].inner) }",
+        "func f(_ a: [2]U) { match a.span()[0] { case let t: eat(t) } }",
+        "func f() { if let t = OO?.inner { eat(t) } }",
+        "func f(_ s: Span[U]) { for x in sink s { eat(x) } }",
+        "static TWO: U = ONE",
+        "static PAIR: [2]U? = comptime { let t: U? = U(n: 1)\n [t, t] }",
+    ])
+    func lentIsNotMoved(_ declaration: String) {
+        let (diags, _) = check("""
+        module m
+        unique struct U { let n: Int }
+        unique struct Outer { let inner: U }
+        func eat(_ t: sink U) {}
+        static ONE: U = U(n: 1)
+        static OPT: U? = U(n: 2)
+        static OUT: Outer = Outer(inner: U(n: 3))
+        static OO: Outer? = nil
+        \(declaration)
+
+        """)
         #expect(diags.hasErrors)
+    }
+
+    // MARK: - Views of what is lent
+
+    private static let viewPrelude = """
+    module m
+    struct Big { var bytes: [8]UInt8
+        func view() -> Span[UInt8] { self.bytes.span() } }
+    struct W { var b: Big }
+    func mkBig() -> Big { Big(bytes: [0; 8]) }
+    func mkArr() -> [2]Big { [mkBig(), mkBig()] }
+    func mkW() -> W? { W(b: mkBig()) }
+    func opt(_ b: Big?) -> Span[Big?] { Span.of(b) }
+    static BIGS: [2]Big = [Big(bytes: [0; 8]), Big(bytes: [0; 8])]
+
+    """
+
+    @Test("a view of a temporary element, or of what `?.` reaches, ends with it", arguments: [
+        "func g() -> Span[UInt8] { mkArr()[1].view() }",
+        "func g() -> Span[Big] { Span.of(mkArr()[1]) }",
+        "func g() { let v = mkArr()[1].bytes.span()\n _ = v[0] }",
+        "func g() -> Span[Big?] { let o: W? = mkW()\n return opt(o?.b) }",
+        "func g(_ w: W?) -> Span[Big?] { opt(w?.b) }",
+    ])
+    func temporaryViewsEnd(_ body: String) {
+        let (diags, _) = check(Self.viewPrelude + body + "\n")
+        #expect(diags.hasErrors)
+    }
+
+    @Test("a view of a `static` outlives the function", arguments: [
+        "func g() -> Span[UInt8] { BIGS[1].view() }",
+        "func g() -> Span[Big] { BIGS.span() }",
+        "func g() -> Span[Big] { Span.of(BIGS[0]) }",
+    ])
+    func staticViewsEscape(_ body: String) {
+        let (diags, _) = check(Self.viewPrelude + body + "\n")
+        #expect(!diags.hasErrors)
+    }
+
+    @Test("an initializer reads no `static`")
+    func initializerReadsNoStatic() {
+        let (diags, _) = check("module m\nstatic X: [2]Int = [1, 2]\nstatic Y: Int = X[0]\n")
+        #expect(diags.hasErrors)
+    }
+
+    @Test("a `comptime` block may give a `linear` value, built and run")
+    func comptimeGivesLinear() throws {
+        let dir = try makeTempPackage(
+            manifest: """
+            [package]
+            name = "ct"
+
+            [modules]
+            "ct" = ["main.vst"]
+
+            [[image]]
+            name = "app"
+            kind = "program"
+            main = "ct.main"
+            panic = "abort"
+            """,
+            files: ["main.vst": """
+            module ct
+            linear struct T { let n: Int
+                sink func free() { let T(n: n) = self
+                    _ = n } }
+            comptime func mkT() -> T { T(n: 8) }
+            public func main() {
+                let a: T = comptime { mkT() }
+                a.free()
+            }
+            """]
+        )
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(DriverTestRunner.run(["build", "--package", dir.path, "-o", dir.appendingPathComponent("app").path]) == 0)
     }
 
     // MARK: - Moving out of a `static`

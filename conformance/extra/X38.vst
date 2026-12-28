@@ -1,18 +1,15 @@
 // X38: a binding over a static borrows
 module probe.driver
 
-linear struct Frame {
+unique struct Ticket {
     let address: Int
 
-    sink func release() {
-        let Frame(address: a) = self
-        _ = a
-    }
+    sink func release() {}
 }
 
-static HELD: Frame? = Frame(address: 1)
+static HELD: Ticket? = Ticket(address: 1)
 
-func look(_ frame: Frame) -> Int { frame.address }
+func look(_ frame: Ticket) -> Int { frame.address }
 
 public func caseBody() {
     if let frame = HELD { _ = look(frame) } // @ok
