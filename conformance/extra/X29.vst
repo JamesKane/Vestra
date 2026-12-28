@@ -1,0 +1,21 @@
+// X29: nest `some P` in a result, and bounds over parameters that may be equal
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+protocol Named { func id() -> Int }
+struct Disk { let n: Int }
+extension Disk: Named { func id() -> Int { self.n } }
+
+func find(_ n: Int) -> (some Named & Discardable & Escapable)? {
+    if n > 0 { return Disk(n: n) }
+    nil
+}
+
+protocol Store[T] { func has(_ x: T) -> Bool }
+
+func both[T, U, S: Store[T] & Store[U]](_ s: S) {}
+func number[T, S: Store[T] & Store[Int]](_ s: S) {}
+
+public func caseBody() {
+    if let d = find(1) { _ = d.id() }
+}

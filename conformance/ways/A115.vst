@@ -1,0 +1,18 @@
+// A115: change a small operand that cannot be copied while an operator reads it
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+unique struct Key { var n: Int }
+derive(Eq) for Key
+
+func change(_ k: inout Key) -> Key {
+    k.n = 2
+    Key(n: 2)
+}
+
+public func caseBody() {
+    var k = Key(n: 1)
+    let other = change(&k) // @ok
+    _ = k == other // @ok
+    _ = k == change(&k) // @bad
+}
