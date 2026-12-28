@@ -50,7 +50,8 @@ public struct EventComparison {
         var found: [EventDifference] = []
         for (id, origin) in origins.sorted(by: { $0.key < $1.key }) {
             let function = mir.functions[id]
-            guard !function.blocks.isEmpty, let body = bodies[origin] else { continue }
+            // A naked function is one block of assembly, with no events to compare.
+            guard !function.blocks.isEmpty, !function.isNaked, let body = bodies[origin] else { continue }
             if let difference = compare(function, body, origin, arguments[id] ?? [:]) {
                 found.append(EventDifference(function: function.symbolName, message: difference))
             }

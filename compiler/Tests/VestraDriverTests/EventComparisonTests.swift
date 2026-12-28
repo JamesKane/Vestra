@@ -19,7 +19,22 @@ struct EventComparisonTests {
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     }
 
+    /// Lowering recurses as deep as expressions nest, and a test's thread has a
+    /// much smaller stack than the compiler's own.
     private func compare(_ files: [URL]) throws -> [EventDifference] {
+        nonisolated(unsafe) var result: Result<[EventDifference], Error> = .success([])
+        let done = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            result = Result { try compareHere(files) }
+            done.signal()
+        }
+        thread.stackSize = 8 << 20
+        thread.start()
+        done.wait()
+        return try result.get()
+    }
+
+    private func compareHere(_ files: [URL]) throws -> [EventDifference] {
         let sources = SourceManager()
         let diagnostics = DiagnosticEngine()
         let parsed = try files.map { file in
