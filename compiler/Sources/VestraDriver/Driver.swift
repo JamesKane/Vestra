@@ -31,6 +31,8 @@ public struct DriverOptions: Sendable {
     public var panic: String? = nil
     public var emitMIR = false
     public var emitLLVM = false
+    public var emitAssembly = false
+    public var emitBitcode = false
     /// Stop at the object of a program without an operating system.
     public var emitObject = false
     /// `-O0` to `-O3` or `-Oz`, over what the profile says.
@@ -84,7 +86,7 @@ public enum Driver {
         var allTargets = false
         var output: String? = nil
         var panic: String? = nil
-        var emitMIR = false, emitLLVM = false, emitObject = false
+        var emitMIR = false, emitLLVM = false, emitObject = false, emitAssembly = false, emitBitcode = false
         var optimization: String? = nil
         let builds = cmd == .build || cmd == .run
         var reports: [AuditReport] = []
@@ -114,6 +116,9 @@ public enum Driver {
                 i += 1
             } else if builds && ["-O0", "-O1", "-O2", "-O3", "-Oz"].contains(arg) {
                 optimization = String(arg.dropFirst())
+                i += 1
+            } else if builds && (arg == "--emit-asm" || arg == "--emit-bitcode") {
+                if arg == "--emit-asm" { emitAssembly = true } else { emitBitcode = true }
                 i += 1
             } else if builds && arg == "--emit-llvm" {
                 emitLLVM = true
@@ -164,6 +169,8 @@ public enum Driver {
         options.panic = panic
         options.emitMIR = emitMIR
         options.emitLLVM = emitLLVM
+        options.emitAssembly = emitAssembly
+        options.emitBitcode = emitBitcode
         options.emitObject = emitObject
         options.optimization = optimization
         options.reports = reports
@@ -220,7 +227,9 @@ public enum Driver {
           audit [--unsafe] [--capabilities] [--asm] [--linkage] [--stack] <file.vst>...
                                                         Report what needs review (all but the stack, if none
                                                         is named)
-          build [-o <path>] [--panic <choice>] <file.vst>  Build a program (also -O0..-O3, -Oz)
+          build [-o <path>] [--panic <choice>] <file.vst>  Build a program (also -O0..-O3, -Oz;
+                                                        --emit-llvm, --emit-mir print the IR; --emit-object,
+                                                        --emit-asm, --emit-bitcode write .o, .s, .bc)
           run [--panic <choice>] <file.vst>             Build a program and run it
           version                                       Print compiler version
 

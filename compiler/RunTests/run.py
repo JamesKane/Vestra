@@ -258,6 +258,36 @@ def kernel(vestrac: str, here: pathlib.Path, scratch: str) -> list:
     return problems
 
 
+def emitted(vestrac: str, source: pathlib.Path, scratch: str) -> list:
+    """Each form the backend writes: textual IR, assembly, bitcode and an object."""
+    binary = os.path.join(scratch, "emitted")
+    built = subprocess.run(
+        [vestrac, "build", "-o", binary, "--emit-llvm", "--emit-asm", "--emit-bitcode", str(source)],
+        capture_output=True, text=True)
+    if built.returncode != 0:
+        return [f"does not build\n{built.stderr}"]
+    problems = []
+    if "define " not in built.stdout:
+        problems.append("`--emit-llvm` prints no IR")
+    if not os.path.exists(binary + ".s") or ".globl" not in pathlib.Path(binary + ".s").read_text():
+        problems.append("`--emit-asm` writes no assembly")
+    if not os.path.exists(binary + ".bc") or not pathlib.Path(binary + ".bc").read_bytes().startswith((b"BC", b"\xde\xc0\x17\x0b")):
+        problems.append("`--emit-bitcode` writes no bitcode")
+    said = [one.split(":", 1)[1].removeprefix(" ") for one in source.read_text().splitlines()
+            if one.startswith("// stdout:")]
+    for level in ["-O0", "-O1", "-O3", "-Oz"]:
+        leveled = subprocess.run([vestrac, "build", "-o", binary, level, str(source)], capture_output=True, text=True)
+        if leveled.returncode != 0:
+            problems.append(f"{level} does not build\n{leveled.stderr}")
+        elif subprocess.run([binary], capture_output=True, text=True, timeout=20).stdout.splitlines() != said:
+            problems.append(f"{level} gives other output")
+    made = subprocess.run(
+        [vestrac, "build", "-o", binary + ".o", "--emit-object", str(source)], capture_output=True, text=True)
+    if made.returncode != 0 or not os.path.exists(binary + ".o"):
+        problems.append(f"`--emit-object` writes no object\n{made.stderr}")
+    return problems
+
+
 def probed(binary: str, name: str) -> list:
     listed = subprocess.run(
         [LLVM / "llvm-objdump", "-d", "--no-show-raw-insn", binary], capture_output=True, text=True, check=True)
@@ -430,6 +460,12 @@ def main() -> int:
             if problems:
                 failed += 1
                 print(f"boot-{arch}: " + "\n  ".join(problems))
+        if not wanted or "emit" in wanted:
+            total += 1
+            problems = emitted(vestrac, here / "control.vst", scratch)
+            if problems:
+                failed += 1
+                print("emit: " + "\n  ".join(problems))
         if not wanted or "kernel" in wanted:
             if not (shutil.which(MACHINES["aarch64"][0]) and shutil.which("ld.lld")):
                 print("kernel: skipped, qemu-system-aarch64 or ld.lld is not installed")

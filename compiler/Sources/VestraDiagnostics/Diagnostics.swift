@@ -89,6 +89,9 @@ public struct Diagnostic: Sendable, Hashable {
 public final class DiagnosticEngine {
     public private(set) var diagnostics: [Diagnostic] = []
     private var deferred: [Diagnostic] = []
+    /// Set when code is generated next, which makes the checks that a
+    /// `check` can only say it leaves for then.
+    public var generatesCode = false
 
     /// An error that must not stop the passes that follow, so that a program's other
     /// mistakes are still found. `flushDeferred` adds these to `diagnostics`.
@@ -116,6 +119,7 @@ public final class DiagnosticEngine {
     }
 
     public func emit(_ diagnostic: Diagnostic) {
+        if generatesCode && diagnostic.tag == .deferredToCodegen { return }
         // What is looked at twice is reported once.
         if diagnostics.contains(diagnostic) { return }
         diagnostics.append(diagnostic)

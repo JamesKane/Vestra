@@ -100,7 +100,9 @@ public final class LLVMModuleContext {
         features: String = "",
         optLevel: LLVMCodeGenOptLevel = LLVMCodeGenLevelDefault,
         passes: String? = nil,
-        frames: FrameSizes? = nil
+        frames: FrameSizes? = nil,
+        assembly: String? = nil,
+        bitcode: String? = nil
     ) throws {
         frames?.listen(to: context)
         LLVMTargets.initializeAll()
@@ -146,6 +148,23 @@ public final class LLVMModuleContext {
                 throw LLVMBackendError.emissionFailed(String(cString: message))
             }
             try verify()
+        }
+
+        // The module as the code generator takes it, and its assembly, made from
+        // a copy since generating code changes a module.
+        if let bitcode, LLVMWriteBitcodeToFile(module, bitcode) != 0 {
+            throw LLVMBackendError.emissionFailed("failed to write \(bitcode)")
+        }
+        if let assembly {
+            let copy = LLVMCloneModule(module)
+            defer { LLVMDisposeModule(copy) }
+            var failure: UnsafeMutablePointer<CChar>? = nil
+            let failed = assembly.withCString {
+                LLVMTargetMachineEmitToFile(machine, copy, UnsafeMutablePointer(mutating: $0), LLVMAssemblyFile, &failure)
+            }
+            let message = failure.map { String(cString: $0) } ?? "failed to emit \(assembly)"
+            if let failure { LLVMDisposeMessage(failure) }
+            if failed != 0 { throw LLVMBackendError.emissionFailed(message) }
         }
 
         var emitError: UnsafeMutablePointer<CChar>? = nil

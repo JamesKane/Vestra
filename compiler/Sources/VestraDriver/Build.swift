@@ -58,6 +58,7 @@ struct Build {
 
     /// Runs the command and returns the exit status.
     func execute(run: Bool) -> Int32 {
+        diagnostics.generatesCode = true
         let plan = options.package.map(packagePlan) ?? loosePlan()
         guard let plan, !diagnostics.hasErrors else { return report(1) }
 
@@ -100,7 +101,9 @@ struct Build {
             let frames = FrameSizes()
             try module.emitObject(
                 to: object, targetTriple: plan.target.triple, cpu: plan.target.cpu ?? "generic", features: generator.targetFeatures,
-                passes: passes, frames: generator.summaries.isEmpty && !reportsStack ? nil : frames)
+                passes: passes, frames: generator.summaries.isEmpty && !reportsStack ? nil : frames,
+                assembly: options.emitAssembly ? "\(options.output ?? plan.name).s" : nil,
+                bitcode: options.emitBitcode ? "\(options.output ?? plan.name).bc" : nil)
             var objects = [object]
             if reportsStack {
                 return try stackReport(generator, frames, program, plan, scratch) ? report(0) : report(1)
