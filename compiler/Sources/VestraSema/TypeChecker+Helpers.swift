@@ -105,7 +105,9 @@ extension TypeChecker {
         }
     }
 
-    func checkAddrExpr(path: DottedName, indexExpr: ExprID?, exprID: ExprID, expected: TypeID?, at span: SourceSpan) -> TypeID {
+    /// The declaration that `path` names in `addr(...)` and `sym:` (§12.3): a
+    /// member of this module or of another, or a method of a type.
+    func declaration(at path: DottedName) -> SymbolID? {
         var targetSym: SymbolID?
         if path.parts.count == 1 {
             targetSym = symbols[currentModule].members[path.parts[0]]
@@ -129,6 +131,11 @@ extension TypeChecker {
                 }
             }
         }
+        return targetSym
+    }
+
+    func checkAddrExpr(path: DottedName, indexExpr: ExprID?, exprID: ExprID, expected: TypeID?, at span: SourceSpan) -> TypeID {
+        let targetSym = declaration(at: path)
         guard let sym = targetSym else {
             diagnostics.error(.noMember, "cannot find `static` declaration `\(path.joined)` for `addr(...)`", at: path.span)
             return types.errorType

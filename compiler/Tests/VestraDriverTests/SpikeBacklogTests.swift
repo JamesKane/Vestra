@@ -153,6 +153,53 @@ struct SpikeBacklogTests {
         #expect(DriverTestRunner.run(["check", "--package", dir.path]) != 0)
     }
 
+    // MARK: - `sym:` operands
+
+    @Test("`sym:` takes the dotted names that `addr(...)` does", arguments: [
+        ("lib.hook", true), ("lib.WORD", true), ("lib.T.make", true), ("symtest.lib.WORD", true),
+        ("lib.HIDDEN", false), ("lib.nothing", false),
+    ])
+    func moduleQualifiedSymbolOperands(_ name: String, accepted: Bool) throws {
+        let dir = try makeTempPackage(
+            manifest: """
+            [package]
+            name = "symtest"
+
+            [modules]
+            "symtest.lib" = ["lib.vst"]
+            "symtest.app" = ["app.vst"]
+
+            [[image]]
+            name = "app"
+            kind = "program"
+            main = "symtest.app.main"
+            panic = "abort"
+            """,
+            files: [
+                "lib.vst": """
+                module symtest.lib
+                public static WORD: Atomic[Int] = Atomic(0)
+                static HIDDEN: Atomic[Int] = Atomic(0)
+                public struct T { public static func make() {} }
+                @extern("C") public func hook() {}
+                """,
+                "app.vst": """
+                module symtest.app
+                import symtest.lib
+                public func main() -> Int32 {
+                    var a: UInt64 = 0
+                    // Safety: computes an address.
+                    with Asm { asm(out: [r: &a], sym: [f: \(name)]) { "adrp {r}, {f}@PAGE" } }
+                    0
+                }
+                """,
+            ]
+        )
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let out = dir.appendingPathComponent("app").path
+        #expect((DriverTestRunner.run(["build", "--package", dir.path, "-o", out]) == 0) == accepted)
+    }
+
     // MARK: - P0 #6: Qualified constants as const generic arguments across modules
 
     @Test("P0 #6: W[lock.RANK_LEAF] and W[mod.T.Z] build and run across modules")

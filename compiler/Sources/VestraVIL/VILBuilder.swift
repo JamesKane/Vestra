@@ -1600,7 +1600,7 @@ private final class FnLowerCtx {
             return lowerDo(body: body, catches: catches, resultType: ty, span: node.span)
 
         case .closure(_, let params, let body):
-            return lowerClosure(params: params, body: body, closureType: ty, span: node.span)
+            return lowerClosure(exprID, params: params, body: body, closureType: ty, span: node.span)
 
         // Run by the compiler: it reads no local, and nothing leaves it.
         case .comptimeBlock:
@@ -2637,7 +2637,7 @@ private final class FnLowerCtx {
         }
     }
 
-    private func lowerClosure(params: [String], body: Block, closureType: TypeID, span: SourceSpan) -> LoweredValue {
+    private func lowerClosure(_ exprID: ExprID, params: [String], body: Block, closureType: TypeID, span: SourceSpan) -> LoweredValue {
         let isNoPanic: Bool
         let paramTypes: [TypeID]
         let retTy: TypeID
@@ -2735,6 +2735,12 @@ private final class FnLowerCtx {
         // A `nonescaping linear` closure runs once: what its body moves out of is
         // moved into it, and the rest it borrows (§7.4).
         let moved = isOnce ? ownMovedCaptures(closureFn) : []
+        if isOnce, var captures = builder.program.lowering.closureCaptures[fileID]?[exprID] {
+            for index in captures.indices {
+                captures[index].isMoved = moved.contains { $0.name == captures[index].name }
+            }
+            builder.program.lowering.closureCaptures[fileID]?[exprID] = captures
+        }
         for local in closureFn.locals where local.kind == .local {
             // Only what `ownMovedCaptures` has just made a local is named by a capture.
             if moved.contains(where: { $0.name == local.name }), cCtx.captureLocals[local.name] == local.id,

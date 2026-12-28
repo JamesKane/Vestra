@@ -722,22 +722,23 @@ extension TypeChecker {
 
     /// `sym:` names a function or a `static`, an `@interrupt` handler included (§12.3).
     private func checkSymbolOperand(_ expr: ExprID) {
-        var found: SymbolID? = nil
-        switch currentAST.arena[expr].kind {
-        case .ident(let name):
-            if lookupLocal(name) == nil { found = symbols[currentModule].members[name] }
-        case .member(let base, let name):
-            if case .ident(let owner) = currentAST.arena[base].kind, lookupLocal(owner) == nil,
-               let sym = symbols[currentModule].members[owner] {
-                if case .struct(let s) = symbols[sym] { found = s.staticMethods[name] ?? s.methods[name] }
+        // The expression as a dotted path, and the name that it starts with.
+        func parts(_ id: ExprID) -> [String]? {
+            switch currentAST.arena[id].kind {
+            case .ident(let name): return [name]
+            case .member(let base, let name): return parts(base).map { $0 + [name] }
+            default: return nil
             }
-        default:
-            break
+        }
+        var found: SymbolID? = nil
+        if let names = parts(expr), lookupLocal(names[0]) == nil {
+            found = declaration(at: DottedName(parts: names, span: currentAST.arena[expr].span))
         }
         if let found {
             switch symbols[found] {
             case .func, .staticVar:
                 checkVisibility(of: found, name: "symbol", at: currentAST.arena[expr].span)
+                tables.names[currentFile, default: [:]][expr] = .symbol(found)
                 return
             default:
                 break

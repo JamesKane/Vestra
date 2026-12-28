@@ -1,0 +1,79 @@
+// A `nonescaping linear` closure takes what its body moves, however it moves
+// it (§7.4).
+// exit: 0
+module linearcaptures
+
+linear struct Frame {
+    let n: Int
+
+    sink func free() -> Int {
+        let Frame(n: n) = self
+        n
+    }
+}
+
+struct Guarded {
+    var held: Int
+
+    inout func hold[R](_ body: sink nonescaping linear (inout Int) -> R) -> R { body(&self.held) }
+}
+
+func run[R](_ body: sink nonescaping linear () -> R) -> R { body() }
+
+func eat(_ f: sink Frame) -> Int { f.free() }
+
+func byReceiver() -> Int {
+    let f = Frame(n: 1)
+    run({ f.free() })
+}
+
+func byBinding() -> Int {
+    let f = Frame(n: 2)
+    run({
+        let g = f
+        g.free()
+    })
+}
+
+func byPattern() -> Int {
+    let f = Frame(n: 3)
+    run({
+        let Frame(n: n) = f
+        n
+    })
+}
+
+func byResult() -> Int {
+    let f = Frame(n: 4)
+    let g = run({ f })
+    g.free()
+}
+
+func nested() -> Int {
+    let f = Frame(n: 5)
+    run({ run({ eat(f) }) })
+}
+
+/// A value made in one locked section and consumed in the next.
+func acrossSections() -> Int {
+    var guarded = Guarded(held: 0)
+    let f = guarded.hold({ held =>
+        held += 1
+        Frame(n: 6)
+    })
+    let n = guarded.hold({ held =>
+        held += 1
+        f.free()
+    })
+    n + guarded.held
+}
+
+func main() -> Int32 {
+    if byReceiver() != 1 { return 1 }
+    if byBinding() != 2 { return 2 }
+    if byPattern() != 3 { return 3 }
+    if byResult() != 4 { return 4 }
+    if nested() != 5 { return 5 }
+    if acrossSections() != 8 { return 6 }
+    0
+}

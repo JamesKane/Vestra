@@ -115,7 +115,9 @@ public struct Capture: Sendable, Equatable {
     public let name: String
     public let type: TypeID
     public let isMutated: Bool
-    public let isMoved: Bool
+    /// Whether the body moves out of it. The checker sees only some moves; for
+    /// a closure that runs once, the VIL builder, which sees them all, writes this.
+    public var isMoved: Bool
 }
 
 public struct LoweringTables: Sendable {
