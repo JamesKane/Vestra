@@ -416,8 +416,9 @@ extension TypeChecker {
                 if case .genericConstParam = symbols[gpSym] { return constBindings[gpSym] ?? .param(gpSym) }
                 return nil
             }
-            if let sym = symbols[currentModule].members[name], case .const(let c) = symbols[sym] {
-                return c.value
+            if let sym = symbols[currentModule].members[name] {
+                resolveConst(sym)
+                if case .const(let c) = symbols[sym] { return c.value }
             }
             return nil
         case .member(let base, let name):
@@ -533,6 +534,7 @@ extension TypeChecker {
         func valueOfConst(_ sym: SymbolID, name: String) -> ConstArgValue? {
             guard case .const = symbols[sym] else { return nil }
             checkVisibility(of: sym, name: name, at: span)
+            resolveConst(sym)
             resolvePendingConst(sym, at: span)
             guard case .const(let c) = symbols[sym] else { return nil }
             return c.value
@@ -631,15 +633,19 @@ extension TypeChecker {
                 if case .genericConstParam(_, let type) = symbols[gpSym] { return integerKind(type) }
                 return nil
             }
-            if let sym = symbols[currentModule].members[name], case .const(let c) = symbols[sym] { return integerKind(c.type) }
+            if let sym = symbols[currentModule].members[name] {
+                resolveConst(sym)
+                if case .const(let c) = symbols[sym] { return integerKind(c.type) }
+            }
             return nil
         case .member(let base, let name):
             if case .typeOf = currentAST.arena[base].kind { return .int }
             if case .ident("cfg") = currentAST.arena[base].kind { return .int }
             if case .ident(let modName) = currentAST.arena[base].kind,
                let modID = importedModule(modName, at: currentAST.arena[base].span),
-               let sym = symbols[modID].members[name], case .const(let c) = symbols[sym] {
-                return integerKind(c.type)
+               let sym = symbols[modID].members[name] {
+                resolveConst(sym)
+                if case .const(let c) = symbols[sym] { return integerKind(c.type) }
             }
             return nil
         case .call(let callee, _):

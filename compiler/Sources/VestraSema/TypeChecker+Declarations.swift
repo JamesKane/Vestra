@@ -298,7 +298,9 @@ extension TypeChecker {
         case .unary(_, let operand): return isReadableAlone(operand)
         case .binary(_, let lhs, let rhs): return isReadableAlone(lhs) && isReadableAlone(rhs)
         case .ident(let name):
-            guard let sym = symbols[currentModule].members[name], case .const(let c) = symbols[sym] else { return false }
+            guard let sym = symbols[currentModule].members[name] else { return false }
+            resolveConst(sym)
+            guard !resolvingConsts.contains(sym), case .const(let c) = symbols[sym] else { return false }
             return c.type != types.errorType && pendingConstTypes[sym] == nil
         default: return false
         }
@@ -317,50 +319,148 @@ extension TypeChecker {
         pendingConstTypes[symbol] = nil
     }
 
+    /// Creates the associated `const`s of a file's types, and leaves every
+    /// `const` of the file to be resolved when something first asks for it.
+    func declareConsts(in ast: SourceFileAST) {
+        currentFile = ast.fileID
+        currentModule = fileModules[ast.fileID]!
+        currentAST = ast
+        for declID in ast.declarations {
+            guard let symID = declSymbols[ast.fileID]?[declID] else { continue }
+            switch ast.arena[declID].kind {
+            case .const(let c):
+                deferConst(c, symID: symID, owner: nil)
+            case .struct(let s):
+                let decls = s.members.compactMap { member -> DeclID? in
+                    if case .decl(let id) = member { return id }
+                    return nil
+                }
+                guard case .struct(var sym) = symbols[symID] else { continue }
+                sym.consts = declareAssocConsts(decls, owner: symID)
+                symbols.updateSymbol(symID) { $0 = .struct(sym) }
+            case .enum(let e):
+                let decls = e.members.compactMap { member -> DeclID? in
+                    if case .decl(let id) = member { return id }
+                    return nil
+                }
+                guard case .enum(var sym) = symbols[symID] else { continue }
+                sym.consts = declareAssocConsts(decls, owner: symID)
+                symbols.updateSymbol(symID) { $0 = .enum(sym) }
+            default:
+                break
+            }
+        }
+    }
+
+    private func declareAssocConsts(_ decls: [DeclID], owner: SymbolID) -> [String: SymbolID] {
+        var consts: [String: SymbolID] = [:]
+        for declID in decls {
+            guard case .const(let c) = currentAST.arena[declID].kind else { continue }
+            let id = symbols.addSymbol(.const(ConstSymbol(
+                name: c.name,
+                visibility: c.visibility,
+                declFileID: currentFile,
+                declModuleID: currentModule,
+                span: c.span,
+                type: types.intType
+            )))
+            consts[c.name] = id
+            deferConst(c, symID: id, owner: owner)
+        }
+        return consts
+    }
+
+    private func deferConst(_ c: ConstDecl, symID: SymbolID, owner: SymbolID?) {
+        let file = currentFile, module = currentModule, ast = currentAST
+        unresolvedConsts[symID] = { [unowned self] in
+            let outer = (currentFile, currentModule, currentAST, currentSelfType, genericScope, scopes)
+            defer { (currentFile, currentModule, currentAST, currentSelfType, genericScope, scopes) = outer }
+            (currentFile, currentModule, currentAST, currentSelfType, genericScope, scopes) = (file, module, ast, nil, [:], [])
+            if let owner {
+                // An associated `const` sees its type's parameters and `Self`.
+                let params: [GenericParamInfo]
+                switch symbols[owner] {
+                case .struct(let s): params = s.genericParams
+                case .enum(let e): params = e.genericParams
+                default: params = []
+                }
+                _ = pushGenericScope(params)
+                currentSelfType = nominalSelfType(symID: owner, genericParams: params)
+                resolveAssocConst(c, symID: symID)
+            } else {
+                resolveModuleConst(c, symID: symID)
+            }
+        }
+    }
+
+    /// Gives a `const` its type and value, if nothing has yet. One asked for
+    /// while it is being resolved is left as it is: it depends on itself.
+    func resolveConst(_ symbol: SymbolID) {
+        guard let resolve = unresolvedConsts.removeValue(forKey: symbol) else { return }
+        resolvingConsts.insert(symbol)
+        resolve()
+        resolvingConsts.remove(symbol)
+    }
+
+    private func resolveAssocConst(_ c: ConstDecl, symID: SymbolID) {
+        let ty = c.type.map { resolveType($0) } ?? types.intType
+        let val = evalConstExpr(c.value, as: ty)
+        symbols.updateSymbol(symID) { kind in
+            if case .const(var cs) = kind {
+                cs.type = ty
+                cs.value = val
+                kind = .const(cs)
+            }
+        }
+    }
+
+    private func resolveModuleConst(_ c: ConstDecl, symID: SymbolID) {
+        let annotated = c.type.map { resolveType($0) }
+        let val = evalConstExpr(c.value, as: annotated)
+        // A call or a construction has a type only once the signatures do.
+        let isLate = annotated == nil && !isReadableAlone(c.value)
+        let ty = annotated ?? (isLate ? types.errorType : types.defaultLiteralType(checkExpr(c.value, expected: nil)))
+        symbols.updateSymbol(symID) { kind in
+            if case .const(var cs) = kind {
+                cs.type = ty
+                cs.value = val
+                kind = .const(cs)
+            }
+        }
+        guard isLate else { return }
+        let value = c.value, file = currentFile, module = currentModule, ast = currentAST
+        pendingConstTypes[symID] = { [unowned self] in
+            let outer = (currentFile, currentModule, currentAST, currentSelfType, genericScope, scopes)
+            defer { (currentFile, currentModule, currentAST, currentSelfType, genericScope, scopes) = outer }
+            (currentFile, currentModule, currentAST, currentSelfType, genericScope, scopes) = (file, module, ast, nil, [:], [])
+            let wasComptime = isInComptimeContext
+            isInComptimeContext = true
+            defer { isInComptimeContext = wasComptime }
+            // The body pass checks the value again, and reports on it.
+            let reported = diagnostics.diagnostics.count
+            let found = types.defaultLiteralType(checkExpr(value, expected: nil))
+            diagnostics.truncate(to: reported)
+            symbols.updateSymbol(symID) { kind in
+                if case .const(var cs) = kind {
+                    cs.type = found
+                    kind = .const(cs)
+                }
+            }
+        }
+        constOrder.append(symID)
+    }
+
     func resolveDeclarations(in ast: SourceFileAST) {
         currentFile = ast.fileID
         currentModule = fileModules[ast.fileID]!
         currentAST = ast
         genericScope = [:]
 
-        // Resolve consts first so their values are available in generic args like `RwReg[GPU_RCSU + 0x218]`.
+        // Resolve this file's consts that nothing has asked for yet, in the order written.
         for declID in ast.declarations {
-            if case .const(let c) = ast.arena[declID].kind,
+            if case .const = ast.arena[declID].kind,
                let symID = declSymbols[ast.fileID]?[declID] {
-                let annotated = c.type.map { resolveType($0) }
-                let val = evalConstExpr(c.value, as: annotated)
-                // A call or a construction has a type only once the signatures do.
-                let isLate = annotated == nil && !isReadableAlone(c.value)
-                let ty = annotated ?? (isLate ? types.errorType : types.defaultLiteralType(checkExpr(c.value, expected: nil)))
-                symbols.updateSymbol(symID) { kind in
-                    if case .const(var cs) = kind {
-                        cs.type = ty
-                        cs.value = val
-                        kind = .const(cs)
-                    }
-                }
-                if isLate {
-                    let value = c.value, file = currentFile, module = currentModule, ast = ast
-                    pendingConstTypes[symID] = { [unowned self] in
-                        let outer = (currentFile, currentModule, currentAST, currentSelfType, genericScope, scopes)
-                        defer { (currentFile, currentModule, currentAST, currentSelfType, genericScope, scopes) = outer }
-                        (currentFile, currentModule, currentAST, currentSelfType, genericScope, scopes) = (file, module, ast, nil, [:], [])
-                        let wasComptime = isInComptimeContext
-                        isInComptimeContext = true
-                        defer { isInComptimeContext = wasComptime }
-                        // The body pass checks the value again, and reports on it.
-                        let reported = diagnostics.diagnostics.count
-                        let found = types.defaultLiteralType(checkExpr(value, expected: nil))
-                        diagnostics.truncate(to: reported)
-                        symbols.updateSymbol(symID) { kind in
-                            if case .const(var cs) = kind {
-                                cs.type = found
-                                kind = .const(cs)
-                            }
-                        }
-                    }
-                    constOrder.append(symID)
-                }
+                resolveConst(symID)
             }
         }
 
@@ -490,26 +590,13 @@ extension TypeChecker {
         var consts: [String: SymbolID] = [:]
         var hasDeinit = false
 
-        // Register associated `const`s first so `Self.C` works in fields and method signatures.
+        // Resolve associated `const`s first so `Self.C` works in fields and method signatures.
+        consts = sym.consts
         for member in s.members {
-            if case .decl(let mDeclID) = member, case .const(let c) = currentAST.arena[mDeclID].kind {
-                let ty = c.type.map { resolveType($0) } ?? types.intType
-                let val = evalConstExpr(c.value, as: ty)
-                let cSym = symbols.addSymbol(.const(ConstSymbol(
-                    name: c.name,
-                    visibility: c.visibility,
-                    declFileID: currentFile,
-                    declModuleID: currentModule,
-                    span: c.span,
-                    type: ty,
-                    value: val
-                )))
-                consts[c.name] = cSym
+            if case .decl(let mDeclID) = member, case .const(let c) = currentAST.arena[mDeclID].kind,
+               let cSym = consts[c.name] {
+                resolveConst(cSym)
             }
-        }
-        if !consts.isEmpty {
-            sym.consts = consts
-            symbols.updateSymbol(symID) { $0 = .struct(sym) }
         }
 
         for member in s.members {
@@ -646,25 +733,13 @@ extension TypeChecker {
         var consts: [String: SymbolID] = [:]
         var nextRawValue: ConstArgValue? = .int(0)
 
-        // Register associated `const`s first so `Self.C` works in cases and method signatures.
+        // Resolve associated `const`s first so `Self.C` works in cases and method signatures.
+        consts = sym.consts
         for member in e.members {
-            if case .decl(let mDeclID) = member, case .const(let c) = currentAST.arena[mDeclID].kind {
-                let ty = c.type.map { resolveType($0) } ?? types.intType
-                let cSym = symbols.addSymbol(.const(ConstSymbol(
-                    name: c.name,
-                    visibility: c.visibility,
-                    declFileID: currentFile,
-                    declModuleID: currentModule,
-                    span: c.span,
-                    type: ty,
-                    value: evalConstExpr(c.value, as: ty)
-                )))
-                consts[c.name] = cSym
+            if case .decl(let mDeclID) = member, case .const(let c) = currentAST.arena[mDeclID].kind,
+               let cSym = consts[c.name] {
+                resolveConst(cSym)
             }
-        }
-        if !consts.isEmpty {
-            sym.consts = consts
-            symbols.updateSymbol(symID) { $0 = .enum(sym) }
         }
 
         for member in e.members {

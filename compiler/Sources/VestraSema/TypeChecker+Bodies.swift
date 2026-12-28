@@ -450,6 +450,14 @@ extension TypeChecker {
         }
     }
 
+    /// A capability struct with no method and only `private let` fields has
+    /// nothing to use: its entry in a row is what it is for (§8.1).
+    private func isProofOnly(_ capability: TypeID) -> Bool {
+        guard case .nominal(let sym, _) = types[capability], case .struct(let s) = symbols[sym] else { return false }
+        return s.modifiers.contains(.capability) && s.methods.isEmpty
+            && s.fields.allSatisfy { $0.visibility == .private && !$0.isMutable }
+    }
+
     func checkFuncBody(_ fn: FuncDecl, symID: SymbolID, ownerType: SymbolID?) {
         if case .func(let fSym) = symbols[symID], fSym.declModuleID != symbols.coreModuleID { checkDeclaredShape(fn, fSym) }
         if case .func(let fSym) = symbols[symID] {
@@ -558,7 +566,7 @@ extension TypeChecker {
         usedCapabilities = []
         let bodyTy = checkBlock(body, expected: fSym.returnType)
         checkAsm(row: fSym.capabilities)
-        for entry in fSym.capabilities where !usedCapabilities.contains(entry.cap) {
+        for entry in fSym.capabilities where !usedCapabilities.contains(entry.cap) && !isProofOnly(entry.cap) {
             diagnostics.warning(.unusedCapability, "`\(fSym.name)` never uses `\(types.format(entry.cap, symbols: symbols))` (§8.1)", at: fn.span)
         }
         // A `@naked` function's `asm` returns for it (§12.3).

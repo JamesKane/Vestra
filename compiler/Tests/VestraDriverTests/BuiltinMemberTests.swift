@@ -40,7 +40,7 @@ struct BuiltinMemberTests {
              .sum, .min, .max, .shuffle,
              .span, .mutSpan, .take, .replace, .isNil,
              .asFunction, .load, .store, .initialize, .loadUnaligned, .storeUnaligned,
-             .offset, .byteOffset, .cast, .loadAs, .pointer, .get, .next,
+             .offset, .byteOffset, .cast, .loadAs, .pointer, .get, .slice, .next,
              .unwrap, .ptr, .rawValue, .mapError, .withElement, .withMutElement,
              .of, .fromAddress, .volatileLoad, .volatileStore, .raw, .bitWidth, .from:
             return .allowed

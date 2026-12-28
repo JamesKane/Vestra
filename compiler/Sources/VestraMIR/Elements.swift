@@ -157,6 +157,33 @@ extension FunctionBuilder {
             current = none
             emit(.assign(result, .aggregate(target, case: 0, [])), span)
             go(to: after)
+        case .slice:
+            // `nil` unless `from <= to <= count`; a negative bound compares high.
+            let whole = type(of: base)
+            guard let view = properties.span(whole), args.count == 2,
+                  case .optional(let piece) = types[target] else { return false }
+            let place = try materialize(base)
+            let from = try indexValue(args[0].expr)
+            let to = try indexValue(args[1].expr)
+            let length = count(of: place, span)
+            let ends = scratch(types.boolType, span), ordered = scratch(types.boolType, span)
+            let some = newBlock(span), none = newBlock(span), after = newBlock(span), inside = newBlock(span)
+            emit(.assign(.local(ends), .binary(.lte, .copy(.local(to)), length, mode: .wrapping)), span)
+            terminate(.branch(.copy(.local(ends)), then: inside, else: none))
+            current = inside
+            emit(.assign(.local(ordered), .binary(.lte, .copy(.local(from)), .copy(.local(to)), mode: .wrapping)), span)
+            terminate(.branch(.copy(.local(ordered)), then: some, else: none))
+            current = some
+            let elements = data(of: place, element: view.element, span)
+            let size = scratch(indexType, span), part = scratch(piece, span)
+            emit(.assign(.local(size), .binary(.sub, .copy(.local(to)), .copy(.local(from)), mode: .wrapping)), span)
+            emit(.assign(.local(part), .makeView(data: elements.appending(.element(from)), count: .copy(.local(size)))), span)
+            emit(.assign(result, .aggregate(target, case: 1, [.copy(.local(part))])), span)
+            go(to: after)
+            current = none
+            emit(.assign(result, .aggregate(target, case: 0, [])), span)
+            go(to: after)
+            current = after
         case .split:
             let whole = type(of: base)
             guard let view = properties.span(whole), args.count == 1 else { return false }

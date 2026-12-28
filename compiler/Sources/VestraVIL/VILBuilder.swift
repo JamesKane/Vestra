@@ -1962,8 +1962,22 @@ private final class FnLowerCtx {
                 return LoweredValue(operand: .local(dst), type: resultType, localID: dst)
             }
 
-            // `MutSpan.split(at: i)` / `MutSpan.chunks(n)` (§5.3 rule 5, §9.1)
-            if (mName == "split" || mName == "chunks"),
+            // `Span.slice(from:to:)` / `Span.split(at:)`: copies of the view, with
+            // its own bound and not the place that holds it (§5.4).
+            if (mName == "slice" || mName == "split"),
+               case .nominal(let sym, _) = builder.program.types[recvTy], sym == builder.program.symbols.spanSym
+            {
+                let recvVal = lowerExpr(recvExpr, mode: .read)
+                for a in args { _ = lowerExpr(a.expr, mode: .read) }
+                if mName == "split" { emit(.splitOrChunks(span: span)) }
+                let dst = makeTemp(type: resultType, span: span)
+                emit(.initPlace(Place(root: dst), value: .constant(mName), isNilInit: false, span: span))
+                derive(dst, from: [recvVal], span: span)
+                return LoweredValue(operand: .local(dst), type: resultType, localID: dst)
+            }
+
+            // `MutSpan.slice(from:to:)` / `.split(at: i)` / `.chunks(n)` (§5.3 rule 5, §9.1)
+            if (mName == "slice" || mName == "split" || mName == "chunks"),
                case .nominal(let sym, _) = builder.program.types[recvTy], sym == builder.program.symbols.mutSpanSym
             {
                 let recvVal = lowerExpr(recvExpr, mode: .inout)
@@ -1982,7 +1996,7 @@ private final class FnLowerCtx {
                         dest: nil, resultType: builder.program.types.unitType, span: span))
                     emit(.tempEnd([access], span: span))
                 }
-                emit(.splitOrChunks(span: span))
+                if mName != "slice" { emit(.splitOrChunks(span: span)) }
                 let dst = makeTemp(type: resultType, span: span)
                 emit(.initPlace(Place(root: dst), value: .constant(mName), isNilInit: false, span: span))
                 // The pieces view the array, never a temporary span of it.

@@ -319,6 +319,7 @@ extension TypeChecker {
             var allowed: Set<String> = []
             if case .member(_, let member) = currentAST.arena[callee].kind {
                 if member == "split" { allowed = ["at"] }
+                if member == "slice" { allowed = ["from", "to"] }
                 if member == "shiftedWrapping" { allowed = ["left", "right"] }
                 if member == "offset" { allowed = ["by"] }
                 if member == "from" { allowed = ["raw"] }
@@ -337,6 +338,12 @@ extension TypeChecker {
                     }
                 }
             }
+        }
+        // The bounds of `slice` are both `Int`, so each is told apart by its label.
+        if funcInfo == nil, case .member(let receiver, "slice") = currentAST.arena[calleeExpr].kind,
+           let receiverTy = exprTypes[currentFile]?[receiver], case .nominal(let view, _) = types[receiverTy],
+           view == symbols.spanSym || view == symbols.mutSpanSym, args.map(\.label) != ["from", "to"] {
+            diagnostics.error(.typeMismatch, "`slice` is written `slice(from:to:)`", at: span)
         }
         // A numeric literal waits for the other arguments that are not closures.
         func isArray(_ type: TypeID) -> Bool {
@@ -1324,7 +1331,7 @@ extension TypeChecker {
             checkMutableLValue(recv, at: at)
         case .optional where ["take", "put", "replace"].contains(name) && isPlaceExpr(recv):
             checkMutableLValue(recv, at: at)
-        case .nominal(let sym, _) where sym == symbols.mutSpanSym && (name == "split" || name == "chunks") && isPlaceExpr(recv):
+        case .nominal(let sym, _) where sym == symbols.mutSpanSym && ["slice", "split", "chunks"].contains(name) && isPlaceExpr(recv):
             checkMutableLValue(recv, at: at, throughView: true)
         case .nominal(let sym, _) where sym == symbols.mutChunksSym && name == "next" && isPlaceExpr(recv):
             checkMutableLValue(recv, at: at)

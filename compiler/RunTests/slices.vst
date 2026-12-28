@@ -1,0 +1,73 @@
+// `slice` on `Span` and `MutSpan`, and `Span.split(at:)` (§5.3 rule 5).
+// exit: 0
+module slices
+
+@nopanic func sum(_ s: Span[Int]) -> Int {
+    var total = 0
+    for x in s { total = total &+ x }
+    total
+}
+
+// A part of a `Span` parameter has the parameter's own bound.
+@nopanic func middle(_ s: Span[Int]) -> Span[Int]? { s.slice(from: 1, to: 3) }
+
+func outOfRange(_ s: Span[Int]) -> Int32 {
+    if s.slice(from: 0, to: 6) != nil { return 3 }
+    if s.slice(from: 3, to: 2) != nil { return 4 }
+    if s.slice(from: -1, to: 2) != nil { return 5 }
+    if s.slice(from: 0, to: -1) != nil { return 6 }
+    0
+}
+
+func inRange(_ s: Span[Int]) -> Int32 {
+    if let m = middle(s) {
+        if sum(m) != 5 { return 1 }
+    } else {
+        return 2
+    }
+    if let e = s.slice(from: 5, to: 5) {
+        if e.count != 0 { return 7 }
+    } else {
+        return 8
+    }
+    let (l, r) = s.split(at: 2)
+    if sum(l) != 3 || sum(r) != 12 { return 9 }
+    0
+}
+
+func partOfPart(_ s: Span[Int]) -> Int32 {
+    if let w = s.slice(from: 1, to: 5) {
+        if let inner = w.slice(from: 1, to: 2) {
+            if inner[0] != 3 { return 10 }
+        } else {
+            return 11
+        }
+    }
+    0
+}
+
+func writable() -> Int32 {
+    var a: [5]Int = [1, 2, 3, 4, 5]
+    if let part = a.mutSpan().slice(from: 1, to: 3) {
+        var p = part
+        p[0] = 20
+    }
+    if a[1] != 20 { return 12 }
+    var m = a.mutSpan()
+    if let part = m.slice(from: 3, to: 5) {
+        var p = part
+        p[1] = 50
+    }
+    m[0] = 10
+    if a[4] != 50 || a[0] != 10 { return 13 }
+    0
+}
+
+func main() -> Int32 {
+    var a: [5]Int = [1, 2, 3, 4, 5]
+    let s = a.span()
+    let r1 = outOfRange(s); if r1 != 0 { return r1 }
+    let r2 = inRange(s); if r2 != 0 { return r2 }
+    let r3 = partOfPart(s); if r3 != 0 { return r3 }
+    writable()
+}

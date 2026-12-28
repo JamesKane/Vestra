@@ -294,6 +294,9 @@ public final class TypeChecker {
     var isResolvingDeclarations = false
     /// The constants whose types wait for the signatures they are written with.
     var pendingConstTypes: [SymbolID: () -> Void] = [:]
+    /// Constants whose declared type and value have not been asked for yet.
+    var unresolvedConsts: [SymbolID: () -> Void] = [:]
+    var resolvingConsts: Set<SymbolID> = []
     var constOrder: [SymbolID] = []
     var typingConsts: Set<SymbolID> = []
     var constCycles: [(symbol: SymbolID, span: SourceSpan)] = []
@@ -384,6 +387,11 @@ public final class TypeChecker {
         }
         // Pass 2b: Resolve consts, nominal fields/cases, function signatures, and extensions.
         isResolvingDeclarations = true
+        // Every `const` is known by name before any declaration is resolved, so
+        // that one is found whatever order the files and declarations are in.
+        for ast in allFiles {
+            declareConsts(in: ast)
+        }
         for ast in allFiles {
             resolveDeclarations(in: ast)
         }

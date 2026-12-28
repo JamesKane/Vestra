@@ -1084,6 +1084,7 @@ extension TypeChecker {
             }
             return funcType(of: f, subst: [:])
         case .const:
+            resolveConst(sym)
             resolvePendingConst(sym, at: currentAST.arena[exprID].span)
             guard case .const(let c) = symbols[sym] else { return types.errorType }
             if case .int(let value) = c.value { constantNames[currentFile, default: [:]][exprID] = value }

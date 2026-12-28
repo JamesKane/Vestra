@@ -282,6 +282,12 @@ func main() -> Int32 {
     let (left, right) = buf.mutSpan().split(at: 2)
     if left.count != 2 || right.count != 2 { return 68 }
 
+    if let part = buf.span().slice(from: 1, to: 3) {
+        if part.count != 2 { return 72 }
+    } else {
+        return 73
+    }
+
     var ch = buf.mutSpan().chunks(2)
     var seen = 0
     while let piece = ch.next() {

@@ -267,7 +267,11 @@ extension TypeChecker {
                 if name == "get" {
                     return types.function(isNoPanic: true, params: [FnParamType(mode: .read, type: types.intType)], returnType: types.optional(elemTy))
                 }
-                if name == "split", sym == symbols.mutSpanSym {
+                if name == "slice" {
+                    let bound = FnParamType(mode: .read, type: types.intType)
+                    return types.function(isNoPanic: true, params: [bound, bound], returnType: types.optional(baseTy))
+                }
+                if name == "split" {
                     return types.function(params: [FnParamType(mode: .read, type: types.intType)], returnType: types.intern(.tuple([baseTy, baseTy])))
                 }
                 if name == "chunks", sym == symbols.mutSpanSym {
@@ -554,6 +558,7 @@ extension TypeChecker {
                     if !f.genericParams.isEmpty { pendingGenericFunc[exprID] = (mSym, args) }
                     return funcType(of: f, subst: subst)
                 }
+                if let cSym = s.consts[name] { resolveConst(cSym) }
                 if let cSym = s.consts[name], case .const(let c) = symbols[cSym] {
                     checkVisibility(of: cSym, name: name, at: span)
                     return c.type

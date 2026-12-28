@@ -205,6 +205,71 @@ struct SpikeBacklogTests {
         #expect(DriverTestRunner.run(["run", "--package", dir.path]) == 0)
     }
 
+    @Test("P0 #6: a constant is found when the module that uses it is listed first")
+    func constGenericArgsUsedBeforeTheirModule() throws {
+        let dir = try makeTempPackage(
+            manifest: """
+            [package]
+            name = "constpkg"
+
+            [modules]
+            "constpkg.app" = ["app.vst"]
+            "constpkg.lock" = ["lock.vst"]
+
+            [[image]]
+            name = "app"
+            kind = "program"
+            main = "constpkg.app.main"
+            panic = "abort"
+            """,
+            files: [
+                "app.vst": """
+                module constpkg.app
+                import constpkg.lock
+
+                struct Holder {
+                    let a: lock.W[lock.RANK_LEAF]
+                    let b: lock.W[lock.T.Z]
+                    let c: lock.W[lock.DERIVED]
+                    let d: lock.W[Later.Z]
+                }
+                struct Later { const Z: Int = Self.Y + 1
+                    const Y: Int = 1
+                }
+
+                func count(_ w: lock.W[lock.RANK_LEAF]) -> Int { w.buf.count }
+
+                public func main() -> Int32 {
+                    let h = Holder(
+                        a: lock.W[lock.RANK_LEAF](buf: [0; 3]),
+                        b: lock.W[lock.T.Z](buf: [0; 5]),
+                        c: lock.W[lock.DERIVED](buf: [0; 4]),
+                        d: lock.W[Later.Z](buf: [0; 2]))
+                    if count(h.a) != 3 { return 1 }
+                    if h.b.buf.count != 5 { return 2 }
+                    if h.c.buf.count != 4 { return 3 }
+                    if h.d.buf.count != 2 { return 4 }
+                    return 0
+                }
+                """,
+                "lock.vst": """
+                module constpkg.lock
+                public const DERIVED: Int = RANK_LEAF + 1
+                public const RANK_LEAF: Int = 3
+                public struct T {
+                    public const Z: Int = 5
+                }
+                public struct W[const R: Int] {
+                    public var buf: [R]Int
+                }
+                """,
+            ]
+        )
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(DriverTestRunner.run(["check", "--package", dir.path]) == 0)
+        #expect(DriverTestRunner.run(["run", "--package", dir.path]) == 0)
+    }
+
     // MARK: - P0 #7 negative: method where clause rejects violated const constraint
 
     @Test("P0 #7 negative: violated method where clause over type and method const params is rejected")
@@ -252,6 +317,69 @@ struct SpikeBacklogTests {
         }
         """)
         #expect(!ok.hasErrors, "\(ok.renderAll(using: sources))")
+    }
+
+    // MARK: - P2 D1: `slice` and `Span.split(at:)`
+
+    @Test("P2 D1: parts of a view cannot overlap, outlive the source or be taken from a read MutSpan", arguments: [
+        """
+        func f(_ m: inout MutSpan[Int]) {
+            if let a = m.slice(from: 0, to: 2) {
+                var x = a
+                if let b = m.slice(from: 1, to: 3) {
+                    var y = b
+                    y[0] = 1
+                    x[0] = 2
+                }
+            }
+        }
+        """,
+        """
+        func f() {
+            var a: [3]Int = [1, 2, 3]
+            if let s = a.mutSpan().slice(from: 0, to: 2) {
+                var x = s
+                a[0] = 9
+                x[0] = 1
+            }
+        }
+        """,
+        "func f(_ m: MutSpan[Int]) { let _ = m.slice(from: 0, to: 1) }",
+        """
+        func f() -> Span[Int]? {
+            let a: [3]Int = [1, 2, 3]
+            a.span().slice(from: 0, to: 1)
+        }
+        """,
+        """
+        func f() -> Span[Int] {
+            let a: [3]Int = [1, 2, 3]
+            let (x, _) = a.span().split(at: 1)
+            x
+        }
+        """,
+        "@nopanic func f(_ s: Span[Int]) { let _ = s.split(at: 0) }",
+        "func f(_ s: Span[Int]) { let _ = s.slice(to: 2, from: 0) }",
+        "func f(_ s: Span[Int]) { let _ = s.slice(0, 2) }",
+    ])
+    func partsOfViewsAreChecked(_ body: String) {
+        let (diags, _) = check("module m\n" + body)
+        #expect(diags.hasErrors)
+    }
+
+    // MARK: - P2 D4: proof-only capabilities
+
+    @Test("P2 D4: an unused capability with nothing to use is not warned about", arguments: [
+        ("capability struct C { private let marker: UInt8 }", false),
+        ("capability struct C { private let token: Unit }", false),
+        ("capability struct C { private let token: Unit\n func go() {} }", true),
+        ("capability struct C { private var n: Int }", true),
+        ("capability struct C { let n: Int }", true),
+    ])
+    func proofOnlyCapabilities(_ declaration: String, warns: Bool) {
+        let (diags, _) = check("module m\n\(declaration)\nfunc f() using C {}\n")
+        #expect(!diags.hasErrors)
+        #expect(diags.diagnostics.contains(where: { $0.tag == .unusedCapability }) == warns)
     }
 
     // MARK: - P1 #11: Exclusivity message distinguishes `inout` call from read

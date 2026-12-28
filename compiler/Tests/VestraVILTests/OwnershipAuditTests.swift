@@ -165,10 +165,11 @@ struct OwnershipAuditTests {
         #expect(f("case (true, _): 1\ncase (_, true): 2\ncase (false, false): 3", "(Bool, Bool)"))
     }
 
-    @Test("A `Span` has no `chunks` or `split`, which would hand out writable pieces")
+    @Test("A `Span` has no `chunks`, and the pieces of its `split` cannot be written")
     func spanPartitions() {
         #expect(!accepted("func w(_ a: [8]Int) { for c in a.span().chunks(2) { var d = c\n d[0] = 9 } }"))
-        #expect(!accepted("func w(_ a: [8]Int) { let p = a.span().split(at: 1)\n _ = p }"))
+        #expect(accepted("func r(_ a: [8]Int) { let p = a.span().split(at: 1)\n _ = p }"))
+        #expect(!accepted("func w(_ a: [8]Int) { var (x, _) = a.span().split(at: 1)\n x[0] = 9 }"))
     }
 
     @Test("An abstract type has only the markers its bounds state")

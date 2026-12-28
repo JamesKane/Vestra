@@ -303,6 +303,18 @@ for slot in sink table {
 
 If you try to assign over a slot that might already hold a `Loan`, the compiler stops you. Use `slot.put(loan)` (traps if occupied) or `slot.replace(loan)` (returns the old `Loan?` so you must retire it).
 
+`slot.replace` needs an Optional slot. To exchange the value in any other place, such as one element of a state machine's array, write this small function. It works for move-only and `linear` values, since the place is never left empty:
+
+```vestra
+func replace[T: Escapable](_ place: inout T, _ value: sink T) -> T {
+    let old = place
+    place = value
+    old
+}
+
+let old = replace(&self.calls[i], .empty)   // then consume `old`
+```
+
 ---
 
 ## 6. Views: Borrowing Data Without Lifetime Syntax
@@ -344,6 +356,15 @@ var (left, right) = buf.mutSpan().split(at: mid)
 fillHeader(&left)
 fillPayload(&right)   // Both `left` and `right` are safely disjoint!
 ```
+
+To take just part of a buffer, use `slice`. It never traps: bounds that don't fit give `nil`.
+
+```vestra
+if let header = packet.slice(from: 0, to: 4) { parse(header) }   // a `Span` or a `MutSpan`
+let (head, body) = packet.split(at: 4)                          // `Span` splits too; traps if out of range
+```
+
+A part of a `MutSpan` locks the span it came from, like any writable view, so to hold two writable parts at once use `split`.
 
 You can wrap `split` in a function of your own and use both returned pieces together, too. `buf` stays locked until you are done with both.
 
@@ -536,7 +557,7 @@ In a `forbid` module, you can neither open a `with RawMemory` block nor even acc
 
 ### Your Own Capabilities & Mutable Capabilities
 
-- **Token capabilities (`capability struct`):** Great for phase or context restrictions. A `capability struct` can never be stored in a `static` or `const`. For example, if boot code creates a private `capability struct BootPhase` inside `with BootPhase = BootPhase(...) { earlyInit() }`, once that block ends, **nothing in the program can ever call a `using BootPhase` function again**.
+- **Token capabilities (`capability struct`):** Great for phase or context restrictions. A `capability struct` can never be stored in a `static` or `const`. For example, if boot code creates a private `capability struct BootPhase` inside `with BootPhase = BootPhase(...) { earlyInit() }`, once that block ends, **nothing in the program can ever call a `using BootPhase` function again**. A token like this, with no methods and only `private let` fields, need not be used inside the function that asks for it.
 - **Service capabilities (`protocol`):** Define `protocol Log { func info(_ msg: Str) }`, bind a real logger in production and a fake logger in tests.
 - **Stateful capabilities (`using inout`):** Need a mutable PRNG or an in-memory test log without resorting to raw pointers? Declare `using inout Rng` and bind it with `with Rng = &prng { ... }`.
 
