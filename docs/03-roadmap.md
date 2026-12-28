@@ -6,15 +6,14 @@ This roadmap sequences `vestrac` into **8 incremental phases**. A core goal is t
 
 ## 3.0 Status and handoff (2026-12-28)
 
-**All eight phases have reached their exit criteria.** The compiler branch `compiler-effects` was merged into `main` at `90d1ede`. The phase descriptions below are the original plan, kept as a record. On a fresh build of that commit, all 243 run tests pass, and 243 of 246 conformance programs: `A140` to `A142` wait for the rules of 2026-12-28, below. That commit includes the fixes from a late review of release optimization, `x86_64` fibers, the runtime helpers, compile-time evaluation and SIMD, which found real bugs. What is built, and how, is in [09-backend.md](09-backend.md) (its §9.12 is the list to trust) and [10-fibers.md](10-fibers.md).
+**All eight phases have reached their exit criteria.** The compiler branch `compiler-effects` was merged into `main` at `7768b53`. The phase descriptions below are the original plan, kept as a record. On a fresh build of that commit, all 246 conformance programs and all 243 run tests pass. That commit includes the fixes from a late review of release optimization, `x86_64` fibers, the runtime helpers, compile-time evaluation and SIMD, which found real bugs. What is built, and how, is in [09-backend.md](09-backend.md) (its §9.12 is the list to trust) and [10-fibers.md](10-fibers.md).
 
 ### What is left in the compiler
 
 | Item | State |
 |---|---|
 | **Stack need in debug builds** | A budget written for release needs a `stack-factor` in debug, as SPEC §12.7 intends. In release, F1 to F8 of `conformance/effects` build and run without one. R5's accepted variant needs exactly the 256 bytes that it declares, so a small change in frames could break it. |
-| **Rules of 2026-12-28** | An enum with a raw type must give every case a value (§6.2, A140); `.min()` and `.max()` of an array that may be empty are an error (A141), and `select` takes only numbers and `Bool` (A142) (§11). |
-| **Linux** | `x86_64` and `aarch64` programs link, through `zig cc` against glibc. **None has ever been run.** |
+| **Linux** | `x86_64` and `aarch64` programs link, through `zig cc` against glibc. **None has ever been run**; the owner has deferred it. `compiler/RunTests/linux_bundle.py` builds a bundle of the run tests to take to a Linux machine. |
 | **Other targets** | `x86_64` freestanding has not been booted. `riscv64-linux`, Windows, `arm` and `wasm32` are not built. |
 | **`c-library` images** (§13) | Not built. |
 | **`@interrupt` entered by the hardware** | On `riscv64` only; refused elsewhere, as §12.3 allows. |
@@ -32,7 +31,7 @@ This roadmap sequences `vestrac` into **8 incremental phases**. A core goal is t
 ### Where to start
 
 1. Review the wording named above, now that fibers can be run to test it.
-2. Run Linux programs.
+2. Run Linux programs, when the owner takes that up.
 3. Ask the owner about dynamic linking.
 
 ### How to check the compiler
