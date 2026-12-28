@@ -352,8 +352,22 @@ struct LoanAnalysis {
         }
     }
 
+    /// Whether all that the store names is captured here too, so that the function
+    /// around this closure can judge it.
+    private func isPassedOn(_ store: CaptureStore, _ captured: (String) -> LocalID?) -> Bool {
+        func isCapture(_ name: String) -> Bool {
+            guard let id = captured(name), case .closureCapture = fn.locals[id.rawValue].kind else { return false }
+            return true
+        }
+        return isLent && isCapture(store.into) && store.from.allSatisfy { source in
+            switch source {
+            case .place(let name, _, _), .own(let name): return isCapture(name)
+            }
+        }
+    }
+
     /// The store a closure lent here makes: each source is in the destination's bound.
-    private func check(_ store: CaptureStore, _ captures: [LoanCapture]) {
+    private mutating func check(_ store: CaptureStore, _ captures: [LoanCapture]) {
         func captured(_ name: String) -> LocalID? {
             captures.first { fn.locals[$0.place.root.rawValue].name == name }?.place.root
         }
@@ -376,7 +390,12 @@ struct LoanAnalysis {
                 return (state.locals[root]?.bound ?? []).allSatisfy { isWithin($0, allowed) }
             }
         }
-        if !isMet { refuse(at: store.span) }
+        if isMet { return }
+        if !isPassedOn(store, captured) {
+            refuse(at: store.span)
+        } else if reporting {
+            captureStores.append(store)
+        }
     }
 
     private func refuse(_ bound: Set<Held>, at span: SourceSpan) {

@@ -534,6 +534,7 @@ extension OwnershipAuditTests {
         for body in [
             "run({ v = Span.of(x[0]) })\n say(v[0])",
             "var w = Span.of(x[0])\n run({ v = w })\n say(v[0])",
+            "run({ run({ run({ v = Span.of(x[0]) }) }) })\n say(v[0])",
         ] {
             #expect(accepted(base + body + " }"), "\(body)")
         }

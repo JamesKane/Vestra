@@ -143,6 +143,28 @@ public final class VILVerifier {
             typeOfPlace: { self.resolvePlaceType($0, in: fn) })
     }
 
+    /// Where each closure that is lent in `fn` is written.
+    private func lentClosures(of fn: VILFunction) -> Set<SourceSpan> {
+        Set(fn.blocks.flatMap(\.instructions).compactMap { inst -> SourceSpan? in
+            if case .loanClosure(_, _, let span) = inst { return span }
+            return nil
+        })
+    }
+
+    private func captureStores(lentIn fn: VILFunction) -> [SourceSpan: [CaptureStore]] {
+        let lent = lentClosures(of: fn)
+        var stores: [SourceSpan: [CaptureStore]] = [:]
+        for closure in fn.nestedClosures where lent.contains(closure.span) {
+            closure.computePredecessors()
+            var inner = loanAnalysis(of: closure, reporting: DiagnosticEngine())
+            inner.isLent = true
+            inner.lentStores = captureStores(lentIn: closure)
+            inner.run()
+            stores[closure.span, default: []] += inner.captureStores
+        }
+        return stores
+    }
+
     private func verify(_ fn: VILFunction, isLent: Bool) {
         if !fn.isClosure { verifying = fn.symbol }
         fn.computePredecessors()
@@ -150,19 +172,10 @@ public final class VILVerifier {
         runPass2Linearity(fn, stateAtInst: pass1)
         // The closures lent here are analysed first, for what they store into
         // their captures; what else is wrong in them is reported below.
-        let lent = Set(fn.blocks.flatMap(\.instructions).compactMap { inst -> SourceSpan? in
-            if case .loanClosure(_, _, let span) = inst { return span }
-            return nil
-        })
+        let lent = lentClosures(of: fn)
         var loans = loanAnalysis(of: fn, reporting: diagnostics)
         loans.isLent = isLent
-        for closure in fn.nestedClosures where lent.contains(closure.span) {
-            closure.computePredecessors()
-            var inner = loanAnalysis(of: closure, reporting: DiagnosticEngine())
-            inner.isLent = true
-            inner.run()
-            loans.lentStores[closure.span, default: []] += inner.captureStores
-        }
+        loans.lentStores = captureStores(lentIn: fn)
         loans.run()
         var suspend = SuspendCheck(
             fn: fn, program: program, diagnostics: diagnostics, loansAtCall: loans.loansAtCall,
