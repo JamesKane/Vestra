@@ -2010,9 +2010,9 @@ private final class FnLowerCtx {
                cell == builder.program.symbols.rawCellSym
             {
                 let value = lowerExpr(recvExpr, mode: .sink)
-                let dst = makeTemp(type: resultType, span: span)
-                derive(dst, from: [value], span: span)
-                return LoweredValue(operand: .local(dst), type: resultType, localID: dst)
+                // The result is what was taken from the cell, under another type:
+                // nothing is left of the cell to destroy.
+                return LoweredValue(operand: value.operand, type: resultType, localID: value.localID)
             }
 
             // `Optional.take()` / `.put(v)` / `.replace(v)` (§5.5, §5.7)

@@ -772,7 +772,6 @@ extension FunctionBuilder {
             // `Atomic(v)` and `RawCell(v)` have the layout of `v` (§12.1).
             if case .nominal(let sym, let typeArgs) = types[built], sym == symbols.atomicSym || sym == symbols.rawCellSym,
                case .type(let element)? = typeArgs.first, args.count == 1 {
-                if properties.needsDrop(element) { throw Unlowered(span: span, what: "a `RawCell` of a value with a `deinit`") }
                 let value = try consume(args[0].expr)
                 if let destination { emit(.assign(destination, .reinterpret(value, built)), span) }
                 return

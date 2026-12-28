@@ -607,7 +607,16 @@ public final class MIRLowering {
                 return (.drop(place), span)
             }
         }
-        if let (element, count) = properties.array(type) {
+        if case .nominal(let sym, let args) = program.types[type], sym == program.symbols.rawCellSym,
+           case .type(let held)? = args.first {
+            // Destroying a cell destroys what is where the cell is (§12.4).
+            let address = f.locals.count
+            f.locals.append(MIRLocal(type: .address(held, writable: true), kind: .temporary, span: span))
+            _ = glue(held, span: span)
+            f.blocks[0].statements.append((.assign(.local(address), .reinterpret(.copy(.local(1)), held)), span))
+            f.blocks[0].statements.append((.drop(MIRPlace(.pointee(address))), span))
+            f.blocks[0].terminator = .returnNormally
+        } else if let (element, count) = properties.array(type) {
             // Last element first (§5.5).
             let word = program.types.intern(.primitive(.uint64))
             let next = f.locals.count, done = f.locals.count + 1
