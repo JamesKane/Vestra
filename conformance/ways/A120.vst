@@ -1,0 +1,9 @@
+// A120: conform to `Ord` without `Eq`
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+struct Id { let n: Int }
+extension Id: Eq { func eq(_ other: Id) -> Bool { self.n == other.n } } // @ok
+extension Id: Ord { func compare(_ other: Id) -> Ordering { self.n.compare(other.n) } }
+
+public func caseBody() {}

@@ -1,0 +1,13 @@
+// A119: use an optional where an order is needed
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+func least[T: Ord](_ a: T, _ b: T) -> Bool { a < b }
+
+public func caseBody() {
+    let a: Int? = 1
+    let b: Int? = 2
+    _ = a == b
+    _ = least(1, 2) // @ok
+    _ = least(a, b) // @bad
+}
