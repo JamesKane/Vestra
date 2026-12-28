@@ -1,0 +1,48 @@
+// X28: derive for enums, and walk over the fields of a struct
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+enum Level: UInt8 {
+    case high = 9
+    case low = 1
+}
+enum Request {
+    case close(slot: Int)
+    case none
+}
+derive(Eq, Ord, Hash, Clone) for Level
+derive(Eq, Ord, Hash, Clone) for Request
+
+protocol Tally {
+    comptime func same(_ other: Self) -> Bool {
+        for f in Type.of(Self).fields {
+            if self[f] == other[f] { continue }
+            return false
+        }
+        true
+    }
+    comptime func plain() -> Int {
+        var n = 0
+        for f in Type.of(Self).fields {
+            comptime if f.type.kind == .primitive { n += 1 } else { n += self[f].plain() }
+        }
+        n
+    }
+}
+
+struct Inner { let a: Int }
+struct Outer {
+    let inner: Inner
+    let on: Bool
+}
+derive(Eq, Tally) for Inner
+derive(Eq, Tally) for Outer
+
+public func caseBody() {
+    let x = Outer(inner: Inner(a: 1), on: true)
+    let y = Outer(inner: Inner(a: 2), on: true)
+    _ = x.same(y)
+    _ = x.plain()
+    _ = Level.low < Level.high
+    _ = Request.close(slot: 1) == Request.none
+}
