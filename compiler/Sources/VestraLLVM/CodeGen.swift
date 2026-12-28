@@ -573,6 +573,8 @@ public final class CodeGenerator {
                     store(address(of: source, frame).0, frame.slots[place.localID], pointerBytes)
                 } else if case .staticAddress(let id) = rvalue {
                     store(statics[id], frame.slots[place.localID], pointerBytes)
+                } else if case .reinterpret(let pointer, _) = rvalue {
+                    store(load(pointerType, location(pointer, frame), pointerBytes), frame.slots[place.localID], pointerBytes)
                 } else if case .spanData(let source) = rvalue {
                     store(load(pointerType, address(of: source, frame).0, pointerBytes), frame.slots[place.localID], pointerBytes)
                 }
@@ -587,6 +589,17 @@ public final class CodeGenerator {
             guard let glue = program.dropGlue[type] else { return }
             var list: [LLVMValueRef?] = [value]
             LLVMBuildCall2(builder, functionTypes[glue], functions[glue], &list, 1, "")
+        case .volatileStore(let place, let operand):
+            let (destination, type) = address(of: place, frame)
+            let made = LLVMBuildStore(builder, value(operand, frame), destination)!
+            LLVMSetAlignment(made, UInt32(alignment(type)))
+            LLVMSetVolatile(made, 1)
+        case .storeUnaligned(let place, let operand):
+            let (destination, type) = address(of: place, frame)
+            let size = properties.size(type)
+            if size > 0 {
+                LLVMBuildMemCpy(builder, destination, 1, location(operand, frame), UInt32(alignment(type)), constant(wordType, UInt64(size)))
+            }
         case .dissolve, .forget, .scopeEnd:
             break
         }
@@ -785,6 +798,17 @@ public final class CodeGenerator {
             guard size > 0 else { return }
             let align = UInt32(alignment(self.type(of: operand, frame)))
             LLVMBuildMemCpy(builder, destination, UInt32(alignment(type)), location(operand, frame), align, constant(wordType, UInt64(size)))
+        case .volatileLoad(let place):
+            let (source, loaded) = address(of: place, frame)
+            let made = load(scalar(loaded)!, source, alignment(loaded))
+            LLVMSetVolatile(made, 1)
+            store(made, destination, alignment(loaded))
+        case .loadUnaligned(let place):
+            let (source, loaded) = address(of: place, frame)
+            let size = properties.size(loaded)
+            if size > 0 {
+                LLVMBuildMemCpy(builder, destination, UInt32(alignment(loaded)), source, 1, constant(wordType, UInt64(size)))
+            }
         case .staticAddress(let id):
             store(statics[id], destination, pointerBytes)
         case .functionAddress(let id):

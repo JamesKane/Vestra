@@ -248,6 +248,10 @@ struct FunctionBuilder {
                    b.type(of: value) != b.types.neverType {
                     // Its temporaries end before the block's locals.
                     try b.scoped(block: false, node.span) { try $0.lower(value, into: destination) }
+                } else if let destination, index == block.statements.count - 1, case .with(let bindings, let body, _) = node.kind {
+                    // A `with` block at the end gives the block its value.
+                    try b.requireMarkers(bindings)
+                    try b.lowerBlock(body, into: destination)
                 } else {
                     try b.lowerStatement(id)
                 }

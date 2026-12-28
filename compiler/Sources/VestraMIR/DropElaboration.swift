@@ -110,6 +110,9 @@ public struct DropElaboration {
                     f.blocks[current].statements += before
                     f.blocks[current].statements.append((statement, span))
                     f.blocks[current].statements += changes(p, true, span)
+                case .volatileStore, .storeUnaligned:
+                    f.blocks[current].statements += before
+                    f.blocks[current].statements.append((statement, span))
                 case .call(_, let p):
                     f.blocks[current].statements += before
                     f.blocks[current].statements.append((statement, span))

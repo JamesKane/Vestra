@@ -49,7 +49,8 @@ public struct MIRVerifier {
                     places.append(p)
                     if case .addressOf(let q) = r { places.append(q) }
                     switch r {
-                    case .discriminant(let q), .spanData(let q), .length(let q), .makeView(let q, _): places.append(q)
+                    case .volatileLoad(let q), .loadUnaligned(let q), .discriminant(let q), .spanData(let q), .length(let q), .makeView(let q, _):
+                        places.append(q)
                     default: break
                     }
                     if case .use(let value) = r, isValid(p, f), let source = value.place, isValid(source, f),
@@ -64,6 +65,8 @@ public struct MIRVerifier {
                         fail(2, "a call with too few arguments")
                     }
                 case .drop(let p), .dissolve(let p), .forget(let p):
+                    places.append(p)
+                case .volatileStore(let p, _), .storeUnaligned(let p, _):
                     places.append(p)
                 case .scopeEnd:
                     break
@@ -170,7 +173,7 @@ public struct MIRVerifier {
                     read(p)
                 case .scopeEnd(let locals):
                     for local in locals { leak(local) }
-                case .call, .drop, .forget:
+                case .call, .drop, .forget, .volatileStore, .storeUnaligned:
                     break
                 }
                 state = moving

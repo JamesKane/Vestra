@@ -126,6 +126,7 @@ extension Statement {
         case .assign(_, let rvalue): return rvalue.operands
         case .call(let call, _): return call.arguments
         case .drop, .dissolve, .forget, .scopeEnd: return []
+        case .volatileStore(_, let value), .storeUnaligned(_, let value): return [value]
         }
     }
 }
@@ -137,7 +138,7 @@ extension Rvalue {
         case .binary(_, let a, let b, _), .overflows(_, let a, let b): return [a, b]
         case .aggregate(_, _, let parts): return parts
         case .repeatElement(let a, _), .reinterpret(let a, _), .makeView(_, let a): return [a]
-        case .addressOf, .discriminant, .spanData, .length, .staticAddress, .functionAddress: return []
+        case .addressOf, .volatileLoad, .loadUnaligned, .discriminant, .spanData, .length, .staticAddress, .functionAddress: return []
         }
     }
 }
@@ -201,7 +202,7 @@ struct InitFlow {
         case .assign(let p, _): initialize(p, in: &state)
         case .call(_, let p?): initialize(p, in: &state)
         case .drop(let p), .dissolve(let p), .forget(let p): uninitialize(p, in: &state)
-        case .call, .scopeEnd: break
+        case .call, .scopeEnd, .volatileStore, .storeUnaligned: break
         }
     }
 

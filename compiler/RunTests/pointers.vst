@@ -1,0 +1,101 @@
+// stdout: 10
+// stdout: 40
+// stdout: 30
+// stdout: 100
+// stdout: 10
+// stdout: 31
+// stdout: 513
+// stdout: 4001
+// stdout: 77
+// stdout: 77
+// stdout: 1
+// stdout: 901
+// stdout: 5
+// stdout: 2
+// stdout: 902
+// stdout: 123
+module pointers
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+static WORDS: [4]UInt32 = [10, 20, 30, 40]
+@noinit static SCRATCH: [32]UInt8
+@noinit static SLOT: UInt64
+
+func sum(_ s: Span[UInt32]) -> Int {
+    var total = 0
+    for x in s { total += x.to[Int]() }
+    return total
+}
+
+/// The value of a `with` block that ends a function is the function's.
+func peek(_ p: Ptr[UInt32]) -> Int {
+    // Safety: the caller passes a live word.
+    with RawMemory {
+        let found = p.load()
+        found.to[Int]()
+    }
+}
+
+struct Noisy {
+    let id: Int
+    deinit { line(900 + self.id) }
+}
+
+@noinit static NOISY: [4]UInt64
+
+func main() {
+    // Safety: every access below stays inside the static it came from.
+    with RawMemory {
+        let first = addr(WORDS[0])
+        line(first.load().to[Int]())
+        line(first.offset(by: 3).load().to[Int]())
+        line(first.byteOffset(by: 8).load().to[Int]())
+        line(sum(Span.raw(first, count: 4)))
+        line(peek(first))
+
+        var bytes = MutSpan.raw(addr(SCRATCH).cast[UInt8](), count: 32)
+        for i in 0..<32 { bytes[i] = i.to[UInt8]() }
+        line(bytes[31].to[Int]())
+        let odd = addr(SCRATCH).cast[UInt8]().byteOffset(by: 1).cast[UInt16]()
+        line(odd.loadUnaligned().to[Int]())
+        addr(SCRATCH).cast[UInt8]().byteOffset(by: 3).cast[UInt32]().storeUnaligned(0x01020304)
+        line(bytes[3].to[Int]() * 1000 + bytes[6].to[Int]())
+
+        let slot = addr(SLOT)
+        slot.store(77)
+        line(slot.load().to[Int]())
+        let again = MutPtr[UInt64].fromAddress(slot.address)
+        line(again.load().to[Int]())
+        line(if again == slot { 1 } else { 0 })
+
+        let noisy = addr(NOISY).cast[Noisy]()
+        noisy.initialize(Noisy(id: 1))
+        noisy.store(Noisy(id: 2))
+        line(5)
+        let out = noisy.take()
+        line(out.id)
+    }
+    // Safety: a volatile access of a static is an access of it.
+    with Mmio {
+        let slot = addr(SLOT)
+        volatileStore(slot, 123)
+        line(volatileLoad(slot).to[Int]())
+    }
+}

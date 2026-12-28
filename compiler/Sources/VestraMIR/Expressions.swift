@@ -487,6 +487,9 @@ extension FunctionBuilder {
         case .builtin(.count):
             guard case .member(let base, _) = node.kind else { break }
             if try lowerCount(base, into: destination, node.span) { return }
+        case .builtin(.address), .builtin(.pointer), .builtin(.baseAddress):
+            guard case .builtin(let member)? = program.lowering.members[file]?[expr] else { break }
+            if try lowerPointerBuiltin(member, expr, named: expr, args: [], into: destination) { return }
         case .builtin(.rawValue):
             guard case .member(let base, _) = node.kind else { break }
             let value = try materialize(base)
@@ -697,6 +700,9 @@ extension FunctionBuilder {
                 cut(.panic, span)
                 return
             }
+            if function.isBuiltin, let member = BuiltinMember(rawValue: function.name),
+               member == .volatileLoad || member == .volatileStore,
+               try lowerPointerBuiltin(member, expr, named: named, args: args, into: destination) { return }
             if function.isBuiltin { throw Unlowered(span: span, what: "`\(function.name)`") }
             if info.variadic.count > 0 { throw Unlowered(span: span, what: "variadic arguments") }
             var base: ExprID? = nil
@@ -868,6 +874,7 @@ extension FunctionBuilder {
 
     private mutating func lowerBuiltin(_ member: BuiltinMember, _ expr: ExprID, named: ExprID, args: [CallArg], into destination: MIRPlace?) throws {
         let span = ast.arena[expr].span
+        if try lowerPointerBuiltin(member, expr, named: named, args: args, into: destination) { return }
         guard case .member(let base, _) = ast.arena[named].kind else { throw Unlowered(span: span, what: "`\(member.rawValue)`") }
         if try lowerViewBuiltin(member, expr, base: base, args: args, into: destination) { return }
         let source = type(of: base)

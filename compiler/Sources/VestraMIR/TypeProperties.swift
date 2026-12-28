@@ -58,6 +58,11 @@ public final class TypeProperties {
         }
     }
 
+    public func isFunctionPointer(_ type: TypeID) -> Bool {
+        if case .function(let traits, _, _, _, _, _, _, _) = types[type] { return traits.contains(.pointer) }
+        return false
+    }
+
     /// The element and count of a fixed array.
     public func array(_ type: TypeID) -> (element: TypeID, count: Int)? {
         guard case .array(let element, let count) = types[type], let n = count.asInt else { return nil }

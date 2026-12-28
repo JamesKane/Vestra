@@ -107,6 +107,8 @@ public enum Rvalue: Sendable {
     case addressOf(MIRPlace)
     /// The case of an enum, as its tag.
     case discriminant(MIRPlace)
+    case volatileLoad(MIRPlace)
+    case loadUnaligned(MIRPlace)
     case staticAddress(Int)
     case functionAddress(InstanceID)
     /// The value written `count` times, as a fixed array.
@@ -141,6 +143,8 @@ public enum Statement: Sendable {
     /// A `linear` place the checker proved consumed (§5.5).
     case forget(MIRPlace)
     case scopeEnd([LocalID])
+    case volatileStore(MIRPlace, Operand)
+    case storeUnaligned(MIRPlace, Operand)
 }
 
 public enum Terminator: Sendable {
@@ -281,6 +285,8 @@ public enum MIRPrinter {
                 return "\(types.format(t, symbols: symbols))\(c.map { ".case\($0)" } ?? "")(\(parts.map(operand).joined(separator: ", ")))"
             case .addressOf(let p): return "&\(place(p))"
             case .discriminant(let p): return "discriminant(\(place(p)))"
+            case .volatileLoad(let p): return "volatile \(place(p))"
+            case .loadUnaligned(let p): return "unaligned \(place(p))"
             case .staticAddress(let id): return "&static\(id)"
             case .functionAddress(let id): return "&#\(id)"
             case .repeatElement(let a, let n): return "[\(operand(a)); \(n)]"
@@ -301,6 +307,8 @@ public enum MIRPrinter {
                 case .drop(let p): out += "  drop \(place(p))\n"
                 case .dissolve(let p): out += "  dissolve \(place(p))\n"
                 case .forget(let p): out += "  forget \(place(p))\n"
+                case .volatileStore(let p, let v): out += "  volatile \(place(p)) = \(operand(v))\n"
+                case .storeUnaligned(let p, let v): out += "  unaligned \(place(p)) = \(operand(v))\n"
                 case .scopeEnd(let ls): out += "  end \(ls.map { "_\($0)" }.joined(separator: ", "))\n"
                 }
             }
