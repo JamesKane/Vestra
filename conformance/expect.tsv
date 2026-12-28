@@ -166,6 +166,7 @@ A135	ways/A135.vst	reject	added	pass	type-mismatch	4.3	Added 2026-12-27.
 A136	ways/A136.vst	reject	added	pass	type-mismatch	7.4	Added 2026-12-27.
 A137	ways/A137.vst	reject	added	pass	stack-budget	12.7	Added 2026-12-27.
 A138	ways/A138.vst	reject	added	pass	duplicate-member	7.3	Added 2026-12-27.
+A139	ways/A139.vst	reject	added	pass	type-mismatch	10	Added 2026-12-27.
 X1	extra/X1.vst	reject	extra	pass	interrupt-row	8.2	
 X2	extra/X2.vst	reject	extra	pass	use-after-move	7.3	A RawCell[T] is Sendable when T is, so only the second use is an error.
 X3	extra/X3.vst	accept	extra	pass			
@@ -199,6 +200,7 @@ X30	extra/X30.vst	accept	extra	pass		7.3	Added 2026-12-27.
 X31	extra/X31.vst	accept	extra	pass		7.3	Added 2026-12-27.
 X32	extra/X32.vst	accept	extra	pass		10	Added 2026-12-27.
 X33	extra/X33.vst	accept	extra	pass		8.2	Added 2026-12-27.
+X34	extra/X34.vst	accept	extra	pass		10	Added 2026-12-27.
 F1	effects/F1.vst	accept	effects	pass		9	
 F2	effects/F2.vst	accept	effects	pass		12.6	
 F3	effects/F3.vst	accept	effects	pass		12.6	
