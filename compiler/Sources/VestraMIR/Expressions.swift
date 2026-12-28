@@ -663,6 +663,9 @@ extension FunctionBuilder {
         guard let info = program.lowering.calls[file]?[callee] else { throw Unlowered(span: span, what: "this call") }
         var named = callee
         if case .bracketApply(let inner, _) = ast.arena[callee].kind { named = inner }
+        if program.standardCallees[file]?.contains(named) == true {
+            throw Unlowered(span: span, what: "a standard method that is not written")
+        }
         switch info.callee {
         case .enumCase(_, let index):
             var parts = try args.map { try consume($0.expr) }
