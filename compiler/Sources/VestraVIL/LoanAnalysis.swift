@@ -144,6 +144,9 @@ struct LoanAnalysis {
                 access(capture.place, capture.mode, at: span)
                 bound.formUnion(held(capture.place, capture.mode))
             }
+            // A closure cannot change what another of its captures views,
+            // whichever of the two its body names first.
+            for capture in captures { use(capture.place.root, at: span) }
             state.locals[dest] = LocalLoans(bound: bound)
         case .loanLend(let dest, let place, let span):
             if !place.projections.isEmpty && !fn.locals[place.root.rawValue].isMutable && !goesThroughView(place) {

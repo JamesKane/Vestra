@@ -516,3 +516,13 @@ struct OwnershipAuditTests {
         #expect(accepted(base + "extension Z: W { func go() using Suspend { take([0; 100000], 1)\n _ = tick() } }"))
     }
 }
+
+extension OwnershipAuditTests {
+    @Test("A closure cannot change what another of its captures views, in either order")
+    func captureOfAViewAndItsSource() {
+        let base = "func run(_ f: nonescaping () -> Unit) { f() }\nfunc say(_ x: Int) {}\nfunc f() { var x: [2]Int = [1, 2]\n var v = Span.of(x[0])\n "
+        #expect(!accepted(base + "run({ say(v[0])\n x[0] = 9\n say(v[0]) }) }"))
+        #expect(!accepted(base + "run({ x[0] = 9\n say(v[0]) }) }"))
+        #expect(accepted(base + "run({ say(v[0])\n say(x[0]) })\n x[0] = 9 }"))
+    }
+}
