@@ -197,6 +197,8 @@ extension FunctionBuilder {
         }
         let type = properties.type(of: place, in: f)
         let takes = mode == .owned && properties.needsDrop(type)
+        // A value taken apart ends, though ending it may run no code (§5.7).
+        let ends = takes || mode == .owned && properties.isLinear(type)
         switch node.kind {
         case .wildcard:
             if takes { discard(place, span) }
@@ -205,7 +207,7 @@ extension FunctionBuilder {
         case .enumCase(let name, let subpatterns):
             guard case .nominal(let sym, _) = types[type], case .enum(let e) = symbols[sym],
                   let index = e.cases.firstIndex(where: { $0.name == name }) else { throw Unlowered(span: span, what: "this pattern") }
-            if takes { emit(.dissolve(place), span) }
+            if ends { emit(.dissolve(place), span) }
             for i in e.cases[index].payloads.indices {
                 let part = place.appending(.payload(case: index, field: i))
                 if i < subpatterns.count {
@@ -215,7 +217,7 @@ extension FunctionBuilder {
                 }
             }
         case .structPattern(_, let fields, _):
-            if takes { emit(.dissolve(place), span) }
+            if ends { emit(.dissolve(place), span) }
             var bound: Set<Int> = []
             for field in fields {
                 let index = try fieldIndex(field.name, type, span)

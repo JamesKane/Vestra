@@ -659,6 +659,13 @@ private final class FnLowerCtx {
     }
 
     /// `dest` takes the views of `values`, if its type can hold any.
+    /// The value of a branch is the value of what it is a branch of.
+    func forward(_ values: [LoweredValue]) {
+        for case .local(let id) in values.map(\.operand) where fn.locals[id.rawValue].kind == .temp {
+            fn.forwardedTemps.insert(id)
+        }
+    }
+
     func derive(_ dest: LocalID?, from values: [LoweredValue], span: SourceSpan) {
         guard let dest, fn.locals[dest.rawValue].isNonescaping else { return }
         emit(.loanDerive(dest: dest, from: values.flatMap(\.loanFrom), span: span))
@@ -1153,7 +1160,7 @@ private final class FnLowerCtx {
 
         switch condition {
         case .expr(let condExpr):
-            _ = lowerExpr(condExpr, mode: .read)
+            lowerCondition(condExpr)
             if case .boolLiteral(true) = ast.arena[condExpr].kind {
                 // Control leaves `while true` only by `break` (§7.1).
                 terminate(.br(bodyBB))
@@ -1590,6 +1597,14 @@ private final class FnLowerCtx {
         return LoweredValue(operand: .local(dst), type: type, localID: dst)
     }
 
+    /// A condition, whose temporaries end before what it chooses (§5.5).
+    private func lowerCondition(_ expr: ExprID) {
+        let mark = pendingTemps.count
+        _ = lowerExpr(expr, mode: .read)
+        endTemporaries(from: mark, span: ast.arena[expr].span)
+        pendingTemps.removeSubrange(mark...)
+    }
+
     /// After a `try`: an error leaves for the innermost `do`, or for the caller.
     private func endTemporaries(from mark: Int, keeping kept: [LocalID] = [], span: SourceSpan) {
         let ended = pendingTemps.dropFirst(mark).filter { !kept.contains($0) }
@@ -1638,7 +1653,7 @@ private final class FnLowerCtx {
         // What the errors that arrive here view, whatever their type turns out to be.
         let slot = anchor("$error", depth: scopeDepth, span: span)
         handlerStack.append((dispatchBB, scopeLocals.count, pendingLinear, slot, pendingTemps.count))
-        if let value = lowerBlock(body, expectedResult: wantRes) { derive(dst, from: [value], span: span) }
+        if let value = lowerBlock(body, expectedResult: wantRes) { forward([value]); derive(dst, from: [value], span: span) }
         handlerStack.removeLast()
         if !currentBlockTerminated { terminate(.br(mergeBB)) }
 
@@ -1658,7 +1673,7 @@ private final class FnLowerCtx {
                 emit(.initPlace(Place(root: dropped), value: .constant("err"), isNilInit: false, span: clause.span))
                 emit(.tempEnd([dropped], span: clause.span))
             }
-            if let value = lowerBlock(clause.body, expectedResult: wantRes) { derive(dst, from: [value], span: span) }
+            if let value = lowerBlock(clause.body, expectedResult: wantRes) { forward([value]); derive(dst, from: [value], span: span) }
             if !currentBlockTerminated { popScope(span: clause.span); terminate(.br(mergeBB)) }
             else { scopes.removeLast(); scopeLocals.removeLast() }
         }
@@ -2288,7 +2303,7 @@ private final class FnLowerCtx {
         switch condition {
         case .expr(let condExpr):
             nilCheckPlace = detectNilComparison(condExpr)
-            _ = lowerExpr(condExpr, mode: .read)
+            lowerCondition(condExpr)
             terminate(.condBr(thenBlock: thenBB, elseBlock: elseBB))
 
         case .let(let patID, let isSink, let scrutExpr):
@@ -2325,11 +2340,11 @@ private final class FnLowerCtx {
                 holder = holdScrutinee(place, type: scrutVal.type, span: span)
             }
             bindPattern(patID, value: innerVal, isMutable: false, isBorrowed: !isSink && scrutVal.place != nil, borrowSource: scrutVal.place, span: span, holder: holder)
-            if let tv = lowerBlock(thenBlock, expectedResult: wantRes) { derive(dst, from: [tv], span: span) }
+            if let tv = lowerBlock(thenBlock, expectedResult: wantRes) { forward([tv]); derive(dst, from: [tv], span: span) }
             if !currentBlockTerminated { popScope(span: span); terminate(.br(mergeBB)) }
             else { scopes.removeLast(); scopeLocals.removeLast() }
         } else {
-            if let tv = lowerBlock(thenBlock, expectedResult: wantRes) { derive(dst, from: [tv], span: span) }
+            if let tv = lowerBlock(thenBlock, expectedResult: wantRes) { forward([tv]); derive(dst, from: [tv], span: span) }
             let thenTerminated = currentBlockTerminated
             if !thenTerminated { terminate(.br(mergeBB)) }
             // Else branch
@@ -2341,10 +2356,10 @@ private final class FnLowerCtx {
             if let elseBranch {
                 switch elseBranch {
                 case .block(let eb):
-                    if let ev = lowerBlock(eb, expectedResult: wantRes) { derive(dst, from: [ev], span: span) }
+                    if let ev = lowerBlock(eb, expectedResult: wantRes) { forward([ev]); derive(dst, from: [ev], span: span) }
                 case .expr(let ee):
                     let ev = lowerExpr(ee, mode: wantRes ? .sink : .read)
-                    derive(dst, from: [ev], span: span)
+                    forward([ev]); derive(dst, from: [ev], span: span)
                 }
             }
             if !currentBlockTerminated { terminate(.br(mergeBB)) }
@@ -2360,10 +2375,10 @@ private final class FnLowerCtx {
         if let elseBranch {
             switch elseBranch {
             case .block(let eb):
-                if let ev = lowerBlock(eb, expectedResult: wantRes) { derive(dst, from: [ev], span: span) }
+                if let ev = lowerBlock(eb, expectedResult: wantRes) { forward([ev]); derive(dst, from: [ev], span: span) }
             case .expr(let ee):
                 let ev = lowerExpr(ee, mode: wantRes ? .sink : .read)
-                derive(dst, from: [ev], span: span)
+                forward([ev]); derive(dst, from: [ev], span: span)
             }
         }
         if !currentBlockTerminated { terminate(.br(mergeBB)) }
@@ -2428,7 +2443,7 @@ private final class FnLowerCtx {
                 if let pat = arm.patterns.first {
                     bindPattern(pat, value: scrutVal, isMutable: false, isBorrowed: true, borrowSource: scrutVal.place, span: arm.span)
                 }
-                _ = lowerExpr(guardExpr, mode: .read)
+                lowerCondition(guardExpr)
                 popScope(span: arm.span)
                 let body = fn.addBlock(label: "match.body\(i)")
                 terminate(.condBr(thenBlock: body, elseBlock: i + 1 < arms.count ? testBBs[i + 1] : mergeBB))
@@ -2450,9 +2465,9 @@ private final class FnLowerCtx {
             }
             switch arm.body {
             case .block(let b):
-                if let av = lowerBlock(b, expectedResult: wantRes) { derive(dst, from: [av], span: arm.span) }
+                if let av = lowerBlock(b, expectedResult: wantRes) { forward([av]); derive(dst, from: [av], span: arm.span) }
             case .stmt(let s):
-                if let av = lowerStmt(s, wantResult: wantRes) { derive(dst, from: [av], span: arm.span) }
+                if let av = lowerStmt(s, wantResult: wantRes) { forward([av]); derive(dst, from: [av], span: arm.span) }
             }
             if !currentBlockTerminated {
                 popScope(span: arm.span)

@@ -22,6 +22,12 @@ public final class MIRLowering {
     public let properties: TypeProperties
     private let diagnostics: DiagnosticEngine
     var out = MIRProgram()
+    /// What each instance of a written body was made from.
+    public enum Origin: Hashable, Sendable {
+        case function(SymbolID)
+        case deinitBody(SymbolID)
+    }
+    public private(set) var origins: [InstanceID: Origin] = [:]
     private var instances: [InstanceKey: InstanceID] = [:]
     private var pending: [(InstanceKey, InstanceID)] = []
 
@@ -118,6 +124,11 @@ public final class MIRLowering {
         if let known = instances[key] { return known }
         let id = out.functions.count
         instances[key] = id
+        switch key {
+        case .function(let symbol): origins[id] = .function(symbol)
+        case .deinitBody(let owner): origins[id] = .deinitBody(owner)
+        case .dropGlue: break
+        }
         out.functions.append(header(key, span: span))
         pending.append((key, id))
         return id

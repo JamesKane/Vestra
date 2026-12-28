@@ -1,0 +1,93 @@
+// stdout: 1
+// stdout: 3
+// stdout: 2
+// stdout: 4
+// stdout: 5
+// stdout: 4
+// stdout: 5
+// stdout: 6
+// stdout: 7
+// stdout: 11
+// stdout: 10
+// stdout: 9
+// stdout: 14
+// stdout: 12
+module lifetimes
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+/// Says its number when it is destroyed.
+struct Noisy {
+    let n: Int
+    deinit { line(self.n) }
+}
+
+func make(_ n: Int) -> Noisy { Noisy(n: n) }
+
+func peek(_ a: Noisy) -> Bool { a.n > 0 }
+
+func condition() {
+    if peek(make(1)) {
+        let _body = Noisy(n: 2)
+        line(3)
+    } else {
+        line(0)
+    }
+}
+
+func loop() {
+    var k = 0
+    while k < 2 && peek(make(4)) {
+        let _body = Noisy(n: 5)
+        k += 1
+    }
+}
+
+func guarded(_ n: Int) {
+    match n {
+    case 1 where peek(make(6)): {
+        let _body = Noisy(n: 7)
+    }
+    default: {
+        let _body = Noisy(n: 8)
+    }
+    }
+}
+
+func header() {
+    match make(9).n {
+    case _: {
+        let _body = Noisy(n: 10)
+        line(11)
+    }
+    }
+}
+
+func chosen(_ c: Bool) {
+    let _a = if c { make(12) } else { make(13) }
+    line(14)
+}
+
+func main() {
+    condition()
+    loop()
+    guarded(1)
+    header()
+    chosen(true)
+}
