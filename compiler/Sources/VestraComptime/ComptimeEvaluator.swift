@@ -41,12 +41,17 @@ public final class ComptimeEvaluator {
     public let cfgProfile: String
     public let cfgFeatures: Set<String>
     public let cfgOptions: [String: String]
+    private var hasRoom = false
     private var checkedTypes: Set<TypeID> = []
+    private var closures: [ClosureValue] = []
+    /// How many values that have a `deinit` the evaluation under way has made.
+    private var deinitMade = 0
     /// That of the evaluation under way: the package it is written in sets it (§13.2).
     private var budget = 0
 
     private func startSteps(in file: FileID) {
         steps = 0
+        deinitMade = 0
         budget = program.build.packages[file]?.comptimeSteps ?? stepBudget
     }
 
@@ -64,13 +69,20 @@ public final class ComptimeEvaluator {
         case breakLoop(label: String?)
         case continueLoop(label: String?)
         case fail(tag: DiagnosticTag, message: String, span: SourceSpan)
+        /// An error on its way to a `catch` (§9).
+        case thrown(ComptimeValue, span: SourceSpan)
+    }
+
+    private final class EvalScope {
+        var values: [String: ComptimeValue]
+        init(_ values: [String: ComptimeValue] = [:]) { self.values = values }
     }
 
     private final class EvalFrame {
         let fileID: FileID
         let ast: SourceFileAST
         let moduleID: ModuleID
-        var locals: [[String: ComptimeValue]]
+        var locals: [EvalScope]
         var typeSubst: [SymbolID: TypeArg]
         var selfType: TypeID?
         var instantiationLabel: String?
@@ -86,35 +98,59 @@ public final class ComptimeEvaluator {
             self.fileID = fileID
             self.ast = ast
             self.moduleID = moduleID
-            self.locals = [[:]]
+            self.locals = [EvalScope()]
             self.typeSubst = typeSubst
             self.selfType = selfType
             self.instantiationLabel = instantiationLabel
         }
 
-        func pushScope() { locals.append([:]) }
+        func pushScope() { locals.append(EvalScope()) }
         func popScope() { if locals.count > 1 { locals.removeLast() } }
 
         func bind(_ name: String, _ value: ComptimeValue) {
-            locals[locals.count - 1][name] = value
+            locals[locals.count - 1].values[name] = value
+        }
+
+        func scope(of name: String) -> EvalScope? {
+            locals.last { $0.values[name] != nil }
         }
 
         func lookup(_ name: String) -> ComptimeValue? {
-            for scope in locals.reversed() {
-                if let v = scope[name] { return v }
-            }
-            return nil
+            scope(of: name)?.values[name]
         }
 
-        func assign(_ name: String, _ value: ComptimeValue) -> Bool {
-            for i in stride(from: locals.count - 1, through: 0, by: -1) {
-                if locals[i][name] != nil {
-                    locals[i][name] = value
-                    return true
-                }
-            }
-            return false
+        /// Every name in sight and what it holds.
+        var visible: [String: ComptimeValue] {
+            locals.reduce(into: [:]) { all, scope in all.merge(scope.values) { _, inner in inner } }
         }
+    }
+
+    /// A closure's code and what it captured.
+    private struct ClosureValue {
+        let fileID: FileID
+        let ast: SourceFileAST
+        let moduleID: ModuleID
+        let typeSubst: [SymbolID: TypeArg]
+        let selfType: TypeID?
+        let label: String?
+        let params: [String]
+        let body: Block
+        /// What it only reads, as it was.
+        let copied: [String: ComptimeValue]
+        /// What it changes, where that lives.
+        let shared: [(String, EvalScope)]
+    }
+
+    /// Somewhere a value can be stored: a local, or a part of one.
+    private struct Place {
+        enum Step {
+            case field(String)
+            case index(Int)
+            case unwrap
+        }
+        let scope: EvalScope
+        let name: String
+        var path: [Step] = []
     }
 
     public init(
@@ -134,9 +170,24 @@ public final class ComptimeEvaluator {
         self.cfgOptions = cfgOptions ?? program.build.options
     }
 
+    /// An evaluation nests the interpreter for each call, so it runs where
+    /// `maxCallDepth` of them fit, whatever thread asks.
+    private func withRoom<T>(_ body: () -> T) -> T {
+        if hasRoom { return body() }
+        hasRoom = true
+        defer { hasRoom = false }
+        // One level of `comptime` calls is a dozen of the interpreter's frames;
+        // the memory is only reserved until it is used.
+        return onLargeStack(size: 1 << 30, body)
+    }
+
     /// Runs all Phase 4 compile-time checks, layout validations, assertions, and derive expansions.
     @discardableResult
     public func runAll() -> ComptimeResult {
+        withRoom { runChecks() }
+    }
+
+    private func runChecks() -> ComptimeResult {
         // 1. Validate @repr and @bits layout attributes on all user declarations.
         layout.validateAllDeclarations(diagnostics: diagnostics)
 
@@ -512,7 +563,8 @@ public final class ComptimeEvaluator {
             instantiationLabel: instantiationLabel
         )
         do {
-            _ = try evalBlock(block, frame: frame)
+            let value = try evalBlock(block, frame: frame)
+            try checkDestroyed(value, at: block.span)
         } catch EvalSignal.fail(let tag, let message, let span) {
             let primary = reportSpanOverride ?? span
             var labels: [DiagnosticLabel] = []
@@ -529,6 +581,10 @@ public final class ComptimeEvaluator {
     /// Which way the `if` or `match` after a `comptime` goes in one instantiation:
     /// 0 for `then`, 1 for `else`, or the arm. `nil` if it cannot be told.
     public func evaluateChoice(of expr: ExprID, in fileID: FileID, typeSubst: [SymbolID: TypeArg]) -> Int? {
+        withRoom { choice(of: expr, in: fileID, typeSubst: typeSubst) }
+    }
+
+    private func choice(of expr: ExprID, in fileID: FileID, typeSubst: [SymbolID: TypeArg]) -> Int? {
         guard let ast = program.asts[fileID], let module = program.fileModules[fileID] else { return nil }
         startSteps(in: fileID)
         let frame = EvalFrame(fileID: fileID, ast: ast, moduleID: module, typeSubst: typeSubst)
@@ -552,6 +608,10 @@ public final class ComptimeEvaluator {
 
     /// The value of an integer expression written in a file, such as an array length.
     public func evaluateInteger(_ expr: ExprID, in fileID: FileID) -> Int64? {
+        withRoom { integer(expr, in: fileID) }
+    }
+
+    private func integer(_ expr: ExprID, in fileID: FileID) -> Int64? {
         guard let ast = program.asts[fileID], let module = program.fileModules[fileID] else { return nil }
         startSteps(in: fileID)
         let frame = EvalFrame(fileID: fileID, ast: ast, moduleID: module)
@@ -561,14 +621,27 @@ public final class ComptimeEvaluator {
     }
 
     /// What a `static`'s initializer writes into it (§4.3).
-    public func evaluateValue(_ expr: ExprID, in fileID: FileID, expected: TypeID) -> ComptimeValue? {
+    public func evaluateValue(
+        _ expr: ExprID, in fileID: FileID, expected: TypeID, typeSubst: [SymbolID: TypeArg] = [:]
+    ) -> ComptimeValue? {
+        withRoom { value(of: expr, in: fileID, expected: expected, typeSubst: typeSubst) }
+    }
+
+    private func value(
+        of expr: ExprID, in fileID: FileID, expected: TypeID, typeSubst: [SymbolID: TypeArg]
+    ) -> ComptimeValue? {
         guard let ast = program.asts[fileID], let module = program.fileModules[fileID] else { return nil }
         startSteps(in: fileID)
-        let frame = EvalFrame(fileID: fileID, ast: ast, moduleID: module)
+        let frame = EvalFrame(fileID: fileID, ast: ast, moduleID: module, typeSubst: typeSubst)
         do {
-            return try evalExpr(expr, frame: frame, expectedType: expected)
+            let value = try evalExpr(expr, frame: frame, expectedType: expected)
+            try checkDestroyed(value, at: ast.arena[expr].span)
+            return value
         } catch EvalSignal.fail(let tag, let message, let span) {
             diagnostics.error(tag, message, at: span)
+            return nil
+        } catch EvalSignal.thrown(_, let span) {
+            diagnostics.error(.comptimeAssert, "an error is thrown here and nothing catches it", at: span)
             return nil
         } catch {
             return nil
@@ -577,6 +650,11 @@ public final class ComptimeEvaluator {
 
     /// Evaluates and memoizes a `const` declaration.
     public func evaluateConst(symID: SymbolID) -> ComptimeValue? {
+        if let cached = constCache[symID] { return cached }
+        return withRoom { constant(symID) }
+    }
+
+    private func constant(_ symID: SymbolID) -> ComptimeValue? {
         if let cached = constCache[symID] { return cached }
         guard case .const(let cSym) = program.symbols[symID] else { return nil }
         if constEvaluating.contains(symID) {
@@ -602,12 +680,13 @@ public final class ComptimeEvaluator {
         constEvaluating.insert(symID)
         defer { constEvaluating.remove(symID) }
 
-        let savedSteps = steps, savedBudget = budget
+        let savedSteps = steps, savedBudget = budget, savedMade = deinitMade
         startSteps(in: cSym.declFileID)
         let frame = EvalFrame(fileID: fileID, ast: ast, moduleID: cSym.declModuleID)
-        defer { steps = savedSteps; budget = savedBudget }
+        defer { steps = savedSteps; budget = savedBudget; deinitMade = savedMade }
         do {
             let val = try evalExpr(cDecl.value, frame: frame, expectedType: cSym.type)
+            try checkDestroyed(val, at: cSym.span)
             constCache[symID] = val
             return val
         } catch EvalSignal.fail(let tag, let msg, let span) {
@@ -616,6 +695,51 @@ public final class ComptimeEvaluator {
         } catch {
             return nil
         }
+    }
+
+    // MARK: - Values with a `deinit`
+
+    private func deinitCount(_ value: ComptimeValue) -> Int {
+        func sum(_ values: [ComptimeValue]) -> Int { values.reduce(0) { $0 + deinitCount($1) } }
+        switch value {
+        case .struct(let type, let fields): return (hasDeinit(type) ? 1 : 0) + sum(Array(fields.values))
+        case .enum(let type, _, let payloads): return (hasDeinit(type) ? 1 : 0) + sum(payloads)
+        case .array(_, let elements): return sum(elements)
+        case .tuple(let elements): return sum(elements)
+        case .optional(_, let held): return held.map { deinitCount($0.value) } ?? 0
+        default: return 0
+        }
+    }
+
+    private func hasDeinit(_ type: TypeID) -> Bool {
+        guard let (symbol, _) = nominal(type) else { return false }
+        switch program.symbols[symbol] {
+        case .struct(let s): return s.hasDeinit
+        case .enum(let e): return e.hasDeinit
+        default: return false
+        }
+    }
+
+    private func made(_ value: ComptimeValue, of type: TypeID) -> ComptimeValue {
+        if hasDeinit(type) { deinitMade += 1 }
+        return value
+    }
+
+    /// The compiler runs no `deinit`, so each value with one that was made must
+    /// be in what the evaluation gives.
+    private func checkDestroyed(_ result: ComptimeValue, at span: SourceSpan) throws {
+        guard deinitMade > deinitCount(result) else { return }
+        throw EvalSignal.fail(
+            tag: .comptimeAssert, message: "a value with a `deinit` would be destroyed at compile time, where none runs (§10)",
+            span: span)
+    }
+
+    private func staticType(of expr: ExprID, frame: EvalFrame) -> TypeID? {
+        program.exprTypes[frame.fileID]?[expr].map { substitute($0, frame: frame) }
+    }
+
+    private func unsupported(_ what: String, at span: SourceSpan) -> EvalSignal {
+        .fail(tag: .comptimeAssert, message: "\(what) cannot be evaluated at compile time (§10)", span: span)
     }
 
     // MARK: - Step Budget
@@ -635,12 +759,36 @@ public final class ComptimeEvaluator {
     // MARK: - Block & Statement Evaluation
 
     private func evalBlock(_ block: Block, frame: EvalFrame) throws -> ComptimeValue {
+        let entry = frame.locals.count
         frame.pushScope()
-        defer { frame.popScope() }
+        defer { frame.locals.removeSubrange(entry...) }
         var last: ComptimeValue = .unit
-        for stmtID in block.statements {
-            last = try evalStmt(stmtID, frame: frame)
+        // Each `defer` sees what was bound before it.
+        var deferred: [(block: Block, depth: Int)] = []
+        func runDeferred() throws {
+            while let next = deferred.popLast() {
+                let saved = frame.locals
+                frame.locals = Array(saved.prefix(next.depth))
+                defer { frame.locals = saved }
+                _ = try evalBlock(next.block, frame: frame)
+            }
         }
+        do {
+            for stmtID in block.statements {
+                if case .defer(let body) = frame.ast.arena[stmtID].kind {
+                    deferred.append((body, frame.locals.count))
+                    frame.pushScope()
+                    last = .unit
+                    continue
+                }
+                last = try evalStmt(stmtID, frame: frame)
+            }
+        } catch let signal as EvalSignal {
+            if case .fail = signal { throw signal }
+            try runDeferred()
+            throw signal
+        }
+        try runDeferred()
         return last
     }
 
@@ -650,9 +798,9 @@ public final class ComptimeEvaluator {
 
         switch node.kind {
         case .binding(_, let pat, _, let valueExpr):
-            let expTy = program.exprTypes[frame.fileID]?[valueExpr].map { substitute($0, frame: frame) }
+            let expTy = staticType(of: valueExpr, frame: frame)
             let val = try evalExpr(valueExpr, frame: frame, expectedType: expTy)
-            guard try matchPattern(pat, against: val, frame: frame, bindVariables: true) else {
+            guard try matchPattern(pat, against: val, frame: frame, bindVariables: true, type: expTy) else {
                 throw EvalSignal.fail(tag: .comptimeAssert, message: "irrefutable binding pattern failed at compile time", span: node.span)
             }
             return .unit
@@ -703,22 +851,16 @@ public final class ComptimeEvaluator {
             case .let(let pat, _, let scrutExpr):
                 while true {
                     try tick(at: node.span, frame: frame)
-                    let scrutVal = try evalExpr(scrutExpr, frame: frame, expectedType: nil)
+                    let entry = frame.locals.count
+                    defer { frame.locals.removeSubrange(entry...) }
                     frame.pushScope()
-                    let matched = try matchPattern(pat, against: scrutVal, frame: frame, bindVariables: true)
-                    if !matched {
-                        frame.popScope()
-                        break
-                    }
+                    if !(try matchCondition(pat, scrutExpr, frame: frame)) { break }
                     do {
                         _ = try evalBlock(body, frame: frame)
-                        frame.popScope()
                     } catch EvalSignal.breakLoop(let bLabel) {
-                        frame.popScope()
                         if bLabel == nil || bLabel == label { break }
                         throw EvalSignal.breakLoop(label: bLabel)
                     } catch EvalSignal.continueLoop(let cLabel) {
-                        frame.popScope()
                         if cLabel == nil || cLabel == label { continue }
                         throw EvalSignal.continueLoop(label: cLabel)
                     }
@@ -727,51 +869,88 @@ public final class ComptimeEvaluator {
             return .unit
 
         case .for(let label, let pat, _, let iterExpr, let body):
+            /// One turn of the loop: whether to go on.
+            func turn(_ bind: () throws -> Bool, after: () throws -> Void) throws -> Bool {
+                try tick(at: node.span, frame: frame)
+                let entry = frame.locals.count
+                defer { frame.locals.removeSubrange(entry...) }
+                frame.pushScope()
+                guard try bind() else { throw unsupported("this `for` pattern", at: node.span) }
+                do {
+                    _ = try evalBlock(body, frame: frame)
+                } catch EvalSignal.breakLoop(let bLabel) {
+                    try after()
+                    if bLabel == nil || bLabel == label { return false }
+                    throw EvalSignal.breakLoop(label: bLabel)
+                } catch EvalSignal.continueLoop(let cLabel) {
+                    try after()
+                    if cLabel == nil || cLabel == label { return true }
+                    throw EvalSignal.continueLoop(label: cLabel)
+                } catch let signal as EvalSignal {
+                    try after()
+                    throw signal
+                }
+                try after()
+                return true
+            }
+
+            let iterType = staticType(of: iterExpr, frame: frame)
+            var elementType: TypeID?
+            if let iterType, case .array(let element, _) = program.types[iterType] { elementType = element }
+
+            // `for inout x`: each element is written back when its turn ends.
+            if case .inoutBinding(let inner) = frame.ast.arena[pat].kind {
+                let name: String
+                switch frame.ast.arena[inner].kind {
+                case .ident(let n), .letBinding(let n): name = n
+                default: throw unsupported("this `for inout` pattern", at: node.span)
+                }
+                guard let place = try resolvePlace(iterExpr, frame: frame),
+                      case .array(_, let initial) = try load(place, at: node.span) else {
+                    throw unsupported("this `for inout`", at: node.span)
+                }
+                for index in initial.indices {
+                    var element = place
+                    element.path.append(.index(index))
+                    let current = try load(element, at: node.span)
+                    var scope: EvalScope?
+                    let goOn = try turn({
+                        frame.bind(name, current)
+                        scope = frame.locals.last
+                        return true
+                    }, after: {
+                        if let value = scope?.values[name] { try store(element, value, at: node.span) }
+                    })
+                    if !goOn { break }
+                }
+                return .unit
+            }
+
             let iterVal = try evalExpr(iterExpr, frame: frame, expectedType: nil)
-            let elements: [ComptimeValue]
             switch iterVal {
-            case .array(_, let elems):
-                elements = elems
+            case .array(_, let elements):
+                for element in elements {
+                    if !(try turn({
+                        try matchPattern(pat, against: element, frame: frame, bindVariables: true, type: elementType)
+                    }, after: {})) { break }
+                }
             case .range(let start, let end, let inclusive):
-                var items: [ComptimeValue] = []
                 var cur = start
                 let one = TargetInt(signed: 1, kind: start.kind, pointerBits: layout.target.pointerBits)
                 while inclusive ? (cur.compare(to: end) <= 0) : (cur.compare(to: end) < 0) {
-                    try tick(at: node.span, frame: frame)
-                    items.append(.int(cur))
+                    if !(try turn({
+                        try matchPattern(pat, against: .int(cur), frame: frame, bindVariables: true)
+                    }, after: {})) { break }
                     guard let next = cur.adding(one, wrapping: false, pointerBits: layout.target.pointerBits) else { break }
                     cur = next
                 }
-                elements = items
             default:
                 throw EvalSignal.fail(tag: .comptimeAssert, message: "cannot iterate over value in `comptime` `for` loop", span: frame.ast.arena[iterExpr].span)
-            }
-
-            for elem in elements {
-                try tick(at: node.span, frame: frame)
-                frame.pushScope()
-                guard try matchPattern(pat, against: elem, frame: frame, bindVariables: true) else {
-                    frame.popScope()
-                    continue
-                }
-                do {
-                    _ = try evalBlock(body, frame: frame)
-                    frame.popScope()
-                } catch EvalSignal.breakLoop(let bLabel) {
-                    frame.popScope()
-                    if bLabel == nil || bLabel == label { break }
-                    throw EvalSignal.breakLoop(label: bLabel)
-                } catch EvalSignal.continueLoop(let cLabel) {
-                    frame.popScope()
-                    if cLabel == nil || cLabel == label { continue }
-                    throw EvalSignal.continueLoop(label: cLabel)
-                }
             }
             return .unit
 
         case .assign(let lhsExpr, let op, let rhsExpr):
-            let rhsVal = try evalExpr(rhsExpr, frame: frame, expectedType: nil)
-            try assignLValue(lhsExpr, op: op, rhs: rhsVal, frame: frame, span: node.span)
+            try assign(lhsExpr, op: op, rhsExpr, frame: frame, span: node.span)
             return .unit
 
         case .with, .asm, .defer, .declare:
@@ -779,66 +958,150 @@ public final class ComptimeEvaluator {
         }
     }
 
-    // MARK: - LValue Assignment
+    // MARK: - Places
 
-    private func assignLValue(
-        _ lhsExpr: ExprID,
-        op: AssignOp,
-        rhs: ComptimeValue,
-        frame: EvalFrame,
-        span: SourceSpan
-    ) throws {
-        func applyAssign(_ cur: ComptimeValue) throws -> ComptimeValue {
-            switch op {
-            case .assign: return rhs
-            case .addAssign: return try evalBinaryOp(.add, cur, rhs, frame: frame, span: span)
-            case .subAssign: return try evalBinaryOp(.sub, cur, rhs, frame: frame, span: span)
-            case .mulAssign: return try evalBinaryOp(.mul, cur, rhs, frame: frame, span: span)
-            case .divAssign: return try evalBinaryOp(.div, cur, rhs, frame: frame, span: span)
-            case .remAssign: return try evalBinaryOp(.rem, cur, rhs, frame: frame, span: span)
-            case .bitAndAssign: return try evalBinaryOp(.bitAnd, cur, rhs, frame: frame, span: span)
-            case .bitOrAssign: return try evalBinaryOp(.bitOr, cur, rhs, frame: frame, span: span)
-            case .bitXorAssign: return try evalBinaryOp(.bitXor, cur, rhs, frame: frame, span: span)
-            case .shlAssign: return try evalBinaryOp(.shl, cur, rhs, frame: frame, span: span)
-            case .shrAssign: return try evalBinaryOp(.shr, cur, rhs, frame: frame, span: span)
-            }
-        }
-
-        switch frame.ast.arena[lhsExpr].kind {
+    /// The place an expression names, its indices evaluated once. `nil` where
+    /// it names none.
+    private func resolvePlace(_ expr: ExprID, frame: EvalFrame) throws -> Place? {
+        let node = frame.ast.arena[expr]
+        switch node.kind {
         case .ident(let name):
-            guard let cur = frame.lookup(name) else {
-                throw EvalSignal.fail(tag: .comptimeAssert, message: "cannot assign to unknown binding `\(name)` in `comptime`", span: span)
+            return frame.scope(of: name).map { Place(scope: $0, name: name) }
+        case .selfLower:
+            return frame.scope(of: "self").map { Place(scope: $0, name: "self") }
+        case .member(let base, let name):
+            guard var place = try resolvePlace(base, frame: frame) else { return nil }
+            place.path.append(.field(name))
+            return place
+        case .forceUnwrap(let base):
+            guard var place = try resolvePlace(base, frame: frame) else { return nil }
+            place.path.append(.unwrap)
+            return place
+        case .bracketApply(let base, let args):
+            guard args.count == 1, case .arg(let index) = args[0].kind,
+                  var place = try resolvePlace(base, frame: frame) else { return nil }
+            switch try evalExpr(index.expr, frame: frame, expectedType: nil) {
+            case .int(let value):
+                guard let i = value.asInt else { throw unsupported("this index", at: node.span) }
+                place.path.append(.index(i))
+            case .fieldValue(_, let field):
+                place.path.append(.field(field.name))
+            default:
+                return nil
             }
-            let updated = try applyAssign(cur)
-            _ = frame.assign(name, updated)
-
-        case .member(let baseExpr, let fieldName):
-            let baseVal = try evalExpr(baseExpr, frame: frame, expectedType: nil)
-            guard case .struct(let sTy, var fields) = baseVal, let cur = fields[fieldName] else {
-                throw EvalSignal.fail(tag: .comptimeAssert, message: "cannot assign to member `.\(fieldName)` in `comptime`", span: span)
-            }
-            fields[fieldName] = try applyAssign(cur)
-            try assignLValue(baseExpr, op: .assign, rhs: .struct(typeID: sTy, fields: fields), frame: frame, span: span)
-
-        case .bracketApply(let baseExpr, let args):
-            guard let first = args.first, case .arg(let idxArg) = first.kind else {
-                throw EvalSignal.fail(tag: .comptimeAssert, message: "invalid index lvalue in `comptime`", span: span)
-            }
-            let baseVal = try evalExpr(baseExpr, frame: frame, expectedType: nil)
-            let idxVal = try evalExpr(idxArg.expr, frame: frame, expectedType: program.types.intType)
-            guard case .array(let elemTy, var elems) = baseVal,
-                  case .int(let ti) = idxVal, let idx = ti.asInt else {
-                throw EvalSignal.fail(tag: .comptimeAssert, message: "invalid array index assignment in `comptime`", span: span)
-            }
-            guard idx >= 0 && idx < elems.count else {
-                throw EvalSignal.fail(tag: .comptimeAssert, message: "comptime array index \(idx) out of bounds for length \(elems.count)", span: span)
-            }
-            elems[idx] = try applyAssign(elems[idx])
-            try assignLValue(baseExpr, op: .assign, rhs: .array(elementType: elemTy, elements: elems), frame: frame, span: span)
-
+            return place
         default:
+            return nil
+        }
+    }
+
+    /// The part of `value` one step away.
+    private func part(_ value: ComptimeValue, _ step: Place.Step, at span: SourceSpan) throws -> ComptimeValue {
+        switch (step, value) {
+        case (.field(let name), .struct(_, let fields)):
+            if let found = fields[name] { return found }
+        case (.field(let name), .tuple(let elements)):
+            if let i = Int(name), elements.indices.contains(i) { return elements[i] }
+        case (.index(let i), .array(_, let elements)):
+            guard elements.indices.contains(i) else {
+                throw EvalSignal.fail(tag: .comptimeAssert, message: "comptime array index \(i) out of bounds for length \(elements.count)", span: span)
+            }
+            return elements[i]
+        case (.unwrap, .optional(_, let held)):
+            guard let held else {
+                throw EvalSignal.fail(tag: .comptimeAssert, message: "force-unwrap (`!`) of `nil` in `comptime`", span: span)
+            }
+            return held.value
+        case (.unwrap, _):
+            return value
+        default:
+            break
+        }
+        throw unsupported("this place", at: span)
+    }
+
+    private func replacing(
+        _ value: ComptimeValue, _ path: ArraySlice<Place.Step>, with new: ComptimeValue, at span: SourceSpan
+    ) throws -> ComptimeValue {
+        guard let step = path.first else { return new }
+        // A union holds the field written last, whatever it held before.
+        if case .field(let name) = step, path.count == 1, case .struct(let type, var fields) = value,
+           let (symbol, _) = nominal(type), case .struct(let s) = program.symbols[symbol] {
+            if let field = s.fields.first(where: { $0.name == name }) { try checkBits(new, field, at: span) }
+            if s.isUnion { return .struct(typeID: type, fields: [name: new]) }
+            fields[name] = new
+            return .struct(typeID: type, fields: fields)
+        }
+        let inner = try replacing(try part(value, step, at: span), path.dropFirst(), with: new, at: span)
+        switch (step, value) {
+        case (.field(let name), .struct(let type, var fields)):
+            fields[name] = inner
+            return .struct(typeID: type, fields: fields)
+        case (.field(let name), .tuple(var elements)):
+            elements[Int(name)!] = inner
+            return .tuple(elements)
+        case (.index(let i), .array(let type, var elements)):
+            elements[i] = inner
+            return .array(elementType: type, elements: elements)
+        case (.unwrap, .optional(let type, _)):
+            return .optional(innerType: type, value: Box(inner))
+        case (.unwrap, _):
+            return inner
+        default:
+            throw unsupported("this place", at: span)
+        }
+    }
+
+    private func load(_ place: Place, at span: SourceSpan) throws -> ComptimeValue {
+        guard var value = place.scope.values[place.name] else { throw unsupported("this place", at: span) }
+        for step in place.path { value = try part(value, step, at: span) }
+        return value
+    }
+
+    private func store(_ place: Place, _ value: ComptimeValue, at span: SourceSpan) throws {
+        guard let root = place.scope.values[place.name] else { throw unsupported("this place", at: span) }
+        place.scope.values[place.name] = try replacing(root, place.path[...], with: value, at: span)
+    }
+
+    /// An integer stored in a `@bits(N)` field must fit (§9.1).
+    private func checkBits(_ value: ComptimeValue, _ field: FieldInfo, at span: SourceSpan) throws {
+        guard let width = field.bits, case .int(let n) = value, width < n.bitWidth else { return }
+        let pointerBits = layout.target.pointerBits
+        let shift = TargetInt(signed: Int64(n.bitWidth - width), kind: .int, pointerBits: pointerBits)
+        if n.shiftedLeft(by: shift, pointerBits: pointerBits)?.shiftedRight(by: shift, pointerBits: pointerBits) == n { return }
+        throw EvalSignal.fail(tag: .comptimeAssert, message: "`\(n)` does not fit in `@bits(\(width))` field `\(field.name)`", span: span)
+    }
+
+    private func assign(_ lhs: ExprID, op: AssignOp, _ rhs: ExprID, frame: EvalFrame, span: SourceSpan) throws {
+        let type = staticType(of: lhs, frame: frame)
+        guard let place = try resolvePlace(lhs, frame: frame) else {
             throw EvalSignal.fail(tag: .comptimeAssert, message: "unsupported assignment target in `comptime`", span: span)
         }
+        let binary: BinaryOp
+        switch op {
+        case .assign:
+            let value = try evalExpr(rhs, frame: frame, expectedType: type)
+            // What the place held is destroyed.
+            if place.path.isEmpty, let old = place.scope.values[place.name], deinitCount(old) > 0 {
+                throw unsupported("replacing a value with a `deinit`", at: span)
+            }
+            try store(place, value, at: span)
+            return
+        case .addAssign: binary = .add
+        case .subAssign: binary = .sub
+        case .mulAssign: binary = .mul
+        case .divAssign: binary = .div
+        case .remAssign: binary = .rem
+        case .bitAndAssign: binary = .bitAnd
+        case .bitOrAssign: binary = .bitOr
+        case .bitXorAssign: binary = .bitXor
+        case .shlAssign: binary = .shl
+        case .shrAssign: binary = .shr
+        }
+        let current = try load(place, at: span)
+        let shifts = binary == .shl || binary == .shr
+        let value = try evalExpr(rhs, frame: frame, expectedType: shifts ? nil : type)
+        try store(place, try evalBinaryOp(binary, current, value, frame: frame, span: span), at: span)
     }
 
     // MARK: - Expression Evaluation
@@ -847,8 +1110,11 @@ public final class ComptimeEvaluator {
         let node = frame.ast.arena[exprID]
         try tick(at: node.span, frame: frame)
 
-        let exprTy = program.exprTypes[frame.fileID]?[exprID].map { substitute($0, frame: frame) }
-        let targetTy = expectedType ?? exprTy
+        let exprTy = staticType(of: exprID, frame: frame)
+        var targetTy = expectedType ?? exprTy
+        if let t = targetTy, case .optional(let inner) = program.types[t], case .optional = program.types[inner] {
+            throw unsupported("an Optional of an Optional", at: node.span)
+        }
 
         switch node.kind {
         case .unitLiteral:
@@ -867,6 +1133,7 @@ public final class ComptimeEvaluator {
             return try parseTargetInt(text, kind: kind, span: node.span)
 
         case .floatLiteral(let text):
+            if let t = targetTy, case .optional(let inner) = program.types[t] { targetTy = inner }
             let cleaned = text.replacingOccurrences(of: "_", with: "")
             let isF32: Bool
             if let t = targetTy, case .primitive(.float32) = program.types[t] { isF32 = true } else { isF32 = false }
@@ -886,13 +1153,11 @@ public final class ComptimeEvaluator {
             return .string(decodeStringLiteral(raw))
 
         case .byteStringLiteral(let raw):
-            let decoded = decodeStringLiteral(raw)
-            let bytes = decoded.utf8.map { ComptimeValue.int(TargetInt(unsigned: UInt64($0), kind: .uint8, pointerBits: layout.target.pointerBits)) }
+            let bytes = decodeBytes(raw).map { ComptimeValue.int(TargetInt(unsigned: UInt64($0), kind: .uint8, pointerBits: layout.target.pointerBits)) }
             return .array(elementType: program.types.uint8Type, elements: bytes)
 
         case .byteCharLiteral(let raw):
-            let decoded = decodeStringLiteral(raw)
-            let byte = decoded.utf8.first ?? 0
+            let byte = decodeBytes(raw).first ?? 0
             return .int(TargetInt(unsigned: UInt64(byte), kind: .uint8, pointerBits: layout.target.pointerBits))
 
         case .selfLower:
@@ -905,9 +1170,12 @@ public final class ComptimeEvaluator {
 
         case .implicitMember(let caseName):
             let ty = targetTy ?? program.types.errorType
-            return .enum(typeID: ty, caseName: caseName, payloads: [])
+            return made(.enum(typeID: ty, caseName: caseName, payloads: []), of: ty)
 
         case .ident(let name):
+            if case .constParameter(let symbol)? = program.lowering.names[frame.fileID]?[exprID], frame.typeSubst[symbol] == nil {
+                throw unsupported("`\(name)`, which is not known here,", at: node.span)
+            }
             return try evalIdent(name, frame: frame, expectedType: targetTy, span: node.span)
 
         case .copy(let inner):
@@ -929,9 +1197,9 @@ public final class ComptimeEvaluator {
                     }
                     return .int(neg)
                 case .float32(let bits):
-                    return .float32((-Float(bitPattern: bits)).bitPattern)
+                    return .float32(bits ^ (1 << 31))
                 case .float64(let bits):
-                    return .float64((-Double(bitPattern: bits)).bitPattern)
+                    return .float64(bits ^ (1 << 63))
                 default:
                     throw EvalSignal.fail(tag: .comptimeAssert, message: "cannot negate non-numeric value in `comptime`", span: node.span)
                 }
@@ -997,12 +1265,21 @@ public final class ComptimeEvaluator {
         case .arrayRepeat(let valExpr, let countExpr):
             let elemExpected: TypeID?
             if let t = targetTy, case .array(let e, _) = program.types[t] { elemExpected = e } else { elemExpected = nil }
+            let before = frame.locals.map(\.values)
+            let madeBefore = deinitMade
             let v = try evalExpr(valExpr, frame: frame, expectedType: elemExpected)
+            // A value that is not copied is evaluated anew for each element (§11),
+            // which is the same as once where evaluating it changes nothing.
+            guard before == frame.locals.map(\.values) else {
+                throw unsupported("a repeat value that changes what is around it", at: node.span)
+            }
+            let perValue = deinitMade - madeBefore
             let cVal = try evalExpr(countExpr, frame: frame, expectedType: program.types.intType)
             guard case .int(let ti) = cVal, let n = ti.asInt, n >= 0 else {
                 throw EvalSignal.fail(tag: .comptimeAssert, message: "array repeat count must be a non-negative integer", span: node.span)
             }
             let finalElemTy = elemExpected ?? program.types.errorType
+            deinitMade += perValue * max(n - 1, 0)
             return .array(elementType: finalElemTy, elements: Array(repeating: v, count: n))
 
         case .tuple(let exprs):
@@ -1017,28 +1294,70 @@ public final class ComptimeEvaluator {
             return .typeValue(resolveTypeExpr(tyExpr, frame: frame))
 
         case .closure(_, let params, let body):
-            return .closure(fileID: frame.fileID, params: params, body: body)
+            return makeClosure(exprID, params: params, body: body, frame: frame)
 
         case .member(let baseExpr, let name):
             return try evalMemberAccess(baseExpr: baseExpr, name: name, frame: frame, span: node.span)
 
         case .optionalMember(let baseExpr, let name):
-            let baseVal = try evalExpr(baseExpr, frame: frame, expectedType: nil)
-            if case .optional(let innerTy, let opt) = baseVal {
-                guard let some = opt else {
-                    return .optional(innerType: innerTy, value: nil)
-                }
-                if case .struct(_, let fields) = some.value, let fv = fields[name] {
-                    return .optional(innerType: valueType(of: fv) ?? program.types.errorType, value: Box(fv))
-                }
+            var base = try evalExpr(baseExpr, frame: frame, expectedType: nil)
+            if case .optional(_, let held) = base {
+                guard let held else { return base }
+                base = held.value
             }
+            if case .struct(_, let fields) = base, let found = fields[name] { return found }
             throw EvalSignal.fail(tag: .comptimeAssert, message: "cannot evaluate optional chaining `?.` in `comptime`", span: node.span)
 
         case .bracketApply(let baseExpr, let args):
             return try evalIndexOrInstantiate(baseExpr: baseExpr, args: args, frame: frame, span: node.span)
 
         case .call(let calleeExpr, let args):
+            // A `Result` held as a value is not one the evaluator has.
+            if let t = exprTy, case .nominal(program.symbols.resultSym, _) = program.types[t],
+               case .function? = program.lowering.calls[frame.fileID]?[calleeExpr]?.callee {
+                throw unsupported("a `Result` value", at: node.span)
+            }
             return try evalCall(calleeExpr: calleeExpr, args: args, frame: frame, expectedType: targetTy, span: node.span)
+
+        case .throw(let value):
+            throw EvalSignal.thrown(try evalExpr(value, frame: frame, expectedType: nil), span: node.span)
+
+        case .try(let kind, let operand):
+            guard case .call(let callee, let args) = frame.ast.arena[operand].kind else {
+                throw unsupported("`try` of a `Result` value", at: node.span)
+            }
+            try tick(at: node.span, frame: frame)
+            var hint = targetTy
+            if kind == .optional, let t = targetTy, case .optional(let inner) = program.types[t] { hint = inner }
+            func attempt() throws -> ComptimeValue {
+                try evalCall(calleeExpr: callee, args: args, frame: frame, expectedType: hint, span: node.span)
+            }
+            switch kind {
+            case .propagate:
+                return try attempt()
+            case .optional:
+                do { return try attempt() } catch EvalSignal.thrown {
+                    return .optional(innerType: hint ?? program.types.errorType, value: nil)
+                }
+            case .force:
+                do { return try attempt() } catch EvalSignal.thrown {
+                    throw EvalSignal.fail(tag: .comptimeAssert, message: "`try!` of an error in `comptime`", span: node.span)
+                }
+            }
+
+        case .do(let body, let catches):
+            do {
+                return try evalBlock(body, frame: frame)
+            } catch EvalSignal.thrown(let error, let at) {
+                for clause in catches {
+                    let entry = frame.locals.count
+                    defer { frame.locals.removeSubrange(entry...) }
+                    frame.pushScope()
+                    if let pattern = clause.pattern, !(try catches_(pattern, error, frame: frame)) { continue }
+                    return try evalBlock(clause.body, frame: frame)
+                }
+                throw EvalSignal.thrown(error, span: at)
+            }
 
         case .if(let cond, let thenBlock, let elseBranch):
             switch cond {
@@ -1057,13 +1376,14 @@ public final class ComptimeEvaluator {
                 }
                 return .unit
             case .let(let pat, _, let scrutExpr):
-                let sv = try evalExpr(scrutExpr, frame: frame, expectedType: nil)
-                frame.pushScope()
-                if try matchPattern(pat, against: sv, frame: frame, bindVariables: true) {
-                    defer { frame.popScope() }
-                    return try evalBlock(thenBlock, frame: frame)
+                do {
+                    let entry = frame.locals.count
+                    defer { frame.locals.removeSubrange(entry...) }
+                    frame.pushScope()
+                    if try matchCondition(pat, scrutExpr, frame: frame) {
+                        return try evalBlock(thenBlock, frame: frame)
+                    }
                 }
-                frame.popScope()
                 if let elseBranch {
                     switch elseBranch {
                     case .block(let eb): return try evalBlock(eb, frame: frame)
@@ -1074,32 +1394,27 @@ public final class ComptimeEvaluator {
             }
 
         case .match(_, let scrutExpr, let arms):
+            if frame.ast.arena.inoutMatches.contains(exprID) {
+                throw unsupported("`match inout`", at: node.span)
+            }
             let sv = try evalExpr(scrutExpr, frame: frame, expectedType: nil)
+            let scrutineeType = staticType(of: scrutExpr, frame: frame)
             for arm in arms {
+                let entry = frame.locals.count
+                defer { frame.locals.removeSubrange(entry...) }
                 frame.pushScope()
-                let matched: Bool
-                if arm.isDefault {
-                    matched = true
-                } else {
-                    matched = try arm.patterns.contains { try matchPattern($0, against: sv, frame: frame, bindVariables: true) }
+                var matched = arm.isDefault
+                for pattern in arm.patterns where !matched {
+                    matched = try matchPattern(pattern, against: sv, frame: frame, bindVariables: true, type: scrutineeType)
                 }
-                if matched {
-                    if let guardExpr = arm.guardExpr {
-                        let gv = try evalExpr(guardExpr, frame: frame, expectedType: program.types.boolType)
-                        guard case .bool(true) = gv else {
-                            frame.popScope()
-                            continue
-                        }
-                    }
-                    let result: ComptimeValue
-                    switch arm.body {
-                    case .block(let b): result = try evalBlock(b, frame: frame)
-                    case .stmt(let s): result = try evalStmt(s, frame: frame)
-                    }
-                    frame.popScope()
-                    return result
+                guard matched else { continue }
+                if let guardExpr = arm.guardExpr {
+                    guard case .bool(true) = try evalExpr(guardExpr, frame: frame, expectedType: program.types.boolType) else { continue }
                 }
-                frame.popScope()
+                switch arm.body {
+                case .block(let b): return try evalBlock(b, frame: frame)
+                case .stmt(let s): return try evalStmt(s, frame: frame)
+                }
             }
             throw EvalSignal.fail(tag: .comptimeAssert, message: "non-exhaustive `match` in `comptime`", span: node.span)
 
@@ -1131,6 +1446,12 @@ public final class ComptimeEvaluator {
 
     // MARK: - Paths & Member Access & Reflection
 
+    /// Each use of a `const` writes its value out (§4.3).
+    private func reading(_ value: ComptimeValue) -> ComptimeValue {
+        deinitMade += deinitCount(value)
+        return value
+    }
+
     private func evalIdent(
         _ name: String,
         frame: EvalFrame,
@@ -1151,7 +1472,7 @@ public final class ComptimeEvaluator {
         if let sym = lookupSymbol(name: name, in: frame) {
             switch program.symbols[sym] {
             case .const:
-                if let v = evaluateConst(symID: sym) { return v }
+                if let v = evaluateConst(symID: sym) { return reading(v) }
             case .struct, .enum:
                 return .typeValue(program.types.intern(.nominal(sym, [])))
             default:
@@ -1183,7 +1504,7 @@ public final class ComptimeEvaluator {
             {
                 switch program.symbols[sym] {
                 case .const:
-                    if let v = evaluateConst(symID: sym) { return v }
+                    if let v = evaluateConst(symID: sym) { return reading(v) }
                 case .struct, .enum:
                     return .typeValue(program.types.intern(.nominal(sym, [])))
                 default:
@@ -1193,9 +1514,10 @@ public final class ComptimeEvaluator {
             if let sym = lookupSymbol(name: baseName, in: frame) {
                 switch program.symbols[sym] {
                 case .enum:
-                    return .enum(typeID: program.types.intern(.nominal(sym, [])), caseName: name, payloads: [])
+                    let type = program.types.intern(.nominal(sym, []))
+                    return made(.enum(typeID: type, caseName: name, payloads: []), of: type)
                 case .struct(let s):
-                    if let cSym = s.consts[name], let v = evaluateConst(symID: cSym) { return v }
+                    if let cSym = s.consts[name], let v = evaluateConst(symID: cSym) { return reading(v) }
                 default:
                     break
                 }
@@ -1262,19 +1584,7 @@ public final class ComptimeEvaluator {
         case .enum(let typeID, let caseName, _) where name == "rawValue":
             guard case .nominal(let sym, _) = program.types[typeID], case .enum(let e) = program.symbols[sym],
                   let raw = e.rawType else { fallthrough }
-            // A case without a value has the one after the case before it.
-            var next: Int64 = 0
-            for c in e.cases {
-                var value = next
-                switch c.rawValue {
-                case .int(let v): value = v
-                case .uint(let v): value = Int64(truncatingIfNeeded: v)
-                default: break
-                }
-                if c.name == caseName { return constArgToValue(.int(value), expectedType: raw) }
-                next = value &+ 1
-            }
-            fallthrough
+            return try rawValue(of: caseName, in: e, raw)
 
         default:
             throw EvalSignal.fail(tag: .comptimeAssert, message: "cannot access member `.\(name)` in `comptime`", span: span)
@@ -1448,6 +1758,21 @@ public final class ComptimeEvaluator {
                 elements: bytes.map { .int(TargetInt(unsigned: UInt64($0), kind: .uint8, pointerBits: bits)) })
         }
 
+        // A closure held in a local, or by a value of a function type.
+        var local = false
+        if case .ident(let name) = frame.ast.arena[calleeExpr].kind, frame.lookup(name) != nil { local = true }
+        var isValue = false
+        if case .value? = program.lowering.calls[frame.fileID]?[calleeExpr]?.callee { isValue = true }
+        if local || isValue {
+            guard case .closure(let id) = try evalExpr(calleeExpr, frame: frame, expectedType: nil) else {
+                throw unsupported("a call of this function value", at: span)
+            }
+            return try callClosure(id, args: args, frame: frame, span: span)
+        }
+        if case .optionalMember = frame.ast.arena[calleeExpr].kind {
+            throw unsupported("a method call through `?.`", at: span)
+        }
+
         // 1. Built-in `assert(cond, msg?)`
         if case .ident("assert") = frame.ast.arena[calleeExpr].kind {
             guard !args.isEmpty else {
@@ -1500,37 +1825,14 @@ public final class ComptimeEvaluator {
            let firstArg = args.first
         {
             let closureVal = try evalExpr(firstArg.expr, frame: frame, expectedType: nil)
-            guard case .closure(let cFileID, let cParams, let cBody) = closureVal,
-                  let cAST = program.asts[cFileID],
-                  let selfLayout = layout.layout(of: selfTy) else {
+            guard case .closure(let id) = closureVal, let selfLayout = layout.layout(of: selfTy) else {
                 throw EvalSignal.fail(tag: .comptimeAssert, message: "`Self.make` requires a closure argument over a record type", span: span)
             }
             var constructedFields: [String: ComptimeValue] = [:]
             for field in selfLayout.fields {
-                let cFrame = EvalFrame(
-                    fileID: cFileID,
-                    ast: cAST,
-                    moduleID: frame.moduleID,
-                    typeSubst: frame.typeSubst,
-                    selfType: selfTy,
-                    instantiationLabel: frame.instantiationLabel
-                )
-                // Copy enclosing locals for closure captures
-                for scope in frame.locals {
-                    for (k, v) in scope { cFrame.bind(k, v) }
-                }
-                if let p0 = cParams.first {
-                    cFrame.bind(p0, .fieldValue(ownerType: selfTy, field: field))
-                }
-                let fVal: ComptimeValue
-                do {
-                    fVal = try evalBlock(cBody, frame: cFrame)
-                } catch EvalSignal.returnValue(let rv) {
-                    fVal = rv
-                }
-                constructedFields[field.name] = fVal
+                constructedFields[field.name] = try runClosure(id, [.fieldValue(ownerType: selfTy, field: field)], span: span).value
             }
-            return .struct(typeID: selfTy, fields: constructedFields)
+            return made(.struct(typeID: selfTy, fields: constructedFields), of: selfTy)
         }
 
         // 3. `cfg.has("...")` / `cfg.option("...")`
@@ -1571,7 +1873,13 @@ public final class ComptimeEvaluator {
         if case .ident(let pName) = frame.ast.arena[calleeExpr].kind,
            let prim = PrimitiveKind(rawValue: pName), prim.isNumeric, let a0 = args.first
         {
-            return try evalExpr(a0.expr, frame: frame, expectedType: program.types.intern(.primitive(prim)))
+            let value = try evalExpr(a0.expr, frame: frame, expectedType: program.types.intern(.primitive(prim)))
+            switch value {
+            case .int(let n) where n.kind == prim: return value
+            case .float32 where prim == .float32: return value
+            case .float64 where prim == .float64: return value
+            default: throw unsupported("this conversion to `\(prim.rawValue)`", at: span)
+            }
         }
 
         // `Atomic(v)` and `RawCell(v)` hold `v` and nothing else (§12.1).
@@ -1598,7 +1906,7 @@ public final class ComptimeEvaluator {
                     ? substitute(program.rules.substitute(e.cases[index].payloads[i].type, with: subst), frame: frame) : nil
                 payloads.append(try evalExpr(arg.expr, frame: frame, expectedType: wanted))
             }
-            return .enum(typeID: type, caseName: e.cases[index].name, payloads: payloads)
+            return made(.enum(typeID: type, caseName: e.cases[index].name, payloads: payloads), of: type)
         }
 
         // 6. Struct memberwise construction `Win(base: ..., size: ...)` or `model.Win(...)`
@@ -1610,21 +1918,34 @@ public final class ComptimeEvaluator {
                 let field = arg.label.flatMap { lbl in sSym.fields.first { $0.name == lbl } } ?? (i < sSym.fields.count ? sSym.fields[i] : nil)
                 if let field {
                     let fTy = substitute(field.type, frame: frame)
-                    fieldMap[field.name] = try evalExpr(arg.expr, frame: frame, expectedType: fTy)
+                    let value = try evalExpr(arg.expr, frame: frame, expectedType: fTy)
+                    try checkBits(value, field, at: frame.ast.arena[arg.expr].span)
+                    fieldMap[field.name] = value
                 }
+            }
+            guard fieldMap.count == (sSym.isUnion ? 1 : sSym.fields.count) else {
+                throw unsupported("this initializer", at: span)
             }
             // Where a type parameter is expected, the value says what it is itself.
             let structTy = expectedType.flatMap { nominal($0)?.symbol == constructedStructSym ? $0 : nil }
                 ?? program.types.intern(.nominal(constructedStructSym, []))
-            return .struct(typeID: structTy, fields: fieldMap)
+            return made(.struct(typeID: structTy, fields: fieldMap), of: structTy)
         }
 
         // 7. User `comptime func` call (including generic functions like `model.machineOk(WINDOWS)` and recursive `isPlain`)
-        if let (fnSym, explicitArgs, receiverVal) = try resolveComptimeFuncCall(calleeExpr: calleeExpr, frame: frame) {
+        if let (fnSym, explicitArgs, receiverExpr) = try resolveComptimeFuncCall(calleeExpr: calleeExpr, frame: frame) {
             // A requirement of a standard protocol: what the value's type has for it.
-            if let receiverVal, case .func(let f) = program.symbols[fnSym], let above = f.ownerType,
+            if let receiverExpr, case .func(let f) = program.symbols[fnSym], let above = f.ownerType,
                [program.symbols.eqProtoSym, program.symbols.ordProtoSym, program.symbols.cloneProtoSym,
                 program.symbols.hashProtoSym].contains(above) {
+                let receiverVal = try evalExpr(receiverExpr, frame: frame, expectedType: nil)
+                if f.name == "hash", args.count == 1 {
+                    guard let hasher = try resolvePlace(args[0].expr, frame: frame) else {
+                        throw unsupported("this hasher", at: span)
+                    }
+                    try feed(receiverVal, staticType(of: receiverExpr, frame: frame), into: hasher, frame: frame, span: span)
+                    return .unit
+                }
                 let others = try args.map { try evalExpr($0.expr, frame: frame, expectedType: nil) }
                 switch (f.name, others.count) {
                 case ("eq", 1):
@@ -1642,30 +1963,19 @@ public final class ComptimeEvaluator {
                         tag: .unimplemented, message: "this compiler does not run `\(f.name)` at compile time", span: span)
                 }
             }
-            // What `Self` stands for in the callee: the type it is called on.
-            var owner: TypeID? = nil
-            if case .member(let base, _) = frame.ast.arena[calleeExpr].kind, let baseTy = program.exprTypes[frame.fileID]?[base] {
-                if case .metatype(let inner) = program.types[baseTy] { owner = substitute(inner, frame: frame) }
-            }
-            if case .struct(let typeID, _) = receiverVal { owner = typeID }
             return try invokeComptimeFunc(
-                selfType: owner,
-                fnSym: fnSym,
-                explicitTypeArgs: explicitArgs,
-                receiver: receiverVal,
-                args: args,
-                callerFrame: frame,
-                span: span
-            )
+                calleeExpr: calleeExpr, fnSym: fnSym, explicitTypeArgs: explicitArgs, receiverExpr: receiverExpr,
+                args: args, callerFrame: frame, span: span)
         }
 
         throw EvalSignal.fail(tag: .comptimeAssert, message: "unsupported call in `comptime` evaluation", span: span)
     }
 
+    /// The function a callee names, and the expression its receiver is.
     private func resolveComptimeFuncCall(
         calleeExpr: ExprID,
         frame: EvalFrame
-    ) throws -> (SymbolID, [TypeArg], ComptimeValue?)? {
+    ) throws -> (SymbolID, [TypeArg], ExprID?)? {
         // Explicit generic call: `f[T, 4](...)`
         if case .bracketApply(let innerCallee, let bArgs) = frame.ast.arena[calleeExpr].kind {
             if let (fnSym, _, recv) = try resolveComptimeFuncCall(calleeExpr: innerCallee, frame: frame) {
@@ -1675,14 +1985,12 @@ public final class ComptimeEvaluator {
         }
         // Recorded callee symbol from Sema
         if let sym = program.calleeFuncSymbols[frame.fileID]?[calleeExpr] {
-            var recv: ComptimeValue? = nil
-            if case .member(let baseExpr, _) = frame.ast.arena[calleeExpr].kind {
-                let baseTy = program.exprTypes[frame.fileID]?[baseExpr]
-                if let bt = baseTy {
-                    switch program.types[bt] {
-                    case .module, .metatype: break
-                    default: recv = try evalExpr(baseExpr, frame: frame, expectedType: nil)
-                    }
+            var recv: ExprID? = nil
+            if case .member(let baseExpr, _) = frame.ast.arena[calleeExpr].kind,
+               let baseTy = program.exprTypes[frame.fileID]?[baseExpr] {
+                switch program.types[baseTy] {
+                case .module, .metatype: break
+                default: recv = baseExpr
                 }
             }
             return (sym, [], recv)
@@ -1706,48 +2014,98 @@ public final class ComptimeEvaluator {
     }
 
     private func invokeComptimeFunc(
-        selfType: TypeID? = nil,
+        calleeExpr: ExprID,
         fnSym: SymbolID,
         explicitTypeArgs: [TypeArg],
-        receiver: ComptimeValue?,
+        receiverExpr: ExprID?,
         args: [CallArg],
         callerFrame: EvalFrame,
         span: SourceSpan
     ) throws -> ComptimeValue {
-        guard case .func(let fSym) = program.symbols[fnSym],
-              let (declFileID, declID) = program.symbolDecls[fnSym],
-              let declAST = program.asts[declFileID],
-              case .function(let fnDecl) = declAST.arena[declID].kind,
-              let body = fnDecl.body else {
+        guard case .func(let fSym) = program.symbols[fnSym] else {
             throw EvalSignal.fail(tag: .comptimeAssert, message: "cannot invoke function in `comptime`", span: span)
         }
         guard fSym.isComptime else {
             throw EvalSignal.fail(tag: .comptimeAssert, message: "cannot call non-`comptime` function `\(fSym.name)` during `comptime` evaluation (§10)", span: span)
         }
+        let info = program.lowering.calls[callerFrame.fileID]?[calleeExpr]
 
-        // Evaluate arguments in caller frame
-        var argVals: [ComptimeValue] = []
-        argVals.reserveCapacity(args.count)
+        // What an `inout` parameter leaves is written back.
+        var writeBack: [(name: String, place: Place)] = []
+        var receiver: ComptimeValue?
+        if let receiverExpr {
+            if fSym.receiverMode == .inout {
+                guard let place = try resolvePlace(receiverExpr, frame: callerFrame) else {
+                    throw unsupported("an `inout` method on this receiver", at: span)
+                }
+                receiver = try load(place, at: span)
+                writeBack.append(("self", place))
+            } else {
+                receiver = try evalExpr(receiverExpr, frame: callerFrame, expectedType: nil)
+            }
+        }
+
+        // Evaluate arguments in caller frame, in the order written.
+        var values: [Int: ComptimeValue] = [:]
         for (i, arg) in args.enumerated() {
-            let expTy = (i < fSym.params.count) ? substitute(fSym.params[i].type, frame: callerFrame) : nil
-            argVals.append(try evalExpr(arg.expr, frame: callerFrame, expectedType: expTy))
+            let index = info?.parameters.firstIndex(of: .written(i)) ?? i
+            guard index < fSym.params.count else { throw unsupported("this argument", at: span) }
+            let param = fSym.params[index]
+            let type = substitute(param.type, frame: callerFrame)
+            if param.mode == .inout {
+                guard let place = try resolvePlace(arg.expr, frame: callerFrame) else {
+                    throw unsupported("this `inout` argument", at: callerFrame.ast.arena[arg.expr].span)
+                }
+                values[index] = try load(place, at: span)
+                writeBack.append((param.name, place))
+            } else {
+                values[index] = try evalExpr(arg.expr, frame: callerFrame, expectedType: type)
+            }
         }
 
         // Build callee generic substitution (explicit + inferred from array/struct args)
         var calleeSubst = program.rules.buildSubstitution(params: fSym.genericParams, args: explicitTypeArgs)
-        for (i, param) in fSym.params.enumerated() where i < argVals.count {
-            inferGenericArgsFromValue(paramType: param.type, value: argVals[i], into: &calleeSubst)
+        for (i, param) in fSym.params.enumerated() {
+            if let value = values[i] { inferGenericArgsFromValue(paramType: param.type, value: value, into: &calleeSubst) }
+        }
+        for (symbol, argument) in info?.substitution ?? [:] {
+            let found = program.rules.substitute(argument: argument, with: callerFrame.typeSubst)
+            if program.rules.isFixed(found) { calleeSubst[symbol] = found }
         }
 
-        return try run(
-            fnSym, substitution: calleeSubst, selfType: selfType ?? callerFrame.selfType, receiver: receiver,
-            arguments: argVals, label: callerFrame.instantiationLabel, span: span)
+        // What `Self` stands for in the callee: the type it is called on.
+        var owner: TypeID? = nil
+        if case .member(let base, _) = callerFrame.ast.arena[calleeExpr].kind, let baseTy = program.exprTypes[callerFrame.fileID]?[base] {
+            if case .metatype(let inner) = program.types[baseTy] { owner = substitute(inner, frame: callerFrame) }
+        }
+        if case .struct(let typeID, _) = receiver { owner = typeID }
+
+        var outs: [String: ComptimeValue] = [:]
+        func finish() throws {
+            for (name, place) in writeBack {
+                if let value = outs[name] { try store(place, value, at: span) }
+            }
+        }
+        let result: ComptimeValue
+        do {
+            result = try run(
+                fnSym, substitution: calleeSubst, selfType: owner ?? callerFrame.selfType, receiver: receiver,
+                arguments: values, label: callerFrame.instantiationLabel, span: span,
+                writtenBack: writeBack.map(\.name), into: &outs)
+        } catch EvalSignal.thrown(let error, let at) {
+            try finish()
+            throw EvalSignal.thrown(error, span: at)
+        }
+        try finish()
+        return result
     }
 
-    /// Runs a `comptime func` on values already worked out.
+    /// Runs a `comptime func` on values already worked out, by parameter. `outs`
+    /// takes what the parameters named in `writtenBack` hold at the end.
     private func run(
         _ fnSym: SymbolID, substitution: [SymbolID: TypeArg], selfType: TypeID?, receiver: ComptimeValue?,
-        arguments: [ComptimeValue], label: String?, span: SourceSpan
+        arguments: [Int: ComptimeValue], label: String?, span: SourceSpan,
+        writtenBack: [String], into outs: inout [String: ComptimeValue]
     ) throws -> ComptimeValue {
         guard case .func(let fSym) = program.symbols[fnSym],
               let (declFileID, declID) = program.symbolDecls[fnSym],
@@ -1767,8 +2125,15 @@ public final class ComptimeEvaluator {
         if let receiver {
             calleeFrame.bind("self", receiver)
         }
-        for (param, value) in zip(fSym.params, arguments) {
-            calleeFrame.bind(param.name, value)
+        for (i, param) in fSym.params.enumerated() {
+            if let value = arguments[i] {
+                calleeFrame.bind(param.name, value)
+            } else if param.hasDefault, i < fnDecl.params.count, let written = fnDecl.params[i].defaultValue {
+                calleeFrame.bind(param.name, try evalExpr(
+                    written, frame: calleeFrame, expectedType: substitute(param.type, frame: calleeFrame)))
+            } else {
+                throw unsupported("a call without `\(param.name)`", at: span)
+            }
         }
 
         guard callDepth < maxCallDepth else {
@@ -1776,12 +2141,208 @@ public final class ComptimeEvaluator {
                 tag: .comptimeAssert, message: "`comptime` calls are nested more than \(maxCallDepth) deep in `\(fSym.name)`", span: span)
         }
         callDepth += 1
-        defer { callDepth -= 1 }
+        let parameters = calleeFrame.locals[0]
+        defer {
+            callDepth -= 1
+            for name in writtenBack { outs[name] = parameters.values[name] }
+        }
         do {
             return try evalBlock(body, frame: calleeFrame)
         } catch EvalSignal.returnValue(let rv) {
             return rv
         }
+    }
+
+    // MARK: - Closures
+
+    private func makeClosure(_ expr: ExprID, params: [String], body: Block, frame: EvalFrame) -> ComptimeValue {
+        let changed = Set((program.lowering.closureCaptures[frame.fileID]?[expr] ?? []).filter(\.isMutated).map(\.name))
+        closures.append(ClosureValue(
+            fileID: frame.fileID, ast: frame.ast, moduleID: frame.moduleID, typeSubst: frame.typeSubst,
+            selfType: frame.selfType, label: frame.instantiationLabel, params: params, body: body,
+            copied: frame.visible,
+            shared: changed.sorted().compactMap { name in frame.scope(of: name).map { (name, $0) } }))
+        return .closure(id: closures.count - 1)
+    }
+
+    /// Runs a closure, and gives what its parameters hold at the end too.
+    private func runClosure(
+        _ id: Int, _ arguments: [ComptimeValue], span: SourceSpan
+    ) throws -> (value: ComptimeValue, parameters: [String: ComptimeValue]) {
+        let closure = closures[id]
+        let frame = EvalFrame(
+            fileID: closure.fileID, ast: closure.ast, moduleID: closure.moduleID, typeSubst: closure.typeSubst,
+            selfType: closure.selfType, instantiationLabel: closure.label)
+        let captured = EvalScope(closure.copied)
+        for (name, origin) in closure.shared { captured.values[name] = origin.values[name] }
+        let parameters = EvalScope()
+        for (name, value) in zip(closure.params, arguments) { parameters.values[name] = value }
+        frame.locals = [captured, parameters]
+        guard callDepth < maxCallDepth else {
+            throw EvalSignal.fail(
+                tag: .comptimeAssert, message: "`comptime` calls are nested more than \(maxCallDepth) deep", span: span)
+        }
+        callDepth += 1
+        defer {
+            callDepth -= 1
+            for (name, origin) in closure.shared { origin.values[name] = captured.values[name] }
+        }
+        do {
+            return (try evalBlock(closure.body, frame: frame), parameters.values)
+        } catch EvalSignal.returnValue(let value) {
+            return (value, parameters.values)
+        }
+    }
+
+    private func callClosure(_ id: Int, args: [CallArg], frame: EvalFrame, span: SourceSpan) throws -> ComptimeValue {
+        var places: [(String, Place)] = []
+        var values: [ComptimeValue] = []
+        for (i, arg) in args.enumerated() {
+            if arg.isInout {
+                guard let place = try resolvePlace(arg.expr, frame: frame), i < closures[id].params.count else {
+                    throw unsupported("this `inout` argument", at: span)
+                }
+                values.append(try load(place, at: span))
+                places.append((closures[id].params[i], place))
+            } else {
+                values.append(try evalExpr(arg.expr, frame: frame, expectedType: nil))
+            }
+        }
+        let outcome = try runClosure(id, values, span: span)
+        for (name, place) in places {
+            if let value = outcome.parameters[name] { try store(place, value, at: span) }
+        }
+        return outcome.value
+    }
+
+    // MARK: - Errors
+
+    /// Whether a `catch` with this pattern takes the error, binding what it binds.
+    private func catches_(_ pattern: PatternID, _ error: ComptimeValue, frame: EvalFrame) throws -> Bool {
+        if case .typedMember(let path, _, let sub) = frame.ast.arena[pattern].kind {
+            guard let type = valueType(of: error), let (symbol, _) = nominal(type),
+                  program.symbols.name(of: symbol) == path.parts.last else { return false }
+            return try matchPattern(sub, against: error, frame: frame, bindVariables: true, type: type)
+        }
+        return try matchPattern(pattern, against: error, frame: frame, bindVariables: true, type: valueType(of: error))
+    }
+
+    // MARK: - Hashing
+
+    /// Feeds `value` to the hasher at `hasher` (§7.3, "What is hashed").
+    private func feed(
+        _ value: ComptimeValue, _ type: TypeID?, into hasher: Place, frame: EvalFrame, span: SourceSpan
+    ) throws {
+        try tick(at: span, frame: frame)
+        let pointerBits = layout.target.pointerBits
+        func write(_ bytes: [UInt8]) throws {
+            let receiver = try load(hasher, at: span)
+            guard let type = valueType(of: receiver),
+                  let found = writtenMethod("write", of: program.symbols.hasherProtoSym, on: type),
+                  case .func(let f) = program.symbols[found.0], f.isComptime else {
+                throw EvalSignal.fail(
+                    tag: .typeMismatch, message: "the `write` of this hasher is not `comptime`, so it cannot be called here (§10)",
+                    span: span)
+            }
+            let elements = bytes.map { ComptimeValue.int(TargetInt(unsigned: UInt64($0), kind: .uint8, pointerBits: pointerBits)) }
+            var outs: [String: ComptimeValue] = [:]
+            _ = try run(
+                found.0, substitution: found.1, selfType: type, receiver: receiver,
+                arguments: [0: .array(elementType: program.types.uint8Type, elements: elements)],
+                label: frame.instantiationLabel, span: span, writtenBack: ["self"], into: &outs)
+            if let after = outs["self"] { try store(hasher, after, at: span) }
+        }
+        func word(_ n: Int) -> ComptimeValue { .int(TargetInt(signed: Int64(n), kind: .int, pointerBits: pointerBits)) }
+        func number(_ n: TargetInt) throws {
+            try write((0..<n.bitWidth / 8).map { UInt8(truncatingIfNeeded: $0 < 8 ? n.lo >> (8 * $0) : n.hi >> (8 * ($0 - 8))) })
+        }
+        if let type, case .optional(let inner) = program.types[type] {
+            var held: ComptimeValue? = value
+            if case .optional(_, let box) = value { held = box?.value }
+            try feed(word(held == nil ? 0 : 1), nil, into: hasher, frame: frame, span: span)
+            if let held { try feed(held, inner, into: hasher, frame: frame, span: span) }
+            return
+        }
+        switch value {
+        case .unit:
+            break
+        case .bool(let b):
+            try write([b ? 1 : 0])
+        case .int(let n):
+            try number(n)
+        case .string(let text):
+            try write(Array(text.utf8))
+            try feed(word(text.utf8.count), nil, into: hasher, frame: frame, span: span)
+        case .array(let element, let elements):
+            for one in elements { try feed(one, element, into: hasher, frame: frame, span: span) }
+        case .tuple(let elements):
+            var types: [TypeID] = []
+            if let type, case .tuple(let found) = program.types[type] { types = found }
+            for (i, one) in elements.enumerated() {
+                try feed(one, i < types.count ? types[i] : nil, into: hasher, frame: frame, span: span)
+            }
+        case .struct(let own, let fields):
+            if let found = writtenMethod("hash", of: program.symbols.hashProtoSym, on: own),
+               case .func(let f) = program.symbols[found.0], let name = f.params.first?.name {
+                guard f.isComptime else {
+                    throw EvalSignal.fail(
+                        tag: .typeMismatch, message: "this `hash` is not `comptime`, so it cannot be called here (§10)", span: span)
+                }
+                var substitution = found.1
+                if let type = valueType(of: try load(hasher, at: span)) {
+                    for parameter in f.genericParams { substitution[parameter.symbol] = .type(type) }
+                }
+                var outs: [String: ComptimeValue] = [:]
+                _ = try run(
+                    found.0, substitution: substitution, selfType: own, receiver: value,
+                    arguments: [0: try load(hasher, at: span)], label: frame.instantiationLabel, span: span,
+                    writtenBack: [name], into: &outs)
+                if let after = outs[name] { try store(hasher, after, at: span) }
+                return
+            }
+            guard let (symbol, arguments) = nominal(own), case .struct(let s) = program.symbols[symbol] else {
+                throw unsupported("hashing this value", at: span)
+            }
+            let subst = program.rules.buildSubstitution(params: s.genericParams, args: arguments)
+            for field in s.fields {
+                guard let one = fields[field.name] else { throw unsupported("hashing this value", at: span) }
+                try feed(one, program.rules.substitute(field.type, with: subst), into: hasher, frame: frame, span: span)
+            }
+        case .enum(let own, let name, let payloads):
+            guard let (symbol, arguments) = nominal(own), case .enum(let e) = program.symbols[symbol],
+                  let index = e.cases.firstIndex(where: { $0.name == name }),
+                  writtenMethod("hash", of: program.symbols.hashProtoSym, on: own) == nil else {
+                throw unsupported("hashing this enum", at: span)
+            }
+            if let raw = e.rawType {
+                try feed(try rawValue(of: name, in: e, raw), raw, into: hasher, frame: frame, span: span)
+            } else {
+                try feed(word(index), nil, into: hasher, frame: frame, span: span)
+            }
+            let subst = program.rules.buildSubstitution(params: e.genericParams, args: arguments)
+            for (i, one) in payloads.enumerated() {
+                try feed(one, program.rules.substitute(e.cases[index].payloads[i].type, with: subst),
+                         into: hasher, frame: frame, span: span)
+            }
+        default:
+            throw unsupported("hashing this value", at: span)
+        }
+    }
+
+    /// A case without a value has the one after the case before it.
+    private func rawValue(of name: String, in e: EnumSymbol, _ raw: TypeID) throws -> ComptimeValue {
+        var next: Int64 = 0
+        for c in e.cases {
+            var value = next
+            switch c.rawValue {
+            case .int(let v): value = v
+            case .uint(let v): value = Int64(truncatingIfNeeded: v)
+            default: break
+            }
+            if c.name == name { return constArgToValue(.int(value), expectedType: raw) }
+            next = value &+ 1
+        }
+        return .unit
     }
 
     private func inferGenericArgsFromValue(
@@ -1988,9 +2549,11 @@ public final class ComptimeEvaluator {
                 message: "`\(f.name)` of `\(owner)` is not `comptime`, so neither it nor its operator may be used at compile time (§10)",
                 span: span)
         }
+        var outs: [String: ComptimeValue] = [:]
         return try run(
-            found.0, substitution: found.1, selfType: type, receiver: receiver, arguments: arguments,
-            label: frame.instantiationLabel, span: span)
+            found.0, substitution: found.1, selfType: type, receiver: receiver,
+            arguments: Dictionary(uniqueKeysWithValues: arguments.enumerated().map { ($0.offset, $0.element) }),
+            label: frame.instantiationLabel, span: span, writtenBack: [], into: &outs)
     }
 
     /// `a == b`: a call of `eq` where the type writes one, and else part by part.
@@ -2096,12 +2659,12 @@ public final class ComptimeEvaluator {
             if let found = writtenMethod("clone", of: protocolSym, on: type) {
                 return try callWritten(found, on: type, receiver: value, arguments: [], frame: frame, span: span)
             }
-            return .struct(typeID: type, fields: try fields.mapValues { try clone($0, frame: frame, span: span) })
+            return made(.struct(typeID: type, fields: try fields.mapValues { try clone($0, frame: frame, span: span) }), of: type)
         case .enum(let type, let name, let payloads):
             if let found = writtenMethod("clone", of: protocolSym, on: type) {
                 return try callWritten(found, on: type, receiver: value, arguments: [], frame: frame, span: span)
             }
-            return .enum(typeID: type, caseName: name, payloads: try each(payloads))
+            return made(.enum(typeID: type, caseName: name, payloads: try each(payloads)), of: type)
         case .array(let element, let elements):
             return .array(elementType: element, elements: try each(elements))
         case .tuple(let elements):
@@ -2119,6 +2682,9 @@ public final class ComptimeEvaluator {
             return valuesEqual(b, a)
         case (.int(let x), .int(let y)):
             return x.lo == y.lo && x.hi == y.hi && x.isNegative == y.isNegative
+        // By bytes, not as Unicode says two texts are the same.
+        case (.string(let x), .string(let y)):
+            return x.utf8.elementsEqual(y.utf8)
         case (.float32(let x), .float32(let y)):
             return Float(bitPattern: x) == Float(bitPattern: y)
         case (.float64(let x), .float64(let y)):
@@ -2133,31 +2699,61 @@ public final class ComptimeEvaluator {
 
     private func evalBitCast(_ value: ComptimeValue, to dstTy: TypeID, span: SourceSpan) throws -> ComptimeValue {
         let ptrBits = layout.target.pointerBits
-        switch (value, program.types[dstTy]) {
-        case (.int(let ti), .primitive(let p)) where p.isInteger:
-            return .int(TargetInt(lo: ti.lo, hi: ti.hi, kind: p, pointerBits: ptrBits))
-        case (.float32(let bits), .primitive(.uint32)):
-            return .int(TargetInt(unsigned: UInt64(bits), kind: .uint32, pointerBits: ptrBits))
-        case (.int(let ti), .primitive(.float32)):
-            return .float32(UInt32(truncatingIfNeeded: ti.lo))
-        case (.float64(let bits), .primitive(.uint64)):
-            return .int(TargetInt(unsigned: bits, kind: .uint64, pointerBits: ptrBits))
-        case (.int(let ti), .primitive(.float64)):
-            return .float64(ti.lo)
-        default:
-            return value
+        if case .primitive(let p) = program.types[dstTy] {
+            let width = TargetInt.width(of: p, pointerBits: ptrBits)
+            switch value {
+            case .int(let ti) where p.isInteger && ti.bitWidth == width:
+                return .int(TargetInt(lo: ti.lo, hi: ti.hi, kind: p, pointerBits: ptrBits))
+            case .int(let ti) where p == .float32 && ti.bitWidth == 32:
+                return .float32(UInt32(truncatingIfNeeded: ti.lo))
+            case .int(let ti) where p == .float64 && ti.bitWidth == 64:
+                return .float64(ti.lo)
+            case .float32(let bits) where p.isInteger && width == 32:
+                return .int(TargetInt(unsigned: UInt64(bits), kind: p, pointerBits: ptrBits))
+            case .float64(let bits) where p.isInteger && width == 64:
+                return .int(TargetInt(unsigned: bits, kind: p, pointerBits: ptrBits))
+            case .float32 where p == .float32, .float64 where p == .float64:
+                return value
+            default:
+                break
+            }
         }
+        throw unsupported("this `as`", at: span)
     }
 
     // MARK: - Pattern Matching
+
+    /// `if let` and `while let`: an Optional must hold a value, which is what
+    /// the pattern takes (§5.6).
+    private func matchCondition(_ pattern: PatternID, _ scrutinee: ExprID, frame: EvalFrame) throws -> Bool {
+        var value = try evalExpr(scrutinee, frame: frame, expectedType: nil)
+        var type = staticType(of: scrutinee, frame: frame)
+        if let t = type, case .optional(let inner) = program.types[t] {
+            if case .optional(_, let held) = value {
+                guard let held else { return false }
+                value = held.value
+            }
+            type = inner
+        }
+        return try matchPattern(pattern, against: value, frame: frame, bindVariables: true, type: type)
+    }
 
     private func matchPattern(
         _ patID: PatternID,
         against value: ComptimeValue,
         frame: EvalFrame,
-        bindVariables: Bool
+        bindVariables: Bool,
+        type: TypeID? = nil
     ) throws -> Bool {
         let pat = frame.ast.arena[patID]
+        // What an Optional holds, or `nil`; any other value is held.
+        var held: ComptimeValue? = value
+        if case .optional(_, let box) = value { held = box?.value }
+        var inner: TypeID?
+        if let type, case .optional(let found) = program.types[type] { inner = found }
+        func match(_ sub: PatternID, _ part: ComptimeValue, _ type: TypeID?) throws -> Bool {
+            try matchPattern(sub, against: part, frame: frame, bindVariables: bindVariables, type: type)
+        }
         // A constant is compared as `==` compares it (§6.2), and binds nothing.
         if case .constant(let symbol)? = program.lowering.patternReferences[frame.fileID]?[patID],
            let constant = evaluateConst(symID: symbol) {
@@ -2176,50 +2772,91 @@ public final class ComptimeEvaluator {
                 return valuesEqual(value, cv)
             }
             return false
-        case .boolLiteral(let b):
-            if case .bool(let v) = value { return v == b }
-            return false
         case .nilLiteral:
-            if case .optional(_, let opt) = value { return opt == nil }
-            return false
-        case .intLiteral(let text, let isNeg):
-            guard case .int(let ti) = value else { return false }
-            let full = isNeg ? "-" + text : text
-            if let parsed = try? parseTargetInt(full, kind: ti.kind, span: pat.span),
-               case .int(let pti) = parsed {
-                return ti == pti
-            }
-            return false
-        case .stringLiteral(let raw):
-            if case .string(let s) = value { return s == decodeStringLiteral(raw) }
-            return false
+            return held == nil
+        case .optionalSome(let sub):
+            guard let held else { return false }
+            return try match(sub, held, inner)
         case .enumCase(let caseName, let subPats):
-            if case .optional(_, let opt) = value {
-                if caseName == "none" { return opt == nil }
-                if caseName == "some", let some = opt, let first = subPats.first {
-                    return try matchPattern(first, against: some.value, frame: frame, bindVariables: bindVariables)
-                }
-                return false
+            var isCase = false
+            if case .enum(let own, _, _) = value, let (symbol, _) = nominal(own),
+               case .enum(let e) = program.symbols[symbol] {
+                isCase = e.cases.contains { $0.name == caseName }
             }
-            guard case .enum(_, let vCase, let payloads) = value, vCase == caseName, payloads.count == subPats.count else {
-                return false
-            }
-            return try zip(subPats, payloads).allSatisfy { try matchPattern($0, against: $1, frame: frame, bindVariables: bindVariables) }
-        case .tuple(let subPats):
-            guard case .tuple(let elems) = value, elems.count == subPats.count else { return false }
-            return try zip(subPats, elems).allSatisfy { try matchPattern($0, against: $1, frame: frame, bindVariables: bindVariables) }
-        case .structPattern(_, let fields, _):
-            guard case .struct(_, let valFields) = value else { return false }
-            for f in fields {
-                guard let fv = valFields[f.name],
-                      try matchPattern(f.pattern, against: fv, frame: frame, bindVariables: bindVariables) else {
-                    return false
+            if inner != nil || !isCase {
+                if caseName == "none", subPats.isEmpty { return held == nil }
+                if caseName == "some", subPats.count == 1 {
+                    guard let held else { return false }
+                    return try match(subPats[0], held, inner)
                 }
             }
+            guard let held, case .enum(let own, let vCase, let payloads) = held else {
+                if held == nil { return false }
+                throw unsupported("this pattern", at: pat.span)
+            }
+            guard vCase == caseName, payloads.count == subPats.count else { return false }
+            var types: [TypeID?] = payloads.map { _ in nil }
+            if let (symbol, arguments) = nominal(own), case .enum(let e) = program.symbols[symbol],
+               let found = e.cases.first(where: { $0.name == vCase }), found.payloads.count == types.count {
+                let subst = program.rules.buildSubstitution(params: e.genericParams, args: arguments)
+                types = found.payloads.map { program.rules.substitute($0.type, with: subst) }
+            }
+            for (i, sub) in subPats.enumerated() where !(try match(sub, payloads[i], types[i])) { return false }
             return true
         default:
-            return false
+            break
         }
+        // The rest take what the Optional holds.
+        guard let held else { return false }
+        switch pat.kind {
+        case .boolLiteral(let b):
+            if case .bool(let v) = held { return v == b }
+        case .intLiteral(let text, let isNeg):
+            if case .int(let ti) = held {
+                let full = isNeg ? "-" + text : text
+                if let parsed = try? parseTargetInt(full, kind: ti.kind, span: pat.span),
+                   case .int(let pti) = parsed {
+                    return ti == pti
+                }
+                return false
+            }
+        case .byteCharLiteral(let raw):
+            if case .int(let ti) = held { return ti.lo == UInt64(decodeBytes(raw).first ?? 0) }
+        case .stringLiteral(let raw):
+            if case .string(let s) = held { return s.utf8.elementsEqual(decodeStringLiteral(raw).utf8) }
+        case .tuple(let subPats):
+            if case .tuple(let elems) = held, elems.count == subPats.count {
+                var types: [TypeID] = []
+                if let type = inner ?? type, case .tuple(let found) = program.types[type] { types = found }
+                for (i, sub) in subPats.enumerated() where !(try match(sub, elems[i], i < types.count ? types[i] : nil)) {
+                    return false
+                }
+                return true
+            }
+        case .structPattern(_, let fields, _):
+            if case .struct(let own, let valFields) = held {
+                var symbolFields: [FieldInfo] = []
+                var subst: [SymbolID: TypeArg] = [:]
+                if let (symbol, arguments) = nominal(own), case .struct(let s) = program.symbols[symbol] {
+                    symbolFields = s.fields
+                    subst = program.rules.buildSubstitution(params: s.genericParams, args: arguments)
+                }
+                for f in fields {
+                    guard let fv = valFields[f.name] else { throw unsupported("this pattern", at: pat.span) }
+                    let type = symbolFields.first { $0.name == f.name }.map { program.rules.substitute($0.type, with: subst) }
+                    if !(try match(f.pattern, fv, type)) { return false }
+                }
+                return true
+            }
+        case .path(let path):
+            if case .enum(_, let vCase, let payloads) = held, payloads.isEmpty,
+               case .enumCase? = program.lowering.patternReferences[frame.fileID]?[patID] {
+                return vCase == path.parts.last
+            }
+        default:
+            break
+        }
+        throw unsupported("this pattern", at: pat.span)
     }
 
     // MARK: - Reflective `derive` Expansion (§10)
@@ -2424,8 +3061,9 @@ public final class ComptimeEvaluator {
     }
 
     private func resolveIntKind(from typeID: TypeID?) -> PrimitiveKind {
-        if let t = typeID, case .primitive(let p) = program.types[t], p.isInteger {
-            return p
+        if let t = typeID {
+            if case .optional(let inner) = program.types[t] { return resolveIntKind(from: inner) }
+            if case .primitive(let p) = program.types[t], p.isInteger { return p }
         }
         return .int
     }
@@ -2518,6 +3156,13 @@ public final class ComptimeEvaluator {
             hi = newHi
         }
         return (lo, hi)
+    }
+
+    /// The bytes of `b"…"` or `b'…'`, where `\xNN` is the byte itself.
+    private func decodeBytes(_ raw: String) -> [UInt8] {
+        decodeStringLiteral(raw).unicodeScalars.flatMap { scalar -> [UInt8] in
+            raw.contains("\\x") && scalar.value < 256 ? [UInt8(scalar.value)] : Array(String(scalar).utf8)
+        }
     }
 
     private func decodeStringLiteral(_ raw: String) -> String {

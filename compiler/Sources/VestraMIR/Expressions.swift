@@ -19,7 +19,7 @@ extension FunctionBuilder {
         return concrete(found)
     }
 
-    private func primitive(_ type: TypeID) -> PrimitiveKind? {
+    func primitive(_ type: TypeID) -> PrimitiveKind? {
         if case .primitive(let p) = types[type] { return p }
         return nil
     }
@@ -386,12 +386,11 @@ extension FunctionBuilder {
         case .closure:
             try lowerClosureLiteral(expr, into: destination)
 
-        // Run when the instance was checked (§10); nothing is left to do.
         case .comptimeBlock:
-            break
+            try lowerComptimeValue(expr, into: destination)
 
         case .comptimeExpr(let inner):
-            guard try lowerComptimeChoice(inner, into: destination) else { throw Unlowered(span: span, what: "this expression") }
+            if !(try lowerComptimeChoice(inner, into: destination)) { try lowerComptimeValue(expr, into: destination) }
 
         case .copy(let inner):
             if let place = try place(of: inner) {
@@ -536,23 +535,7 @@ extension FunctionBuilder {
             return
         }
         if let symbol, case .const = symbols[symbol], let value = lowering.evaluator.evaluateConst(symID: symbol) {
-            let constant: Constant?
-            switch value {
-            case .int(let v) where v.hi == 0 || v.hi == UInt64.max && types.isInteger(type): constant = .int(v.lo, type)
-            case .bool(let v): constant = .bool(v)
-            case .float32(let v): constant = .float(Double(Float(bitPattern: v)), type)
-            case .float64(let v): constant = .float(Double(bitPattern: v), type)
-            default: constant = nil
-            }
-            if let constant, constant != .unit {
-                if let destination { emit(.assign(destination, .use(.constant(constant))), node.span) }
-                return
-            }
-            // Each use is a fresh copy of the value (§4.3).
-            let id = try lowering.constantStorage(symbol, type, value, span: node.span)
-            let address = newLocal(.address(type, writable: false), .temporary, node.span)
-            emit(.assign(.local(address), .staticAddress(id)), node.span)
-            if let destination { emit(.assign(destination, .use(consumption(MIRPlace(.pointee(address))))), node.span) }
+            try store(value, of: type, as: symbol, into: destination, node.span)
             return
         }
         throw Unlowered(span: node.span, what: "this name")

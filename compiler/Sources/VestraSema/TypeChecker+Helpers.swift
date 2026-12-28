@@ -292,7 +292,7 @@ extension TypeChecker {
     /// Checks what the compiler runs. It reads no local of the code around it,
     /// and, not being run with that code, cannot leave it.
     func checkComptime(_ check: () -> TypeID) -> TypeID {
-        if isInComptimeContext { return check() }
+        if isInComptimeContext { return sealed("comptime", check) }
         let savedFloor = comptimeFloor
         comptimeFloor = scopes.count
         isInComptimeContext = true

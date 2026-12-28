@@ -398,7 +398,7 @@ public enum ComptimeValue: Equatable, Sendable {
     /// Compile-time `Range` (`a..<b` or `a..b`).
     case range(start: TargetInt, end: TargetInt, inclusive: Bool)
     /// Compile-time closure (e.g. passed to `Self.make({ f => ... })`).
-    case closure(fileID: FileID, params: [String], body: Block)
+    case closure(id: Int)
 }
 
 /// Simple value-semantic reference box for recursive `ComptimeValue` cases.

@@ -448,6 +448,16 @@ extension TypeChecker {
             }
             let still = types.intern(.assocType(base: newBase, protocolSym: pSym, name: name))
             return rules.projectionPins[still] ?? still
+        case .nominal(let symbol, let args) where !args.isEmpty:
+            // `Span[Self]`, `Result[Self, E]` and the like.
+            func replaced(_ type: TypeID) -> TypeID { replaceProtocolSelf(type, protoSelf: protoSelf, with: replacement) }
+            return types.intern(.nominal(symbol, args.map { arg in
+                switch arg {
+                case .type(let t): return .type(replaced(t))
+                case .errors(let members): return .errors(types.errorMembers(types.errorSet(members.map(replaced))))
+                default: return arg
+                }
+            }))
         case .errorSet(let members):
             return types.errorSet(members.map { replaceProtocolSelf($0, protoSelf: protoSelf, with: replacement) }) ?? types.neverType
         case .optional(let inner):
