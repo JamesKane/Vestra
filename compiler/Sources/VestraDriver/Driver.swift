@@ -2,6 +2,7 @@ import Foundation
 import VestraComptime
 import VestraCore
 import VestraDiagnostics
+import VestraFormat
 import VestraSema
 import VestraSyntax
 import VestraVIL
@@ -14,6 +15,7 @@ public struct DriverOptions: Sendable {
         case build
         case run
         case audit
+        case fmt
         case version
         case help
         case error(String)
@@ -41,6 +43,12 @@ public struct DriverOptions: Sendable {
     public var optimization: String? = nil
     /// What `audit` was asked for; empty asks for everything.
     public var reports: [AuditReport] = []
+    /// Options for `fmt`.
+    public var fmtCheck = false
+    public var fmtStdout = false
+    public var fmtStdin = false
+    public var fmtIndentWidth: Int = 4
+    public var fmtUseTabs = false
 
     public init(command: Command, libFiles: [String] = [], inputFiles: [String] = [], build: BuildInputs = BuildInputs()) {
         self.build = build
@@ -74,9 +82,52 @@ public enum Driver {
             return parseFileCommand(.audit, args: Array(args.dropFirst()))
         case "dump-vil":
             return parseFileCommand(.dumpVIL, args: Array(args.dropFirst()))
+        case "fmt":
+            return parseFmtCommand(args: Array(args.dropFirst()))
         default:
             return DriverOptions(command: .error("unknown command '\(first)'"))
         }
+    }
+
+    private static func parseFmtCommand(args: [String]) -> DriverOptions {
+        var options = DriverOptions(command: .fmt)
+        var i = 0
+        while i < args.count {
+            let arg = args[i]
+            switch arg {
+            case "--check":
+                options.fmtCheck = true
+                i += 1
+            case "--stdout":
+                options.fmtStdout = true
+                i += 1
+            case "--stdin", "-":
+                options.fmtStdin = true
+                i += 1
+            case "--tabs":
+                options.fmtUseTabs = true
+                i += 1
+            case "--indent":
+                guard i + 1 < args.count, let width = Int(args[i + 1]), width >= 1 else {
+                    return DriverOptions(command: .error("`--indent` requires a positive integer"))
+                }
+                options.fmtIndentWidth = width
+                i += 2
+            default:
+                if arg.hasPrefix("-") {
+                    return DriverOptions(command: .error("unknown option '\(arg)' for `fmt`"))
+                }
+                options.inputFiles.append(arg)
+                i += 1
+            }
+        }
+        if options.fmtStdin && !options.inputFiles.isEmpty {
+            return DriverOptions(command: .error("`fmt --stdin` does not take file paths"))
+        }
+        if options.fmtCheck && options.fmtStdout {
+            return DriverOptions(command: .error("`--check` and `--stdout` cannot be combined"))
+        }
+        return options
     }
 
     private static func parseFileCommand(_ cmd: DriverOptions.Command, args: [String]) -> DriverOptions {
@@ -221,6 +272,8 @@ public enum Driver {
             return Build(options: options).execute(run: false)
         case .run:
             return Build(options: options).execute(run: true)
+        case .fmt:
+            return runFmt(options: options)
         }
     }
 
@@ -240,6 +293,8 @@ public enum Driver {
           build --runtime-symbols [--target <name>]     List what the compiler may call that a program
                                                         does not name
           run [--panic <choice>] <file.vst>             Build a program and run it
+          fmt [--check | --stdout | --stdin] [--indent <N>] [--tabs] <file.vst>...
+                                                        Format Vestra source files
           version                                       Print compiler version
 
         A package, from its `Vestra.toml`:
@@ -350,6 +405,83 @@ public enum Driver {
             }
         }
         return asts
+    }
+
+    private static func runFmt(options: DriverOptions) -> Int32 {
+        let fmtOptions = FormatOptions(
+            indentWidth: options.fmtIndentWidth,
+            useTabs: options.fmtUseTabs
+        )
+
+        if options.fmtStdin {
+            let data = FileHandle.standardInput.readDataToEndOfFile()
+            let source = String(decoding: data, as: UTF8.self)
+            switch VestraFormatter.format(source, path: "<stdin>", options: fmtOptions) {
+            case .syntaxError(let diags):
+                let sources = SourceManager()
+                sources.addFile(path: "<stdin>", content: source)
+                let engine = DiagnosticEngine()
+                for d in diags { engine.emit(d) }
+                fputs(engine.renderAll(using: sources) + "\n", stderr)
+                return 1
+            case .formatted(let formatted):
+                if options.fmtCheck {
+                    return formatted == source ? 0 : 1
+                }
+                print(formatted, terminator: "")
+                return 0
+            }
+        }
+
+        if options.inputFiles.isEmpty {
+            fputs("error[cli]: no input files provided to `vestrac fmt` (pass file paths or `--stdin`)\n", stderr)
+            return 2
+        }
+
+        var needsFormatting = false
+        var hadError = false
+
+        for path in options.inputFiles {
+            let normalized = URL(fileURLWithPath: path).standardizedFileURL.path
+            let source: String
+            do {
+                source = try String(contentsOfFile: normalized, encoding: .utf8)
+            } catch {
+                fputs("error[io-error]: could not read file '\(path)': \(error.localizedDescription)\n", stderr)
+                hadError = true
+                continue
+            }
+
+            switch VestraFormatter.format(source, path: normalized, options: fmtOptions) {
+            case .syntaxError(let diags):
+                let sources = SourceManager()
+                sources.addFile(path: normalized, content: source)
+                let engine = DiagnosticEngine()
+                for d in diags { engine.emit(d) }
+                fputs(engine.renderAll(using: sources) + "\n", stderr)
+                hadError = true
+
+            case .formatted(let formatted):
+                if options.fmtStdout {
+                    print(formatted, terminator: "")
+                } else if options.fmtCheck {
+                    if formatted != source {
+                        print(path)
+                        needsFormatting = true
+                    }
+                } else if formatted != source {
+                    do {
+                        try formatted.write(toFile: normalized, atomically: true, encoding: .utf8)
+                    } catch {
+                        fputs("error[io-error]: could not write file '\(path)': \(error.localizedDescription)\n", stderr)
+                        hadError = true
+                    }
+                }
+            }
+        }
+
+        if hadError { return 1 }
+        return needsFormatting ? 1 : 0
     }
 
     private static func runDumpAST(options: DriverOptions) -> Int32 {

@@ -58,9 +58,12 @@ let package = Package(
     ],
     products: [
         .executable(name: "vestrac", targets: ["vestrac"]),
+        .executable(name: "vestra-lsp", targets: ["vestra-lsp"]),
         .library(name: "VestraCore", targets: ["VestraCore"]),
         .library(name: "VestraDiagnostics", targets: ["VestraDiagnostics"]),
         .library(name: "VestraSyntax", targets: ["VestraSyntax"]),
+        .library(name: "VestraFormat", targets: ["VestraFormat"]),
+        .library(name: "VestraLSP", targets: ["VestraLSP"]),
         .library(name: "VestraSema", targets: ["VestraSema"]),
         .library(name: "VestraComptime", targets: ["VestraComptime"]),
         .library(name: "VestraVIL", targets: ["VestraVIL"]),
@@ -83,6 +86,18 @@ let package = Package(
         .target(
             name: "VestraSyntax",
             dependencies: ["VestraCore", "VestraDiagnostics"]
+        ),
+        .target(
+            name: "VestraFormat",
+            dependencies: ["VestraCore", "VestraDiagnostics", "VestraSyntax"]
+        ),
+        .target(
+            name: "VestraLSP",
+            dependencies: ["VestraCore", "VestraDiagnostics", "VestraSyntax", "VestraFormat"]
+        ),
+        .executableTarget(
+            name: "vestra-lsp",
+            dependencies: ["VestraLSP"]
         ),
         .target(
             name: "VestraSema",
@@ -113,6 +128,7 @@ let package = Package(
                 "VestraCore",
                 "VestraDiagnostics",
                 "VestraSyntax",
+                "VestraFormat",
                 "VestraSema",
                 "VestraComptime",
                 "VestraVIL",
@@ -133,6 +149,14 @@ let package = Package(
         .testTarget(
             name: "VestraSyntaxTests",
             dependencies: ["VestraCore", "VestraDiagnostics", "VestraSyntax"]
+        ),
+        .testTarget(
+            name: "VestraFormatTests",
+            dependencies: ["VestraCore", "VestraDiagnostics", "VestraSyntax", "VestraFormat"]
+        ),
+        .testTarget(
+            name: "VestraLSPTests",
+            dependencies: ["VestraCore", "VestraDiagnostics", "VestraSyntax", "VestraFormat", "VestraLSP"]
         ),
         .testTarget(
             name: "VestraSemaTests",

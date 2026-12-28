@@ -29,9 +29,42 @@ swift run vestrac check <program.vst>
 swift run vestrac build -o prog <program.vst>
 swift run vestrac run <program.vst>
 swift run vestrac audit <program.vst>
+swift run vestrac fmt <program.vst>
 ```
 
-It also supports package manifests (`--package <dir>`), `--target <name>`, `--release`, `dump-ast`, `dump-vil`, `--emit-mir`, `--emit-llvm`, and `--emit-object`.
+It also supports package manifests (`--package <dir>`), `--target <name>`, `--release`, `dump-ast`, `dump-vil`, `fmt` (`--check`, `--stdout`, `--stdin`, `--indent <N>`, `--tabs`), `--emit-mir`, `--emit-llvm`, and `--emit-object`.
+
+### Language Server (`vestra-lsp`) & Zed Formatting
+
+`compiler/` also builds a standalone `vestra-lsp` executable (without linking LLVM) providing `textDocument/formatting`, `textDocument/rangeFormatting`, and live syntax diagnostics (`textDocument/publishDiagnostics`):
+
+```sh
+cd compiler
+swift build -c release --product vestra-lsp
+```
+
+To format `.vst` files in Zed using `vestra-lsp`, point your Zed Vestra language server configuration (in `~/.config/zed/settings.json` or a Vestra Zed extension) at the built `vestra-lsp` binary:
+
+```json
+{
+  "lsp": {
+    "vestra-lsp": {
+      "binary": {
+        "path": "/path/to/Vestra2/compiler/.build/release/vestra-lsp"
+      }
+    }
+  },
+  "languages": {
+    "Vestra": {
+      "language_servers": ["vestra-lsp"],
+      "formatter": "language_server",
+      "format_on_save": "on",
+      "tab_size": 4,
+      "hard_tabs": false
+    }
+  }
+}
+```
 
 To run the unit, conformance, and end-to-end test suites from the repository root:
 
