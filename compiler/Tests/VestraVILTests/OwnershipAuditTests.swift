@@ -550,3 +550,16 @@ extension OwnershipAuditTests {
         }
     }
 }
+
+extension OwnershipAuditTests {
+    @Test("What a read loop binding reaches through its view outlives the binding")
+    func viewThroughALoopBinding() {
+        let base = "func say(_ x: Int) {}\nfunc f(_ a: inout [3]MutSpan[Span[Int]]) { var x: [1]Int = [1]\n var v = a[0][0]\n for e in a { v = Span.of(e[0][0]) }\n "
+        #expect(accepted(base + "say(v[0]) }"))
+        #expect(!accepted(base + "a[0][0] = Span.of(x[0])\n say(v[0]) }"))
+        let local = "func say(_ x: Int) {}\nfunc f() { var y: [1]Int = [1]\n var v = Span.of(y[0])\n "
+        let loop = "var x: [1]Int = [1]\n var a: [1]MutSpan[Int] = [MutSpan.of(&x[0])]\n for e in a { v = Span.of(e[0]) }\n "
+        #expect(!accepted(local + loop + "a[0][0] = 4\n say(v[0]) }"))
+        #expect(!accepted(local + "if true { " + loop + "}\n say(v[0]) }"))
+    }
+}

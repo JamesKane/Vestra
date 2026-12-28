@@ -229,7 +229,13 @@ struct LoanAnalysis {
         var bound: Set<Held> = []
         // What is reached through a `Span` is copied out of its view, not borrowed from the `Span`.
         if !reachesThroughSpan(p) {
-            bound.insert(Held(source: .place(p), access: mode))
+            // What a read binding reaches through a view it holds is no storage
+            // of the binding's: it is kept alive by what the binding borrows.
+            if case .borrowedPattern(let source?) = root.kind, goesThroughView(p) {
+                bound.formUnion(held(source, mode))
+            } else {
+                bound.insert(Held(source: .place(p), access: mode))
+            }
         }
         // A field that can hold no view is borrowed without what its struct views (§5.4).
         let plainField = !p.projections.isEmpty && !goesThroughView(p)
