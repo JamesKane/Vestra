@@ -31,17 +31,19 @@ struct Holder {
     var after: UInt8
 }
 
-func main() -> Int32 {
-    var h = Holder(reg: Reg(a: 1, b: 2, f: true, mode: .write, wide: 5000, s: -3, long: 0x1_2345_6789, tail: 200), after: 99)
+func first(_ h: Holder) -> Int32 {
     if h.reg.a != 1 || h.reg.b != 2 || !h.reg.f || h.reg.wide != 5000 { return 1 }
     if h.reg.s != -3 || h.reg.long != 0x1_2345_6789 || h.reg.tail != 200 || h.after != 99 { return 2 }
-    h.reg.a = v(7)
-    h.reg.mode = .both
-    h.reg.s = n(-8)
-    h.reg.wide = 8191
-    h.reg.f = false
+    return 0
+}
+
+func second(_ h: Holder) -> Int32 {
     if h.reg.a != 7 || h.reg.b != 2 || h.reg.f || h.reg.wide != 8191 || h.reg.s != -8 { return 3 }
     if h.reg.long != 0x1_2345_6789 || h.reg.tail != 200 { return 4 }
+    return 0
+}
+
+func third(_ h: inout Holder) -> Int32 {
     h.reg.b += v(3)
     h.reg.s &= n(3)
     if h.reg.b != 5 || h.reg.s != 0 { return 5 }
@@ -52,6 +54,21 @@ func main() -> Int32 {
     var r = h.reg
     r.a = v(0)
     if h.reg.a != 7 || r.a != 0 || r.b != 5 { return 7 }
+    return 0
+}
+
+func main() -> Int32 {
+    var h = Holder(
+        reg: Reg(a: 1, b: 2, f: true, mode: .write, wide: 5000, s: -3, long: 0x1_2345_6789, tail: 200), after: 99)
+    if first(h) != 0 { return first(h) }
+    h.reg.a = v(7)
+    h.reg.mode = .both
+    h.reg.s = n(-8)
+    h.reg.wide = 8191
+    h.reg.f = false
+    if second(h) != 0 { return second(h) }
+    let after = third(&h)
+    if after != 0 { return after }
     // Safety: putchar only writes a byte.
     with Extern {
         _ = putchar(111)
