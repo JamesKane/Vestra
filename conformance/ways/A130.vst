@@ -1,0 +1,15 @@
+// A130: initialize every field of a union
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+@repr(union) struct Word {
+    var whole: UInt32
+    var half: UInt16
+}
+
+func make() -> Word {
+    Word(half: 1) // @ok
+    Word(whole: 1, half: 1) // @bad
+}
+
+public func caseBody() { _ = make() }
