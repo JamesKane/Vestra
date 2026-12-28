@@ -1,0 +1,43 @@
+// Multi-line string literals (§4.4), in values and in `asm` templates.
+// exit: 0
+module multiline
+
+const HELP: StrConst = """
+    say "hi"
+      indented\ttab
+
+    {braces} \""" end
+    """
+
+func main() -> Int32 {
+    let want: StrConst = "say \"hi\"\n  indented\ttab\n\n{braces} \"\"\" end"
+    if HELP.count != want.count { return 1 }
+    let a = HELP.bytes()
+    let b = want.bytes()
+    for i in 0..<a.count { if a.get(i) != b.get(i) { return 2 } }
+    let empty: Str = """
+        """
+    if empty.count != 0 { return 3 }
+    if fromAsm() != 42 { return 4 }
+    0
+}
+
+@when(cfg.arch == .aarch64)
+func fromAsm() -> UInt64 {
+    var x: UInt64 = 0
+    // Safety: moves a constant through registers.
+    with Asm {
+        asm(out: [r: &x]) {
+            """
+            mov {r}, #40
+            cbz {r}, 1f
+            add {r}, {r}, #2
+            1:
+            """
+        }
+    }
+    x
+}
+
+@when(cfg.arch != .aarch64)
+func fromAsm() -> UInt64 { 42 }

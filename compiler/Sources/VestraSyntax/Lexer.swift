@@ -154,8 +154,13 @@ public struct Lexer {
 
             // String literal
             if b == 0x22 { // '"'
-                pos += 1
-                lexQuotedString(start: start, quote: 0x22, isByte: false, isChar: false)
+                if peek(1) == 0x22 && peek(2) == 0x22 {
+                    pos += 3
+                    lexMultilineString(start: start)
+                } else {
+                    pos += 1
+                    lexQuotedString(start: start, quote: 0x22, isByte: false, isChar: false)
+                }
                 return Token(kind: .stringLiteral, span: span(from: start, to: pos), hasLeadingNewline: sawNewline, leadingSafetyComment: safetyComment)
             }
 
@@ -405,6 +410,63 @@ public struct Lexer {
             isChar ? "unterminated byte-character literal" : "unterminated string literal",
             at: span(from: start, to: pos)
         )
+    }
+
+    /// §4.4: `"""`, the lines of the string, and `"""` alone on its line.
+    private mutating func lexMultilineString(start: Int) {
+        while peek() == 0x20 || peek() == 0x09 || peek() == 0x0D { pos += 1 }
+        if !isAtEnd && peek() != 0x0A {
+            diagnostics.error(.syntax, "the text of a `\"\"\"` string starts on the next line", at: span(from: start, to: pos + 1))
+        }
+        while !isAtEnd {
+            if peek() == 0x22 && peek(1) == 0x22 && peek(2) == 0x22 {
+                pos += 3
+                checkUTF8(start: start)
+                if Self.singleLine(multiline: bytes[start..<pos]) == nil {
+                    diagnostics.error(
+                        .syntax,
+                        "the closing `\"\"\"` stands alone on its line, and each line starts with the indentation before it",
+                        at: span(from: start, to: pos))
+                }
+                return
+            }
+            if peek() == 0x5C { // '\'
+                lexEscapeSequence(isByte: false)
+            } else {
+                pos += 1
+            }
+        }
+        diagnostics.error(.syntax, "unterminated string literal", at: span(from: start, to: pos))
+    }
+
+    /// The ordinary literal that means what the `"""` literal `raw` does: its
+    /// lines less the indentation of the closing delimiter, with a newline
+    /// between each two. `nil` if it is not laid out as one.
+    static func singleLine(multiline raw: ArraySlice<UInt8>) -> String? {
+        var lines = raw.dropFirst(3).dropLast(3).split(separator: 0x0A, omittingEmptySubsequences: false)
+        func isBlank(_ line: ArraySlice<UInt8>) -> Bool {
+            line.allSatisfy { $0 == 0x20 || $0 == 0x09 || $0 == 0x0D }
+        }
+        guard lines.count >= 2, let opening = lines.first, isBlank(opening),
+              let margin = lines.last, isBlank(margin) else { return nil }
+        lines.removeFirst()
+        lines.removeLast()
+        var text: [UInt8] = [0x22]
+        for (index, written) in lines.enumerated() {
+            if index > 0 { text += [0x5C, 0x6E] } // \n
+            // The `\r` of a CRLF line ending is not part of the line.
+            let line = written.last == 0x0D ? written.dropLast() : written
+            if isBlank(line) { continue }
+            guard line.starts(with: margin) else { return nil }
+            var escaped = false
+            for byte in line.dropFirst(margin.count) {
+                if byte == 0x22 && !escaped { text.append(0x5C) }
+                escaped = !escaped && byte == 0x5C
+                text.append(byte)
+            }
+        }
+        text.append(0x22)
+        return String(decoding: text, as: UTF8.self)
     }
 
     /// §4.4: a string literal is UTF-8, which `\x` escapes can break.

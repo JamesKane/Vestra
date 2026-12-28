@@ -397,6 +397,40 @@ struct SpikeBacklogTests {
         #expect(diags.diagnostics.contains(where: { $0.message.contains("overflow") }))
     }
 
+    // MARK: - Multi-line string literals
+
+    @Test("a `\"\"\"` string is its lines less the closing delimiter's indentation", arguments: [
+        ("\n    a\n      b\n    ", "a\\n  b"),
+        ("\r\n    a\r\n\r\n    b\r\n    ", "a\\n\\nb"),
+        ("\n\ta \"q\" \\t\n\t", "a \\\"q\\\" \\t"),
+        ("\n    ", ""),
+    ])
+    func multilineStringText(_ body: String, expected: String) {
+        let source = "module m\nconst S: StrConst = \"\"\"\(body)\"\"\"\n"
+        let sources = SourceManager()
+        let diagnostics = DiagnosticEngine()
+        let file = sources.addFile(path: "test.vst", content: source)
+        let ast = Parser.parse(file: sources.file(for: file), diagnostics: diagnostics)
+        #expect(!diagnostics.hasErrors)
+        let found = ast.declarations.compactMap { id -> String? in
+            guard case .const(let c) = ast.arena[id].kind,
+                  case .stringLiteral(let text) = ast.arena[c.value].kind else { return nil }
+            return text
+        }
+        #expect(found == ["\"\(expected)\""])
+    }
+
+    @Test("a badly laid out `\"\"\"` string is rejected", arguments: [
+        "\"\"\"x\n\"\"\"",
+        "\"\"\"\n  x\"\"\"",
+        "\"\"\"\n  x\n    \"\"\"",
+        "\"\"\"\n  x\n",
+    ])
+    func multilineStringLayout(_ literal: String) {
+        let (diags, _) = check("module m\nconst S: StrConst = \(literal)\n")
+        #expect(diags.hasErrors)
+    }
+
     // MARK: - P1 #11: Exclusivity message distinguishes `inout` call from read
 
     @Test("P1 #11: exclusivity diagnostic says 'was changed' for an inout call while viewed")

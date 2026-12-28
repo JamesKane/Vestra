@@ -56,7 +56,13 @@ public struct Parser {
     private func text(of token: Token) -> String {
         let start = Int(token.span.start)
         let end = Int(token.span.end)
-        return String(decoding: file.bytes[start..<end], as: UTF8.self)
+        let raw = file.bytes[start..<end]
+        // A `"""` literal is read as the ordinary one that means the same (§4.4).
+        if token.kind == .stringLiteral && raw.starts(with: [0x22, 0x22, 0x22]),
+           let line = Lexer.singleLine(multiline: raw[...]) {
+            return line
+        }
+        return String(decoding: raw, as: UTF8.self)
     }
 
     private func isContextual(_ word: String, at offset: Int = 0) -> Bool {

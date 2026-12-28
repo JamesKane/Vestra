@@ -107,6 +107,29 @@ Vestra does not bake a heap-allocated `String` into the language:
 - `b"PING"` is a fixed byte array `[4]UInt8`; `b'A'` is a `UInt8`.
 - Growable heap `String`s live in the standard library so bare-metal code never pays for them.
 
+For text over several lines, use `"""`. The indentation of the closing `"""` is removed from each line:
+
+```vestra
+let usage: StrConst = """
+    usage: tool [file]
+      -h  this help
+    """
+```
+
+The same works in `asm`, so a block of instructions needs no quotes on each line:
+
+```vestra
+with Asm {
+    asm {
+        """
+        wfe
+        ret
+        """
+    }
+}
+```
+
+
 ---
 
 ## 3. Structs, Enums, and Pattern Matching

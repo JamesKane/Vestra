@@ -135,6 +135,7 @@ Vestra has **no owned `String` type and no heap-allocating string interpolation 
 
 - A string literal `"..."` has type **`StrConst`**: an immutable, UTF-8-validated view over bytes in static storage. `StrConst` is `Trivial` and escapes freely, so it can be a struct field (`struct Err { let msg: StrConst }`), a `const` or a return value.
 - **`Str`** is the non-escapable UTF-8 view (§5.4) over any bytes. A literal adopts `Str` where the context expects one, and `c.str()` views a `StrConst` as a `Str`.
+- A **multi-line** literal opens with `"""` at the end of a line and closes with `"""` alone on a later one. Its text is the lines between them, with a newline between each two and none after the last. The spaces and tabs before the closing delimiter are removed from the start of every line; a line that does not start with them is an error, and a blank line is empty. Escapes are read as in `"..."`, and `"` needs none, though three in a row are written `\"""`. It is a `STRING` wherever the grammar has one, so it may be an `asm` template, where one literal then holds several instructions.
 - A byte-string literal `b"..."` has type `[N]UInt8`.
 - A byte-char literal `b'x'` has type `UInt8`.
 - `Str` and `StrConst` expose `bytes() -> Span[UInt8]` and `count: Int`. Owned growable `String`, formatting (`Display`/`Sink`), and Unicode scalar iteration live in the standard library.
@@ -1514,6 +1515,7 @@ FLOAT       ::= DIGIT (DIGIT|'_')* '.' DIGIT (DIGIT|'_')* EXP?
               | DIGIT (DIGIT|'_')* EXP
 ESCAPE      ::= '\' ('n' | 'r' | 't' | '0' | '\' | '"' | "'" | 'x' HEX HEX | 'u{' HEX+ '}')
 STRING      ::= '"'  ( CHAR | ESCAPE )* '"'
+              | '"""' NEWLINE ( CHAR | ESCAPE | NEWLINE )* NEWLINE '"""'     (* §4.4 *)
 BYTESTRING  ::= 'b"' ( BYTE | ESCAPE )* '"'
 BYTECHAR    ::= "b'" ( BYTE | ESCAPE ) "'"
 COMMENT     ::= '//' (* any scalars up to the line end *)
@@ -1729,7 +1731,7 @@ For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm
 
 ## 16. Open questions
 
-**Feature freeze (2026-12-26).** No feature is added until the text has been reviewed again and `conformance/effects/` has been checked against it. Corrections and removals continue. Two exceptions were made on 2026-12-27, after five kernel spikes had no safe way to write either: repeat literals of values that are not copied (§11), and `dividingChecked` and `remainderChecked` (§4.1). The pattern `p?` followed the same day (§9), then a declaration for `shuffle` (§11) and doubled braces in `asm` templates (§12.3). Dynamic linking is not frozen: it must be added (below). On 2026-12-28, after the VectraOS spikes, a further exception was made for `slice` and `Span.split(at:)` (§5.3), since safe code could not take part of a span. It has not been independently reviewed, and it is not in the models of `proofs/`. A warning was also removed (§8.1).
+**Feature freeze (2026-12-26).** No feature is added until the text has been reviewed again and `conformance/effects/` has been checked against it. Corrections and removals continue. Two exceptions were made on 2026-12-27, after five kernel spikes had no safe way to write either: repeat literals of values that are not copied (§11), and `dividingChecked` and `remainderChecked` (§4.1). The pattern `p?` followed the same day (§9), then a declaration for `shuffle` (§11) and doubled braces in `asm` templates (§12.3). Dynamic linking is not frozen: it must be added (below). On 2026-12-28, after the VectraOS spikes, a further exception was made for `slice` and `Span.split(at:)` (§5.3), since safe code could not take part of a span. It has not been independently reviewed, and it is not in the models of `proofs/`. A warning was also removed (§8.1). On the same day the owner added multi-line string literals (§4.4), so that a block of assembly needs no quotes on each line.
 
 **Open.** Each needs a decision, and those marked † wait for the core calculus below.
 
