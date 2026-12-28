@@ -30,6 +30,8 @@ This roadmap sequences `vestrac` into **8 incremental phases**. A core goal is t
 
 ### Where to start
 
+The bugs that the VectraOS spikes found come first: [11-spike-backlog.md](11-spike-backlog.md). After them:
+
 1. Review the wording named above, now that fibers can be run to test it.
 2. Run Linux programs, when the owner takes that up.
 3. Ask the owner about dynamic linking.

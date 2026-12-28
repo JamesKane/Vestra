@@ -16,6 +16,7 @@ This directory contains the architecture, high-level component design, and imple
 | [08-package-manifest.md](08-package-manifest.md) | A design draft for the package manifest `Vestra.toml` (SPEC §13), with examples and the four decisions made on 2026-12-27. |
 | [09-backend.md](09-backend.md) | The design of code generation (Phases 6 and 7): the executable IR (MIR), destruction, traps, the Tier V ABI, what Sema must export, and the steps with their exit criteria. |
 | [10-fibers.md](10-fibers.md) | Fibers in code generation: the stack layout, the context switch, calls from suspending functions, stack needs and budgets, and the run tests. |
+| [11-spike-backlog.md](11-spike-backlog.md) | The prioritized backlog from the VectraOS spikes of 2026-12-28: compiler bugs, diagnostics, and the requests that need the owner's decision. |
 
 ## Reference Specifications
 

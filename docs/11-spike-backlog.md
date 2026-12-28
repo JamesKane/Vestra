@@ -1,0 +1,54 @@
+# 11. Backlog from the VectraOS spikes (2026-12-28)
+
+This orders the work that answers `../VectraOS-workspace/VectraOS-Vestra/FINDINGS.md`. The paths to spikes and probes below are relative to that folder.
+
+**Checked at `1bc30fe`, with a release build.** All five spike packages pass `check --all-targets` and run in debug and release. All seven bugs reproduce as reported, and the negative probes are rejected. The checks behind the findings also showed three gaps that the findings do not list (N1 to N3).
+
+**Order:** by what a multi-module OS program cannot do today, then by how small the fix is.
+
+## P0: compiler bugs (no freeze question)
+
+None of these adds a feature. Each makes the compiler do what SPEC already says.
+
+| # | Item | Source | Done when |
+|---|---|---|---|
+| 1 | **A build-and-run test for every compiler-known member**, and for its `@nopanic` flag. `check` accepts a call that `build` refuses in #3, #4, N1 and N2, and the run tests never call `from(raw:)`, `withElement`, `withMutElement` or `T.bitWidth`. Do it first: it may find more. | root cause | A list of members, each with a run test; a new member without one fails the run |
+| 2 | **`Span.loadAs` is `@nopanic`.** It returns `T?` and never traps. One flag in `VestraSema/TypeChecker+Members.swift`. | Bug 5 | `bug5_loadas_nopanic.vst` passes |
+| 3 | **A capability named through its module** (`using mod.Cap`): mutation through `inout` in Sema, and any use in code generation. Today a capability works across modules only through wrapper functions. | Bugs 4, 6 | Both probes build and run, for `read` and `inout`, protocol and `capability struct` |
+| 4 | **`withElement` and `withMutElement` in code generation.** `withMutElement` is the only safe, non-trapping write to an index of a `MutSpan`. | Bug 7 | `bug7_with_element.vst` runs; also with a move-only element and a throwing closure |
+| 5 | **`E.from(raw:)`**, at run time and in `comptime`. §4.2 sends users to it, so today they write a `match` by hand. | Bug 3 | Both probes pass, for exhaustive and non-exhaustive enums and signed and 128-bit raw types |
+| 6 | **A qualified constant as a `const` generic argument** in a type: `lock.RANK_LEAF`, and `T.Z` of a type, which fails even in its own module. | Bug 2, wider | `probe2d_const_name.vst` passes, and `W[T.Z]`, `W[mod.T.Z]` |
+| 7 | **A method `where` clause sees the type's `const` parameters.** It fails when the method has a `const` parameter of its own; `where R > 0` alone works. | Bug 1 | `bug1_struct_const_where.vst` passes; the same in an extension and an enum |
+| 8 | **`T.bitWidth` at run time.** `let w = UInt8.bitWidth` checks and does not build. A module `const` of it works, and so does `T.min`. | N1 (new) | Runs for every integer type |
+| 9 | **`r.mapError({ e => e })`** checks and fails with ``code generation does not yet handle the capability `C` here``. A closure that wraps the error works. | N2 (new) | Builds and runs |
+| 10 | **`t.str` without a call** checks and fails with `does not yet handle this name`. Decide whether it is a function value or an error. | N3 (new) | `check` and `build` agree |
+
+With each fix, its probe moves into `compiler/RunTests/` or `conformance/`. The negative probes (rank inversion, forged `Rights`, leaked reservation, forgotten reply, drop under a lock) are worth keeping too: they are good rejection tests written by a user.
+
+## P1: diagnostics, tools and documentation (no freeze question)
+
+| # | Item | Notes |
+|---|---|---|
+| 11 | `[exclusivity]` says "was read" where the use is an `inout` call | `probe1c_neg2.vst` |
+| 12 | Better message for a bare `{ ... }` used as a scope, and for `do` without `catch` | The message only, not a new block form |
+| 13 | Recovery from a `match` arm with two statements and no braces | Reported as about 187 KB of errors. **Not reproduced:** two tries gave 1 and 5 errors. Needs the reporter's input |
+| 14 | `audit --target` marks or leaves out declarations that `@when` removes for that target | Reproduced |
+| 15 | PRIMER: `match inout` needs `case .x(inout n)`, unlike `if inout` and `for inout` | §4 documents only the bare name |
+| 16 | PRIMER: the two ways to write a guard over its owner (callback, or a pointer in a `linear nonescaping` struct), and what a kept `.pointer` obliges a library to do | The pointer form holds: writing, moving or returning past a live guard is rejected. A `MutPtr` in an escapable struct is accepted, by design: only using it needs `RawMemory` |
+| 17 | Dead-code warnings at `VestraSyntax/AST.swift:929-945` | Housekeeping |
+
+## P2: needs the owner's decision (feature freeze)
+
+| # | Request | Evidence | Recommendation |
+|---|---|---|---|
+| D1 | `Span.slice`, `MutSpan.slice` returning `Optional`, and `Span.split(at:)` | Safe code cannot take a subslice. The ring spike wrote its own under `RawMemory`, which puts unsafe code in every parser and framer | **Make an exception.** It has the largest effect on how much code must be unsafe |
+| D2 | `swap(&a, &b)` or `replace(&place, with:)` for move-only and `linear` places | A state array must be `[N]State?` even when `State` has an empty case | **Make an exception** after D1, if the checker can state the rule simply |
+| D3 | `&+=`, `&-=` | 8 uses of `x = x &+ 1` in the ring. Declined once under the freeze | Wait for the freeze to end. It is only spelling |
+| D4 | No `[unused-capability]` warning for a capability that carries authority and no data | `using Unlocked` warns unless the body writes `_ = Unlocked.marker`, though PRIMER §8 recommends such tokens | **Correct it** for a `capability struct`, and say so in §8.1: the warning pushes users to write a dummy line |
+| D5 | Raw-value enums conform to `Eq` without `derive` | Surprised a C and Swift reader | No. Conformances stay written |
+| D6 | Hand-over-hand (non-LIFO) lock release | Guards force LIFO order | No language change. A library combinator, if a real lock needs it |
+
+## What this does not cover
+
+- The open items of [03-roadmap.md](03-roadmap.md) §3.0 stand, among them the independent review of the latest SPEC wording and the Linux run.
+- **Dynamic linking has less to drive it.** VectraOS decided to be written in C23 (its open decision 46) and to drop in-process hot reload (47). SPEC §13.5 was written for that reload. Ask before building any of §13.
