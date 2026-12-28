@@ -175,11 +175,17 @@ extension TypeChecker {
         }
         var next = Wide()
         var used: Set<Wide> = []
+        var wrong = false
+        // A tag is a word: a larger value would be replaced by another, and a
+        // negative one is not extended to 128 bits.
+        var unheld: SourceSpan?
         for case .case(let c) in e.members {
             let value = c.rawValue.flatMap(literal) ?? next
             if !c.payloads.isEmpty {
                 diagnostics.error(.typeMismatch, "a case of an enum with a raw type carries no payload", at: c.span)
             }
+            wrong = wrong || !value.fits(signed: signed) || used.contains(value)
+            if unheld == nil && (value.negative || value.high != 0 || value.low > UInt64(Int64.max)) { unheld = c.span }
             if !value.fits(signed: signed) {
                 diagnostics.error(.typeMismatch, "the raw value of `\(c.name)` does not fit `\(name)`", at: c.span)
             }
@@ -187,6 +193,9 @@ extension TypeChecker {
                 diagnostics.error(.typeMismatch, "two cases of `\(e.name)` have the same raw value", at: c.span)
             }
             next = value.next
+        }
+        if !wrong, let unheld {
+            diagnostics.error(.unimplemented, "a 128-bit raw value that is negative or does not fit 63 bits", at: unheld)
         }
     }
 

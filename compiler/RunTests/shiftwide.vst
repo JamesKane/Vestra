@@ -1,0 +1,10 @@
+// A 128-bit shift amount is tested whole (§9.1).
+// trap: 9
+module shiftwide
+
+func amount() -> UInt128 { (1 << 64) + 1 }
+
+func main() {
+    let x: UInt128 = 1
+    _ = x << amount()
+}

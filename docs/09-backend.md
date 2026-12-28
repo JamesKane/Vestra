@@ -450,3 +450,5 @@ What remains:
 - **Dynamic linking** (§13.1, §13.3–§13.5) is not started.
 - **Compile-time floats** use the host's arithmetic, not a software IEEE one (§10).
 - **Open in the specification:** what `.min()` and `.max()` of float lanes give for NaN and signed zero (built as IEEE 754 `minimum` and `maximum`), and of `[0]T` (refused); and `select` is declared for any `T` but lowered only for numbers and `Bool`.
+
+- A 128-bit enum raw value that is negative or above 2^63-1 is reported unimplemented.

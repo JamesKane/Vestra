@@ -622,8 +622,9 @@ extension FunctionBuilder {
                 }
             case .shl, .shr:
                 guard !trapRules.cannotTrap(op, by: operand, of: type) else { break }
-                // A negative amount is a large unsigned one.
-                let word = types.intern(.primitive(.uint64))
+                // A negative amount is a large unsigned one. The amount may
+                // have 128 bits, so none are dropped before the test.
+                let word = types.intern(.primitive(.uint128))
                 let amount = scratch(word, span)
                 emit(.assign(.local(amount), .convert(b, word, saturating: false)), span)
                 try check(.binary(.lt, .copy(.local(amount)), .constant(.int(UInt64(width), word)), mode: .wrapping), expected: true, .shiftRange, span)
