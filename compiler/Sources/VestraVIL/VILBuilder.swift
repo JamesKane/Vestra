@@ -2190,10 +2190,12 @@ private final class FnLowerCtx {
             // If this argument is a closure, emit borrows for every outer place it captures! (§5.6, A6)
             if case .closure = ast.arena[arg.expr].kind, builder.program.types.closureInfo(exprType(arg.expr)) == nil,
                let nested = fn.nestedClosures.last {
-                for cap in nested.capturedOuterAccesses {
-                    if let outerLocal = lookupLocal(cap.outerName) {
+                // Each place the body names, not the whole variable (§7.4).
+                let borrowed = Set(nested.capturedOuterAccesses.map(\.outerName))
+                for access in captureLog(nested) where borrowed.contains(access.name) {
+                    if let outerLocal = lookupLocal(access.name) {
                         let b = freshBorrow()
-                        emit(.beginBorrow(b, Place(root: outerLocal), mode: cap.mode, span: arg.span))
+                        emit(.beginBorrow(b, Place(root: outerLocal, projections: access.projections), mode: access.mode, span: arg.span))
                         activeBorrows.append(b)
                     }
                 }

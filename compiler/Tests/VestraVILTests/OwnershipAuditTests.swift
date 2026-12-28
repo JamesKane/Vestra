@@ -563,3 +563,12 @@ extension OwnershipAuditTests {
         #expect(!accepted(local + "if true { " + loop + "}\n say(v[0]) }"))
     }
 }
+
+extension OwnershipAuditTests {
+    @Test("A closure captures the place it names, not the whole variable (§7.4)")
+    func capturedPlace() {
+        let base = "nonescaping struct X { var r: Span[Int]\n var m: MutSpan[Span[Int]] }\nfunc say(_ x: Int) {}\nfunc run(_ x: sink X, _ f: nonescaping () -> Unit) { f() }\n"
+        #expect(accepted(base + "func f(_ a: sink X, _ b: Span[Int]) { run(X(r: b, m: a.m), { say(a.r[0]) }) }"))
+        #expect(!accepted(base + "func f(_ a: sink X, _ b: Span[Int]) { run(X(r: b, m: a.m), { say(a.m[0][0]) }) }"))
+    }
+}
