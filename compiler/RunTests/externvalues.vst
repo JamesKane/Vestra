@@ -1,0 +1,39 @@
+// stdout: 5
+// stdout: 9
+// stdout: 11
+// stdout: 13
+module externvalues
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+// Safety: the C library's `abs` takes and returns an int.
+@extern("C") func abs(_ x: Int32) -> Int32
+func twice(_ f: @extern("C") fn(Int32) using Extern -> Int32, _ x: Int32) using Extern -> Int32 { f(f(x)) }
+struct Ops { let op: @extern("C") fn(Int32) using Extern -> Int32 }
+func main() {
+    // Safety: `abs` reads no memory.
+    with Extern {
+        line(abs(-5).to[Int]())
+        let f: @extern("C") fn(Int32) using Extern -> Int32 = abs
+        line(f(-9).to[Int]())
+        let o = Ops(op: abs)
+        line(o.op(-11).to[Int]())
+        line(twice(abs, -13).to[Int]())
+    }
+}

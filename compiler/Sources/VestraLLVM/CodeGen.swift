@@ -460,6 +460,30 @@ public final class CodeGenerator {
         }
     }
 
+    /// -1, 0 or 1 as the first text comes before, at or after the second: by
+    /// their bytes, and a prefix before what is longer (§7.3).
+    private func textOrder(_ a: LLVMValueRef, _ b: LLVMValueRef, into destination: LLVMValueRef) {
+        let i32 = intType(32)
+        var parameters: [LLVMTypeRef?] = [pointerType, pointerType, wordType]
+        let type = LLVMFunctionType(i32, &parameters, 3, 0)!
+        let compare = LLVMGetNamedFunction(module.module, "memcmp") ?? LLVMAddFunction(module.module, "memcmp", type)!
+        let first = load(pointerType, a, pointerBytes), second = load(pointerType, b, pointerBytes)
+        let m = load(wordType, gep(a, pointerBytes), pointerBytes), n = load(wordType, gep(b, pointerBytes), pointerBytes)
+        let shorter = LLVMBuildICmp(builder, LLVMIntULT, m, n, "")!
+        var arguments: [LLVMValueRef?] = [first, second, LLVMBuildSelect(builder, shorter, m, n, "")]
+        let bytes = LLVMBuildCall2(builder, type, compare, &arguments, 3, "")!
+        func sign(_ x: LLVMValueRef, _ y: LLVMValueRef, _ less: LLVMIntPredicate, _ more: LLVMIntPredicate) -> LLVMValueRef {
+            let above = LLVMBuildZExt(builder, LLVMBuildICmp(builder, more, x, y, ""), wordType, "")!
+            let below = LLVMBuildZExt(builder, LLVMBuildICmp(builder, less, x, y, ""), wordType, "")!
+            return LLVMBuildSub(builder, above, below, "")!
+        }
+        let zero = constant(i32, 0)
+        let byBytes = sign(bytes, zero, LLVMIntSLT, LLVMIntSGT)
+        let byLength = sign(m, n, LLVMIntULT, LLVMIntUGT)
+        let same = LLVMBuildICmp(builder, LLVMIntEQ, bytes, zero, "")!
+        store(LLVMBuildSelect(builder, same, byLength, byBytes, ""), destination, pointerBytes)
+    }
+
     /// `vestra_start` runs `main` and returns its status (§13.1).
     private func defineStart(_ main: InstanceID) {
         let i32 = intType(32)
@@ -1235,6 +1259,8 @@ public final class CodeGenerator {
         case .tableSlot(let table, let index):
             let slot = gep(load(pointerType, location(table, frame), pointerBytes), index * pointerBytes)
             store(load(pointerType, slot, pointerBytes), destination, pointerBytes)
+        case .textOrder(let a, let b):
+            textOrder(address(of: a, frame).0, address(of: b, frame).0, into: destination)
         case .length(let place):
             var length = load(wordType, gep(address(of: place, frame).0, pointerBytes), pointerBytes)
             if properties.size(type) * 8 > target.pointerBits { length = LLVMBuildZExt(builder, length, intType(properties.size(type) * 8), "")! }

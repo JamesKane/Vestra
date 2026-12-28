@@ -367,6 +367,8 @@ public final class SymbolTable {
     public let hashProtoSym: SymbolID
     public let cloneProtoSym: SymbolID
     public let ordProtoSym: SymbolID
+    public let hasherProtoSym: SymbolID
+    public let orderingSym: SymbolID
     public let iteratorProtoSym: SymbolID
 
     // Built-in capabilities
@@ -804,6 +806,8 @@ public final class SymbolTable {
         self.hashProtoSym = hashProtoSym
         self.cloneProtoSym = cloneProtoSym
         self.ordProtoSym = ordProtoSym
+        self.hasherProtoSym = hasherProtoSym
+        self.orderingSym = orderingSym
         self.iteratorProtoSym = iteratorProtoSym
         self.builtinCapabilities = caps
         self.volatileLoadSym = volatileLoadSym

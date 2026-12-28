@@ -1,0 +1,109 @@
+// stdout: 1100
+// stdout: 1
+// stdout: 1100
+// stdout: 1
+// stdout: 11
+// stdout: 3
+// stdout: 11
+// stdout: 3
+// stdout: 1100
+// stdout: 1
+// stdout: 101
+// stdout: 2
+// stdout: 11
+// stdout: 3
+// stdout: 1100
+// stdout: 1
+// stdout: 1023
+// stdout: 253
+// stdout: 14842120
+// stdout: 3915114
+// stdout: 13846993
+// stdout: 1
+// stdout: 1
+// stdout: 501
+// stdout: 22
+// stdout: 1
+// stdout: 0
+// stdout: 4183419
+module derivedmethods
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+struct Log { var total: UInt64 }
+extension Log: Hasher {
+    inout func write(_ bytes: Span[UInt8]) { for i in 0..<bytes.count { self.total = self.total % 1000003 * 31 + bytes[i].to[UInt64]() } }
+    func finish() -> UInt64 { self.total }
+}
+struct Point { var x: Int8; var y: UInt16 }
+derive(Eq, Ord, Hash, Clone) for Point
+enum Shade: Int8 { case dark = -3; case light = 9 }
+derive(Eq, Ord, Hash, Clone) for Shade
+enum Tree { case leaf(Int8); case pair(Int8, Int8); case none }
+derive(Eq, Ord, Hash, Clone) for Tree
+struct Noisy { var n: Int8 }
+extension Noisy: Clone { func clone() -> Self { line(500 + self.n.to[Int]()); Noisy(n: self.n + 1) } }
+struct Held { var a: Noisy; var b: Int8 }
+derive(Clone) for Held
+struct Key { var k: Int8; var skip: Int8 }
+extension Key: Eq { func eq(_ other: Self) -> Bool { self.k == other.k } }
+extension Key: Hash { func hash[H: Hasher](into hasher: inout H) { self.k.hash(into: &hasher) } }
+struct Bag { var key: Key; var opt: Int8? }
+derive(Eq, Hash) for Bag
+func feed[T: Hash](_ a: T) -> Int {
+    var h = Log(total: 0)
+    a.hash(into: &h)
+    h.finish().to[Int]()
+}
+func b(_ x: Bool) -> Int { if x { 1 } else { 0 } }
+func order[T: Ord](_ a: T, _ c: T) -> Int {
+    line(b(a < c) * 1000 + b(a <= c) * 100 + b(a > c) * 10 + b(a >= c))
+    match a.compare(c) {
+        case .less: 1
+        case .equal: 2
+        case .greater: 3
+    }
+}
+func main() {
+    line(order(Point(x: -1, y: 5), Point(x: 1, y: 0)))
+    line(order(Shade.dark, Shade.light))
+    line(order(Shade.light, Shade.dark))
+    line(order(Tree.leaf(5), Tree.leaf(-5)))
+    line(order(Tree.leaf(5), Tree.pair(0, 0)))
+    line(order(Tree.none, Tree.none))
+    line(order("abc", "ab"))
+    line(order("", "a"))
+    line(feed(Point(x: 1, y: 2)))
+    line(feed(Shade.dark))
+    line(feed(Tree.pair(1, 2)))
+    line(feed(Bag(key: Key(k: 4, skip: 9), opt: nil)))
+    line(feed(Bag(key: Key(k: 4, skip: 8), opt: 6)))
+    line(b(Bag(key: Key(k: 4, skip: 9), opt: 3) == Bag(key: Key(k: 4, skip: 1), opt: 3)))
+    let p = Point(x: 3, y: 4)
+    line(b(p.clone() == p))
+    let h = Held(a: Noisy(n: 1), b: 2)
+    let g = h.clone()
+    line(g.a.n.to[Int]() * 10 + g.b.to[Int]())
+    let list = [Noisy(n: 3), Noisy(n: 4)]
+    line(b([1, 2].clone() == [1, 2]))
+    let o: Int8? = 2
+    let q: Int8? = nil
+    line(b(o == q) * 10 + b(o != 2))
+    line(feed([1, 2]))
+}

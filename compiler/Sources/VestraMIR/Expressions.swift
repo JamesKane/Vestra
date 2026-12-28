@@ -616,8 +616,14 @@ extension FunctionBuilder {
                 return
             }
         }
-        let type = type(of: lhs)
-        if lowering.isCompound(type) && [.eq, .neq, .lt, .lte, .gt, .gte].contains(op) {
+        var type = type(of: lhs)
+        let compares = [BinaryOp.eq, .neq, .lt, .lte, .gt, .gte].contains(op)
+        // Where one side is wrapped, both are compared as what it is wrapped in.
+        if compares, try wraps(lhs) + wraps(rhs) > 0 {
+            type = try wrappedType(of: lhs)
+            if try wrappedType(of: rhs) != type { throw Unlowered(span: span, what: "operators on these two types") }
+        }
+        if lowering.isCompound(type) && compares {
             // Both are borrowed while they are compared.
             let a = try argument(lhs, mode: .read, byPointer: true), b = try argument(rhs, mode: .read, byPointer: true)
             let result = scratch(types.boolType, span)
@@ -692,6 +698,7 @@ extension FunctionBuilder {
         guard let info = program.lowering.calls[file]?[callee] else { throw Unlowered(span: span, what: "this call") }
         var named = callee
         if case .bracketApply(let inner, _) = ast.arena[callee].kind { named = inner }
+        if try lowerStandardCall(expr, named: named, info: info, args: args, into: destination) { return }
         if program.standardCallees[file]?.contains(named) == true {
             throw Unlowered(span: span, what: "a standard method that is not written")
         }
@@ -718,6 +725,12 @@ extension FunctionBuilder {
                 if properties.needsDrop(element) { throw Unlowered(span: span, what: "a `RawCell` of a value with a `deinit`") }
                 let value = try consume(args[0].expr)
                 if let destination { emit(.assign(destination, .reinterpret(value, built)), span) }
+                return
+            }
+            // A literal takes the type it is written for.
+            if types.isInteger(built), args.count == 1, type(of: args[0].expr) == built {
+                let value = try consume(args[0].expr)
+                if let destination { emit(.assign(destination, .use(value)), span) }
                 return
             }
             guard properties.cases(of: built) == nil, case .nominal(let sym, _) = types[built], case .struct = symbols[sym] else {
@@ -833,7 +846,7 @@ extension FunctionBuilder {
         }
         if case .protocol = symbols[owner] {
             guard let receiver else { throw Unlowered(span: span, what: "this requirement") }
-            return try implementation(of: symbol, function, protocol: owner, for: receiver, found, span)
+            return try lowering.implementation(of: symbol, function, protocol: owner, for: receiver, found, span)
         }
         if let receiver, case .nominal(owner, let args) = types[receiver] {
             found.merge(program.rules.buildSubstitution(params: lowering.genericParams(of: owner), args: args)) { $1 }
@@ -841,61 +854,6 @@ extension FunctionBuilder {
         return (symbol, found)
     }
 
-    /// The method that stands for a requirement of `proto` in `type` (§7.3).
-    func implementation(
-        of requirement: SymbolID, _ function: FuncSymbol, protocol proto: SymbolID, for type: TypeID,
-        _ found: MIRLowering.Arguments, _ span: SourceSpan
-    ) throws -> (symbol: SymbolID, arguments: MIRLowering.Arguments) {
-        var owner: SymbolID? = nil
-        var typeArguments: [TypeArg] = []
-        var candidate: SymbolID? = nil
-        switch types[type] {
-        case .nominal(let sym, let args):
-            owner = sym
-            typeArguments = args
-            switch symbols[sym] {
-            case .struct(let s): candidate = function.isStatic ? s.staticMethods[function.name] : s.methods[function.name]
-            case .enum(let e): candidate = function.isStatic ? e.staticMethods[function.name] : e.methods[function.name]
-            default: break
-            }
-        case .primitive(let p):
-            candidate = symbols.primitiveMethods[p]?[function.name]
-        default:
-            throw Unlowered(span: span, what: "this requirement's receiver")
-        }
-        if candidate == nil {
-            let target: ConformanceTarget?
-            if let owner { target = .nominal(owner) }
-            else if case .primitive(let p) = types[type] { target = .primitive(p) }
-            else { target = nil }
-            if let target {
-                candidate = symbols.conformances[ConformanceKey(target: target, protocolSym: proto)]?.methods[function.name]
-            }
-        }
-        if let candidate, candidate != requirement, case .func(let chosen) = symbols[candidate], chosen.ownerType != proto {
-            var result: MIRLowering.Arguments = [:]
-            if let owner {
-                result = program.rules.buildSubstitution(params: lowering.genericParams(of: owner), args: typeArguments)
-            }
-            // The method's own parameters are the requirement's, in order.
-            for (mine, theirs) in zip(chosen.genericParams, function.genericParams) { result[mine.symbol] = found[theirs.symbol] }
-            return (candidate, result)
-        }
-        // The protocol's default, with `Self` now known.
-        guard lowering.bodies[requirement]?.decl.body != nil, !function.isComptime else {
-            throw Unlowered(span: span, what: "the derived or adopted `\(function.name)`")
-        }
-        var result = found
-        result[proto] = .type(type)
-        if case .protocol(let p) = symbols[proto], let target = owner,
-           let info = symbols.conformances[ConformanceKey(target: .nominal(target), protocolSym: proto)] {
-            let written = program.rules.buildSubstitution(params: lowering.genericParams(of: target), args: typeArguments)
-            for (param, value) in zip(p.genericParams, info.protocolArgs) {
-                result[param.symbol] = program.rules.substitute(argument: value, with: written)
-            }
-        }
-        return (requirement, result)
-    }
 
     /// One argument, as its parameter takes it (§9.7).
     mutating func argument(

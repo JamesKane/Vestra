@@ -759,10 +759,7 @@ extension MIRLowering {
                     }
                 }
             }
-            var builder = FunctionBuilder(lowering: self, function: MIRFunction(
-                symbolName: "", convention: .vestra, result: program.types.unitType, span: span),
-                file: span.fileID, arguments: found)
-            let target = try builder.implementation(of: requirement, function, protocol: proto, for: type, found, span)
+            let target = try implementation(of: requirement, function, protocol: proto, for: type, found, span)
             let witness = Witness(
                 requirement: requirement, dynType: dynType, symbol: target.symbol, arguments: target.arguments, receiver: type)
             methods.append(instance(.witness(witness), span: span))

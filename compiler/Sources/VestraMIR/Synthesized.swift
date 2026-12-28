@@ -5,7 +5,8 @@ import VestraSyntax
 // The comparisons of structs, enums and tuples, which no source writes (§10,
 // docs/09-backend.md §9.2): `==` and each of `<` and its relatives. Two values
 // are compared part by part, in the order declared: `==` stops at the first part
-// that differs, and the others at the first of which one side is less. `Hash` and `Clone` have no method a program can name yet.
+// that differs, and the others at the first of which one side is less. A part
+// whose type writes its own `eq` or `compare` is compared by that (§7.3).
 extension MIRLowering {
     /// The function that answers `a op b` for two values of `type`.
     func comparison(_ op: BinaryOp, _ type: TypeID, span: SourceSpan) -> InstanceID {
@@ -15,7 +16,8 @@ extension MIRLowering {
     /// Whether `op` can be answered for the type by this file.
     func isCompound(_ type: TypeID) -> Bool {
         switch program.types[type] {
-        case .tuple, .array: return true
+        case .tuple, .array, .optional: return true
+        case .primitive(let p): return p == .str || p == .strConst
         case .nominal(let sym, _):
             guard sym != program.symbols.ptrSym, sym != program.symbols.mutPtrSym else { return false }
             switch program.symbols[sym] {
@@ -47,12 +49,70 @@ extension MIRLowering {
             emit(.assign(.local(0), .use(value)))
             f.blocks[current].terminator = .returnNormally
         }
+        /// A method that the type writes, called on the two.
+        if let found = writtenMethod(op == .eq ? "eq" : "compare", type) {
+            let callee = instance(.function(found.symbol, found.arguments), span: span)
+            let header = out.functions[callee]
+            var operands: [Operand] = []
+            for (index, address) in [1, 2].enumerated() {
+                operands.append(header.parameters[index].byPointer ? .copy(.local(address)) : .copy(MIRPlace(.pointee(address))))
+            }
+            let call = Call(callee: callee, arguments: operands)
+            if op == .eq {
+                emit(.call(call, destination: .local(0)))
+            } else {
+                // `<` and its relatives follow from what `compare` gives (§7.3).
+                let ordering = local(header.result), tag = local(program.types.intType)
+                emit(.call(call, destination: .local(ordering)))
+                emit(.assign(.local(tag), .discriminant(.local(ordering))))
+                let tags = properties.tags(of: header.result)
+                let wanted: (index: Int, holds: Bool) = op == .lt ? (0, true) : op == .gt ? (2, true)
+                    : op == .lte ? (2, false) : (0, false)
+                let same = block(), other = block()
+                f.blocks[current].terminator = .switchInt(.copy(.local(tag)), [(tags[wanted.index], same)], otherwise: other)
+                current = same
+                answer(.constant(.bool(wanted.holds)))
+                current = other
+                answer(.constant(.bool(!wanted.holds)))
+                out.functions[id] = f
+                return
+            }
+            f.blocks[current].terminator = .returnNormally
+            out.functions[id] = f
+            return
+        }
+        if case .primitive(let p) = program.types[type], p == .str || p == .strConst {
+            let order = local(program.types.intType), result = local(boolType)
+            emit(.assign(.local(order), .textOrder(a, b)))
+            emit(.assign(.local(result), .binary(op, .copy(.local(order)), .constant(.int(0, program.types.intType)), mode: .wrapping)))
+            answer(.copy(.local(result)))
+            out.functions[id] = f
+            return
+        }
+        // What is a single word is compared as the operator compares it.
+        var isScalar = false
+        switch program.types[type] {
+        case .primitive(let p): isScalar = p != .str && p != .strConst && type != program.types.unitType
+        case .nominal(let sym, _): isScalar = sym == program.symbols.ptrSym || sym == program.symbols.mutPtrSym
+        default: break
+        }
+        if isScalar {
+            let result = local(boolType)
+            emit(.assign(.local(result), .binary(op, .copy(a), .copy(b), mode: .wrapping)))
+            answer(.copy(.local(result)))
+            out.functions[id] = f
+            return
+        }
+        guard type == program.types.unitType || isCompound(type) else {
+            throw Unlowered(span: span, what: "comparing values of this type")
+        }
         /// Goes on only if the two parts decide nothing, and answers if they do.
         func part(_ x: MIRPlace, _ y: MIRPlace, _ partType: TypeID) throws {
             if properties.size(partType) == 0 { return }
             let scalar: Bool
             switch program.types[partType] {
             case .primitive(let p) where p != .str && p != .strConst: scalar = true
+            case .function: scalar = false
             case .nominal(let sym, _) where sym == program.symbols.ptrSym || sym == program.symbols.mutPtrSym: scalar = true
             default: scalar = false
             }
@@ -96,11 +156,15 @@ extension MIRLowering {
         /// What holds of two values with no part that differs.
         let ifEqual = Operand.constant(.bool(op == .eq || op == .lte || op == .gte))
 
-        if let cases = properties.cases(of: type), case .nominal(let sym, _) = program.types[type],
-           case .enum(let e) = program.symbols[sym] {
+        var rawType: TypeID? = nil, isEnum = false
+        if case .nominal(let sym, _) = program.types[type], case .enum(let e) = program.symbols[sym] {
+            (rawType, isEnum) = (e.rawType, true)
+        }
+        if case .optional = program.types[type] { isEnum = true }
+        if isEnum, let cases = properties.cases(of: type) {
             // A tag is a word; an unsigned raw value is compared as one.
             var tagType = program.types.intType
-            if let raw = e.rawType, case .primitive(let p) = program.types[raw], p.rawValue.hasPrefix("UInt") {
+            if let raw = rawType, case .primitive(let p) = program.types[raw], p.rawValue.hasPrefix("UInt") {
                 tagType = program.types.intern(.primitive(.uint64))
             }
             let tagA = local(tagType), tagB = local(tagType), same = local(boolType)

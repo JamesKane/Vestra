@@ -122,6 +122,9 @@ public enum Rvalue: Sendable {
     case spanData(MIRPlace)
     /// The second word of a span or `Str`.
     case length(MIRPlace)
+    /// How two texts are ordered by their bytes: less than, equal to or more
+    /// than zero.
+    case textOrder(MIRPlace, MIRPlace)
     /// A span of `count` values from where `data` is.
     case makeView(data: MIRPlace, count: Operand)
     /// A `nonescaping` function value: the code and the address of its captures.
@@ -348,6 +351,7 @@ public enum MIRPrinter {
             case .reinterpret(let a, let t): return "\(operand(a)) as \(types.format(t, symbols: symbols))"
             case .spanData(let p): return "data(\(place(p)))"
             case .length(let p): return "length(\(place(p)))"
+            case .textOrder(let a, let b): return "textOrder(\(place(a)), \(place(b)))"
             case .makeView(let p, let n): return "view(&\(place(p)), \(operand(n)))"
             case .makeFunction(let id, let environment):
                 switch environment {

@@ -1,0 +1,49 @@
+// stdout: 1
+// stdout: 0
+// stdout: 1
+// stdout: 1
+// stdout: 1
+// stdout: 1
+// stdout: 1
+module writtenequality
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+struct Id { var n: Int; var cache: Int }
+extension Id: Eq { func eq(_ other: Self) -> Bool { self.n == other.n } }
+extension Id: Ord { func compare(_ other: Self) -> Ordering {
+    if self.n > other.n { .less } else if self.n < other.n { .greater } else { .equal }
+} }
+struct Outer { var id: Id }
+derive(Eq) for Outer
+enum E { case a(Id); case b }
+derive(Eq) for E
+func b(_ x: Bool) -> Int { if x { 1 } else { 0 } }
+func same[T: Eq](_ a: T, _ b: T) -> Bool { a == b }
+func main() {
+    let x = Id(n: 1, cache: 2)
+    let y = Id(n: 1, cache: 3)
+    line(b(x == y))
+    line(b(x != y))
+    line(b(same(x, y)))
+    line(b(Id(n: 2, cache: 0) < x))
+    line(b(Outer(id: x) == Outer(id: y)))
+    line(b(E.a(x) == E.a(y)))
+    line(b((x, 1) == (y, 1)))
+}

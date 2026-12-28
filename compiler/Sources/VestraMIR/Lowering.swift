@@ -21,6 +21,8 @@ public final class MIRLowering {
         case deinitBody(SymbolID, Arguments)
         case dropGlue(TypeID)
         case comparison(BinaryOp, TypeID)
+        case clone(TypeID)
+        case hash(TypeID, hasher: TypeID)
         /// A closure's body, with or without the address of its captures.
         case closure(FileID, ExprID, Arguments, environment: Bool)
         /// The signature of calls through values of a function type.
@@ -143,6 +145,8 @@ public final class MIRLowering {
                 case .deinitBody(let owner, let arguments): try lowerDeinit(owner, id, arguments)
                 case .dropGlue(let type): lowerGlue(type, id)
                 case .comparison(let op, let type): try lowerComparison(op, type, id)
+                case .clone(let type): try lowerClone(type, id)
+                case .hash(let type, let hasher): try lowerHash(type, hasher: hasher, id)
                 case .closure(let file, let expr, let arguments, _): try lowerClosureBody(file, expr, id, arguments)
                 case .adapter(let adapter): try lowerAdapter(adapter, id)
                 case .witness(let witness): try lowerWitness(witness, id)
@@ -190,7 +194,7 @@ public final class MIRLowering {
             arguments[id] = found
         case .witness(let witness):
             arguments[id] = witness.arguments
-        case .dropGlue, .comparison, .shape, .adapter, .requirement: break
+        case .dropGlue, .comparison, .clone, .hash, .shape, .adapter, .requirement: break
         }
         out.functions.append(header(key, span: span))
         pending.append((key, id))
@@ -396,10 +400,24 @@ public final class MIRLowering {
         case .comparison(_, let type):
             var header = MIRFunction(
                 symbolName: "_Vcmp.\(out.functions.count)", convention: .vestra, result: program.types.boolType, span: span)
-            header.isNoPanic = true
+            header.isNoPanic = runsNoPanic("eq", type) && runsNoPanic("compare", type)
             header.locals = [MIRLocal(type: .value(program.types.boolType), kind: .result, span: span),
                              MIRLocal(type: .address(type, writable: false), kind: .parameter(0), span: span),
                              MIRLocal(type: .address(type, writable: false), kind: .parameter(1), span: span)]
+            header.parameters = [MIRParameter(local: 1, byPointer: true), MIRParameter(local: 2, byPointer: true)]
+            return header
+        case .clone(let type):
+            var header = MIRFunction(symbolName: "_Vclone.\(out.functions.count)", convention: .vestra, result: type, span: span)
+            header.isNoPanic = runsNoPanic("clone", type)
+            header.locals = [MIRLocal(type: .value(type), kind: .result, span: span),
+                             MIRLocal(type: .address(type, writable: false), kind: .parameter(0), span: span)]
+            header.parameters = [MIRParameter(local: 1, byPointer: true)]
+            return header
+        case .hash(let type, let hasher):
+            var header = MIRFunction(symbolName: "_Vhash.\(out.functions.count)", convention: .vestra, result: unit, span: span)
+            header.locals = [MIRLocal(type: .value(unit), kind: .result, span: span),
+                             MIRLocal(type: .address(type, writable: false), kind: .parameter(0), span: span),
+                             MIRLocal(type: .address(hasher, writable: true), kind: .parameter(1), span: span)]
             header.parameters = [MIRParameter(local: 1, byPointer: true), MIRParameter(local: 2, byPointer: true)]
             return header
         case .dropGlue(let type):

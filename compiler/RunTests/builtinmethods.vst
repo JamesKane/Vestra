@@ -1,0 +1,67 @@
+// stdout: 1
+// stdout: 0
+// stdout: 3
+// stdout: 2
+// stdout: 1
+// stdout: 5
+// stdout: 15721061
+// stdout: 16661322
+// stdout: 1
+// stdout: 0
+// stdout: 1
+// stdout: 0
+module builtinmethods
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+struct Sum { var total: UInt64 }
+extension Sum: Hasher {
+    inout func write(_ bytes: Span[UInt8]) { for i in 0..<bytes.count { self.total = self.total % 1000003 * 31 + bytes[i].to[UInt64]() } }
+    func finish() -> UInt64 { self.total }
+}
+func same[T: Eq](_ a: T, _ b: T) -> Bool { a.eq(b) }
+func order[T: Ord](_ a: T, _ b: T) -> Int { match a.compare(b) {
+    case .less: 1
+    case .equal: 2
+    case .greater: 3
+} }
+func copyOf[T: Clone](_ a: T) -> T { a.clone() }
+func feed[T: Hash](_ a: T) -> UInt64 {
+    var h = Sum(total: 0)
+    a.hash(into: &h)
+    h.finish()
+}
+func b(_ x: Bool) -> Int { if x { 1 } else { 0 } }
+func main() {
+    line(b(same(3, 3)))
+    line(b(same("ab", "ac")))
+    line(order(true, false))
+    line(order("ab", "ab"))
+    line(order(Int8(-1), Int8(1)))
+    line(copyOf(5))
+    line(feed(7).to[Int]())
+    line(feed("ab").to[Int]())
+    line(feed(true).to[Int]())
+    line(feed(()).to[Int]())
+    let a = [1, 2]
+    let c = a.clone()
+    line(b(a.eq(c)))
+    let o: Int? = 4
+    line(b(o.eq(nil)))
+}

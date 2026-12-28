@@ -52,6 +52,8 @@ public struct MIRVerifier {
                     case .volatileLoad(let q), .loadUnaligned(let q), .discriminant(let q), .spanData(let q), .length(let q), .makeView(let q, _),
                          .makeDyn(let q, _), .makeFunction(_, .place(let q)), .makeFunction(_, .moved(let q)):
                         places.append(q)
+                    case .textOrder(let a, let b):
+                        places += [a, b]
                     default: break
                     }
                     if case .use(let value) = r, isValid(p, f), let source = value.place, isValid(source, f),
@@ -171,6 +173,7 @@ public struct MIRVerifier {
                     switch r {
                     case .discriminant(let q), .spanData(let q), .length(let q), .makeView(let q, _), .makeDyn(let q, _),
                          .makeFunction(_, .place(let q)): read(q)
+                    case .textOrder(let a, let b): read(a); read(b)
                     default: break
                     }
                     written(p)
