@@ -182,7 +182,7 @@ extension FunctionBuilder {
     }
 
     /// The bytes of a literal as written, with its escapes.
-    private func bytes(of text: String, quote: Character) -> [UInt8] {
+    func bytes(of text: String, quote: Character) -> [UInt8] {
         var body = Substring(text)
         if body.first == "b" { body = body.dropFirst() }
         if body.first == quote { body = body.dropFirst() }
@@ -696,7 +696,12 @@ extension FunctionBuilder {
         default:
             break
         }
-        let a = try operand(lhs), b = try operand(rhs)
+        // The checker leaves an integer literal beside a float literal an `Int`.
+        func adopted(_ operand: Operand) -> Operand {
+            guard types.isFloat(type), case .constant(.int(let v, _)) = operand else { return operand }
+            return .constant(.float(Double(Int64(bitPattern: v)), type))
+        }
+        let a = adopted(try operand(lhs)), b = adopted(try operand(rhs))
         let result = scratch(self.type(ofResultOf: op, type), span)
         try arithmetic(op, a, b, operand: rhs, type: type, into: .local(result), span)
         if let destination { emit(.assign(destination, .use(.copy(.local(result)))), span) }
@@ -835,7 +840,7 @@ extension FunctionBuilder {
             // The capabilities follow the declared parameters, as the header has them.
             let row = lowering.passed(lowering.substitutedRow(chosen.capabilities, target.arguments))
             parameters = parameters.dropLast(row.count)
-            if let receiver = lowering.receiver(of: chosen) {
+            if let receiver = lowering.receiver(of: chosen, target.symbol) {
                 guard let base else { throw Unlowered(span: span, what: "this receiver") }
                 let parameter = parameters.removeFirst()
                 operands.append(try argument(base, mode: receiver.mode, byPointer: parameter.byPointer))

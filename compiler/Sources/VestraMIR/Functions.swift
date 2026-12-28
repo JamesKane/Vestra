@@ -745,7 +745,7 @@ extension MIRLowering {
         for (symbol, body) in bodies where body.file == file {
             if let block = body.decl.body, block.span.start <= at.start, at.end <= block.span.end,
                case .func(let f) = program.symbols[symbol] {
-                return (receiver(of: f)?.type, ())
+                return (receiver(of: f, symbol)?.type, ())
             }
         }
         for (owner, body) in deinits where body.file == file {
@@ -972,7 +972,7 @@ extension FunctionBuilder {
         let header = lowering.out.functions[id]
         var operands: [Operand] = []
         var position = 0
-        if let receiver = lowering.receiver(of: chosen) ?? (chosen.ownerType == nil ? nil : (.read, witness.receiver)) {
+        if let receiver = lowering.receiver(of: chosen, witness.symbol) ?? (chosen.ownerType == nil ? nil : (.read, witness.receiver)) {
             // The data pointer is the receiver.
             let held = newLocal(.address(witness.receiver, writable: receiver.mode == .inout), .temporary, span)
             emit(.assign(.local(held), .reinterpret(.copy(.local(f.parameters[0].local)), witness.receiver)), span)

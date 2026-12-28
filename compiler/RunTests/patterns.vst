@@ -1,0 +1,49 @@
+module patterns
+
+// Literal and constant patterns (§6.2).
+// exit: 0
+
+struct Id { let n: Int }
+derive(Eq) for Id
+const ZERO: Id = Id(n: 0)
+const HALF: Float64 = 0.5
+const NAME: StrConst = "vestra"
+
+func isZero(_ id: Id) -> Int32 {
+    match id {
+    case ZERO: 1
+    default: 0
+    }
+}
+
+func sign(_ x: Float64) -> Int32 {
+    match x {
+    case -1.0: 1
+    case HALF: 2
+    case 1.0: 3
+    default: 0
+    }
+}
+
+func word(_ s: Str) -> Int32 {
+    match s {
+    case "a": 1
+    case NAME: 2
+    default: 0
+    }
+}
+
+func letter(_ c: UInt8) -> Int32 {
+    match c {
+    case b'x': 1
+    default: 0
+    }
+}
+
+func main() -> Int32 {
+    if isZero(Id(n: 0)) != 1 || isZero(Id(n: 1)) != 0 { return 1 }
+    if sign(-1.0) != 1 || sign(0.5) != 2 || sign(1.0) != 3 || sign(2.0) != 0 { return 2 }
+    if word("a".str()) != 1 || word("vestra".str()) != 2 || word("b".str()) != 0 { return 3 }
+    if letter(b'x') != 1 || letter(b'y') != 0 { return 4 }
+    return 0
+}

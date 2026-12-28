@@ -332,8 +332,13 @@ public final class MIRLowering {
     }
 
     /// The receiver's type as written and its mode, for a method.
-    func receiver(of f: FuncSymbol) -> (mode: ParamMode, type: TypeID)? {
+    /// `symbol` is that of `f`: what `self` is in an extension of a type with
+    /// no declaration of its own is recorded for the method.
+    func receiver(of f: FuncSymbol, _ symbol: SymbolID? = nil) -> (mode: ParamMode, type: TypeID)? {
         guard let owner = f.ownerType, !f.isStatic else { return nil }
+        if owner == program.symbols.typeSym, let symbol, let target = program.lowering.extensionSelfTypes[symbol] {
+            return (f.receiverMode ?? .read, target)
+        }
         return (f.receiverMode ?? .read, selfType(of: owner, [:]))
     }
 
@@ -404,7 +409,7 @@ public final class MIRLowering {
                 header.foreign = foreignConvention(written)
             }
             var types: [(ParamMode, TypeID, String)] = []
-            if let receiver = receiver(of: f) { types.append((receiver.mode, receiver.type, "self")) }
+            if let receiver = receiver(of: f, symbol) { types.append((receiver.mode, receiver.type, "self")) }
             types += f.params.map { ($0.mode, $0.type, $0.name) }
             header.locals.append(MIRLocal(type: .value(result), kind: .result, span: f.span))
             for (index, (mode, declared, _)) in types.enumerated() {

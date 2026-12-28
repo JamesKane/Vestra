@@ -1,0 +1,16 @@
+module asfunction
+
+// An address called as a C function (§12.3).
+// exit: 0
+
+@extern("C") func abs(_ x: Int32) -> Int32
+
+func main() -> Int32 {
+    let pointer = addr(abs).address
+    // Safety: the address is that of `abs`.
+    with Extern, RawMemory {
+        let call = Ptr[UInt8].fromAddress(pointer).asFunction[@extern("C") fn(Int32) using Extern -> Int32]()
+        if call(-4) != 4 { return 1 }
+    }
+    return 0
+}
