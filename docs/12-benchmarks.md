@@ -61,14 +61,14 @@ Raw CSV from the baseline run: `/tmp/languages-benchmark/2026-12-28T19-13-45Z_JD
 
 Quick inspection of `--emit-asm` on `loops` and `fibonacci` surfaced several concrete areas to investigate when profiling:
 
-1. **`vestrac` ignores `-O3` / `-O0` in the LLVM backend `TargetMachine` (`LLVMCodeGenOptLevel`) — PROVED ROOT CAUSE of `fibonacci` 25% gap:**
-   - `compiler/Sources/VestraDriver/Build.swift` passes `-O3` to the middle-end pass pipeline (`default<O3>`), **but never passes `optLevel` to `module.emitObject(...)`**.
-   - `compiler/Sources/VestraLLVM/LLVMContext.swift:134` defaults `optLevel` to `LLVMCodeGenLevelDefault` (`-O2`), so `-O3` never enables `LLVMCodeGenLevelAggressive` (and `-O0` still runs `-O2` codegen).
-   - **Impact on `fibonacci`:** the optimized LLVM IR for C and Vestra is instruction-for-instruction identical (tail-call elimination on `fib(n - 2)`, zero overflow checks). At `LLVMCodeGenLevelDefault` (`-O2`), LLVM's `TailDuplicator` does not tail-duplicate the 4-instruction epilogue, leaving an extra unconditional `b LBB1_4` on every `n < 2` base case (~14.93M extra taken branches for `fib(37)`). At `LLVMCodeGenLevelAggressive` (`-O3`), the epilogue is tail-duplicated and Vestra matches C `-O3` identically:
-     - C (`clang -O3`): `35.41 ms` mean (min `34.62 ms`, 85 runs)
-     - Vestra current (`generic`, `TargetMachine` at `-O2`): `44.28 ms` mean (min `43.47 ms`, 68 runs)
-     - Vestra same IR lowered with `llc -O3 -mcpu=generic`: **`35.47 ms` mean (min `34.56 ms`, 85 runs)** — within **0.17%** of C (and lower min)
-     - Vestra same IR lowered with `llc -O3 -mcpu=apple-m1`: `37.55 ms` mean (min `36.60 ms`, 80 runs)
+1. **`vestrac` backend `LLVMCodeGenOptLevel` forwarding (fixed 2026-12-28):**
+   - Previously, `compiler/Sources/VestraDriver/Build.swift` passed `-O3` to the middle-end pass pipeline (`default<O3>`), but never forwarded `optLevel` to `module.emitObject(...)`, leaving `LLVMCreateTargetMachine` stuck at `LLVMCodeGenLevelDefault` (`-O2`).
+   - On `fibonacci`, that kept LLVM's `TailDuplicator` from tail-duplicating the 4-instruction epilogue, adding an extra `b LBB1_4` taken branch on all ~14.93M base-case calls (~25% slowdown: `44.28 ms` vs C's `35.41 ms`).
+   - **Fix:** added `CodeGenOptLevel` (`none`/`less`/`default`/`aggressive`) in `VestraLLVM/LLVMContext.swift`, mapped `-O0`/`-O1`/`-O2`/`-O3`/`-Oz` and profile defaults to both `(passes, codeGen)` in `VestraDriver/Build.swift`, and added a regression test in `VestraDriverTests/CodeGenOptLevelTests.swift`.
+   - **Post-fix results (3s measured, 0.5s warmup, Apple M4 Max):**
+     - `fibonacci (37)`: C `36.44 ms` (min `34.74 ms`, 83 runs) vs **Vestra `36.12 ms` (min `34.58 ms`, 84 runs)**
+     - `loops (40)`: C `46.44 ms` (min `45.55 ms`, 65 runs) vs **Vestra `46.25 ms` (min `45.78 ms`, 65 runs)**
+     - `levenshtein`: C `35.75 ms` (min `35.40 ms`, 84 runs) vs **Vestra `35.43 ms` (min `35.07 ms`, 85 runs)**
 2. **Target CPU tuning (`generic` vs `apple-m1` / `apple-m4`):**
    - `Build.swift` passes `cpu: plan.target.cpu ?? "generic"` to LLVM, and `TargetConfig.macOSArm64` leaves `cpu` unset.
    - Do **not** blindly switch `aarch64-macos` to `apple-m1` or `apple-m4` without measuring across the suite: on `fibonacci` with LLVM 23 `llc -O3`, `generic` (`35.47 ms`) actually beat `apple-m1` (`37.55 ms`) and `apple-m4` (even slower due to layout/alignment differences). Profile carefully per benchmark before changing the default CPU.

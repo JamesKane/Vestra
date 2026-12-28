@@ -40,6 +40,23 @@ public enum LLVMTargets {
     }
 }
 
+/// Optimization level for LLVM's machine code generation (`LLVMCreateTargetMachine`).
+public enum CodeGenOptLevel: Sendable {
+    case none
+    case less
+    case `default`
+    case aggressive
+
+    var llvmLevel: LLVMCodeGenOptLevel {
+        switch self {
+        case .none: return LLVMCodeGenLevelNone
+        case .less: return LLVMCodeGenLevelLess
+        case .default: return LLVMCodeGenLevelDefault
+        case .aggressive: return LLVMCodeGenLevelAggressive
+        }
+    }
+}
+
 /// Thin RAII wrapper over `LLVMContextRef`, `LLVMModuleRef`, and `LLVMBuilderRef`.
 public final class LLVMModuleContext {
     public let context: LLVMContextRef
@@ -131,7 +148,7 @@ public final class LLVMModuleContext {
         targetTriple: String? = nil,
         cpu: String = "generic",
         features: String = "",
-        optLevel: LLVMCodeGenOptLevel = LLVMCodeGenLevelDefault,
+        optLevel: CodeGenOptLevel = .default,
         passes: String? = nil,
         refine: [String] = [],
         frames: FrameSizes? = nil,
@@ -160,7 +177,7 @@ public final class LLVMModuleContext {
             triple,
             cpu,
             features,
-            optLevel,
+            optLevel.llvmLevel,
             // Without a system the image is linked where it runs; a `riscv64`
             // one may be above the low 2 GiB.
             triple.contains("-none-") ? LLVMRelocStatic : LLVMRelocPIC,

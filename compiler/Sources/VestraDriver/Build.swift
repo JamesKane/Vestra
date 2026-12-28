@@ -46,15 +46,24 @@ struct Build {
         options.optimization.map { $0 == "Oz" } ?? (plan.optimize == "size")
     }
 
-    /// The LLVM pipeline to run, if any. A release build is optimized for
-    /// speed unless its profile says otherwise.
-    private func pipeline(_ plan: Plan) -> String? {
+    /// The LLVM middle-end pass pipeline and backend codegen optimization level.
+    /// A release build is optimized for speed unless its profile says otherwise.
+    private func optimization(_ plan: Plan) -> (passes: String?, codeGen: CodeGenOptLevel) {
         // LLVM 23 has no `Oz` pipeline: it is `O2` over functions marked small.
-        if let level = options.optimization { return level == "O0" ? nil : "default<\(level == "Oz" ? "O2" : level)>" }
+        if let level = options.optimization {
+            switch level {
+            case "O0": return (nil, .none)
+            case "O1": return ("default<O1>", .less)
+            case "O2": return ("default<O2>", .default)
+            case "O3": return ("default<O3>", .aggressive)
+            case "Oz": return ("default<O2>", .default)
+            default: return ("default<\(level)>", .default)
+            }
+        }
         switch plan.optimize ?? (options.build.profile == "release" ? "speed" : "none") {
-        case "speed": return "default<O2>"
-        case "size": return "default<O2>"
-        default: return nil
+        case "speed": return ("default<O2>", .default)
+        case "size": return ("default<O2>", .default)
+        default: return (nil, .none)
         }
     }
 
@@ -95,7 +104,7 @@ struct Build {
             try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
             let links = plan.main == nil && !options.emitObject
             generator.noFloat = plan.noFloat
-            let passes = pipeline(plan)
+            let (passes, codeGen) = optimization(plan)
             generator.optimizing = passes != nil
             generator.forSize = forSize(plan)
             try generator.generate(panicChoice: plan.panic, runtimeSymbols: links)
@@ -104,7 +113,7 @@ struct Build {
             let frames = FrameSizes()
             try module.emitObject(
                 to: object, targetTriple: plan.target.triple, cpu: plan.target.cpu ?? "generic", features: generator.targetFeatures,
-                passes: passes, refine: passes == nil ? [] : generator.summaries.values.map(\.symbol), frames: generator.summaries.isEmpty && !reportsStack ? nil : frames,
+                optLevel: codeGen, passes: passes, refine: passes == nil ? [] : generator.summaries.values.map(\.symbol), frames: generator.summaries.isEmpty && !reportsStack ? nil : frames,
                 inspect: generator.summaries.isEmpty ? nil : generator.checkSuspending,
                 assembly: options.emitAssembly ? "\(options.output ?? plan.name).s" : nil,
                 bitcode: options.emitBitcode ? "\(options.output ?? plan.name).bc" : nil)
