@@ -811,7 +811,7 @@ public final class VILVerifier {
                 }
                 switch entry.kind {
                 case .by:
-                    allowed.allowedPlaces.insert(param.id)
+                    if !isCopyOfCaller(param, in: fn) { allowed.allowedPlaces.insert(param.id) }
                     allowed.allowedParamBounds.insert(param.id)
                     allowed.allowUnattached = true
                 case .through:
@@ -834,7 +834,7 @@ public final class VILVerifier {
             case .read:
                 let exempt = isDeclaredTypeExempt(local.type)
                 if !exempt {
-                    allowed.allowedPlaces.insert(local.id)
+                    if !isCopyOfCaller(local, in: fn) { allowed.allowedPlaces.insert(local.id) }
                     allowed.allowedParamBounds.insert(local.id)
                     allowed.allowUnattached = true
                 }
@@ -850,6 +850,19 @@ public final class VILVerifier {
             }
         }
         return allowed
+    }
+
+    /// A `read` parameter that is passed by value whatever the result is (§13):
+    /// its place is the callee's own, so only what it views can leave (§5.4).
+    private func isCopyOfCaller(_ param: LocalInfo, in fn: VILFunction) -> Bool {
+        guard case .param(.read) = param.kind, !fn.rowParams.contains(param.id) else { return false }
+        switch program.types[param.type] {
+        case .primitive, .dynBound: return true
+        case .nominal(let sym, _):
+            return sym == program.symbols.spanSym || sym == program.symbols.ptrSym || sym == program.symbols.mutPtrSym
+        case .function(let traits, _, _, _, _, _, _, _): return traits.contains(.pointer)
+        default: return false
+        }
     }
 
     private func isParam(_ kind: LocalKind) -> Bool {

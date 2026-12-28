@@ -365,6 +365,8 @@ public final class VILFunction {
     /// What a `with` binds to a place: the capability is that place, so a view of
     /// it is a view of the place.
     public var capabilityHolders: Set<LocalID> = []
+    /// The locals that are the capabilities of the row.
+    public var rowParams: Set<LocalID> = []
     public let isInterrupt: Bool
     public let returnType: TypeID
     public let throwsType: TypeID?

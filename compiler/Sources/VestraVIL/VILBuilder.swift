@@ -833,6 +833,7 @@ private final class FnLowerCtx {
         for entry in row {
             guard let (name, type) = capabilityValue(entry.cap) else { continue }
             let local = declareLocal(name: name, type: type, isMutable: entry.isInout, kind: .param(mode: entry.isInout ? .inout : .read), span: span)
+            fn.rowParams.insert(local)
             emit(.initPlace(Place(root: local), value: .constant("param"), isNilInit: false, span: span))
         }
     }
@@ -1886,8 +1887,17 @@ private final class FnLowerCtx {
         if case .member(let recvExpr, let mName) = ast.arena[calleeExpr].kind {
             let recvTy = exprType(recvExpr)
 
-            // `a.span()` / `a.mutSpan()`, and the bytes of a `Str`
-            if mName == "span" || mName == "mutSpan" || (mName == "bytes" && recvTy == builder.program.types.strType) {
+            // The bytes of a `Str` are what it views, not the place that holds it,
+            // which may be a parameter passed by value (§5.4, §13).
+            if mName == "bytes" && recvTy == builder.program.types.strType {
+                let recvVal = lowerExpr(recvExpr, mode: .read)
+                let dst = makeTemp(type: resultType, span: span)
+                derive(dst, from: [recvVal], span: span)
+                return LoweredValue(operand: .local(dst), type: resultType, localID: dst)
+            }
+
+            // `a.span()` / `a.mutSpan()`
+            if mName == "span" || mName == "mutSpan" {
                 let isMut = (mName == "mutSpan")
                 let recvVal = lowerExpr(recvExpr, mode: isMut ? .inout : .read)
                 let dst = makeTemp(type: resultType, span: span)

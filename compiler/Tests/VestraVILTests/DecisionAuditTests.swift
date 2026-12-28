@@ -226,4 +226,34 @@ struct DecisionAuditTests {
     func inoutLent(_ program: String) {
         #expect(diagnose(program) == [])
     }
+
+    private static let dynP = "protocol P { func p() }\nextension Int: P { func p() {} }\nextension Str: P { func p() {} }\n"
+
+    @Test("A `read` parameter passed by value is no place for a result to view (§5.4, §13)", arguments: [
+        "func f(_ s: Span[Int]) -> Span[Span[Int]] { Span.of(s) }",
+        "func f(_ s: Str) -> Span[Str] { Span.of(s) }",
+        "func f(_ s: dyn P) -> Span[dyn P] { Span.of(s) }",
+        "func f(_ s: Str) -> dyn P { s }",
+        "func g(_ d: dyn P) -> dyn P { d }\nfunc f(_ s: Str) -> dyn P { g(s) }",
+        "extension Str { func v() -> Span[Str] { Span.of(self) } }",
+        "@bounded(by: s) func f(_ s: Str) -> Span[Str] { Span.of(s) }",
+        "func g[T](_ x: T) -> Span[T] { Span.of(x) }\nfunc f(_ s: Str) -> Span[Str] { g(s) }",
+        "func f(_ k: fn() -> Int) -> Span[fn() -> Int] { Span.of(k) }",
+    ])
+    func copiedParameter(_ program: String) {
+        #expect(diagnose(Self.dynP + program).count == 1)
+    }
+
+    @Test("What a by-value parameter views, and the place of an `inout` one, can leave (§5.4)", arguments: [
+        "func f(_ s: Str) -> Span[UInt8] { s.bytes() }",
+        "func f(_ s: Str) -> Span[UInt8] { let t = s\n t.bytes() }",
+        "func f(_ s: Span[Int]) -> Span[Int] { Span.of(s[0]) }",
+        "func f(_ s: Span[Span[Int]]) -> Span[Int] { for e in s { return e }\n s[0] }",
+        "func f(_ s: inout Str) -> Span[Str] { Span.of(s) }",
+        "func f(_ m: MutSpan[Int]) -> Span[MutSpan[Int]] { Span.of(m) }",
+        "func g(_ d: dyn P) -> dyn P { d }\nfunc f(_ d: dyn P) -> dyn P { g(d) }",
+    ])
+    func viewsPassedOn(_ program: String) {
+        #expect(diagnose(Self.dynP + program) == [])
+    }
 }
