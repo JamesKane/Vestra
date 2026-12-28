@@ -223,11 +223,94 @@ extension MIRLowering {
         return (literal.file, literal.expr, made?.arguments ?? [:])
     }
 
+    // MARK: - `some` parameters (§7.3)
+
+    /// The key of the type an instance gives one `some` of a parameter. It names
+    /// no symbol; the checker numbers the `some`s of each parameter from zero.
+    func hiddenKey(_ parameter: Int, _ slot: Int) -> SymbolID { SymbolID(UInt32.max - UInt32(parameter * 256 + slot)) }
+
+    /// Whether each `some` written in a parameter of `f` has its type in an instance.
+    func holdsUnboundSome(_ f: FuncSymbol, _ arguments: Arguments) -> Bool {
+        var unbound = false
+        for (index, parameter) in f.params.enumerated() {
+            var slot = 0
+            replacingSomes(parameter.type, nil, slot: &slot) { number, _ in
+                if arguments[hiddenKey(index, number)] == nil { unbound = true }
+                return nil
+            }
+        }
+        return unbound
+    }
+
+    /// What each `some` of the parameter `parameter` stands for when it is given
+    /// a value of type `actual`.
+    func bindSomes(_ declared: TypeID, to actual: TypeID, parameter: Int, into found: inout Arguments) {
+        var slot = 0
+        replacingSomes(declared, actual, slot: &slot) { number, given in
+            if let given { found[hiddenKey(parameter, number)] = .type(given) }
+            return nil
+        }
+    }
+
+    /// `declared`, as parameter `parameter`, with its `some`s as the instance has them.
+    func givenSomes(_ declared: TypeID, parameter: Int, _ arguments: Arguments) -> TypeID {
+        var slot = 0
+        return replacingSomes(declared, nil, slot: &slot) { number, _ in
+            if case .type(let given)? = arguments[hiddenKey(parameter, number)] { return given }
+            return nil
+        }
+    }
+
+    /// Visits the `some`s of a written type in the checker's order, beside the
+    /// part of `actual` in the same place.
+    @discardableResult
+    private func replacingSomes(
+        _ type: TypeID, _ actual: TypeID?, slot: inout Int, _ visit: (Int, TypeID?) -> TypeID?
+    ) -> TypeID {
+        let types = program.types
+        switch types[type] {
+        case .someBound(_, nil):
+            slot += 1
+            return visit(slot - 1, actual) ?? type
+        case .nominal(let sym, let args):
+            var given: [TypeArg] = []
+            if let actual, case .nominal(sym, let found) = types[actual] { given = found }
+            return types.intern(.nominal(sym, args.enumerated().map {
+                guard case .type(let t) = $0.element else { return $0.element }
+                var other: TypeID? = nil
+                if $0.offset < given.count, case .type(let found) = given[$0.offset] { other = found }
+                return .type(replacingSomes(t, other, slot: &slot, visit))
+            }))
+        case .array(let element, let count):
+            var other: TypeID? = nil
+            if let actual, case .array(let found, _) = types[actual] { other = found }
+            return types.array(element: replacingSomes(element, other, slot: &slot, visit), count: count)
+        case .optional(let wrapped):
+            // A value of the wrapped type goes where the optional one is taken.
+            var other = actual
+            if let actual, case .optional(let found) = types[actual] { other = found }
+            return types.optional(replacingSomes(wrapped, other, slot: &slot, visit))
+        case .tuple(let elements):
+            var given: [TypeID] = []
+            if let actual, case .tuple(let found) = types[actual] { given = found }
+            return types.intern(.tuple(elements.enumerated().map {
+                replacingSomes($0.element, $0.offset < given.count ? given[$0.offset] : nil, slot: &slot, visit)
+            }))
+        default:
+            return type
+        }
+    }
+
     /// A closure written in a generic body is a type of its own in each instance.
     func instantiateClosures(_ type: TypeID, _ arguments: Arguments) -> TypeID {
         let types = program.types
         func inner(_ t: TypeID) -> TypeID { instantiateClosures(t, arguments) }
         switch types[type] {
+        case .someBound(_, let origin?):
+            if let parameter = origin.parameter, case .type(let given)? = arguments[hiddenKey(parameter, origin.slot)] {
+                return given
+            }
+            return type
         case .closure(let index):
             if closureInstances[type] != nil || closureLiterals[type] == nil { return type }
             let key = ClosureKey(origin: type, arguments: arguments)

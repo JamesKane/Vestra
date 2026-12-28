@@ -830,7 +830,16 @@ extension FunctionBuilder {
             var base: ExprID? = nil
             if case .member(let found, _) = ast.arena[named].kind { base = found }
             if let base, try lowerDynamicCall(expr, symbol, function, info, base: base, args: args, into: destination) { return }
-            let target = try resolve(symbol, function, info, base: base, span)
+            var target = try resolve(symbol, function, info, base: base, span)
+            // Each `some` of a parameter is what the argument is (§7.3).
+            if case .func(let taken) = symbols[target.symbol] {
+                for (index, source) in info.parameters.enumerated() where index < taken.params.count {
+                    guard case .written(let position) = source else { continue }
+                    lowering.bindSomes(
+                        taken.params[index].type, to: concrete(type(of: args[position].expr)), parameter: index,
+                        into: &target.arguments)
+                }
+            }
             guard case .func(let chosen) = symbols[target.symbol] else { throw Unlowered(span: span, what: "this call") }
             let id = lowering.instance(.function(target.symbol, target.arguments), span: chosen.span)
             let header = lowering.out.functions[id]

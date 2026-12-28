@@ -218,7 +218,7 @@ public final class MIRLowering {
     }
 
     func isGeneric(_ f: FuncSymbol) -> Bool {
-        if !f.genericParams.isEmpty { return true }
+        if !f.genericParams.isEmpty || holdsUnboundSome(f, [:]) { return true }
         guard let owner = f.ownerType else { return false }
         switch program.symbols[owner] {
         case .struct(let s): return !s.genericParams.isEmpty
@@ -411,9 +411,11 @@ public final class MIRLowering {
             var types: [(ParamMode, TypeID, String)] = []
             if let receiver = receiver(of: f, symbol) { types.append((receiver.mode, receiver.type, "self")) }
             types += f.params.map { ($0.mode, $0.type, $0.name) }
+            let receivers = types.count - f.params.count
             header.locals.append(MIRLocal(type: .value(result), kind: .result, span: f.span))
             for (index, (mode, declared, _)) in types.enumerated() {
-                let type = concrete(declared, arguments)
+                let given = index < receivers ? declared : givenSomes(declared, parameter: index - receivers, arguments)
+                let type = concrete(given, arguments)
                 // C takes an `inout` as a pointer and all else by value (§12.3).
                 let pointer = external == nil ? byPointer(mode, declared: declared, actual: type, result: result) : mode == .inout
                 header.parameters.append(MIRParameter(local: index + 1, byPointer: pointer))
@@ -565,6 +567,9 @@ public final class MIRLowering {
     private func lowerFunction(_ symbol: SymbolID, _ id: InstanceID, _ arguments: Arguments) throws {
         guard case .func(let f) = program.symbols[symbol] else { return }
         if f.isBuiltin { throw Unlowered(span: out.functions[id].span, what: "`\(f.name)`") }
+        if holdsUnboundSome(f, arguments) {
+            throw Unlowered(span: f.span, what: "a `some` parameter of a function used this way")
+        }
         if out.functions[id].convention == .c && out.functions[id].foreign == nil {
             throw Unlowered(span: f.span, what: "this calling convention")
         }
