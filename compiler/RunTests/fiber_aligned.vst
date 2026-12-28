@@ -22,7 +22,7 @@ func line(_ n: Int) {
 }
 
 /// A stack with room below it, to see how much of it is used.
-@noinit static MEMORY: [20000]UInt64
+@noinit @repr(align(16)) static MEMORY: [20000]UInt64
 
 /// Fills the memory, so that what a fiber writes shows.
 func paint() {

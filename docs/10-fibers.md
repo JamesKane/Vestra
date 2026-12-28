@@ -196,7 +196,19 @@ Worker-stack routing is *not* in MIR: codegen derives it from caller and callee.
 5. Budgets and recursion errors; `audit --stack`.
 6. Freestanding boot tests (from step 2 on for aarch64 and riscv64); then effects programs.
 
-## 11. Open points
+## 11. Spec wording expected to change (fourth spec review, 2026-12-27; not yet approved)
+
+Until it is settled, the compiler does the safe thing and does not build the other form.
+
+1. Only a parameter, or a local initialized from one, may hold a suspending `nonescaping` function value. Fields, elements, payloads and call results that would hold one are `[unimplemented]`. This replaces "a value held in an aggregate counts the largest" (§5.3).
+2. Budget rules are judged after `using C` is filled with `Suspend` (the checker's).
+3. `resume` always runs on the worker's stack, never within a fiber's reserve, and records the worker's `sp` after that switch, below any red zone. So it does: it is thunked like any ordinary call, and the routine stores `sp` below what it saves.
+4. Storage of an ordinary call inlined into a suspending function must not stay allocated across a suspending call. No ordinary call is inlined into one: each is in a `noinline` thunk.
+5. A thread-local address is computed anew at each `access` and never carried across a suspending call: it is taken inside the function `access` lowers to.
+6. `stackSize(of: f)`: the stack is `[p, p + n)` with `p` lowest and `n` a minimum. Adapters formed at `start` or `startBorrowed` are covered by it, or the call is `[unimplemented]`: `start` and `stackSize` take the need of the same entry, adapter included.
+7. A `@thread_local`'s type will have to be `Sendable`, and `@threadbound` arguments are live until the call returns (the checker's).
+
+## 12. Open points
 
 - macOS signal handlers installed by system libraries without `SA_ONSTACK` can overflow a fiber stack; §12.7 accepts that this is undetected, so tests do not rely on signals.
 - `@interrupt` on a fiber: aarch64 and riscv64 enter on the current `sp`; a kernel arranges `SP_EL1` or an `mscratch` trampoline (§12.7 obligation 4). The compiler adds nothing.

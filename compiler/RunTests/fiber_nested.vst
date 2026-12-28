@@ -29,7 +29,7 @@ func line(_ n: Int) {
 }
 
 /// A stack with room below it, to see how much of it is used.
-@noinit static MEMORY: [20000]UInt64
+@noinit @repr(align(16)) static MEMORY: [20000]UInt64
 
 /// Fills the memory, so that what a fiber writes shows.
 func paint() {
@@ -71,7 +71,7 @@ func drive(_ first: sink Fiber) -> Int {
     count
 }
 
-@noinit static INNER: [4096]UInt64
+@noinit @repr(align(16)) static INNER: [4096]UInt64
 
 func inner() using Suspend {
     line(10)
