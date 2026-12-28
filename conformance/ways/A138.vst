@@ -1,0 +1,8 @@
+// A138: name a constant after a standard protocol
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+const LIMIT: Int = 3 // @ok
+const Hash: Int = 3 // @bad
+
+public func caseBody() {}

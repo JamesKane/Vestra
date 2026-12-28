@@ -1,0 +1,10 @@
+// A136: keep a suspending `nonescaping` closure in a field
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+nonescaping struct Job {
+    let run: nonescaping () -> Unit // @ok
+    let run: nonescaping () using Suspend -> Unit // @bad
+}
+
+public func caseBody() {}
