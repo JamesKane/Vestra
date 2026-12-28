@@ -153,6 +153,30 @@ struct SpikeBacklogTests {
         #expect(DriverTestRunner.run(["check", "--package", dir.path]) != 0)
     }
 
+    // MARK: - Moving out of a `static`
+
+    @Test("a `unique` value is not moved out of a `static` by any route", arguments: [
+        "eat(OUT.inner)", "let t = OUT.inner\\n eat(t)", "if let t = OPT { eat(t) }",
+        "while let t = OPT { eat(t) }", "match OPT { case let t: eatAll(t) }",
+        "if let t = sink MANY[0] { eat(t) }", "for x in MANY { eatAll(x) }",
+        "match OUT { case Outer(inner: let t): eat(t) }",
+    ])
+    func uniqueStaysInStatic(_ body: String) {
+        let prelude = """
+        module m
+        unique struct U { let n: Int }
+        unique struct Outer { let inner: U }
+        func eat(_ t: sink U) {}
+        func eatAll(_ t: sink U?) {}
+        static OUT: Outer = Outer(inner: U(n: 1))
+        static OPT: U? = U(n: 2)
+        static MANY: [2]U? = [nil, nil]
+
+        """
+        let (diags, _) = check(prelude + "func probe() {\\n \\(body)\\n }\\n")
+        #expect(diags.hasErrors)
+    }
+
     // MARK: - Assembler errors
 
     @Test("an instruction that the assembler refuses fails the build", arguments: [
