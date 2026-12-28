@@ -279,7 +279,12 @@ struct FunctionBuilder {
             cut(.goto(isBreak ? loop.breakTo : loop.continueTo), span)
 
         case .while(let label, let condition, let body):
-            guard case .expr(let test) = condition else { throw Unlowered(span: span, what: "`while let`") }
+            guard case .expr(let test) = condition else {
+                if case .let(let pattern, let isSink, let scrutinee) = condition {
+                    try lowerWhileLet(label: label, pattern, isSink: isSink, scrutinee, body: body, span)
+                }
+                return
+            }
             let head = newBlock(span), inside = newBlock(span), after = newBlock(span)
             go(to: head)
             let value = try lowerCondition(test)
@@ -325,6 +330,83 @@ struct FunctionBuilder {
         let result = scratch(types.boolType, ast.arena[expr].span)
         try scoped(block: false, ast.arena[expr].span) { try $0.lower(expr, into: .local(result)) }
         return .copy(.local(result))
+    }
+
+    /// Opens what `if let` or `while let` looks into, and branches to `fail`
+    /// unless the pattern matches. The bindings go in a new block frame.
+    private mutating func open(
+        _ pattern: PatternID, isSink: Bool, _ scrutinee: ExprID, else fail: BlockID, _ span: SourceSpan
+    ) throws {
+        var place: MIRPlace
+        var mode = BindingMode.borrow
+        if !isSink, let found = try self.place(of: scrutinee) {
+            place = found
+        } else {
+            // A temporary, and what `sink` takes, is owned.
+            let local = temporary(type(of: scrutinee), span)
+            try lower(scrutinee, into: .local(local))
+            place = .local(local)
+            mode = .owned
+        }
+        let whole = properties.type(of: place, in: f)
+        var optional: MIRPlace? = nil
+        if case .optional = types[whole] {
+            let branch = branchOnNil(place, span)
+            current = branch.none
+            terminate(.goto(fail))
+            current = branch.some
+            optional = place
+            place = place.appending(.payload(case: 1, field: 0))
+        }
+        try test(pattern, place, else: fail)
+        if let optional, mode == .owned, properties.needsDrop(whole) { emit(.dissolve(optional), span) }
+        frames.append(Frame(isBlock: true))
+        try bind(pattern, place, mode)
+    }
+
+    mutating func lowerIfLet(
+        _ pattern: PatternID, isSink: Bool, _ scrutinee: ExprID, then: Block, else other: ElseBranch?,
+        into destination: MIRPlace?, _ span: SourceSpan
+    ) throws {
+        // What the header makes lasts to the end of the construct, `else` included (§5.5).
+        try scoped(block: false, span) { builder in
+            let fail = builder.newBlock(span), after = builder.newBlock(span)
+            let depth = builder.frames.count
+            try builder.open(pattern, isSink: isSink, scrutinee, else: fail, span)
+            try builder.lowerBlock(then, into: other == nil ? nil : destination)
+            try builder.leave(to: depth, span)
+            builder.frames.removeLast()
+            builder.terminate(.goto(after))
+            builder.current = fail
+            switch other {
+            case .block(let block): try builder.lowerBlock(block, into: destination)
+            case .expr(let expr): try builder.lower(expr, into: destination)
+            case nil: break
+            }
+            builder.go(to: after)
+        }
+    }
+
+    private mutating func lowerWhileLet(
+        label: String?, _ pattern: PatternID, isSink: Bool, _ scrutinee: ExprID, body: Block, _ span: SourceSpan
+    ) throws {
+        let head = newBlock(span), fail = newBlock(span), after = newBlock(span)
+        go(to: head)
+        // The header's temporaries last one round.
+        let depth = frames.count
+        frames.append(Frame(isBlock: false))
+        try open(pattern, isSink: isSink, scrutinee, else: fail, span)
+        loops.append(Loop(label: label, continueTo: head, breakTo: after, breakDepth: depth, continueDepth: depth))
+        try lowerBlock(body, into: nil)
+        loops.removeLast()
+        try leave(to: depth, span)
+        terminate(.goto(head))
+        current = fail
+        frames.removeLast(frames.count - depth - 1)
+        try leave(to: depth, span)
+        frames.removeLast()
+        terminate(.goto(after))
+        current = after
     }
 
     private mutating func lowerRangeLoop(

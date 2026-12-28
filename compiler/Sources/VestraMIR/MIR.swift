@@ -106,7 +106,7 @@ public enum Rvalue: Sendable {
 }
 
 public enum TrapKind: String, Hashable, Sendable {
-    case overflow, divideByZero, shiftRange, conversion
+    case overflow, divideByZero, shiftRange, conversion, nilUnwrap, occupied
 }
 
 public struct Call: Sendable {

@@ -173,6 +173,9 @@ public struct MIRVerifier {
                 var pending = [node]
                 while let next = pending.popLast() {
                     let n = tree.nodes[next]
+                    // An Optional that is `nil` may be left (§5.6), and which it
+                    // is, is not seen here; the checker answers for that.
+                    if case .optional = properties.types[n.type] { continue }
                     guard flow.state(of: next, in: state).contains(.maybeInit),
                           properties.needsDrop(n.type) || properties.isLinear(n.type) else { continue }
                     if n.children.isEmpty || properties.hasDeinit(n.type) {

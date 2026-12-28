@@ -76,7 +76,7 @@ extension FunctionBuilder {
     private func patternNode(_ pattern: PatternID) -> PatternNode { ast.arena.patterns[Int(pattern.rawValue)] }
 
     /// Branches to `fail` unless `place` matches.
-    private mutating func test(_ pattern: PatternID, _ place: MIRPlace, else fail: BlockID) throws {
+    mutating func test(_ pattern: PatternID, _ place: MIRPlace, else fail: BlockID) throws {
         let node = patternNode(pattern)
         let span = node.span
         let type = properties.type(of: place, in: f)
@@ -120,6 +120,11 @@ extension FunctionBuilder {
             equals(.int(isNegative ? 0 &- found : found, type), &self)
         case .boolLiteral(let value):
             equals(.bool(value), &self)
+        case .nilLiteral:
+            try testCase(0, place, else: fail, span)
+        case .optionalSome(let inner):
+            try testCase(1, place, else: fail, span)
+            try test(inner, place.appending(.payload(case: 1, field: 0)), else: fail)
         case .enumCase(let name, let subpatterns):
             guard case .nominal(let sym, _) = types[type], case .enum(let e) = symbols[sym],
                   let index = e.cases.firstIndex(where: { $0.name == name }) else { throw Unlowered(span: span, what: "this pattern") }
@@ -204,6 +209,9 @@ extension FunctionBuilder {
             if takes { discard(place, span) }
         case .inoutBinding(let inner):
             try bind(inner, place, mode, shared: &shared)
+        case .optionalSome(let inner):
+            if ends { emit(.dissolve(place), span) }
+            try bind(inner, place.appending(.payload(case: 1, field: 0)), mode, shared: &shared)
         case .enumCase(let name, let subpatterns):
             guard case .nominal(let sym, _) = types[type], case .enum(let e) = symbols[sym],
                   let index = e.cases.firstIndex(where: { $0.name == name }) else { throw Unlowered(span: span, what: "this pattern") }

@@ -172,7 +172,17 @@ private struct MIRSide {
         var found: Set<[Event]> = []
         try EventComparison.walk(state, successors: { id, state in
             let block = function.blocks[id]
-            for (statement, _) in block.statements { apply(statement, &state) }
+            for (position, (statement, _)) in block.statements.enumerated() {
+                // `take` and `replace` move out of a place and fill it again
+                // at once; VIL records neither as a move.
+                if case .assign(_, .use(.move(let source))) = statement, position + 1 < block.statements.count,
+                   case .assign(source, .aggregate) = block.statements[position + 1].0 {
+                    state.moved.remove(Path(local: source.localID, path: source.path))
+                    if case .assign(let place, _) = statement { initialize(place, &state) }
+                    continue
+                }
+                apply(statement, &state)
+            }
             switch block.terminator {
             case .goto(let next): return [next]
             case .branch(let condition, let then, let other):
@@ -345,6 +355,9 @@ private struct VILSide {
             let block = function.blocks[id]
             for instruction in block.instructions {
                 if case .panicCall = instruction { return nil }
+                // A call that does not return ends the path, as a panic does.
+                if case .call(_, _, _, _, _, let dest?, _) = instruction,
+                   info(dest).type == properties.types.neverType { return nil }
                 apply(instruction, &state)
             }
             switch block.terminator {
@@ -447,6 +460,13 @@ private struct VILSide {
             }
             state.moved.insert(place)
             if let dest { initialize(Place(root: dest), &state) }
+        case .optTake(_, let dest?, _):
+            initialize(Place(root: dest), &state)
+        case .optPut(_, let value, _):
+            hand(value, &state)
+        case .optReplace(_, let value, let dest?, _):
+            hand(value, &state)
+            initialize(Place(root: dest), &state)
         case .call(_, _, _, _, let arguments, let dest, _):
             for argument in arguments where argument.mode == .sink { hand(argument.operand, &state) }
             if let dest { initialize(Place(root: dest), &state) }

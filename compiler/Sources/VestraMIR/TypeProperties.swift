@@ -60,6 +60,8 @@ public final class TypeProperties {
 
     /// The payload types of each case, or `nil` where the type is not an enum.
     public func cases(of type: TypeID) -> [[TypeID]]? {
+        // An Optional is the two cases `nil` and some (§9).
+        if case .optional(let inner) = types[type] { return [[], [inner]] }
         guard case .nominal(let sym, let args) = types[type], case .enum(let e) = symbols[sym] else { return nil }
         let subst = program.rules.buildSubstitution(params: e.genericParams, args: args)
         return e.cases.map { c in c.payloads.map { program.rules.substitute($0.type, with: subst) } }
@@ -67,6 +69,7 @@ public final class TypeProperties {
 
     /// The tag of each case: its raw value, or its index (§9.6).
     public func tags(of type: TypeID) -> [UInt64] {
+        if case .optional = types[type] { return [0, 1] }
         guard case .nominal(let sym, _) = types[type], case .enum(let e) = symbols[sym] else { return [] }
         return e.cases.enumerated().map { index, c in
             if e.rawType != nil, case .int(let value)? = c.rawValue { return UInt64(bitPattern: Int64(value)) }

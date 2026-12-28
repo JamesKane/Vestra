@@ -19,15 +19,31 @@ extension FunctionBuilder {
         return concrete(found)
     }
 
-    private func requireNoConversion(_ expr: ExprID) throws {
-        if let steps = program.lowering.conversions[file]?[expr]?.steps, !steps.isEmpty {
-            throw Unlowered(span: ast.arena[expr].span, what: "this conversion")
-        }
-    }
-
     private func primitive(_ type: TypeID) -> PrimitiveKind? {
         if case .primitive(let p) = types[type] { return p }
         return nil
+    }
+
+    /// How many times a value is wrapped in an Optional where it is used (§9).
+    private func wraps(_ expr: ExprID) throws -> Int {
+        let steps = program.lowering.conversions[file]?[expr]?.steps ?? []
+        if steps.contains(where: { $0 != .wrapOptional }) {
+            throw Unlowered(span: ast.arena[expr].span, what: "this conversion")
+        }
+        return steps.count
+    }
+
+    /// The type a value has once it is wrapped.
+    private func wrappedType(of expr: ExprID) throws -> TypeID {
+        var result = type(of: expr)
+        for _ in 0..<(try wraps(expr)) { result = types.optional(result) }
+        return result
+    }
+
+    private mutating func wrapped(_ expr: ExprID) throws -> MIRPlace {
+        let local = temporary(try wrappedType(of: expr), ast.arena[expr].span)
+        try lower(expr, into: .local(local))
+        return .local(local)
     }
 
     // MARK: - Places and operands
@@ -47,14 +63,35 @@ extension FunctionBuilder {
         case .member(let base, _):
             guard case .field(_, let index)? = program.lowering.members[file]?[expr] else { return nil }
             return try materialize(base).appending(.field(index))
+        case .forceUnwrap(let inner):
+            guard let optional = try place(of: inner) else { return nil }
+            return try unwrap(optional, node.span)
         default:
             return nil
         }
     }
 
+    /// The payload of an Optional, having checked that there is one.
+    private mutating func unwrap(_ optional: MIRPlace, _ span: SourceSpan) throws -> MIRPlace {
+        let tag = scratch(types.intType, span), some = scratch(types.boolType, span)
+        emit(.assign(.local(tag), .discriminant(optional)), span)
+        emit(.assign(.local(some), .binary(.eq, .copy(.local(tag)), .constant(.int(1, types.intType)), mode: .wrapping)), span)
+        try check(.use(.copy(.local(some))), expected: true, .nilUnwrap, span)
+        return optional.appending(.payload(case: 1, field: 0))
+    }
+
+    /// Branches on whether an Optional holds something.
+    mutating func branchOnNil(_ optional: MIRPlace, _ span: SourceSpan) -> (some: BlockID, none: BlockID) {
+        let tag = scratch(types.intType, span)
+        emit(.assign(.local(tag), .discriminant(optional)), span)
+        let some = newBlock(span), none = newBlock(span)
+        terminate(.switchInt(.copy(.local(tag)), [(1, some)], otherwise: none))
+        return (some, none)
+    }
+
     /// A place that holds the value: the one named, or a temporary.
     mutating func materialize(_ expr: ExprID) throws -> MIRPlace {
-        try requireNoConversion(expr)
+        if try wraps(expr) > 0 { return try wrapped(expr) }
         if let place = try place(of: expr) { return place }
         let local = temporary(type(of: expr), ast.arena[expr].span)
         try lower(expr, into: .local(local))
@@ -130,7 +167,7 @@ extension FunctionBuilder {
 
     /// A value to compute with, taken now: what follows cannot change it.
     mutating func operand(_ expr: ExprID) throws -> Operand {
-        try requireNoConversion(expr)
+        if try wraps(expr) > 0 { return .copy(try wrapped(expr)) }
         if let value = try constant(expr) { return .constant(value) }
         let type = type(of: expr)
         let local = scratch(type, ast.arena[expr].span)
@@ -145,7 +182,10 @@ extension FunctionBuilder {
 
     /// A value handed over: to a `sink` parameter or into an aggregate.
     mutating func consume(_ expr: ExprID) throws -> Operand {
-        try requireNoConversion(expr)
+        if try wraps(expr) > 0 {
+            let place = try wrapped(expr)
+            return consumption(place)
+        }
         if let value = try constant(expr) { return .constant(value) }
         let local = temporary(type(of: expr), ast.arena[expr].span)
         try lower(expr, into: .local(local))
@@ -155,9 +195,24 @@ extension FunctionBuilder {
     // MARK: - Expressions
 
     mutating func lower(_ expr: ExprID, into destination: MIRPlace?) throws {
+        let count = try wraps(expr)
+        if count == 0 || destination == nil { return try lowerUnwrapped(expr, into: destination) }
+        let span = ast.arena[expr].span
+        var type = type(of: expr)
+        var value = temporary(type, span)
+        try lowerUnwrapped(expr, into: .local(value))
+        for _ in 0..<count {
+            type = types.optional(type)
+            let outer = temporary(type, span)
+            emit(.assign(.local(outer), .aggregate(type, case: 1, [consumption(.local(value))])), span)
+            value = outer
+        }
+        emit(.assign(destination!, .use(consumption(.local(value)))), span)
+    }
+
+    private mutating func lowerUnwrapped(_ expr: ExprID, into destination: MIRPlace?) throws {
         let node = ast.arena[expr]
         let span = node.span
-        try requireNoConversion(expr)
         func store(_ rvalue: Rvalue, _ builder: inout FunctionBuilder) {
             if let destination { builder.emit(.assign(destination, rvalue), span) }
         }
@@ -175,6 +230,41 @@ extension FunctionBuilder {
 
         case .implicitMember:
             try lowerName(expr, into: destination)
+
+        case .nilLiteral:
+            store(.aggregate(type(of: expr), case: 0, []), &self)
+
+        case .forceUnwrap(let inner):
+            if let optional = try place(of: inner) {
+                let part = try unwrap(optional, span)
+                guard properties.isCopyable(type(of: expr)) else { throw Unlowered(span: span, what: "moving out with `!`") }
+                store(.use(.copy(part)), &self)
+            } else {
+                let optional = try materialize(inner)
+                let part = try unwrap(optional, span)
+                // The Optional ends and what it held is taken.
+                if properties.needsDrop(type(of: inner)) { emit(.dissolve(optional), span) }
+                let result = destination ?? .local(temporary(type(of: expr), span))
+                emit(.assign(result, .use(consumption(part))), span)
+            }
+
+        case .optionalMember(let base, _):
+            guard case .field(_, let index)? = program.lowering.members[file]?[expr] else {
+                throw Unlowered(span: span, what: "this `?.`")
+            }
+            let optional = try materialize(base)
+            let after = newBlock(span)
+            let branch = branchOnNil(optional, span)
+            current = branch.some
+            let part = optional.appending(.payload(case: 1, field: 0)).appending(.field(index))
+            let found = properties.type(of: part, in: f)
+            guard properties.isCopyable(found), !properties.needsDrop(found) else { throw Unlowered(span: span, what: "this `?.`") }
+            // A field that is an Optional is not wrapped again.
+            store(found == type(of: expr) ? .use(.copy(part)) : .aggregate(type(of: expr), case: 1, [.copy(part)]), &self)
+            terminate(.goto(after))
+            current = branch.none
+            store(.aggregate(type(of: expr), case: 0, []), &self)
+            go(to: after)
 
         case .call(let callee, let args):
             try lowerCall(expr, callee: callee, args: args, into: destination)
@@ -205,7 +295,11 @@ extension FunctionBuilder {
             try lowerBinary(op, lhs, rhs, into: destination, span)
 
         case .if(let condition, let thenBlock, let elseBranch):
-            guard case .expr(let test) = condition else { throw Unlowered(span: span, what: "`if let`") }
+            guard case .expr(let test) = condition else {
+                guard case .let(let pattern, let isSink, let scrutinee) = condition else { return }
+                try lowerIfLet(pattern, isSink: isSink, scrutinee, then: thenBlock, else: elseBranch, into: destination, span)
+                return
+            }
             let value = try lowerCondition(test)
             let then = newBlock(span), otherwise = newBlock(span), after = newBlock(span)
             terminate(.branch(value, then: then, else: otherwise))
@@ -261,6 +355,14 @@ extension FunctionBuilder {
             return
         case .constant(let found), .moduleMember(let found):
             symbol = found
+        case .builtin(.isNil):
+            guard case .member(let base, _) = node.kind else { break }
+            let optional = try materialize(base)
+            let tag = scratch(types.intType, node.span), result = scratch(types.boolType, node.span)
+            emit(.assign(.local(tag), .discriminant(optional)), node.span)
+            emit(.assign(.local(result), .binary(.eq, .copy(.local(tag)), .constant(.int(0, types.intType)), mode: .wrapping)), node.span)
+            if let destination { emit(.assign(destination, .use(.copy(.local(result)))), node.span) }
+            return
         case .builtin(.rawValue):
             guard case .member(let base, _) = node.kind else { break }
             let value = try materialize(base)
@@ -345,6 +447,21 @@ extension FunctionBuilder {
             if let destination { emit(.assign(destination, .use(.copy(.local(result)))), span) }
             return
         }
+        if op == .nilCoalesce {
+            try lowerCoalesce(lhs, rhs, into: destination, span)
+            return
+        }
+        if op == .eq || op == .neq {
+            func isNil(_ e: ExprID) -> Bool { if case .nilLiteral = ast.arena[e].kind { return true }; return false }
+            if isNil(lhs) || isNil(rhs) {
+                let optional = try materialize(isNil(lhs) ? rhs : lhs)
+                let tag = scratch(types.intType, span), result = scratch(types.boolType, span)
+                emit(.assign(.local(tag), .discriminant(optional)), span)
+                emit(.assign(.local(result), .binary(op, .copy(.local(tag)), .constant(.int(0, types.intType)), mode: .wrapping)), span)
+                if let destination { emit(.assign(destination, .use(.copy(.local(result)))), span) }
+                return
+            }
+        }
         let type = type(of: lhs)
         if lowering.isCompound(type) && [.eq, .neq, .lt, .lte, .gt, .gte].contains(op) {
             // Both are borrowed while they are compared.
@@ -370,7 +487,7 @@ extension FunctionBuilder {
             return
         }
         switch op {
-        case .rangeClosed, .rangeHalfOpen, .nilCoalesce:
+        case .rangeClosed, .rangeHalfOpen:
             throw Unlowered(span: span, what: "`\(op.rawValue)` here")
         default:
             break
@@ -379,6 +496,26 @@ extension FunctionBuilder {
         let result = scratch(self.type(ofResultOf: op, type), span)
         try arithmetic(op, a, b, operand: rhs, type: type, into: .local(result), span)
         if let destination { emit(.assign(destination, .use(.copy(.local(result)))), span) }
+    }
+
+    /// `a ?? b`: `b` is evaluated only if `a` is `nil`.
+    private mutating func lowerCoalesce(_ lhs: ExprID, _ rhs: ExprID, into destination: MIRPlace?, _ span: SourceSpan) throws {
+        let named = try place(of: lhs)
+        let optional = try named ?? materialize(lhs)
+        let whole = properties.type(of: optional, in: f)
+        guard case .optional(let inner) = types[whole] else { throw Unlowered(span: span, what: "`??` here") }
+        if named != nil && !properties.isCopyable(inner) { throw Unlowered(span: span, what: "moving out with `??`") }
+        let result = destination ?? .local(temporary(inner, span))
+        let after = newBlock(span)
+        let branch = branchOnNil(optional, span)
+        current = branch.some
+        let part = optional.appending(.payload(case: 1, field: 0))
+        if named == nil && properties.needsDrop(whole) { emit(.dissolve(optional), span) }
+        emit(.assign(result, .use(named == nil ? consumption(part) : .copy(part))), span)
+        terminate(.goto(after))
+        current = branch.none
+        try scoped(block: false, span) { try $0.lower(rhs, into: result) }
+        go(to: after)
     }
 
     private func type(ofResultOf op: BinaryOp, _ type: TypeID) -> TypeID {
@@ -544,7 +681,7 @@ extension FunctionBuilder {
         let span = ast.arena[expr].span
         switch mode {
         case .inout:
-            try requireNoConversion(expr)
+            if try wraps(expr) > 0 { throw Unlowered(span: span, what: "this conversion") }
             guard let place = try place(of: expr) else { throw Unlowered(span: span, what: "this `inout` argument") }
             return .copy(.local(addressTemporary(place, writable: true, span)))
         case .sink:
@@ -553,7 +690,7 @@ extension FunctionBuilder {
             if pointer {
                 return .copy(.local(addressTemporary(try materialize(expr), writable: false, span)))
             }
-            try requireNoConversion(expr)
+            if try wraps(expr) > 0 { return .copy(try wrapped(expr)) }
             if let value = try constant(expr) { return .constant(value) }
             let local = scratch(type(of: expr), span)
             emit(.assign(.local(local), .use(.copy(try materialize(expr)))), span)
@@ -582,6 +719,28 @@ extension FunctionBuilder {
         let target = type(of: expr)
         func store(_ rvalue: Rvalue, _ builder: inout FunctionBuilder) {
             if let destination { builder.emit(.assign(destination, rvalue), span) }
+        }
+        if case .optional(let inner) = types[source], [.take, .put, .replace].contains(member) {
+            guard let place = try place(of: base) else { throw Unlowered(span: span, what: "`\(member.rawValue)` of this") }
+            let value = try member == .take ? nil : consume(args[0].expr)
+            if member == .put {
+                // `put` traps if the slot is occupied (§5.7).
+                let tag = scratch(types.intType, span), empty = scratch(types.boolType, span)
+                emit(.assign(.local(tag), .discriminant(place)), span)
+                emit(.assign(.local(empty), .binary(.eq, .copy(.local(tag)), .constant(.int(0, types.intType)), mode: .wrapping)), span)
+                try check(.use(.copy(.local(empty))), expected: true, .occupied, span)
+                // What it held is `nil`, which ends without running anything.
+                emit(.dissolve(place), span)
+            } else {
+                let result = destination ?? .local(temporary(source, span))
+                emit(.assign(result, .use(.move(place))), span)
+            }
+            if let value {
+                emit(.assign(place, .aggregate(types.optional(inner), case: 1, [value])), span)
+            } else {
+                emit(.assign(place, .aggregate(source, case: 0, [])), span)
+            }
+            return
         }
         let table = types
         let isNumber = { (t: TypeID) in table.isInteger(t) || table.isFloat(t) }

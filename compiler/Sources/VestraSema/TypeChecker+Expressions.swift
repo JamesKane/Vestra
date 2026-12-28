@@ -200,6 +200,11 @@ extension TypeChecker {
 
         case .binary(let op, let lhs, let rhs):
             let result = checkBinaryExpr(op: op, lhs: lhs, rhs: rhs, expected: expected, at: node.span)
+            // The result is what is wrapped, never an operand of arithmetic.
+            if [.add, .sub, .mul, .div, .rem, .wrapAdd, .wrapSub, .wrapMul, .bitAnd, .bitOr, .bitXor, .shl, .shr].contains(op) {
+                dropWraps(lhs)
+                dropWraps(rhs)
+            }
             if [.add, .sub, .mul, .div, .rem, .shl].contains(op) { checkConstantRange(exprID, result) }
             return result
 

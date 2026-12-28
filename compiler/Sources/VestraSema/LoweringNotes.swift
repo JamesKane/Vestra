@@ -12,6 +12,12 @@ extension TypeChecker {
         tables.conversions[currentFile, default: [:]][expr] = Coercion(source: source, target: target, steps: steps)
     }
 
+    func dropWraps(_ expr: ExprID) {
+        if tables.conversions[currentFile]?[expr]?.steps.contains(.wrapOptional) == true {
+            tables.conversions[currentFile]?[expr] = nil
+        }
+    }
+
     private func conversionSteps(from source: TypeID, to target: TypeID) -> [Coercion.Step] {
         if source == target || source == types.errorType || source == types.neverType { return [] }
         switch types[target] {

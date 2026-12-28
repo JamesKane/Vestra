@@ -113,6 +113,9 @@ public final class CodeGenerator {
             return [0]
         case .primitive(.str), .primitive(.strConst):
             return [0]
+        case .optional(let inner):
+            let offset = properties.layout.enumShape(of: type)?.payloadOffset ?? 0
+            return Set(addressOffsets(inner).map { $0 + offset })
         case .nominal(let sym, let args):
             if case .struct = symbols[sym], let layout = properties.layout.layout(of: type) {
                 return layout.fields.reduce(into: []) { out, field in
@@ -370,6 +373,7 @@ public final class CodeGenerator {
         case .field(let i), .tupleElement(let i):
             return properties.layout.layout(of: type)!.fields.first { $0.declIndex == i }!.offset
         case .payload(let c, let i):
+            if case .optional = types[type] { return properties.layout.enumShape(of: type)!.payloadOffset }
             guard case .nominal(let sym, let args) = types[type] else { return 0 }
             return properties.layout.enumShape(of: type)!.payloadOffset
                 + properties.layout.enumCaseFields(enumSym: sym, typeArgs: args, caseIndex: c)[i].offset
@@ -430,7 +434,7 @@ public final class CodeGenerator {
 
     private func value(_ operand: Operand, _ frame: Frame) -> LLVMValueRef {
         let type = type(of: operand, frame)
-        let scalar = scalar(type)!
+        guard let scalar = scalar(type) else { fatalError("no scalar for \(types.format(type, symbols: symbols)) in \(frame.function.symbolName): \(operand)") }
         switch operand {
         case .constant(.int(let v, _)): return LLVMConstInt(scalar, v, 0)
         case .constant(.float(let v, _)): return LLVMConstReal(scalar, v)
@@ -645,6 +649,9 @@ public final class CodeGenerator {
         case .aggregate(let whole, let index, let parts):
             if let index {
                 guard let shape = properties.layout.enumShape(of: whole) else { return }
+                if shape.tagSize == 0 && index == 0, case .optional = types[whole] {
+                    store(LLVMConstNull(pointerType), destination, pointerBytes)
+                }
                 if shape.tagSize > 0 {
                     store(constant(intType(shape.tagSize * 8), properties.tags(of: whole)[index]), destination, shape.tagSize)
                 }
@@ -666,6 +673,11 @@ public final class CodeGenerator {
             let (base, whole) = address(of: place, frame)
             guard let shape = properties.layout.enumShape(of: whole) else { return }
             var tag = constant(wordType, 0)
+            if shape.tagSize == 0, case .optional = types[whole] {
+                let pointer = load(pointerType, base, pointerBytes)
+                let some = LLVMBuildICmp(builder, LLVMIntNE, pointer, LLVMConstNull(pointerType), "")!
+                tag = LLVMBuildZExt(builder, some, wordType, "")
+            }
             if shape.tagSize > 0 {
                 let narrow = load(intType(shape.tagSize * 8), base, shape.tagSize)
                 // A raw value keeps its sign.

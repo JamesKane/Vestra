@@ -391,7 +391,7 @@ It runs on every instance after monomorphization, before drop elaboration. A fai
 3. Every block ends in one terminator, and every target exists.
 4. A path of a local is read, moved, borrowed or switched on only where it is initialized on every path (§5.7). Moving a field leaves the whole unusable until reassigned, and is allowed out of a value with a `deinit` only after `dissolve`.
 5. `assign` and a call's destination are not to a local path that may hold a value needing drop (that needs a `drop` first).
-6. No leak: at `scopeEnd` and `returnNormally`, no path of the ended locals may hold a value that needs drop or is `linear`. The result place must be initialized.
+6. No leak: at `scopeEnd` and `returnNormally`, no path of the ended locals may hold a value that needs drop or is `linear`. An `Optional` itself is exempt, since a `nil` one may be left and the analysis does not see which it is; its parts, once taken out, are not. The result place must be initialized.
 7. `drop` is never of a `linear` value, and `forget` only of one (§5.5). That a forgotten place really is consumed is **trusted**: it can rest on what is known to be `nil` (§5.7), which only `VestraVIL` works out.
 8. In a `nopanic` instance: no `check`, no `panic`, no call of an instance that is not `nopanic`, and no `drop` whose glue is not (§9.1).
 9. Steps 5 and 6 add: nothing `@threadbound` live across a suspending call, and every live local and temporary counted in the frame (§12.7).

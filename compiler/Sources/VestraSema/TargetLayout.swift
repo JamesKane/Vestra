@@ -184,6 +184,11 @@ public final class TargetLayout {
     /// Where an enum's tag and payloads are: the tag first, and every payload
     /// at the same offset (§9.6).
     public func enumShape(of typeID: TypeID) -> (tagSize: Int, payloadOffset: Int)? {
+        if case .optional(let inner) = types[typeID], let whole = layout(of: typeID) {
+            // No tag where null stands for `nil`.
+            if isNeverNull(inner) { return (0, 0) }
+            return (1, alignUp(1, to: max(1, whole.alignment)))
+        }
         guard case .nominal(let sym, _) = types[typeID], case .enum(let e) = symbols[sym],
               let whole = layout(of: typeID) else { return nil }
         let fieldless = e.cases.allSatisfy { $0.payloads.isEmpty }

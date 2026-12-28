@@ -1,0 +1,129 @@
+// stdout: 33
+// stdout: 4
+// stdout: 0
+// stdout: 5
+// stdout: 5
+// stdout: 101
+// stdout: 5
+// stdout: 9
+// stdout: 5
+// stdout: 2
+// stdout: 8
+// stdout: 7
+// stdout: 3
+// stdout: 2
+// stdout: 1
+// stdout: 200
+// stdout: 1
+// stdout: 201
+// stdout: 203
+// stdout: 1
+// stdout: 4
+// stdout: 204
+// stdout: 205
+// stdout: 206
+// stdout: 5
+// stdout: 208
+// stdout: 2
+// stdout: 6
+module optionals
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+/// Says its number when it is destroyed.
+struct Noisy {
+    let n: Int
+    deinit { line(self.n) }
+}
+
+func make(_ n: Int) -> Noisy { Noisy(n: n) }
+
+struct Pair {
+    let a: Int
+    let b: Int
+}
+
+struct Slot {
+    var item: Noisy?
+}
+
+func half(_ n: Int) -> Int? {
+    if n % 2 == 0 { return n / 2 }
+    nil
+}
+
+func make3(_ n: Int) -> Noisy? {
+    if n > 0 { return make(n) }
+    nil
+}
+
+func show(_ v: Int?) {
+    match v {
+    case nil:
+        line(0)
+    case 3?:
+        line(33)
+    case let x?:
+        line(x)
+    }
+}
+
+func main() {
+    show(half(6))
+    show(half(8))
+    show(half(7))
+    show(5)
+    let a = half(10)
+    if let x = a { line(x) } else { line(100) }
+    if let x = half(3) { line(x) } else { line(101) }
+    line(a!)
+    line(half(3) ?? 9)
+    line(a ?? 9)
+    line(if a == nil { 1 } else { 2 })
+    let p: Pair? = Pair(a: 7, b: 8)
+    line(p?.b ?? 0)
+    line(p!.a)
+    var i = 3
+    while let x = half(i * 2 - (if i == 0 { 1 } else { 0 })) {
+        line(x)
+        if i == 0 { break }
+        i -= 1
+    }
+    owned()
+}
+
+func owned() {
+    // Owned values are destroyed once.
+    if let n = make3(1) { line(200) }
+    line(201)
+    if let n = make3(0) { line(202) } else { line(203) }
+    var s = Slot(item: make(2))
+    let taken = s.item.take()
+    line(if s.item.isNil { 1 } else { 0 })
+    s.item.put(make(4))
+    _ = s.item.replace(make(5))
+    line(204)
+    let old = s.item.replace(make(6))
+    line(205)
+    match sink old {
+    case let n?: line(206)
+    case nil: line(207)
+    }
+    line(208)
+}
