@@ -159,10 +159,19 @@ public final class VILVerifier {
             var inner = loanAnalysis(of: closure, reporting: DiagnosticEngine())
             inner.isLent = true
             inner.lentStores = captureStores(lentIn: closure)
+            inner.lentOwned = owned(lentIn: closure)
             inner.run()
             stores[closure.span, default: []] += inner.captureStores
         }
         return stores
+    }
+
+    private func owned(lentIn fn: VILFunction) -> [SourceSpan: [String: LocalID]] {
+        var owned: [SourceSpan: [String: LocalID]] = [:]
+        for closure in fn.nestedClosures {
+            for capture in closure.ownedCaptures.values { owned[closure.span, default: [:]][capture.name] = capture.outer }
+        }
+        return owned
     }
 
     private func verify(_ fn: VILFunction, isLent: Bool) {
@@ -176,6 +185,7 @@ public final class VILVerifier {
         var loans = loanAnalysis(of: fn, reporting: diagnostics)
         loans.isLent = isLent
         loans.lentStores = captureStores(lentIn: fn)
+        loans.lentOwned = owned(lentIn: fn)
         loans.run()
         var suspend = SuspendCheck(
             fn: fn, program: program, diagnostics: diagnostics, loansAtCall: loans.loansAtCall,

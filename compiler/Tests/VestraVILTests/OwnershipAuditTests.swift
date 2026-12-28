@@ -178,6 +178,22 @@ struct OwnershipAuditTests {
         #expect(!accepted(p + "func f() { let x: (\(q))?\n x = A() }"))
     }
 
+    @Test("A closure returns or throws a copy of a captured view of static data (§5.4)")
+    func copiesOfCapturedViews() {
+        let p = "struct V { let at: Span[Int] }\nstatic A: [2]Int = [1, 2]\nfunc call(_ f: nonescaping () throws(V) -> Int) throws(V) -> Int { try f() }\nfunc once(_ f: sink nonescaping linear () throws(V) -> Int) throws(V) -> Int { try f() }\n"
+        func g(_ body: String) -> Bool { accepted(p + "func g() throws(V) -> Int {\n" + body + "\n}") }
+        let fixed = "let w = V(at: A.span())\n"
+        let local = "let x = [1, 2]\nlet w = V(at: x.span())\n"
+        for use in ["try call({ => throw copy w })", "try call({ => throw V(at: w.at) })",
+                    "try call({ => try call({ => throw copy w }) })", "try once({ => throw w })",
+                    "try once({ => try call({ => throw copy w }) })"] {
+            #expect(g(fixed + use))
+            #expect(!g(local + use))
+        }
+        #expect(!g(local + "var z = V(at: A.span())\ntry call({ => z = w\nthrow copy z })"))
+        #expect(!g("let x = [1, 2]\nvar w = V(at: A.span())\nif x[0] == 1 { w = V(at: x.span()) }\ntry call({ => throw copy w })"))
+    }
+
     @Test("Defaults inside closures and inside defaults count")
     func nestedDefaults() {
         let log = "struct Log {}\nfunc say() using Log -> Int { 1 }\nfunc a(_ x: Int = say()) using Log -> Int { x }\nfunc b(_ y: Int = a()) -> Int { y }\n"
