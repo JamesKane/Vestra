@@ -31,6 +31,10 @@ extension TypeChecker {
 
     func checkCall(calleeExpr: ExprID, args: [CallArg], expected: TypeID?, at span: SourceSpan) -> TypeID {
         if let built = checkImplicitCase(calleeExpr, args, expected: expected, at: span) { return built }
+        if isInReflectiveDefault, args.count == 1, case .member(let base, "make") = currentAST.arena[calleeExpr].kind,
+           isSelfName(base) {
+            makeClosure = args[0].expr
+        }
         let result = checkPlainCall(calleeExpr: calleeExpr, args: args, expected: expected, at: span)
         guard case .optionalMember = currentAST.arena[calleeExpr].kind, result != types.errorType else { return result }
         return types.optional(result)

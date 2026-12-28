@@ -250,6 +250,34 @@ extension TypeChecker {
         return ty
     }
 
+    /// Whether `expr` is `Type.of(Self).fields`.
+    func isFieldsOfSelf(_ expr: ExprID) -> Bool {
+        guard case .member(let typeOf, "fields") = currentAST.arena[expr].kind,
+              case .typeOf(let type) = currentAST.arena[typeOf].kind,
+              case .named(let path, let args) = currentAST.arena[type].kind else { return false }
+        return path.joined == "Self" && args.isEmpty
+    }
+
+    func isSelfName(_ expr: ExprID) -> Bool {
+        switch currentAST.arena[expr].kind {
+        case .selfUpper: return true
+        case .ident(let name): return name == "Self"
+        default: return false
+        }
+    }
+
+    /// Enters a walk of `Self`'s fields whose field is bound to `name`, just now.
+    func enterWalk(_ name: String?) {
+        walk = walkDepth == 0 ? name.map { (scopes.count - 1, $0) } : nil
+        walkDepth += 1
+    }
+
+    func isWalkField(_ expr: ExprID) -> Bool {
+        guard case .ident(let name) = currentAST.arena[expr].kind, let walk, walk.name == name,
+              localScopeDepth(of: name) == walk.scope else { return false }
+        return lookupLocal(name)?.isMutable == false
+    }
+
     func pushScope() {
         scopes.append([:])
     }
@@ -400,6 +428,7 @@ extension TypeChecker {
     func bindLocal(_ name: String, type: TypeID, isMutable: Bool, isOwned: Bool = false) {
         if name == "_" { return }
         if scopes.isEmpty { scopes.append([:]) }
+        if let walk, walk.name == name, walk.scope == scopes.count - 1 { self.walk = nil }
         lateNames.removeAll { $0.scope >= scopes.count || ($0.scope == scopes.count - 1 && $0.name == name) }
         // A binding of a `dyn` is a read view, `var` or not (§7.3); an `inout`
         // parameter takes its name out again.

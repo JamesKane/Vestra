@@ -141,6 +141,13 @@ extension TypeChecker {
                 if baseTy != currentSelfType && baseTy != types.errorType {
                     diagnostics.error(.typeMismatch, "`value[field]` needs a value of `Self`, which the field belongs to (§10)", at: span)
                 }
+                if isInReflectiveDefault && !isWalkField(callArg.expr) {
+                    diagnostics.error(
+                        .typeMismatch,
+                        "`value[field]` takes the field a walk of `Self` is at: the `f` of `for f in Type.of(Self).fields` or of `Self.make`, and of no walk within another (§10)",
+                        at: span
+                    )
+                }
                 return reflectedField ?? types.errorType
             }
             if !types.isInteger(idxTy) && idxTy != types.errorType {

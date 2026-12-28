@@ -451,8 +451,11 @@ extension TypeChecker {
             isReturnOpen = expectedRet == nil
             returnedType = nil
             currentReturnType = expectedRet ?? types.errorType
+            let savedWalk = walk, savedWalkDepth = walkDepth
+            if makeClosure == exprID { enterWalk(params.count == 1 ? params[0] : nil) }
             joinNextBlock()
             var bodyTy = checkBlock(body, expected: expectedRet)
+            (walk, walkDepth) = (savedWalk, savedWalkDepth)
             let bodyEnd = body.statements.last.map { currentAST.arena[$0].span } ?? body.span
             if let ret = expectedRet {
                 // An empty body, or one that ends in a statement, gives `Unit`.

@@ -1530,3 +1530,34 @@ func auditAccepted(source: String) {
         #expect(!messages(body).isEmpty, "\(body)")
     }
 }
+
+@Test func reflectiveIndexingTakesTheFieldOfTheWalk() {
+    func messages(_ body: String) -> [String] {
+        auditErrors("""
+        struct Q { let z: Int
+            let y: Int }
+        protocol W { comptime func b(_ o: Self) -> Self { \(body) } }
+        struct P { let a: Int
+            let c: Int }
+        derive(W) for P
+        """)
+    }
+    for body in [
+        "for f in Type.of(Self).fields { if self[f] != o[f] { return o } }\n o",
+        "Self.make({ f => self[f] })",
+        "for f in Type.of(Self).fields { for i in 0..<2 { _ = self[f] + i } }\n o",
+    ] {
+        #expect(messages(body) == [], "\(body)")
+    }
+    for body in [
+        "for f in Type.of(Q).fields { _ = self[f] }\n o",
+        "_ = self[Type.of(Q).field(\"y\")]\n o",
+        "_ = self[Type.of(Self).field(\"c\")]\n o",
+        "for f in Type.of(Self).fields { let g = Type.of(Q).fields[1]\n _ = self[g] }\n o",
+        "for f in Type.of(Self).fields { let f = Type.of(Q).fields[1]\n _ = self[f] }\n o",
+        "for f in Type.of(Self).fields { for g in Type.of(Self).fields { if self[f] != self[g] { return o } } }\n o",
+        "Self.make({ f => self[Type.of(Q).fields[0]] })",
+    ] {
+        #expect(!messages(body).isEmpty, "\(body)")
+    }
+}

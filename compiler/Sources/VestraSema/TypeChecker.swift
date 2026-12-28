@@ -67,6 +67,13 @@ public final class TypeChecker {
     var isInReflectiveDefault: Bool = false
     /// The field type a reflective default is being checked for (§10).
     var reflectedField: TypeID?
+    /// The binding that holds the field the walk of `Self` is at: the only one
+    /// `value[field]` takes. A walk within a walk has none, since one field's type
+    /// stands for both.
+    var walk: (scope: Int, name: String)?
+    var walkDepth = 0
+    /// The closure handed to `Self.make`, which is such a walk.
+    var makeClosure: ExprID?
     /// The records that adopt each protocol's reflective defaults, and where.
     var adoptions: [(protocolSym: SymbolID, target: TypeID, bounds: [SymbolID: [TypeID]], span: SourceSpan)] = []
     var headerScopes: Set<Int> = []
