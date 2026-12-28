@@ -1169,7 +1169,11 @@ public final class CodeGenerator {
         case .convert(let operand, let target, let saturating):
             put(convert(operand, target, saturating, frame))
         case .aggregate(let whole, let index, let parts):
-            if let index {
+            if let index, case .nominal(let symbol, _) = types[whole], case .struct(let s) = symbols[symbol], s.isUnion {
+                // Its `case` is the one field written; the rest stays as it was.
+                emit(.use(parts[0]), into: gep(destination, offset(of: .field(index), in: whole)),
+                     properties.fields(of: whole)[index], frame)
+            } else if let index {
                 guard let shape = properties.layout.enumShape(of: whole) else { return }
                 if shape.tagSize == 0 && index == 0, case .optional = types[whole] {
                     store(LLVMConstNull(pointerType), destination, pointerBytes)

@@ -86,6 +86,16 @@ extension MIRLowering {
         return (candidate, program.rules.buildSubstitution(params: genericParams(of: sym), args: args))
     }
 
+    /// Whether the `write` of a hasher cannot panic (§7.3).
+    func writesNoPanic(_ hasher: TypeID, span: SourceSpan) -> Bool {
+        let symbols = program.symbols
+        guard case .protocol(let proto) = symbols[symbols.hasherProtoSym], let requirement = proto.methods["write"],
+              case .func(let write) = symbols[requirement],
+              let found = try? implementation(of: requirement, write, protocol: symbols.hasherProtoSym, for: hasher, [:], span),
+              case .func(let chosen) = symbols[found.symbol] else { return false }
+        return chosen.attributes.contains { $0.name == "nopanic" }
+    }
+
     /// The types that a value of `type` is made of, as `eq` and its like walk it.
     func standardParts(_ type: TypeID) -> [TypeID] {
         if let (element, _) = properties.array(type) { return [element] }

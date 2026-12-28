@@ -651,14 +651,14 @@ static WORD: Atomic[Int32] = Atomic(5)
 @noinit static CELL: Int32
 
 func rest(_ bad: inout Int32) {
-    var either = Either(whole: 0, real: 0.0)
+    var either = Either(whole: 0)
     // Safety: each is declared as it is defined, and what it takes and gives is
     // valid for its type. `CELL` is written before it is read.
     with Extern, RawMemory {
         either.whole = 41
         either = c_either(either)
         if either.whole != 42 { bad += 1 }
-        var given = Reals(one: 0.0, two: [0.0, 0.0])
+        var given = Reals(two: [0.0, 0.0])
         given.two = [1.5, 2.5]
         let reals = c_reals(given)
         if reals.two[1] != 3.5 || reals.two[0] != 1.5 { bad += 1 }

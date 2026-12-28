@@ -415,6 +415,7 @@ public final class MIRLowering {
             return header
         case .hash(let type, let hasher):
             var header = MIRFunction(symbolName: "_Vhash.\(out.functions.count)", convention: .vestra, result: unit, span: span)
+            header.isNoPanic = runsNoPanic("hash", type) && writesNoPanic(hasher, span: span)
             header.locals = [MIRLocal(type: .value(unit), kind: .result, span: span),
                              MIRLocal(type: .address(type, writable: false), kind: .parameter(0), span: span),
                              MIRLocal(type: .address(hasher, writable: true), kind: .parameter(1), span: span)]

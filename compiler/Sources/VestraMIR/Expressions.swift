@@ -745,6 +745,15 @@ extension FunctionBuilder {
             guard properties.cases(of: built) == nil, case .nominal(let sym, _) = types[built], case .struct = symbols[sym] else {
                 throw Unlowered(span: span, what: "constructing this type")
             }
+            // The initializer of a union names one field, which is all that is written (§6.3).
+            if case .struct(let s) = symbols[sym], s.isUnion {
+                guard args.count == 1, let index = s.fields.firstIndex(where: { $0.name == args[0].label }) else {
+                    throw Unlowered(span: span, what: "this union initializer")
+                }
+                let value = try consume(args[0].expr)
+                if let destination { emit(.assign(destination, .aggregate(built, case: index, [value])), span) }
+                return
+            }
             let parts = try args.map { try consume($0.expr) }
             guard parts.count == properties.fields(of: built).count else { throw Unlowered(span: span, what: "omitted fields") }
             if let destination { emit(.assign(destination, .aggregate(built, case: nil, parts)), span) }

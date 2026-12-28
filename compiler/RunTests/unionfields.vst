@@ -1,0 +1,35 @@
+// stdout: 5
+// stdout: 9
+// stdout: 3
+module unionfields
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+@repr(union) struct U { var a: UInt32; var b: UInt64 }
+func main() {
+    var u = U(b: 5)
+    // Safety: `b` was written.
+    with RawMemory { line(u.b.to[Int]()) }
+    u.a = 9
+    // Safety: `a` was written.
+    with RawMemory { line(u.a.to[Int]()) }
+    let v = U(a: 3)
+    // Safety: as above.
+    with RawMemory { line(v.a.to[Int]()) }
+}
