@@ -977,13 +977,15 @@ extension TypeChecker {
         var remaining = raised
         var partial: [TypeID: [PatternID]] = [:]
         var resultTy = bodyTy
+        // Behind a clause that takes everything, only that is said.
+        var caughtAll = false
         for clause in catches {
             if spent {
                 diagnostics.error(.unreachable, "no error is left for this `catch`, so control cannot reach it (§5.7, §9)", at: clause.span)
                 spent = false
             }
             switch clause.pattern.map({ currentAST.arena[$0].kind }) {
-            case nil, .letBinding?, .ident?, .wildcard?: spent = true
+            case nil, .letBinding?, .ident?, .wildcard?: spent = true; caughtAll = true
             default: break
             }
             pushScope()
@@ -995,6 +997,7 @@ extension TypeChecker {
                     if let member = errorMember(named: path, in: raised, patternSpan: node.span) {
                         bound = member
                         bindPattern(sub, type: member, isMutable: false)
+                        if !caughtAll { refuseSpent(member, sub, raised: raised, remaining: remaining, partial: partial, at: clause.span) }
                         if isIrrefutablePattern(sub) {
                             remaining.removeAll { $0 == member }
                         } else {
@@ -1011,6 +1014,7 @@ extension TypeChecker {
                 default:
                     if raised.count == 1 {
                         bound = raised[0]
+                        if !caughtAll { refuseSpent(bound, pat, raised: raised, remaining: remaining, partial: partial, at: clause.span) }
                         partial[bound, default: []].append(pat)
                         if isIrrefutablePattern(pat) { remaining = [] }
                     } else {
@@ -1047,6 +1051,17 @@ extension TypeChecker {
             diagnostics.error(.nonExhaustive, "no `catch` clause handles every `\(types.format(member, symbols: symbols))` this `do` block can throw", at: span)
         }
         return resultTy
+    }
+
+    /// A clause that the clauses before it leave nothing to is an error, as a
+    /// `match` arm is (§6.2, §9). One that an instantiation empties is not.
+    private func refuseSpent(
+        _ member: TypeID, _ pattern: PatternID, raised: [TypeID], remaining: [TypeID], partial: [TypeID: [PatternID]], at span: SourceSpan
+    ) {
+        guard raised.contains(member) else { return }
+        if !remaining.contains(member) || partial[member].map({ isCovered(pattern, by: $0, type: member) }) == true {
+            diagnostics.error(.unreachable, "the clauses above cover this one, so it can never be taken (§6.2, §9)", at: span)
+        }
     }
 
     func isErrorSetParam(_ type: TypeID) -> Bool {

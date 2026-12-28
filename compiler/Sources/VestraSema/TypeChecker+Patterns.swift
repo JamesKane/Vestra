@@ -78,18 +78,23 @@ extension TypeChecker {
         case .wildcard:
             break
         case .intLiteral(let raw, let negated):
+            requireUnwrapped(type, at: node.span)
             checkAssignable(from: types.intLiteralType, to: type, at: node.span)
             checkLiteralRange(raw, negated: negated, type, at: node.span)
             if negated, case .primitive(let p) = types[type], p.rawValue.hasPrefix("UInt"), raw != "0" {
                 diagnostics.error(.typeMismatch, "`-\(raw)` does not fit `\(p.rawValue)`", at: node.span)
             }
         case .floatLiteral:
+            requireUnwrapped(type, at: node.span)
             checkAssignable(from: types.floatLiteralType, to: type, at: node.span)
         case .stringLiteral:
+            requireUnwrapped(type, at: node.span)
             checkAssignable(from: types.strConstType, to: type, at: node.span)
         case .byteCharLiteral:
+            requireUnwrapped(type, at: node.span)
             checkAssignable(from: types.uint8Type, to: type, at: node.span)
         case .boolLiteral:
+            requireUnwrapped(type, at: node.span)
             checkAssignable(from: types.boolType, to: type, at: node.span)
         case .nilLiteral:
             if type != types.errorType {
@@ -538,6 +543,18 @@ extension TypeChecker {
             }
         }
         return out
+    }
+
+    /// A literal is not wrapped: `case 3?:` is the pattern (§9).
+    private func requireUnwrapped(_ type: TypeID, at span: SourceSpan) {
+        if case .optional = types[type] {
+            diagnostics.error(.typeMismatch, "a literal is not a pattern of `\(types.format(type, symbols: symbols))`: write it with a `?` (§9)", at: span)
+        }
+    }
+
+    /// Whether the patterns `before` already take all that `pattern` would.
+    func isCovered(_ pattern: PatternID, by before: [PatternID], type: TypeID) -> Bool {
+        type != types.errorType && !matchesMore([shape(of: pattern, type: type)], than: before.map { [shape(of: $0, type: type)] }, [type])
     }
 
     /// An arm that the unguarded arms before it cover can never be taken (§6.2).

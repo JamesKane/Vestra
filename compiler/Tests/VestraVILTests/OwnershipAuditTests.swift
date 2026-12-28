@@ -490,4 +490,15 @@ struct OwnershipAuditTests {
         #expect(!accepted("func f(_ out: inout Span[Int]) { var x = 1\n var a: [2]Span[Int] = [Span.of(x), Span.of(x)]\n var s = a.mutSpan()\n s[1] = s[0]\n out = a[1] }"))
         #expect(!accepted("func f() { var a: [2]Span[Int] = [[1].span(), [1].span()]\n var s = a.mutSpan()\n do { var y = 1\n s[0] = Span.of(y) }\n _ = s[0][0] }"))
     }
+
+    @Test("A repeated `catch` clause is unreachable, and a literal is not a pattern of an Optional")
+    func repeatedCatch() {
+        let base = "enum Er { case a, b }\nfunc t() throws(Er) {}\n"
+        #expect(accepted(base + "func f() { do { try t() } catch .a {} catch .b {} }"))
+        #expect(!accepted(base + "func f() { do { try t() } catch .a {} catch .a {} catch .b {} }"))
+        #expect(!accepted(base + "func f() { do { try t() } catch Er(.a) {} catch Er(.a) {} catch Er(.b) {} }"))
+        #expect(!accepted(base + "func f() { do { try t() } catch Er(let x) {} catch Er(.a) {} }"))
+        #expect(!accepted("func f(_ n: Int?) { match n {\n case 3: {}\n default: {} } }"))
+        #expect(accepted("func f(_ n: Int?) { match n {\n case 3?: {}\n default: {} } }"))
+    }
 }
