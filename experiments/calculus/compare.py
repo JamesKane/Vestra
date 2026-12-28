@@ -1,9 +1,10 @@
 """Compares a compiler with the model: python3 compare.py <vestrac> [seeds] [first seed]
 
-Random programs are printed as Vestra and given to both: in turn plain ones, and ones about closures,
-errors and arrays. For each seed there is one that the model accepts and two that were changed at
-random, which it often rejects. Exit status: 1 if the compiler accepts a program that the model
-rejects, 2 if it only rejects some that the model accepts, else 0.
+Random programs are printed as Vestra and given to both: in turn plain ones, ones about closures,
+errors and arrays, and ones that mix errors, temporaries and closures. For each seed there is one that
+the model accepts and some that were changed at random, which it often rejects: a statement is deleted,
+repeated or moved, or a temporary is lent where a variable was. Exit status: 1 if the compiler accepts
+a program that the model rejects, 2 if it only rejects some that the model accepts, else 0.
 
 A program is skipped if it needs what Printer cannot write faithfully, such as a view of a loop's
 element as a value, or a temporary lent `inout`; the output counts the reasons. A difference is a
@@ -23,7 +24,8 @@ L, D, X = St("L"), St("D"), St("X")
 WORLDS = [[INT, W, R], [W, R, St("P"), INT], [St("C"), INT, R], [View("w", St("S")), St("S"), St("P"), INT], [Opt(L), View("w", Opt(L)), L, INT],
           [Opt(W), View("w", Opt(W)), W, INT], [R, View("w", R), INT], [X, R, View("w", R), INT], [D, Opt(L), L, INT], [St("G"), W, INT],
           [St("U"), INT, W], [St("H"), R, INT], [St("Q"), W, R, INT], [ARENA, W, INT]]
-KINDS = ("plain", "closures", "errors", "arrays")
+MIXED = [[St("S"), R, V], [St("S"), W, M], [ARENA, W, M], [St("C"), V, R], [St("S"), St("C"), V, R], [St("S"), R, V, F0], [ARENA, W, M, F0]]
+KINDS = ("plain", "closures", "errors", "arrays", "mixed")
 WORDS = {"let", "assign", "put", "eval", "destructure", "if", "while", "return", "break", "continue", "for", "forsink", "throw", "do", "match"}
 
 class Worlds(random.Random):
@@ -32,6 +34,10 @@ class Worlds(random.Random):
         x = super().choice(xs)
         kind = isinstance(x, list) and len(x) > 1 and isinstance(x[0], tuple) and x[0] and x[0][0]
         return super().choice(WORLDS) if kind in ("int", "st", "view", "opt", "cell", "arena", "arr") else x
+
+class Mixed(random.Random):
+    """The same for a program about errors that may view what a function was lent."""
+    def choice(self, xs): return super().choice(MIXED if xs is ERROR_WORLDS else xs)
 
 def trivial(t):
     """Vestra copies it without a word."""
@@ -43,7 +49,7 @@ class Skip(Exception): pass
 class Printer:
     """Prints a program, and follows the types of its variables to do so."""
     def __init__(self, prog):
-        self.fns, self.touched, self.helpers, self.n = {**BUILTIN, **{f.name: f for f in prog}}, {}, set(), 0
+        self.fns, self.touched, self.helpers, self.n, self.halves = {**BUILTIN, **{f.name: f for f in prog}}, {}, set(), 0, False
         for f in prog:                                      # names that a loop gives to elements: x[0] is x
             self.loopvars = getattr(self, "loopvars", set()) | set(self.loops(f.body))
     def loops(self, x):
@@ -136,6 +142,7 @@ class Printer:
         if name in ("whole", "mint", "split"): raise Skip(name)
         if name[:6] in ("split_", "chunks") or name[:5] == "next_":
             a = args[0]
+            if name[:6] == "split_" and not self.halves: raise Skip("a pair from `split` used at once")
             if a[0] != "inout" and a[1][0] == "move": raise Skip("a move into a temporary")
             it = self.p(a[1]) if a[0] == "inout" else self.e(a[1], d)
             return it + {"s": ".split(at: 1)", "c": ".chunks(1)", "n": ".next()"}[name[0]]
@@ -169,7 +176,8 @@ class Printer:
         i, k = "    " * d, s[0]
         if k == "let":
             t = self.typed(s[2]); lent = s[2][0] == "span" and s[2][1] == "r" and s[2][2][-1] == "*" and t != self.at(s[2][2][:-1])
-            e = self.p(s[2][2][:-1]) if lent else self.e(s[2], d); self.env[s[1]] = t
+            self.halves = s[2][0] == "call" and s[2][1].startswith("split_")      # its pair is given to `Two`
+            e = self.p(s[2][2][:-1]) if lent else self.e(s[2], d); self.env[s[1]] = t; self.halves = False
             if lent: return f"{i}var {s[1]}: {self.t(t)} = {e}\n"         # a `MutSpan` is read as a `Span`
             if s[2][0] == "call" and s[2][1].startswith("split_"):
                 l, r = self.fresh(), self.fresh(); return f"{i}let ({l}, {r}) = {e}\n{i}var {s[1]} = {self.t(t)}(l: {l}, r: {r})\n"
@@ -264,16 +272,45 @@ def changed(prog, r):
     else: j = r.randrange(len(b)); b[i], b[j] = b[j], b[i]
     return p
 
+class Lent(Printer):
+    """Finds the variables that are lent, and a value to lend instead of each."""
+    def arg(self, a, want=None, d=1):
+        if a[0] == "read":
+            t, x = self.at(a[1]), None
+            if t == INT: x = ("int",)
+            if t == ARENA: x = ("new", ARENA)
+            if t == St("S"): x = ("make", "S", [("int",), ("int",)])
+            if t == St("C"): x = ("make", "C", [("copy", a[1] + ("rest",)), ("int",)])
+            if x: self.found.append((id(a), ("rtemp", x)))
+        return super().arg(a, want, d)
+def lent(prog, r):
+    """Lend a temporary where a variable was lent: a view of it must not be used later."""
+    prog = copy.deepcopy(prog); c = Lent(prog); c.found = []; c.text(prog)
+    if not c.found: return prog
+    old, new = r.choice(c.found)
+    def go(x):
+        if id(x) == old: return new
+        if isinstance(x, list): return [go(y) for y in x]
+        return tuple(go(y) for y in x) if isinstance(x, tuple) else x
+    for f in prog: f.body = go(f.body)
+    return prog
+
 class Copies(Printer):
     """The model moves an `Int` or a `Span` where Vestra copies it: rewrites those moves as copies."""
     def e(self, e, d=1):
         if e[0] == "move" and trivial(self.at(e[1])): self.found.append(id(e))
         return super().e(e, d)
+    def s(self, s, d=1):
+        if s[0] == "destructure" and trivial(self.at(s[2])): self.apart.add(id(s))
+        return super().s(s, d)
 def as_vestra(prog):
-    prog = copy.deepcopy(prog); c = Copies(prog); c.found = []; c.text(prog); found = set(c.found)
+    prog = copy.deepcopy(prog); c = Copies(prog); c.found, c.apart = [], set(); c.text(prog); found = set(c.found)
+    def apart(x):                                           # taking a value apart copies it too: take a copy apart
+        if id(x) not in c.apart: return [go(x)]
+        whole = "whole" + x[1][0]; return [("let", whole, ("copy", x[2])), ("destructure", x[1], (whole,))]
     def go(x):
         if id(x) in found: return ("copy", x[1])
-        if isinstance(x, list): x[:] = [go(y) for y in x]; return x
+        if isinstance(x, list): x[:] = [z for y in x for z in apart(y)]; return x
         return tuple(go(y) for y in x) if isinstance(x, tuple) else x
     for f in prog: f.body = go(f.body)
     return prog
@@ -290,11 +327,15 @@ def compile_(cc, text):
 def one(job):
     cc, seed = job; out = []
     kind = KINDS[seed % len(KINDS)]; r = random.Random(seed)
-    g = Gen(Worlds(seed) if kind == "plain" else random.Random(seed), REPAIRED, kind == "closures", kind == "errors")
-    g.temps, g.arrays, g.closures = False, kind == "arrays", kind == "closures"; prog = g.program()
+    closures = kind == "closures" or kind == "mixed" and r.random() < .5
+    rng = {"plain": Worlds, "mixed": Mixed}.get(kind, random.Random)(seed)
+    g = Gen(rng, REPAIRED, closures, kind in ("errors", "mixed")); g.temps, g.arrays, g.closures = kind == "mixed", kind == "arrays", closures
+    prog = g.program()
     if not prog: return out
-    for p in [prog] + [changed(prog, r) for _ in range(2)]:
-        try: p = as_vestra(p); head, body = Printer(p).text(p)
+    for how in (None, lent, lent, lent, changed) if kind == "mixed" else (None, changed, changed):
+        try:
+            p = how(prog, r) if how else prog
+            p = as_vestra(p); head, body = Printer(p).text(p)
         except Skip as x: out.append((seed, kind, None, str(x), None, None, None)); continue
         w = verdict(p, REPAIRED)
         if w and w.tag in ("type", "scope"): continue       # not a program at all
