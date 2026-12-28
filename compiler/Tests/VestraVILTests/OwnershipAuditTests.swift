@@ -501,4 +501,11 @@ struct OwnershipAuditTests {
         #expect(!accepted("func f(_ n: Int?) { match n {\n case 3: {}\n default: {} } }"))
         #expect(accepted("func f(_ n: Int?) { match n {\n case 3?: {}\n default: {} } }"))
     }
+
+    @Test("A reflective default may call what is not `comptime` (§10)")
+    func reflectiveCallsPlain() {
+        let base = "func note() {}\nprotocol Show { comptime func show() { for f in Type.of(Self).fields { _ = self[f]\n note() } } }\nstruct P { let a: Int }\nderive(Show) for P\n"
+        #expect(accepted(base + "func use() { let p = P(a: 1)\n p.show() }"))
+        #expect(!accepted("func note() {}\ncomptime func g() { note() }"))
+    }
 }

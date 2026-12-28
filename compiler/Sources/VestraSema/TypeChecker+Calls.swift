@@ -528,7 +528,9 @@ extension TypeChecker {
         // - Inside `comptime` context, only `comptime func`s (or built-ins) may be called.
         // - Outside `comptime` context, a `comptime func` whose signature involves `Type`/`Field`/`Case` cannot be called.
         if let f = funcInfo, !f.isBuiltin {
-            if isInComptimeContext && !f.isComptime {
+            // A reflective default is written as a `comptime func` but runs when
+            // the program does, and may call what is not `comptime`.
+            if isInComptimeContext && !f.isComptime && !isInReflectiveDefault {
                 diagnostics.error(
                     .typeMismatch,
                     "cannot call non-`comptime` function `\(f.name)` from a `comptime` context (§10)",
