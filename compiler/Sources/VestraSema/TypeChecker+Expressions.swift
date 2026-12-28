@@ -772,6 +772,10 @@ extension TypeChecker {
             let vTy = types.defaultLiteralType(checkExpr(valExpr, expected: elemExpected))
             _ = checkExpr(countExpr, expected: types.intType)
             let count = arrayLength(countExpr)
+            if !isInComptimeContext && vTy != types.errorType
+                && !rules.isImplicitlyCopyable(vTy, typeParamBounds: typeParamBounds, size: { rules.layout(of: $0)?.size }) {
+                requireEvaluable(valExpr)
+            }
             return types.array(element: placedType(vTy, in: elemExpected), count: count)
 
         case .tuple(let elems):
@@ -784,6 +788,55 @@ extension TypeChecker {
                 return placedType(types.defaultLiteralType(checkExpr(e, expected: exp)), in: exp)
             }
             return types.intern(.tuple(tys))
+        }
+    }
+
+    /// The value of a repeat literal of values that are not copied is evaluated
+    /// for each element, and so must be one that could be evaluated at compile
+    /// time (§10, §11).
+    private func requireEvaluable(_ expr: ExprID) {
+        let node = currentAST.arena[expr]
+        func refuse(_ why: String) {
+            diagnostics.error(
+                .typeMismatch,
+                "a repeat literal of values that are not copied takes an expression that can be evaluated at compile time, and \(why) (§11)",
+                at: node.span)
+        }
+        if staticNames[currentFile]?.contains(expr) == true { return refuse("a `static` is read when the program runs") }
+        switch node.kind {
+        case .intLiteral, .floatLiteral, .stringLiteral, .byteStringLiteral, .byteCharLiteral, .boolLiteral,
+             .nilLiteral, .unitLiteral, .selfUpper, .implicitMember, .typeOf, .comptimeBlock, .comptimeExpr:
+            break
+        case .ident(let name):
+            if lookupLocal(name) != nil { refuse("`\(name)` is known only at run time") }
+        case .selfLower:
+            refuse("`self` is known only at run time")
+        case .member(let base, _), .optionalMember(let base, _):
+            requireEvaluable(base)
+        case .call(let callee, let args):
+            if let symbol = calleeFuncSymbol[callee], case .func(let f) = symbols[symbol], !f.isBuiltin, !f.isComptime {
+                return refuse("`\(f.name)` is not `comptime`")
+            }
+            requireEvaluable(callee)
+            args.forEach { requireEvaluable($0.expr) }
+        case .bracketApply(let base, let args):
+            requireEvaluable(base)
+            for arg in args { if case .arg(let value) = arg.kind { requireEvaluable(value.expr) } }
+        case .forceUnwrap(let inner), .unary(_, let inner), .bitCast(let inner, _), .copy(let inner),
+             .try(_, let inner), .arrayRepeat(let inner, _):
+            requireEvaluable(inner)
+        case .binary(_, let lhs, let rhs):
+            requireEvaluable(lhs)
+            requireEvaluable(rhs)
+        case .arrayLiteral(let parts), .tuple(let parts):
+            parts.forEach(requireEvaluable)
+        case .addr:
+            refuse("an address is not known until then")
+        case .if, .match, .closure, .do, .throw, .statement:
+            diagnostics.error(
+                .unimplemented,
+                "this compiler does not tell whether this can be evaluated at compile time, so write it as `comptime { ... }` (§11)",
+                at: node.span)
         }
     }
 
