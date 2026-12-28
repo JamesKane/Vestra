@@ -14,6 +14,8 @@ public struct FiberSummary: Sendable {
     /// What each of its suspending calls needs is the largest of.
     public var calls: [[NeedTerm]] = []
     public var usesWorker = false
+    /// The bytes of what is live across a suspension, which its frame holds.
+    public var pinned = 0
     public var pauses = false
     /// How many of its suspending calls are through a value: the only calls
     /// through a register that its code may have.
@@ -106,8 +108,29 @@ extension CodeGenerator {
         default:
             break
         }
+        // A scalar that no one holds the address of goes to the thunk as a
+        // value, and comes back as one if it is written. Then nothing but this
+        // function can reach it, and it need not stay in memory.
+        // Only a write of the local itself: one through the address it holds
+        // reads it.
+        var written: LocalID? = nil
+        switch statement {
+        case .call(_, let destination?): written = destination.isLocal ? destination.localID : nil
+        case .assign(let place, _): written = place.isLocal ? place.localID : nil
+        default: break
+        }
+        var read: Set<LocalID> = []
+        if case .call(let call, _) = statement {
+            read.formUnion((call.arguments + (call.code.map { [$0] } ?? [])).compactMap(\.place?.localID))
+        }
+        if case .assign(_, let rvalue) = statement { read.formUnion(rvalue.places.map(\.localID)) }
         let locals = used.sorted()
-        outline(locals.map { frame.slots[$0] }, frame.function.features) { values in
+        let passed = locals.map { local -> Passed in
+            let slot = frame.slots[local]
+            guard let type = byValue(local, frame) else { return .value(slot) }
+            return .copy(slot, type, into: local != written || read.contains(local), back: local == written)
+        }
+        outline(passed, frame.function.features) { values in
             var inner = frame
             inner.suspending = false
             inner.llvm = LLVMGetBasicBlockParent(LLVMGetInsertBlock(self.builder))
@@ -116,15 +139,42 @@ extension CodeGenerator {
         }
     }
 
+    /// The type a local of an optimized function is passed to a thunk as, if
+    /// it goes by value.
+    private func byValue(_ local: LocalID, _ frame: Frame) -> LLVMTypeRef? {
+        guard let storage = frame.storage, !storage.pinned.contains(local),
+              !storage.addressTaken.contains(local) else { return nil }
+        switch frame.function.locals[local].type {
+        case .address: return pointerType
+        case .value(let type):
+            return properties.size(type) <= pointerBytes ? scalar(type) : nil
+        }
+    }
+
+    /// What a thunk is given.
+    enum Passed {
+        /// A value, such as the address of a slot.
+        case value(LLVMValueRef)
+        /// What a slot holds: the thunk has a slot of its own for it.
+        case copy(LLVMValueRef, LLVMTypeRef, into: Bool, back: Bool)
+    }
+
     /// Makes a function of what `body` writes and calls it on the worker's
-    /// stack, with `values` as it found them.
+    /// stack. `body` is given each value as it was passed, and for a copy the
+    /// thunk's slot.
     func outline(
-        _ values: [LLVMValueRef], _ features: [String], noReturn: Bool = false, _ body: ([LLVMValueRef]) -> Void
+        _ passed: [Passed], _ features: [String], noReturn: Bool = false, _ body: ([LLVMValueRef]) -> Void
     ) {
         let current = LLVMGetInsertBlock(builder)!
         let caller = LLVMGetBasicBlockParent(current)!
-        let pack = threadPack(values.count)
-        for (i, value) in values.enumerated() { store(value, gep(pack, i * pointerBytes), pointerBytes) }
+        let pack = threadPack(passed.count)
+        for (i, one) in passed.enumerated() {
+            switch one {
+            case .value(let value): store(value, gep(pack, i * pointerBytes), pointerBytes)
+            case .copy(let slot, let type, let into, _):
+                if into { store(load(type, slot, pointerBytes), gep(pack, i * pointerBytes), pointerBytes) }
+            }
+        }
         var parameters: [LLVMTypeRef?] = [pointerType]
         let type = LLVMFunctionType(LLVMVoidTypeInContext(context), &parameters, 1, 0)!
         let thunk = LLVMAddFunction(module.module, "__vestra_thunk", type)!
@@ -140,16 +190,39 @@ extension CodeGenerator {
         LLVMSetLinkage(thunk, LLVMInternalLinkage)
         LLVMPositionBuilderAtEnd(builder, LLVMAppendBasicBlockInContext(context, thunk, "entry"))
         inSuspending = false
-        let loaded = values.indices.map {
-            load(LLVMTypeOf(values[$0]), gep(LLVMGetParam(thunk, 0), $0 * pointerBytes), pointerBytes)
+        let given = LLVMGetParam(thunk, 0)!
+        let loaded = passed.enumerated().map { i, one -> LLVMValueRef in
+            let at = gep(given, i * pointerBytes)
+            switch one {
+            case .value(let value): return load(LLVMTypeOf(value), at, pointerBytes)
+            case .copy(_, let type, let into, _):
+                let slot = alloca(pointerBytes, pointerBytes)
+                if into { store(load(type, at, pointerBytes), slot, pointerBytes) }
+                return slot
+            }
         }
         body(loaded)
-        if !noReturn { LLVMBuildRetVoid(builder) }
+        if !noReturn {
+            for (i, one) in passed.enumerated() {
+                if case .copy(_, let type, _, true) = one {
+                    store(load(type, loaded[i], pointerBytes), gep(given, i * pointerBytes), pointerBytes)
+                }
+            }
+            LLVMBuildRetVoid(builder)
+        }
         inSuspending = true
         LLVMPositionBuilderAtEnd(builder, current)
         summary.usesWorker = true
         call(FiberRuntime.onWorkerName, nil, [pack, thunk, record(of: caller)])
-        if noReturn { LLVMBuildUnreachable(builder) }
+        if noReturn {
+            LLVMBuildUnreachable(builder)
+            return
+        }
+        for (i, one) in passed.enumerated() {
+            if case .copy(let slot, let type, _, true) = one {
+                store(load(type, gep(pack, i * pointerBytes), pointerBytes), slot, pointerBytes)
+            }
+        }
     }
 
     /// Where the arguments of a thunk are put. A thunk has returned before the
@@ -274,7 +347,7 @@ extension CodeGenerator {
             inlineCopy(destination, source, length)
             return
         }
-        outline([destination, source, length], []) { values in
+        outline([destination, source, length].map(Passed.value), []) { values in
             LLVMBuildMemCpy(self.builder, values[0], destinationAlignment, values[1], sourceAlignment, values[2])
         }
     }

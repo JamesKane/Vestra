@@ -92,6 +92,39 @@ public final class LLVMModuleContext {
         }
     }
 
+    /// A copy or fill that a pass wrote again is one that may be made a call of
+    /// `memcpy` or `memset`. It is put back to the intrinsic that may not: what
+    /// a suspending function writes of them has a constant length, and so has
+    /// each part of one.
+    private func keepCopiesInline(_ function: LLVMValueRef) {
+        var block = LLVMGetFirstBasicBlock(function)
+        while let one = block {
+            var next = LLVMGetFirstInstruction(one)
+            while let instruction = next {
+                next = LLVMGetNextInstruction(instruction)
+                guard LLVMIsAMemCpyInst(instruction) != nil || LLVMIsAMemSetInst(instruction) != nil,
+                      LLVMIsAConstantInt(LLVMGetOperand(instruction, 2)) != nil else { continue }
+                let callee = LLVMGetCalledValue(instruction)!
+                var length = 0
+                let text = LLVMGetValueName2(callee, &length)!
+                let called = String(cString: text)
+                guard !called.contains(".inline.") else { continue }
+                let copies = LLVMIsAMemCpyInst(instruction) != nil
+                let name = copies ? "llvm.memcpy.inline" : "llvm.memset.inline"
+                let id = LLVMLookupIntrinsicID(name, name.utf8.count)
+                let types: [LLVMTypeRef?] = copies
+                    ? [LLVMTypeOf(LLVMGetOperand(instruction, 0)), LLVMTypeOf(LLVMGetOperand(instruction, 1)),
+                       LLVMTypeOf(LLVMGetOperand(instruction, 2))]
+                    : [LLVMTypeOf(LLVMGetOperand(instruction, 0)), LLVMTypeOf(LLVMGetOperand(instruction, 2))]
+                var chosen = types
+                let declaration = LLVMGetIntrinsicDeclaration(module, id, &chosen, chosen.count)!
+                // The callee is the last operand, and the two have one signature.
+                LLVMSetOperand(instruction, UInt32(LLVMGetNumOperands(instruction) - 1), declaration)
+            }
+            block = LLVMGetNextBasicBlock(one)
+        }
+    }
+
     /// Emits a native object file (`.o`) for the given target triple.
     public func emitObject(
         to outputPath: String,
@@ -150,13 +183,22 @@ public final class LLVMModuleContext {
                 throw LLVMBackendError.emissionFailed(String(cString: message))
             }
             // The pipeline has left the suspending functions as they were
-            // written, `optnone`. The code generator may now optimize them.
+            // written, `optnone`. They now have passes of their own, each
+            // within one function: none inlines, adds a call or looks into
+            // another (docs/10-fibers.md §13).
             let optnone = LLVMGetEnumAttributeKindForName("optnone", 7)
             for name in refine {
                 guard let function = LLVMGetNamedFunction(module, name) else {
                     throw LLVMBackendError.emissionFailed("internal error: `\(name)` is gone")
                 }
                 LLVMRemoveEnumAttributeAtIndex(function, LLVMAttributeIndex(bitPattern: -1), optnone)
+                let few = "sroa,early-cse,instcombine<no-verify-fixpoint>,simplifycfg,gvn,dse,adce"
+                if let error = LLVMRunPassesOnFunction(function, few, machine, options) {
+                    let message = LLVMGetErrorMessage(error)!
+                    defer { LLVMDisposeErrorMessage(message) }
+                    throw LLVMBackendError.emissionFailed(String(cString: message))
+                }
+                keepCopiesInline(function)
             }
             try verify()
         }

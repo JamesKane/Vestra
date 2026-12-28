@@ -169,6 +169,8 @@ public struct StackNeeds {
     public func frame(_ id: InstanceID) throws -> Int {
         guard let summary = summaries[id] else { throw Failure.noFrame("\(id)") }
         guard let frame = frames[summary.symbol] else { throw Failure.noFrame(summary.symbol) }
+        // What is live across a suspension is all there.
+        guard frame >= summary.pinned else { throw Failure.noFrame(summary.symbol) }
         return frame
     }
 

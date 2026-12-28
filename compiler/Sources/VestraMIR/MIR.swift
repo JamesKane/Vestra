@@ -62,6 +62,11 @@ public struct MIRPlace: Hashable, Sendable {
     }
     public static func local(_ id: LocalID) -> MIRPlace { MIRPlace(.local(id)) }
     public func appending(_ p: Projection) -> MIRPlace { MIRPlace(base, path + [p]) }
+    /// Whether it is the whole of a local's own storage.
+    public var isLocal: Bool {
+        if case .local = base { return path.isEmpty }
+        return false
+    }
     public var localID: LocalID {
         switch base {
         case .local(let l), .pointee(let l): return l

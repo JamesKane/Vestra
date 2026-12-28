@@ -73,7 +73,8 @@ extension CodeGenerator {
     /// Suspending code runs on a fiber's stack, which holds what §12.7 counts
     /// and no more (docs/10-fibers.md §4): it calls only what suspends and the
     /// switch routines, holds no address of thread-local storage, which a
-    /// switch to another thread would make stale, and never realigns the stack.
+    /// switch to another thread would make stale, and never realigns the
+    /// stack. What is pinned in its frame keeps its place throughout.
     public func checkSuspending(assembly: String) throws {
         let prefix = target.triple.contains("apple") ? "_" : ""
         var indirect: [String: Int] = [:]
@@ -89,6 +90,13 @@ extension CodeGenerator {
                     let called = symbolName(of: callee)
                     if called.hasPrefix("llvm.threadlocal") {
                         throw internalError("suspending `\(name)` holds \(called)")
+                    }
+                    if called.hasPrefix("llvm.lifetime") {
+                        var length = 0
+                        let text = LLVMGetValueName2(LLVMGetOperand(one, 0), &length)!
+                        if String(cString: text).hasPrefix("pinned") {
+                            throw internalError("suspending `\(name)` ends what is pinned")
+                        }
                     }
                 }
                 for index in 0..<UInt32(LLVMGetNumOperands(one)) {
@@ -121,6 +129,16 @@ extension CodeGenerator {
             if mnemonic.hasPrefix(".") {
                 if mnemonic == ".section" { current = nil }
                 continue
+            }
+            // How the address of a thread's own is asked for, by object format
+            // and processor.
+            let lowered = line.lowercased()
+            if [
+                "@tlvp", "@tpoff", "@gottpoff", "@tlsgd", "@tlsld", "@tlsdesc", ":tlsdesc", ":tprel", ":gottprel",
+                "%tprel", "%tls_", "__tls_get_addr", "tpidr_el0", "tpidrro_el0", "%fs:", "%gs:",
+            ]
+                .contains(where: lowered.contains) {
+                throw internalError("suspending `\(name)` takes the address of thread-local storage")
             }
             let first = parts[1]
             // `x86_64` names the destination last.

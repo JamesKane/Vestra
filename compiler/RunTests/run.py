@@ -360,8 +360,9 @@ def clibrary(vestrac: str, scratch: str) -> list:
 
 
 def effects(vestrac: str, here: pathlib.Path, scratch: str, driver: pathlib.Path, arch="aarch64") -> list:
-    """A program of `conformance/effects` with the `main` of `effects/`, built
-    with room for the frames of a debug build."""
+    """A program of `conformance/effects` with the `main` of `effects/`. A
+    debug build has room for its frames; a release build has the budgets as
+    they are written."""
     conformance = here.parent.parent / "conformance" / "effects"
     name = driver.stem
     package = pathlib.Path(scratch, f"effects-{arch}-{name}")
@@ -375,7 +376,7 @@ def effects(vestrac: str, here: pathlib.Path, scratch: str, driver: pathlib.Path
     (package / "Vestra.toml").write_text(
         '[package]\nname = "probe"\n\n[modules]\n"probe.fx" = ["fx.vst"]\n"probe.driver" = ["driver.vst"]\n\n'
         f'[[image]]\nname = "probe"\nkind = "program"\ntargets = ["{arch}-macos"]\nmain = "probe.driver.main"\n'
-        'panic = "abort"\n\n[profile.debug]\nstack-factor = 4\n\n[profile.release]\nstack-factor = 4\n')
+        'panic = "abort"\n\n[profile.debug]\nstack-factor = 4\n')
     binary = str(package / "out")
     lines = [one.split(":", 1)[1].removeprefix(" ") for one in body.splitlines() if one.startswith("// stdout:")]
     for flags in [(), ("--release",)]:

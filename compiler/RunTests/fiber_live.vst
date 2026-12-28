@@ -20,6 +20,18 @@
 // stdout: 4
 // stdout: 1
 // stdout: 1
+// stdout: 1
+// stdout: 1
+// stdout: 3
+// stdout: 1
+// stdout: 1
+// stdout: 6
+// stdout: 1
+// stdout: 1
+// stdout: 1
+// stdout: 1
+// stdout: 4
+// stdout: 1
 module fiber_live
 
 // Safety: the C library's `putchar` takes and returns an int.
@@ -238,6 +250,75 @@ func shared() {
     ok(seen == 10203 && intact())
 }
 
+struct Big { var words: [30]Int; var tag: Int }
+struct Wider { var one: Big; var two: Big }
+
+@repr(align(64)) struct Line { var a: Int; var b: Int }
+
+func seven() -> Int { 7 }
+
+func arm(_ n: Int) using Suspend -> Int { Fiber.pause(); n + 1 }
+func leg(_ n: Int) using Suspend -> Int { Fiber.pause(); n + 2 }
+
+func fill(_ n: Int) -> Big { Big(words: [n; 30], tag: n) }
+
+/// Copies of every size stay in the frame, or go to the worker's stack.
+func large(_ n: Int) using Suspend {
+    var big = fill(n)
+    let wide = Wider(one: fill(n), two: fill(n + 1))
+    var line = Line(a: n, b: n)
+    big.words[29] += seven()
+    Fiber.pause()
+    big.words[0] += 1
+    let kept = big
+    let both = wide
+    Fiber.pause()
+    line.b += both.two.words[29]
+    ok(kept.words[29] == n + 7 && kept.words[0] == n + 1 && both.one.tag == n)
+    ok(line.a == n && line.b == 2 * n + 1)
+}
+
+/// Which of two suspending functions is called stays a direct call.
+func choose(_ n: Int) using Suspend {
+    var sum = 0
+    for i in 0..<4 { sum += if i % 2 == 0 { arm(n + i) } else { leg(n + i) } }
+    match n % 3 {
+        case 0: sum += arm(1)
+        case 1: sum += leg(1)
+        default: sum += arm(2)
+    }
+    ok(sum == 4 * n + 14)
+}
+
+/// What the worker returns is stored through an address, on both sides of a
+/// pause.
+func store(_ x: inout Int) using Suspend {
+    x = seven()
+    Fiber.pause()
+    x += seven()
+}
+
+func twice(_ f: nonescaping () using Suspend -> Unit) using Suspend {
+    f()
+    Fiber.pause()
+    f()
+}
+
+func written(_ n: Int) using Suspend {
+    var x = n
+    store(&x)
+    ok(x == 14)
+    var list: [4]Int = [n; 4]
+    var view = list.mutSpan()
+    view[1] = seven()
+    Fiber.pause()
+    view[2] = view[1] + 1
+    ok(total(list.span()) == 2 * n + 15)
+    var count = 0
+    twice({ count += n })
+    ok(count == 2 * n)
+}
+
 func main() {
     run({ scalars(11) })
     run({ aggregates(12) })
@@ -245,4 +326,7 @@ func main() {
     run({ held(14) })
     run({ loops(15) })
     shared()
+    run({ large(16) })
+    run({ choose(9) })
+    run({ written(17) })
 }

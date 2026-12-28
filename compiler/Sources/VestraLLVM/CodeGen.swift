@@ -980,14 +980,20 @@ public final class CodeGenerator {
             return
         }
         let indirect = signature(of: f).indirectResult
-        var frame = Frame(function: f, llvm: function, slots: [], blocks: [], result: indirect ? LLVMGetParam(function, 0) : nil)
-        for local in f.locals {
+        var frame = Frame(
+            function: f, llvm: function, slots: Array(repeating: LLVMConstNull(pointerType), count: f.locals.count),
+            blocks: [], result: indirect ? LLVMGetParam(function, 0) : nil)
+        var argument: UInt32 = indirect ? 1 : 0
+        if f.suspendLocal != nil && optimizing {
+            frame.storage = FrameStorage(function: f, program: program, keeps: keepsSome)
+        }
+        for (id, local) in f.locals.enumerated() where frame.storage?.pinned.contains(id) != true {
             switch local.type {
-            case .value(let t): frame.slots.append(alloca(properties.size(t), alignment(t)))
-            case .address: frame.slots.append(alloca(pointerBytes, pointerBytes))
+            case .value(let t): frame.slots[id] = alloca(properties.size(t), alignment(t))
+            case .address: frame.slots[id] = alloca(pointerBytes, pointerBytes)
             }
         }
-        var argument: UInt32 = indirect ? 1 : 0
+        if let storage = frame.storage { pin(storage.pinned.sorted(), &frame) }
         let foreign = f.foreign != nil ? foreignValues(of: f).parameters : nil
         frame.suspending = f.suspendLocal != nil
         if frame.suspending { frame.needs = SuspendingValues(f, in: program, properties: properties) }
@@ -1029,9 +1035,6 @@ public final class CodeGenerator {
                 }
             }
         }
-        if frame.suspending && optimizing {
-            frame.storage = FrameStorage(function: f, program: program, keeps: keepsSome)
-        }
         frame.blocks = f.blocks.indices.map { LLVMAppendBasicBlockInContext(context, function, "bb\($0)") }
         LLVMBuildBr(builder, frame.blocks[0])
         for (id, block) in f.blocks.enumerated() {
@@ -1044,6 +1047,50 @@ public final class CodeGenerator {
                 for local in frame.storage?.ends[id]?[index] ?? [] { mark("end", local, frame) }
             }
             emit(block.terminator, block.span, frame)
+        }
+    }
+
+    /// Gives what is live across a suspension one block of the frame, each at
+    /// an offset of its own, and hands its address to assembly that does
+    /// nothing: no pass may then split it, promote it or leave a part out, and
+    /// with no lifetime markers code generation shares none of it (§12.7).
+    private func pin(_ pinned: [LocalID], _ frame: inout Frame) {
+        let held = pinned.map { id -> (id: LocalID, size: Int, alignment: Int) in
+            switch frame.function.locals[id].type {
+            case .value(let t): return (id, properties.size(t), alignment(t))
+            case .address: return (id, pointerBytes, pointerBytes)
+            }
+        }
+        // One aligned above 16 has a slot of its own, which `alloca` rounds up.
+        var offsets: [(id: LocalID, offset: Int)] = []
+        var end = 0, most = 1
+        for one in held.sorted(by: { ($1.alignment, $0.id) < ($0.alignment, $1.id) }) where one.alignment <= 16 {
+            end = (end + one.alignment - 1) / one.alignment * one.alignment
+            offsets.append((one.id, end))
+            end += one.size
+            most = max(most, one.alignment)
+        }
+        var rooms: [LLVMValueRef] = []
+        if end > 0 {
+            let block = alloca(end, most)
+            LLVMSetValueName2(block, "pinned", 6)
+            for (id, offset) in offsets { frame.slots[id] = gep(block, offset) }
+            rooms.append(block)
+        } else {
+            for (id, _) in offsets { frame.slots[id] = alloca(0, 1) }
+        }
+        summary.pinned = end
+        for one in held where one.alignment > 16 {
+            frame.slots[one.id] = alloca(one.size, one.alignment)
+            summary.pinned += one.size
+            rooms.append(frame.slots[one.id])
+        }
+        var parameters: [LLVMTypeRef?] = [pointerType]
+        let type = LLVMFunctionType(voidType, &parameters, 1, 0)!
+        let nothing = LLVMGetInlineAsm(type, "", 0, "r", 1, 1, 0, LLVMInlineAsmDialectATT, 0)!
+        for room in rooms {
+            var arguments: [LLVMValueRef?] = [room]
+            LLVMBuildCall2(builder, type, nothing, &arguments, 1, "")
         }
     }
 
