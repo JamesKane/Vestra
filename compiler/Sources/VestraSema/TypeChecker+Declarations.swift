@@ -511,7 +511,7 @@ extension TypeChecker {
                 hasDeinit = true
                 sym.isDeinitNoPanic = attributes.contains { $0.name == "nopanic" }
                 sym.deinitWithout = resolveWithout(attributes)
-                sym.isDeinitNoFloat = attributes.contains { $0.name == "nofp" }
+                sym.isDeinitNoFloat = build.noFloat || attributes.contains { $0.name == "nofp" }
             case .decl(let mDeclID):
                 switch currentAST.arena[mDeclID].kind {
                 case .function(let fn):
@@ -644,7 +644,7 @@ extension TypeChecker {
                 sym.hasDeinit = true
                 sym.isDeinitNoPanic = attributes.contains { $0.name == "nopanic" }
                 sym.deinitWithout = resolveWithout(attributes)
-                sym.isDeinitNoFloat = attributes.contains { $0.name == "nofp" }
+                sym.isDeinitNoFloat = build.noFloat || attributes.contains { $0.name == "nofp" }
                 checkNoLinearDeinit(sym.modifiers, hasDeinit: true, at: e.span)
             case .decl(let mDeclID):
                 switch currentAST.arena[mDeclID].kind {
@@ -1096,6 +1096,13 @@ extension TypeChecker {
             }
         }
 
+        // What a built-in type has of the four standard protocols is fixed (§7.3).
+        if isBuiltinType(targetTy) {
+            for confExpr in ext.conformances {
+                requireNotFixed(resolveType(confExpr), for: targetTy, at: currentAST.arena[confExpr].span)
+            }
+        }
+
         // Register explicit protocol conformances with @sealed, @retroactive, coherence, and completeness checks (§7.3).
         if let target = conformanceTarget {
             for confExpr in ext.conformances {
@@ -1287,6 +1294,30 @@ extension TypeChecker {
         }
     }
 
+    private func isBuiltinType(_ type: TypeID) -> Bool {
+        switch types[type] {
+        case .primitive, .array, .tuple, .optional, .function: return true
+        case .nominal(let sym, _):
+            switch symbols[sym] {
+            case .struct(let s): return s.isBuiltin
+            case .enum(let e): return e.isBuiltin
+            default: return false
+            }
+        default: return false
+        }
+    }
+
+    /// Reports a conformance of a built-in type to one of the four, and says
+    /// whether it was none.
+    @discardableResult
+    private func requireNotFixed(_ proto: TypeID, for target: TypeID, at span: SourceSpan) -> Bool {
+        guard case .nominal(let sym, _) = types[proto],
+              [symbols.eqProtoSym, symbols.ordProtoSym, symbols.hashProtoSym, symbols.cloneProtoSym].contains(sym)
+        else { return true }
+        diagnostics.error(.typeMismatch, "which of the four standard protocols the built-in type `\(types.format(target, symbols: symbols))` conforms to is fixed: no conformance to `\(symbols.name(of: sym))` is declared for it (§7.3)", at: span)
+        return false
+    }
+
     func resolveDeriveDecl(_ d: DeriveDecl) {
         let savedGen = pushExtensionGenericScope(for: d.targetType)
         let savedBounds = typeParamBounds
@@ -1295,6 +1326,19 @@ extension TypeChecker {
             typeParamBounds = savedBounds
         }
         let targetTy = resolveType(d.targetType)
+        // An array or tuple has its own report, below.
+        let isStructural: Bool
+        switch types[targetTy] {
+        case .array, .tuple: isStructural = true
+        default: isStructural = false
+        }
+        if !isStructural && isBuiltinType(targetTy) {
+            var refused = false
+            for protoExpr in d.protocols {
+                if !requireNotFixed(resolveType(protoExpr), for: targetTy, at: currentAST.arena[protoExpr].span) { refused = true }
+            }
+            if refused { return }
+        }
         switch types[targetTy] {
         case .array, .tuple:
             diagnostics.error(.duplicateConformance, "`\(types.format(targetTy, symbols: symbols))` is `Eq`, `Hash` and `Clone` whenever its elements are: no `derive` is written for it (§10)", at: d.span)
@@ -1597,7 +1641,7 @@ extension TypeChecker {
                 diagnostics.error(.rowBound, "`\(implFn.name)` requires `\(entry.isInout ? "inout " : "")\(types.format(entry.cap, symbols: symbols))`, which its requirement in `\(protoName)` does not (§7.3)", at: implFn.span)
             }
         }
-        if reqFn.attributes.contains(where: { $0.name == "nofp" }) && !implFn.attributes.contains(where: { $0.name == "nofp" }) {
+        if !build.noFloat && reqFn.attributes.contains(where: { $0.name == "nofp" }) && !implFn.attributes.contains(where: { $0.name == "nofp" }) {
             diagnostics.error(.typeMismatch, "`\(implFn.name)` must be `@nofp`, as its requirement is", at: implFn.span)
         }
         if reqFn.attributes.contains(where: { $0.name == "nopanic" }) && !implFn.attributes.contains(where: { $0.name == "nopanic" }) {

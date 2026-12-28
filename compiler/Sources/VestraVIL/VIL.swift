@@ -230,6 +230,17 @@ public struct LoanArg: Equatable, Sendable {
     public let declaredType: TypeID
     public let isView: Bool
     public let contribution: Contribution
+    public var words = CapabilityWords.none
+}
+
+/// How an argument stands to the two words of a protocol capability, which belong
+/// to the block that bound it (§8.2).
+public enum CapabilityWords: Equatable, Sendable {
+    case none
+    /// The callee takes the words, and may view them where they are.
+    case taken
+    /// A method of the capability, whose receiver is what the words point at.
+    case behind
 }
 
 /// What a nonescaping closure borrows of one place (§7.4).

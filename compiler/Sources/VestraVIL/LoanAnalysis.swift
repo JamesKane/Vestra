@@ -559,6 +559,15 @@ struct LoanAnalysis {
                 if arg.contribution == .by && !readOnly && !lost {
                     bound.formUnion(given.subtracting(own))
                 }
+                // The callee may view a capability's words where they are, if what
+                // it gives back can view a view.
+                if arg.words != .none {
+                    let words = given.filter { held in
+                        if case .place(let q) = held.source { return q.root == arg.root }
+                        return false
+                    }
+                    if arg.words == .taken && viewsAView(resultType) { bound.formUnion(words) } else { bound.subtract(words) }
+                }
             }
         }
         state.locals[dest] = LocalLoans(bound: bound)
@@ -614,6 +623,11 @@ struct LoanAnalysis {
         }
     }
 
+    private func isDynBound(_ ty: TypeID) -> Bool {
+        if case .dynBound = program.types[ty] { return true }
+        return false
+    }
+
     private func isMutSpan(_ ty: TypeID) -> Bool {
         if case .nominal(let sym, _) = program.types[ty] { return sym == program.symbols.mutSpanSym || sym == program.symbols.mutChunksSym }
         return false
@@ -645,7 +659,9 @@ struct LoanAnalysis {
                 if case .place(let q) = held.source { return q.root == id }
                 return false
             }
-            if views && fn.capabilityHolders.contains(id) {
+            // A protocol capability's words are the block's own, whatever is
+            // bound, so a view of them ends with it (§8.2).
+            if views && fn.capabilityHolders.contains(id), !isDynBound(fn.locals[id.rawValue].type) {
                 // The capability's place lives on, and the view holds it too.
                 state.locals[other]?.bound = loans.bound.filter { held in
                     if case .place(let q) = held.source { return q.root != id }

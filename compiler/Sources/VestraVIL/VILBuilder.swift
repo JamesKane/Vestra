@@ -233,7 +233,8 @@ public final class VILBuilder {
             span: fn.span
         )
         vilFn.without = fSym.without
-        vilFn.isNoFloat = fn.attributes.contains { $0.name == "nofp" }
+        // Where the whole build is `@nofp`, there is nothing to check.
+        vilFn.isNoFloat = !program.types.allNoFloat && fn.attributes.contains { $0.name == "nofp" }
 
         var typeParamBounds: [SymbolID: [TypeID]] = [:]
         func bind(_ generics: [GenericParamInfo]) {
@@ -725,6 +726,12 @@ private final class FnLowerCtx {
             mode: mode, value: passed, root: root, declaredType: declaredType,
             isView: builder.isNonescapingType(value.type, typeParamBounds: typeParamBounds),
             contribution: exempt ? .none : contribution)
+    }
+
+    /// Whether `value` is a protocol capability where its block holds it.
+    func isCapabilityWords(_ value: LoweredValue) -> Bool {
+        guard let place = value.place, place.projections.isEmpty, isDynBoundType(value.type) else { return false }
+        return boundCapabilities.contains(place.root) || fn.rowParams.contains(place.root)
     }
 
     /// A `nonescaping` function value may change what it borrows, so using it is exclusive (§7.4).
@@ -2154,7 +2161,9 @@ private final class FnLowerCtx {
                 if lent == nil {
                     var selfType = recvTy
                     if isChained, case .optional(let wrapped) = builder.program.types[recvTy] { selfType = wrapped }
-                    loanArgs.append(loanArgument(rv, mode: recvMode, declaredType: selfType, contribution: contribution(of: "self"), span: ast.arena[recvExpr].span))
+                    var lentSelf = loanArgument(rv, mode: recvMode, declaredType: selfType, contribution: contribution(of: "self"), span: ast.arena[recvExpr].span)
+                    if isCapabilityWords(rv) { lentSelf.words = .behind }
+                    loanArgs.append(lentSelf)
                 }
 
             }
@@ -2244,7 +2253,9 @@ private final class FnLowerCtx {
             callArgs.append(VILCallArg(mode: pMode, operand: av.operand, borrowID: bid, span: arg.span))
             let forgotten = bounded.isEmpty && !holdsFunction
                 && builder.program.rules.isFunctionValue(declTy, typeParamBounds: signatureBounds)
-            loanArgs.append(loanArgument(av, mode: pMode, declaredType: declTy, contribution: forgotten ? .none : contribution(of: pName), span: arg.span))
+            var lentArg = loanArgument(av, mode: pMode, declaredType: declTy, contribution: forgotten ? .none : contribution(of: pName), span: arg.span)
+            if pMode == .inout && isCapabilityWords(av) { lentArg.words = .taken }
+            loanArgs.append(lentArg)
 
         }
 
@@ -2258,7 +2269,9 @@ private final class FnLowerCtx {
             activeBorrows.append(borrowID)
             callArgs.append(VILCallArg(mode: mode, operand: .local(local), borrowID: borrowID, span: span))
             let value = LoweredValue(operand: .local(local), type: type, localID: local, place: Place(root: local))
-            loanArgs.append(loanArgument(value, mode: mode, declaredType: type, contribution: contribution(of: name), span: span))
+            var lent = loanArgument(value, mode: mode, declaredType: type, contribution: contribution(of: name), span: span)
+            if isDynBoundType(type) { lent.words = .taken }
+            loanArgs.append(lent)
         }
 
         // Determine @nopanic status

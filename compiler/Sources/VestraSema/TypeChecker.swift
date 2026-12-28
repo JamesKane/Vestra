@@ -41,6 +41,9 @@ public final class TypeChecker {
     var trappingStores: Set<SourceSpan> = []
     /// What each call of a standard method that was not written runs (§7.3).
     var standardCallees: [FileID: [ExprID: [FuncSymbol?]]] = [:]
+    /// What the parts of a value hashed by a provided `hash` call, until the
+    /// call shows the hasher.
+    var hashReceivers: [ExprID: [FuncSymbol?]] = [:]
     /// Where a value is wrapped in an `Optional` or viewed as a `dyn P` or a
     /// `Span`, and the type it takes there.
     var coercions: [FileID: [ExprID: TypeID]] = [:]
@@ -180,7 +183,9 @@ public final class TypeChecker {
     /// Whether an error-set parameter may be named here.
     var allowsErrorSetParam = false
     /// What the build is given besides its sources.
-    public var build = BuildInputs()
+    public var build = BuildInputs() {
+        didSet { types.allNoFloat = build.noFloat }
+    }
     /// Values that compile-time execution found for expressions this pass cannot
     /// fold, and the array lengths it could not fold itself (`checkProgram`).
     public var foldedConstants: [FileID: [ExprID: ConstArgValue]] = [:]
@@ -357,6 +362,8 @@ public final class TypeChecker {
         // Pass 2a: Resolve imports for every file.
         for ast in allFiles {
             resolveImports(for: ast)
+            currentFile = ast.fileID
+            checkReservedNames(in: ast)
         }
         // Pass 2b: Resolve consts, nominal fields/cases, function signatures, and extensions.
         isResolvingDeclarations = true

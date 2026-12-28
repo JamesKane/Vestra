@@ -321,4 +321,88 @@ struct DecisionAuditTests {
     func movedFromDeinit(_ program: String) {
         #expect(diagnose(Self.held + program).count == 1)
     }
+
+    private static let rng = """
+    protocol Rng { func next() -> Int }
+    struct Prng { let n: Int }
+    extension Prng: Rng { func next() -> Int { self.n } }
+    func whole() using Rng -> Span[dyn Rng] { Span.of(Rng) }
+
+    """
+
+    @Test("A view of a capability's words does not leave its `with` block (§8.2)", arguments: [
+        "func f(_ p: Prng) -> Span[dyn Rng] { with Rng = p { whole() } }",
+        "func f(_ p: Prng) -> Span[dyn Rng] { with Rng = p { Span.of(Rng) } }",
+    ])
+    func wordsStay(_ program: String) {
+        #expect(!diagnose(Self.rng + program).isEmpty)
+    }
+
+    @Test("A view of a capability's words is used inside its `with` block (§8.2)")
+    func wordsUsed() {
+        #expect(diagnose(Self.rng + "func wrap() using Rng -> Span[dyn Rng] { whole() }\nfunc f(_ p: Prng) -> Int { with Rng = p { wrap()[0].next() } }") == [])
+    }
+
+    @Test("A union initializer names exactly one field (§6.3)")
+    func unionInitializer() {
+        let union = "@repr(union) struct U { var a: UInt32\n var b: UInt16 }\n"
+        #expect(diagnose(union + "func f() { let u = U(b: 1) }") == [])
+        #expect(diagnose(union + "func f() { let u = U(a: 1, b: 1) }").count == 1)
+        #expect(diagnose(union + "func f() { let u = U() }").count == 1)
+    }
+
+    private static let hashed = "struct S { var t: UInt64 }\nextension S: Hasher { @nopanic inout func write(_ b: Span[UInt8]) {}\n func finish() -> UInt64 { 0 } }\nstruct K { var n: Int }\nextension K: Eq { func eq(_ o: K) -> Bool { true } }\n"
+
+    @Test("A provided `hash` keeps what its parts and hasher promise (§7.3)", arguments: [
+        "@nopanic func f(_ n: [2]Int, _ s: inout S) { n.hash(into: &s) }",
+        "extension K: Hash { @nopanic func hash[H: Hasher](into h: inout H) {} }\nstruct W { var k: K }\nderive(Eq, Hash) for W\n@nopanic func g(_ w: W, _ s: inout S) { w.hash(into: &s) }",
+    ])
+    func hashPromises(_ program: String) {
+        #expect(diagnose(Self.hashed + program) == [])
+    }
+
+    @Test("A provided `hash` promises no more than what it calls (§7.3)", arguments: [
+        "@nopanic func f[H: Hasher](_ n: Int, _ s: inout H) { n.hash(into: &s) }",
+        "extension K: Hash { func hash[H: Hasher](into h: inout H) {} }\nstruct W { var k: K }\nderive(Eq, Hash) for W\n@nopanic func g(_ w: W, _ s: inout S) { w.hash(into: &s) }",
+    ])
+    func hashUnpromised(_ program: String) {
+        #expect(diagnose(Self.hashed + program).count == 1)
+    }
+
+    @Test("A standard name is not declared again (§7.3)", arguments: [
+        "struct Ordering {}", "protocol Hasher {}", "func f[Eq](_ x: Eq) {}", "typealias Clone = Int",
+    ])
+    func reservedNames(_ program: String) {
+        #expect(!diagnose(program).isEmpty)
+    }
+
+    @Test("A built-in type's standard conformances are fixed (§7.3)", arguments: [
+        "@retroactive extension Float64: Ord { func compare(_ o: Float64) -> Ordering { .equal } }",
+        "func f[T: Hash](_ x: T) {}\nfunc g(_ p: Ptr[Int]) { f(p) }",
+        "func f[T: Eq](_ x: T) {}\nfunc h() {}\nfunc g() { let k: fn() -> Unit = h\n f(k) }",
+    ])
+    func fixedConformances(_ program: String) {
+        #expect(!diagnose(program).isEmpty)
+    }
+
+    @Test("`Ordering` has all four, and `== nil` needs no conformance (§7.3)")
+    func standardConformances() {
+        #expect(diagnose("func f[T: Ord](_ x: T) {}\nfunc i[T: Hash](_ x: T) {}\nfunc j[T: Clone](_ x: T) {}\nfunc g() { f(Ordering.less)\n i(Ordering.less)\n j(Ordering.less) }\nstruct K {}\nfunc h(_ a: K?) -> Bool { a == nil || a != nil }") == [])
+    }
+
+    @Test("A constant pattern needs `Eq` (§6.2)")
+    func constantPattern() {
+        let program = "struct I { let n: Int }\nconst Z: I = I(n: 0)\nfunc f(_ i: I) -> Bool { match i { case Z: true\n case _: false } }"
+        #expect(diagnose(program).count == 1)
+        #expect(diagnose("derive(Eq) for I\n" + program) == [])
+    }
+
+    @Test("A `@nofp` function switches no fiber (§12.7)")
+    func fiberSwitches() {
+        let resume = "func f(_ fiber: sink Fiber) -> Fiber? {\n // Safety: the stack is the caller's.\n with RawMemory { fiber.resume() } }"
+        #expect(diagnose(resume) == [])
+        #expect(diagnose("@nofp " + resume).count == 1)
+        #expect(diagnose("@nofp func g() using Suspend { Fiber.pause() }").count == 1)
+        #expect(diagnose("@nofp func g() using Suspend -> UInt { Fiber.stackAddress() }") == [])
+    }
 }

@@ -251,6 +251,7 @@ extension TypeChecker {
         tables.patternReferences[currentFile, default: [:]][patID] = .constant(constant)
         checkVisibility(of: constant, name: name, at: span)
         checkAssignable(from: c.type, to: type, at: span)
+        checkConstantComparison(c.type, at: span)
     }
 
     func isInoutPattern(_ patID: PatternID) -> Bool {
@@ -339,6 +340,7 @@ extension TypeChecker {
         if lookupLocal(name) == nil, let sym = symbols[currentModule].members[name], case .const(let c) = symbols[sym] {
             tables.patternReferences[currentFile, default: [:]][patID] = .constant(sym)
             checkAssignable(from: c.type, to: type, at: span)
+            checkConstantComparison(c.type, at: span)
             return
         }
         if type != types.errorType {

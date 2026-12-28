@@ -4,6 +4,18 @@ import VestraSyntax
 
 // Binary operators and assignability.
 extension TypeChecker {
+    /// A `case` that names a constant compares with `==` (§6.2).
+    func checkConstantComparison(_ type: TypeID, at span: SourceSpan) {
+        if type == types.errorType { return }
+        if case .primitive = types[type] { return }
+        if case .nominal(let sym, _) = types[type], case .enum(let e) = symbols[sym], e.isBuiltin { return }
+        if rules.conforms(type, to: symbols.eqProtoSym, typeParamBounds: typeParamBounds) {
+            checkOperatorCall("eq", on: type, .eq, at: span)
+        } else {
+            diagnostics.error(.typeMismatch, "`\(types.format(type, symbols: symbols))` does not conform to `Eq`, which a constant pattern needs (§6.2)", at: span)
+        }
+    }
+
     private func checkComparable(_ op: BinaryOp, _ type: TypeID, _ lhs: ExprID, _ rhs: ExprID, at span: SourceSpan) {
         if case .nilLiteral = currentAST.arena[lhs].kind { return }
         if case .nilLiteral = currentAST.arena[rhs].kind { return }
@@ -31,7 +43,7 @@ extension TypeChecker {
 
     /// §7.3: on a type that is not built in, an operator counts as a call of its
     /// method, and is held to what the body promises.
-    private func checkOperatorCall(_ method: String, on type: TypeID, _ op: BinaryOp, at span: SourceSpan) {
+    func checkOperatorCall(_ method: String, on type: TypeID, _ op: BinaryOp, at span: SourceSpan) {
         let (called, usesFloats) = standardCalls(method, on: type)
         func all(_ keeps: (FuncSymbol) -> Bool) -> Bool {
             called.allSatisfy { $0.map { $0.isBuiltin || keeps($0) } ?? false }
@@ -43,7 +55,7 @@ extension TypeChecker {
         for cap in currentWithout where !all({ $0.without.contains(cap) }) {
             diagnostics.error(.forbiddenCapability, "\(what) `@without(\(types.format(cap, symbols: symbols)))` (§8.5)", at: span)
         }
-        if isInNoFloatFunction && (usesFloats || !all({ $0.attributes.contains { $0.name == "nofp" } })) {
+        if isInNoFloatFunction && !build.noFloat && (usesFloats || !all({ $0.attributes.contains { $0.name == "nofp" } })) {
             diagnostics.error(.typeMismatch, "\(what) `@nofp` (§12.3)", at: span)
         }
     }

@@ -809,12 +809,14 @@ public final class SymbolTable {
         self.volatileLoadSym = volatileLoadSym
         self.volatileStoreSym = volatileStoreSym
         self.assertSym = assertSym
-        // `derive(Eq) for Ordering`.
-        _ = registerConformance(
-            key: ConformanceKey(target: .nominal(orderingSym), protocolSym: eqProtoSym),
-            info: ConformanceInfo(
-                declFileID: dummyFile, declModuleID: coreMod, isRetroactive: false, assocBindings: [:], methods: [:],
-                span: dummySpan, needs: [], protocolArgs: []))
+        // `derive(Eq, Ord, Hash, Clone) for Ordering`.
+        for proto in [eqProtoSym, ordProtoSym, hashProtoSym, cloneProtoSym] {
+            _ = registerConformance(
+                key: ConformanceKey(target: .nominal(orderingSym), protocolSym: proto),
+                info: ConformanceInfo(
+                    declFileID: dummyFile, declModuleID: coreMod, isRetroactive: false, assocBindings: [:], methods: [:],
+                    span: dummySpan, needs: [], protocolArgs: []))
+        }
     }
 
     public func getOrCreateModule(fullName: String, isLibrary: Bool) -> ModuleID {

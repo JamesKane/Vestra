@@ -245,7 +245,9 @@ extension TypeChecker {
         } else {
             funcInfo = nil
         }
-        checkWithout(callee: calleeExpr, type: calleeTy, function: funcInfo, at: span)
+        // A provided `hash` is judged once its hasher is known.
+        let hashedParts = hashReceivers.removeValue(forKey: calleeExpr)
+        if hashedParts == nil { checkWithout(callee: calleeExpr, type: calleeTy, function: funcInfo, at: span) }
 
         let minArgs = funcInfo?.params.filter { !$0.hasDefault }.count ?? fnParams.count
         let isVariadic = funcInfo?.isVariadic == true
@@ -539,6 +541,11 @@ extension TypeChecker {
         noteSuspension(calleeRow, at: span)
         requireBorrowableArguments(calleeExpr, args)
         requireExclusiveCapabilities(args, row: calleeRow)
+        if let hashedParts {
+            let hasher = args.indices.first.flatMap { argTypes[$0] } ?? types.errorType
+            calleeTy = judgeProvidedHash(calleeExpr, parts: hashedParts, hasher: hasher, type: calleeTy)
+            checkWithout(callee: calleeExpr, type: calleeTy, function: funcInfo, at: span)
+        }
         requireNoFloatCallee(calleeExpr, type: calleeTy, at: span)
         noteFlow(calleeExpr, calleeTy, args, at: span)
 
@@ -943,7 +950,11 @@ extension TypeChecker {
                 checkBitsStore(arg.expr, into: field)
             }
             let missing = s.fields.map(\.name).filter { !providedFields.contains($0) }
-            if !missing.isEmpty {
+            if s.isUnion {
+                if args.count != 1 {
+                    diagnostics.error(.typeMismatch, "the initializer of the union `\(s.name)` names exactly one field (§6.3)", at: span)
+                }
+            } else if !missing.isEmpty {
                 diagnostics.error(
                     .typeMismatch,
                     "missing field(s) in `\(s.name)` initializer: \(missing.joined(separator: ", "))",

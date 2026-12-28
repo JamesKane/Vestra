@@ -368,6 +368,9 @@ public final class TypeTable {
 
     /// The one place a function type is built, so that its shape can grow without
     /// touching every caller.
+    /// Where the whole build is `@nofp`, so is every function type (§12.3).
+    public var allNoFloat = false
+
     public func function(
         traits: FnTraits = [],
         isNoPanic: Bool = false,
@@ -379,7 +382,7 @@ public final class TypeTable {
         returnType: TypeID
     ) -> TypeID {
         intern(.function(
-            traits: traits,
+            traits: allNoFloat ? traits.union(.nofp) : traits,
             isNoPanic: isNoPanic,
             isNonescaping: isNonescaping,
             brands: brands,

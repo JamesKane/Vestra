@@ -362,7 +362,7 @@ extension TypeChecker {
         for cap in promises.without where !f.without.contains(cap) {
             diagnostics.error(.forbiddenCapability, "\(what) `\(f.name)`, which is not `@without(\(types.format(cap, symbols: symbols)))` (§8.5)", at: span)
         }
-        if promises.noFloat && !f.attributes.contains(where: { $0.name == "nofp" }) {
+        if promises.noFloat && !build.noFloat && !f.attributes.contains(where: { $0.name == "nofp" }) {
             diagnostics.error(.typeMismatch, "\(what) `\(f.name)`, which is not `@nofp` (§12.3)", at: span)
         }
         if promises.noPanic && !f.attributes.contains(where: { $0.name == "nopanic" }) {

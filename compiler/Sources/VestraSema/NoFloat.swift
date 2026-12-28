@@ -30,8 +30,15 @@ extension TypeChecker {
         // Where the whole build is `@nofp`, every function it calls is.
         guard isInNoFloatFunction && !build.noFloat else { return }
         let marked: Bool
-        if let symbol = calleeFuncSymbol[calleeExpr], case .func(let f) = symbols[symbol] {
-            marked = f.isBuiltin || f.attributes.contains { $0.name == "nofp" }
+        if standardCallees[currentFile]?[calleeExpr] != nil,
+           case .function(let traits, _, _, _, _, _, _, _) = types[type] {
+            marked = traits.contains(.nofp)
+        } else if let symbol = calleeFuncSymbol[calleeExpr], case .func(let f) = symbols[symbol] {
+            // A switch of fibers saves the floating-point registers, and
+            // `resume` runs a body that may use them (§12.7).
+            let switches = f.isBuiltin && (f.name == "pause" || f.name == "resume")
+                && f.ownerType.map { symbols.name(of: $0) } == "Fiber"
+            marked = (f.isBuiltin && !switches) || f.attributes.contains { $0.name == "nofp" }
         } else if case .ident(let name) = currentAST.arena[calleeExpr].kind, lookupLocal(name) != nil,
                   case .function(let traits, _, _, _, _, _, _, _) = types[type] {
             marked = traits.contains(.nofp)
