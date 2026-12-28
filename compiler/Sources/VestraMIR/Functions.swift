@@ -110,12 +110,13 @@ extension FunctionBuilder {
         }
         let id = lowering.instance(.function(symbol, found), span: function.span)
         let shape = lowering.instance(.shape(target, environment: false), span: span)
-        if lowering.sameConvention(lowering.out.functions[id], lowering.out.functions[shape]) {
-            emit(.assign(destination, .functionAddress(id)), span)
-        } else {
+        var code = id
+        if !lowering.sameConvention(lowering.out.functions[id], lowering.out.functions[shape]) {
             let adapter = MIRLowering.Adapter(source: .function(symbol, found), shape: target, environment: false)
-            emit(.assign(destination, .functionAddress(lowering.instance(.adapter(adapter), span: span))), span)
+            code = lowering.instance(.adapter(adapter), span: span)
         }
+        lowering.requireBudget(target, code, span)
+        emit(.assign(destination, .functionAddress(code)), span)
     }
 
     /// The code of a closure type, and whether it is what values of `target` hold.
@@ -148,6 +149,7 @@ extension FunctionBuilder {
                 guard lowering.sameConvention(lowering.out.functions[code], lowering.out.functions[shape]) else {
                     throw Unlowered(span: span, what: "this closure as an `fn` of another row or error set")
                 }
+                lowering.requireBudget(target, code, span)
                 emit(.assign(destination, .functionAddress(code)), span)
                 return
             }
@@ -316,6 +318,7 @@ extension FunctionBuilder {
         guard isValueType(type) else { throw Unlowered(span: span, what: "this closure") }
         if !isNonescaping(type) {
             let code = lowering.instance(.closure(file, expr, arguments, environment: false), span: span)
+            lowering.requireBudget(type, code, span)
             if let destination { emit(.assign(destination, .functionAddress(code)), span) }
             return
         }
@@ -790,7 +793,13 @@ extension MIRLowering {
             let target = try implementation(of: requirement, function, protocol: proto, for: type, found, span)
             let witness = Witness(
                 requirement: requirement, dynType: dynType, symbol: target.symbol, arguments: target.arguments, receiver: type)
-            methods.append(instance(.witness(witness), span: span))
+            let method = instance(.witness(witness), span: span)
+            // What is in the slot is what a call through it runs (§12.7).
+            if let bytes = function.stackBudget, out.functions[method].suspendLocal != nil,
+               case .func(let chosen) = program.symbols[target.symbol] {
+                out.budgets.append(BudgetCheck(instance: method, bytes: bytes, span: chosen.span))
+            }
+            methods.append(method)
         }
         out.witnessTables[id].methods = methods
         return id

@@ -51,6 +51,8 @@ public final class CodeGenerator {
     /// The functions whose need the object loads.
     public internal(set) var needRequests: Set<NeedSymbol> = []
 
+    public func size(_ type: TypeID) -> Int { properties.size(type) }
+
     var types: TypeTable { properties.types }
     var symbols: SymbolTable { properties.symbols }
     var pointerBytes: Int { target.pointerBytes }

@@ -226,6 +226,16 @@ public indirect enum NeedTerm: Sendable {
     case source(Int)
     /// The need of a function, given those of its sources in their order.
     case of(InstanceID, [[NeedTerm]])
+    /// A declared budget, in bytes before the profile's factor, plus the
+    /// largest need among the suspending values passed to the call.
+    case budget(UInt64, [[NeedTerm]])
+}
+
+/// A function whose need must fit a declared budget, and where it says so.
+public struct BudgetCheck: Sendable {
+    public let instance: InstanceID
+    public let bytes: UInt64
+    public let span: SourceSpan
 }
 
 public struct MIRFunction: Sendable {
@@ -264,6 +274,8 @@ public struct MIRFunction: Sendable {
     /// The locals of a closure's body or an adapter that hold, or are where,
     /// the suspending function values its captures reach.
     public var capturedNeeds: [LocalID] = []
+    /// The `@stack(max:)` of a signature that calls go through.
+    public var budget: UInt64? = nil
     /// Not a function: what code generation does for a call of it.
     public var fiber: FiberOperation? = nil
     /// The code a new fiber runs, whose need `start` and `stackSize` take.
@@ -320,6 +332,7 @@ public struct MIRProgram: Sendable {
     /// The function that destroys a value of each type that needs it.
     public var dropGlue: [TypeID: InstanceID] = [:]
     public var witnessTables: [MIRWitnessTable] = []
+    public var budgets: [BudgetCheck] = []
     public var main: InstanceID? = nil
     public var panicHandler: InstanceID? = nil
     public init() {}

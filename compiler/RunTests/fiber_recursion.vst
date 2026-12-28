@@ -1,0 +1,12 @@
+// error: [suspending-recursion]
+// error: fiber_recursion.A.step → fiber_recursion.run[A] → fiber_recursion.A.step
+module fiber_recursion
+protocol Step { func step() using Suspend }
+struct A {}
+extension A: Step { func step() using Suspend { run(self) } }
+func run[T: Step](_ x: T) using Suspend { x.step() }
+func main() {
+    let a = A()
+    let body = { run(a) }
+    _ = stackSize(of: body)
+}

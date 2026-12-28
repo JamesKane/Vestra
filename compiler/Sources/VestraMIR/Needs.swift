@@ -30,10 +30,8 @@ public struct SuspendingValues {
     /// or `nil` where that cannot be told.
     public func need(of call: Call) -> [NeedTerm]? {
         let callee = functions[call.callee]
-        if call.code != nil {
-            guard let value = call.value else { return nil }
-            return terms(value, [])
-        }
+        // A value carries what a call of it needs.
+        if call.code != nil, let value = call.value { return terms(value, []) }
         var arguments: [[NeedTerm]] = []
         for (position, parameter) in callee.parameters.enumerated()
         where properties.isSuspendingValue(callee.locals[parameter.local].type.type) {
@@ -41,6 +39,8 @@ public struct SuspendingValues {
                   let found = terms(place, []) else { return nil }
             arguments.append(found)
         }
+        // Through a table or an `fn` the body is unknown, and the budget counts.
+        if call.code != nil { return callee.budget.map { [.budget($0, arguments)] } }
         return [.of(call.callee, arguments)]
     }
 

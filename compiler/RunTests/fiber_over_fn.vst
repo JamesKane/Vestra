@@ -1,0 +1,9 @@
+// error: [stack-budget]
+// error: its budget is 64: `fiber_over_fn.named`
+module fiber_over_fn
+func named() using Suspend { Fiber.pause() }
+func through(_ f: @stack(max: 64) fn() using Suspend -> Unit) using Suspend { f() }
+func main() {
+    let body = { through(named) }
+    _ = stackSize(of: body)
+}

@@ -5,6 +5,8 @@
     // stdout: text         one line of output; several lines, several headers
     // trap: 12             ends by a panic reporting line 12
     // probes: large        the frame of this function is touched in steps
+    // error: text          does not build, and says this; several, several headers
+    // factor: 4            built as a package whose profile has this `stack-factor`
 
 Each program is also compiled without an operating system, where it may leave
 undefined only what it declares and what SPEC §13 lets the compiler call.
@@ -224,6 +226,32 @@ def probed(binary: str, name: str) -> list:
     return [f"the frame of `{name}` is not probed"]
 
 
+def rejected(vestrac: str, source: pathlib.Path, binary: str, expected: list) -> list:
+    built = subprocess.run([vestrac, "build", "-o", binary, str(source)], capture_output=True, text=True)
+    if built.returncode != 1:
+        return [f"status {built.returncode}, expected it not to build\n{built.stderr}"]
+    return [f"does not say {one!r}\n{built.stderr}" for one in expected if one not in built.stderr]
+
+
+def factored(vestrac: str, source: pathlib.Path, scratch: str, factor: int, lines: list) -> list:
+    package = pathlib.Path(scratch, f"factor-{source.stem}")
+    package.mkdir()
+    name = source.stem
+    (package / source.name).write_text(source.read_text())
+    (package / "Vestra.toml").write_text(
+        f'[package]\nname = "{name}"\n\n[modules]\n"{name}" = ["{source.name}"]\n\n[[image]]\nname = "{name}"\n'
+        f'kind = "program"\ntargets = ["aarch64-macos"]\nmain = "{name}.main"\npanic = "abort"\n\n'
+        f'[profile.debug]\nstack-factor = {factor}\n')
+    binary = str(package / "out")
+    built = subprocess.run([vestrac, "build", "--package", str(package), "-o", binary], capture_output=True, text=True)
+    if built.returncode != 0:
+        return [f"does not build with a factor of {factor}\n{built.stderr}"]
+    ran = subprocess.run([binary], capture_output=True, text=True, timeout=20)
+    if ran.returncode != 0 or ran.stdout.splitlines() != lines:
+        return [f"with a factor of {factor}: status {ran.returncode}, output {ran.stdout.splitlines()}"]
+    return []
+
+
 def main() -> int:
     here = pathlib.Path(__file__).resolve().parent
     vestrac = os.environ.get("VESTRAC", str(here.parent / ".build/debug/vestrac"))
@@ -235,6 +263,7 @@ def main() -> int:
                 continue
             total += 1
             status, lines, trap, probes = 0, [], None, []
+            errors, factor = [], None
             for line in source.read_text().splitlines():
                 if line.startswith("// exit:"):
                     status = int(line.split(":", 1)[1])
@@ -244,7 +273,23 @@ def main() -> int:
                     probes.append(line.split(":", 1)[1].strip())
                 elif line.startswith("// trap:"):
                     trap = int(line.split(":", 1)[1])
+                elif line.startswith("// error:"):
+                    errors.append(line.split(":", 1)[1].strip())
+                elif line.startswith("// factor:"):
+                    factor = int(line.split(":", 1)[1])
             binary = os.path.join(scratch, source.stem)
+            if errors:
+                problems = rejected(vestrac, source, binary, errors)
+                if problems:
+                    failed += 1
+                    print(f"{source.stem}: " + "\n  ".join(problems))
+                continue
+            if factor:
+                problems = factored(vestrac, source, scratch, factor, lines)
+                if problems:
+                    failed += 1
+                    print(f"{source.stem}: " + "\n  ".join(problems))
+                continue
             built = subprocess.run([vestrac, "build", "-o", binary, str(source)], capture_output=True, text=True)
             if built.returncode != 0:
                 print(f"{source.stem}: does not build\n{built.stderr}{built.stdout}")

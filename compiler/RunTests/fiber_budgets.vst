@@ -1,0 +1,46 @@
+// stdout: 7AA
+module fiber_budgets
+
+@extern("C") func putchar(_ c: Int32) -> Int32
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+protocol Store: Shareable { @stack(max: 512) func save() using Suspend -> Int }
+struct Disk {}
+extension Disk: Store {
+    func save() using Suspend -> Int {
+        Fiber.pause()
+        7
+    }
+}
+
+@noinit @repr(align(16)) static MEMORY: [2000]UInt64
+
+func go(_ s: dyn Store) using Suspend { put(48 + s.save()) }
+
+func named() using Suspend { Fiber.pause(); put(65) }
+
+func through(_ f: @stack(max: 512) fn() using Suspend -> Unit) using Suspend { f() }
+
+func as_value(_ f: nonescaping () using Suspend -> Unit) using Suspend { f() }
+
+func run(_ body: sink nonescaping linear () using Suspend -> Unit) -> Int {
+    let size = stackSize(of: body)
+    // Safety: the static is this program's alone, and the fiber ends here.
+    with RawMemory {
+        var next: Fiber? = Fiber.startBorrowed(addr(MEMORY[0]).cast[UInt8](), body)
+        while let fiber = sink next.take() { next = fiber.resume() }
+    }
+    size
+}
+
+func main() {
+    let disk = Disk()
+    let f: @stack(max: 512) fn() using Suspend -> Unit = named
+    _ = run({ go(disk) })
+    _ = run({ through(f) })
+    _ = run({ as_value(f) })
+    put(10)
+}

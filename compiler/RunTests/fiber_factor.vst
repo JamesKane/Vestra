@@ -1,0 +1,20 @@
+// factor: 4
+// stdout: 1
+module fiber_factor
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+// What is over the budget as written is within it four times over (§12.7).
+func named() using Suspend { Fiber.pause() }
+func through(_ f: @stack(max: 64) fn() using Suspend -> Unit) using Suspend { f() }
+
+func main() {
+    let body = { through(named) }
+    let size = stackSize(of: body)
+    // Safety: putchar only writes a byte.
+    with Extern {
+        if size > 512 { _ = putchar(49) }
+        _ = putchar(10)
+    }
+}

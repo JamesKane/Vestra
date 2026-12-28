@@ -32,6 +32,8 @@ struct Build {
         var linkerScript: String? = nil
         /// `[build] nofp`.
         var noFloat = false
+        /// The `stack-factor` of the profile (§12.7).
+        var stackFactor: UInt64 = 1
     }
 
     /// Runs the command and returns the exit status.
@@ -126,12 +128,13 @@ struct Build {
         of generator: CodeGenerator, _ frames: FrameSizes, _ program: MIRProgram, _ plan: Plan, _ scratch: URL
     ) throws -> [String]? {
         var solver = StackNeeds(
-            summaries: generator.summaries, frames: frames.sizes, savedSize: generator.savedSize)
+            summaries: generator.summaries, frames: frames.sizes, savedSize: generator.savedSize,
+            factor: Int(clamping: plan.stackFactor))
         let found: [InstanceID: Need]
         do {
             found = try solver.solve()
         } catch StackNeeds.Failure.recursion(let chain) {
-            let names = chain.map { generator.summaries[$0]?.symbol ?? program.functions[$0].symbolName }
+            let names = chain.map { readable(generator.summaries[$0]?.symbol ?? program.functions[$0].symbolName) }
             diagnostics.error(
                 .suspendingRecursion, "suspending functions may not recurse: \(names.joined(separator: " → ")) (§12.7)",
                 at: generator.summaries[chain[0]]?.span)
@@ -140,6 +143,7 @@ struct Build {
             fputs("internal error: no frame size was reported for `\(name)`\n", stderr)
             return nil
         }
+        guard checkBudgets(program, generator, solver, found) else { return nil }
         if generator.needRequests.isEmpty { return [] }
         let module = LLVMModuleContext(name: "\(plan.name).needs", targetTriple: plan.target.triple)
         var needs: [(NeedSymbol, Int)] = []
@@ -154,6 +158,74 @@ struct Build {
         let object = scratch.appendingPathComponent("\(plan.name).needs.o").path
         try module.emitObject(to: object, targetTriple: plan.target.triple, features: generator.targetFeatures)
         return [object]
+    }
+
+    /// Whether every need fits the budget declared for it; each that does not is
+    /// an error that shows the chain responsible (§12.7).
+    private func checkBudgets(
+        _ program: MIRProgram, _ generator: CodeGenerator, _ solver: StackNeeds, _ found: [InstanceID: Need]
+    ) -> Bool {
+        var reported: Set<SourceSpan> = []
+        var instances: Set<InstanceID> = []
+        for check in program.budgets.sorted(by: { ($0.instance, $0.bytes) < ($1.instance, $1.bytes) }) {
+            guard let need = found[check.instance] else { continue }
+            let budget = solver.scaled(check.bytes)
+            // Each constant of it; what its callers pass in is theirs.
+            var worst = (bytes: need.own, chain: need.chain)
+            for (source, value) in need.sources.sorted(by: { $0.key < $1.key }) where value > worst.bytes {
+                worst = (value, need.sourceChains[source] ?? [])
+            }
+            guard worst.bytes > budget, instances.insert(check.instance).inserted,
+                  reported.insert(check.span).inserted else { continue }
+            diagnostics.error(
+                .stackBudget,
+                "a function needs \(worst.bytes) bytes of stack where its budget is \(budget): "
+                    + chain([.function(check.instance)] + worst.chain, program, generator, solver) + " (§12.7)",
+                at: check.span)
+        }
+        return reported.isEmpty
+    }
+
+    /// The functions of a chain with their frames, and the largest locals of
+    /// the one with the largest frame.
+    private func chain(
+        _ steps: [NeedStep], _ program: MIRProgram, _ generator: CodeGenerator, _ solver: StackNeeds
+    ) -> String {
+        var written: [String] = []
+        var largest: (frame: Int, instance: InstanceID)? = nil
+        for step in steps {
+            switch step {
+            case .budget(let bytes):
+                written.append("a budget of \(bytes)")
+            case .function(let id):
+                let frame = (try? solver.frame(id)) ?? 0
+                written.append("`\(readable(generator.summaries[id]?.symbol ?? program.functions[id].symbolName))` (frame \(frame))")
+                if frame > largest?.frame ?? -1 { largest = (frame, id) }
+            }
+        }
+        var out = written.joined(separator: " → ")
+        if let largest {
+            let locals = largestLocals(program.functions[largest.instance], generator)
+            if !locals.isEmpty { out += "; its largest locals are \(locals)" }
+        }
+        return out
+    }
+
+    /// A symbol as a diagnostic shows it.
+    private func readable(_ symbol: String) -> String {
+        symbol.hasPrefix("_V") ? String(symbol.dropFirst(2)) : symbol
+    }
+
+    /// The largest named locals of a function, with their sizes.
+    private func largestLocals(_ function: MIRFunction, _ generator: CodeGenerator) -> String {
+        var found: [(name: String, size: Int)] = []
+        for local in function.locals {
+            guard case .binding(let name) = local.kind, case .value(let type) = local.type else { continue }
+            let size = generator.size(type)
+            if size > 2 * 8 { found.append((name, size)) }
+        }
+        return found.sorted { ($1.size, $0.name) < ($0.size, $1.name) }.prefix(3)
+            .map { "`\($0.name)` (\($0.size) bytes)" }.joined(separator: ", ")
     }
 
     /// The program's own status, or 128 plus the signal that ended it.
@@ -288,6 +360,7 @@ struct Build {
             typed: typed, files: asts.map(\.fileID), main: main, target: target,
             panic: image.panic.flatMap(PanicChoice.init(rawValue:)), names: names, name: image.name,
             entry: image.entry, objects: image.objects.map { graph.root.config.root + "/" + $0 },
-            linkerScript: image.linkerScript.map { graph.root.config.root + "/" + $0 }, noFloat: graph.root.noFloat)
+            linkerScript: image.linkerScript.map { graph.root.config.root + "/" + $0 }, noFloat: graph.root.noFloat,
+            stackFactor: graph.root.stackFactors[options.build.profile] ?? 1)
     }
 }

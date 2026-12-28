@@ -168,6 +168,15 @@ public final class MIRLowering {
                 diagnostics.error(.unimplemented, "code generation failed: \(error)")
             }
         }
+        // What the checker found a budget for, in every instance of it.
+        for obligation in program.budgetObligations {
+            for (id, origin) in origins.sorted(by: { $0.key < $1.key }) {
+                guard case .function(let symbol) = origin, case .func(let f) = program.symbols[symbol],
+                      f.span == obligation.function, out.functions[id].suspendLocal != nil,
+                      !out.functions[id].blocks.isEmpty else { continue }
+                out.budgets.append(BudgetCheck(instance: id, bytes: obligation.bytes, span: f.span))
+            }
+        }
         // Once every callee's parameters are known.
         for function in out.functions { requireKnownNeeds(function) }
         return out

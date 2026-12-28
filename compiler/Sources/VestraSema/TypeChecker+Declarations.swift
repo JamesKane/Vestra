@@ -2229,7 +2229,7 @@ extension TypeChecker {
         for file in files {
             for attribute in file.allAttributes where attribute.name == "stack" && seen.insert(attribute.span).inserted {
                 if handledStack.contains(attribute.span) {
-                    diagnostics.warning(.deferredToCodegen, "only what could fit in no build is rejected for this stack budget: this compiler generates no code yet", at: attribute.span)
+                    diagnostics.warning(.deferredToCodegen, "this stack budget is checked in full only when code is generated", at: attribute.span)
                 } else {
                     diagnostics.error(.typeMismatch, "`@stack` is written only on a protocol requirement or before an `fn` type (§12.7)", at: attribute.span)
                 }

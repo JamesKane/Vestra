@@ -156,6 +156,7 @@ extension MIRLowering {
             symbolName: name, convention: shape.convention == 0 ? .vestra : .c, result: shape.result, span: span)
         header.returnsNever = shape.result == program.types.neverType
         header.isNoPanic = shape.isNoPanic
+        header.budget = budget(of: type)
         if shape.convention != 0 {
             let written = SemaRules.foreignConventionNames[shape.convention - 1]
             header.isNamedConvention = written != "C" && written != "efiapi"
@@ -179,6 +180,18 @@ extension MIRLowering {
         }
         addCapabilities(shape.row, to: &header, span: span)
         return header
+    }
+
+    /// The `@stack(max:)` of a function type.
+    func budget(of type: TypeID) -> UInt64? {
+        guard case .function(let traits, _, _, _, _, _, _, _) = program.types[type] else { return nil }
+        return traits.budget
+    }
+
+    /// Records that `code`, called as a value of `type`, must fit its budget.
+    func requireBudget(_ type: TypeID, _ code: InstanceID, _ span: SourceSpan) {
+        guard let bytes = budget(of: type), out.functions[code].suspendLocal != nil else { return }
+        out.budgets.append(BudgetCheck(instance: code, bytes: bytes, span: span))
     }
 
     /// Whether code with the one signature can be called as the other.
@@ -327,6 +340,7 @@ extension MIRLowering {
         var header = MIRFunction(symbolName: name, convention: .vestra, result: result, span: span)
         header.returnsNever = result == program.types.neverType
         header.isNoPanic = f.attributes.contains { $0.name == "nopanic" }
+        header.budget = f.stackBudget
         let pointer = program.types.intern(.nominal(program.symbols.mutPtrSym, [.type(program.types.uint8Type)]))
         header.locals = [MIRLocal(type: .value(result), kind: .result, span: span),
                          MIRLocal(type: .value(pointer), kind: .temporary, span: span)]
