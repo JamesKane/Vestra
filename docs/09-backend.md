@@ -56,8 +56,8 @@ A derived conformance has no source body, so lowering writes its instances, in s
 | Method | Body |
 |---|---|
 | `==` | for an enum, `false` if the cases differ; then each part in turn, returning `false` at the first that differs; else `true` |
-| `<` and its relatives | for an enum, if the cases differ, decide by rank: the raw value if there is one, else the order declared; otherwise the first part that differs decides; if none does, the values are equal |
-| `Hash` | the case first, then each part |
+| `<` and its relatives | for an enum, if the cases differ, decide by rank: the raw value if there is one, else the order declared; otherwise the first part of which one side is less than the other decides; if none does, the values are equal |
+| `Hash` | the case first, as its raw value or else its position from 0, then each part |
 | `Clone` | each part cloned in order into the same field or case |
 
 **Any other protocol**, for structs only, is derived from its reflective defaults. The body is lowered once per adopting type. A walk, `for f in Type.of(Self).fields` or the closure of `Self.make`, is unrolled: one copy of its body for each field in the order declared, `self[f]` and `other[f]` being that field's place, and a `comptime if` or `comptime match` on the field's type keeping only its branch. In a `for`, `continue` jumps to the next copy, `break` past the last and `return` returns. `Self.make` initializes the result field by field; what is already built is dropped if a later copy returns early, as for any partly initialized local (§9.4). Each copy is typed differently, which is why it needs its own side tables (§9.8).
@@ -195,14 +195,14 @@ So conditional initialization is covered, as in `let a: File; if c { return }; a
 | the header of another `for`, `if let`/`inout`, `while let`/`inout` | when that construct ends; for `while`, at the end of the round | 3 |
 | the header of `with` | when the `with` ends | 5 |
 | the final expression of a block | after the value is in its destination, before the block's locals | 1 |
-| what `_` or `..` leaves unbound | at the end of the statement or `match` | 1 |
+| what `_` or `..` leaves unbound | at the end of the statement or `match`, or of the round in a loop's pattern; on an early exit, with the header temporaries | 1, 3 |
 
 A value already moved into a call or initializer that is not complete is still a temporary; so every argument and element is first evaluated into its own temporary, and `aggregate` or `call` moves them all at once.
 
 **Scopes and exits** (§5.5). Lowering keeps a stack of frames: a block's locals and `defer`s in the order declared, a construct's header temporaries, a consuming loop's array and cursor. An exit (`return`, `break`, `continue`, `throw`, `try`'s error edge, normal end) emits, in this order:
 
 1. the value of `return`, `throw` or the block, moved into its destination first;
-2. one cleanup stack is unwound strictly newest first: the temporaries of the innermost statement; then that block's locals and `defer` bodies, each `defer` after the locals declared below it and before those above; then the header temporaries the block belongs to; then the temporaries of the statement that contains the block, and so outwards, block by block. So on the normal exit and on an early one the locals go before the temporaries of a `with` (§5.5). `continue` ends the header temporaries of a `while`, not of a `for`. **Pending the user's approval:** SPEC §5.5 now says that the temporaries of all abandoned expressions go first, which the spec session found unsafe and is to correct;
+2. one cleanup stack is unwound strictly newest first: the temporaries of the innermost statement; then that block's locals and `defer` bodies, each `defer` after the locals declared below it and before those above; then the header temporaries the block belongs to; then the temporaries of the statement that contains the block, and so outwards, block by block. So on the normal exit and on an early one the locals go before the temporaries of a `with` (§5.5). `continue` ends the header temporaries of a `while`, not of a `for`. The temporaries of a `return` or `throw` go once its value is formed, before any local;
 3. for a left `for x in sink arr`, after the body's locals, the elements not reached, last first (step 3);
 4. at function level: all locals, then `sink` parameters last first (`self` is the first parameter), then the captures a `linear` closure owns (§5.5, step 5).
 
@@ -257,7 +257,7 @@ func sumLayout(of: TypeID) -> SumLayout?
 - Function values: `fn`, `@interrupt fn` and a named function are one word. A `nonescaping` value is code and environment, plus the stack need if its row holds `Suspend` (§7.4, §12.7). A closure value is laid out as a struct of its captures.
 - `Fiber` is one word (§12.7). `Str` and `StrConst` are two.
 - An error set of two or more is a tagged union of its members; its layout is unspecified (§9) and ours. `Result[T, Never]` is `T` (§9).
-- `Optional`: one word for `Ptr`, `MutPtr`, `fn` and `@interrupt fn` (§9, guaranteed). No other niche for now; adding one changes `Type.of` and nothing else.
+- `Optional`: one word for `Ptr`, `MutPtr`, `fn` and `@interrupt fn` (§9, guaranteed). §9 allows a niche in any bits that a valid payload determines, never in padding; no other is used for now; adding one changes `Type.of` and nothing else.
 - Tags are case indexes in declaration order; a raw-value enum is its raw value. Error-set tags are in the order of the members' qualified names, so that they do not depend on the order of checking.
 
 ## 9.7 Tier V ABI (§13)
@@ -278,13 +278,13 @@ The convention is a function of the function's type after instantiation, with ro
 
 A zero-sized value passed by value is not passed. One passed by pointer gets a non-null, aligned address (§12.3). By value, a primitive or pointer is its LLVM scalar, and anything else is a sequence of words covering exactly its size, each `ptr` where the type holds an address there and an integer elsewhere.
 
-"The result or error type may be `nonescaping`" is judged on the signature after instantiation (§13). An abstract type that is still in it, a type parameter, an associated type or a `some P` result, may be `nonescaping` unless it is known `Escapable`, and so may anything that holds one by value (§5.5, §5.8). The declared parameter is what `read` judges, so a `T` (also with `T: Primitive`), a `Pair[T]` and a `[4]T` pass by pointer, while `Span[T]` and `Ptr[T]` pass by value. An `inout dyn P` is passed as a pointer to the pair, not as its two words, so that a view of it (`Span.of(d)`) is of the caller's storage and not of the callee's frame. **Pending the user's approval:** SPEC §13 now says two words, which the spec session found unsafe and is to correct; a pointer is safe under either wording.
+"The result or error type may be `nonescaping`" is judged on the signature after instantiation (§13). An abstract type that is still in it, a type parameter, an associated type or a `some P` result, may be `nonescaping` unless it is known `Escapable`, and so may anything that holds one by value (§5.5, §5.8). The declared parameter is what `read` judges, so a `T` (also with `T: Primitive`), a `Pair[T]` and a `[4]T` pass by pointer, while `Span[T]` and `Ptr[T]` pass by value. A parameter declared `inout dyn P` is passed as the pair's two words, unless the result or error type may be `nonescaping`, when it is a pointer to the caller's pair, so that a view of it (`Span.of(d)`) is not of the callee's frame (§13). `inout`, like `read`, judges the parameter as declared: an `inout T` with `T = dyn P` is a pointer, and an adapter stands between it and a `dyn P` convention.
 
 **Result.** The return type `R`, or `Result[R, E]` where the signature has `throws(E)` (§9). Size 0: `void`. `Never`: `void` and `noreturn`. Size ≤ 2 words: returned in registers as integers (a primitive as itself). Otherwise a first, hidden result pointer.
 
 **Order** (our choice): result pointer; closure environment (in the code of a function value only); receiver; declared parameters; capabilities, in the order of their qualified names and then of their arguments as canonically printed, which is total; `Suspend`.
 
-**Capabilities** (§8.1). Markers and zero-sized capability structs are erased, and a `with` of one only runs its block; this much is step 1, since calling a foreign function needs `with Extern`. A capability struct is a pointer (`read` or `inout`). A protocol capability is the two words of a `dyn P` when `read`, and a pointer to the pair when `inout` (pending the same approval as above). `Suspend` is one word. Lowering keeps the lexical map from capability type to local that `with` builds (§8.2); a call reads its row's entries from it. A temporary bound by `with` lives to the end of the block.
+**Capabilities** (§8.1). Markers and zero-sized capability structs are erased, and a `with` of one only runs its block; this much is step 1, since calling a foreign function needs `with Extern`. A capability struct is a pointer (`read` or `inout`). A protocol capability is passed as an `inout dyn P` is, in either mode (above). `Suspend` is one word. Lowering keeps the lexical map from capability type to local that `with` builds (§8.2); a call reads its row's entries from it. A temporary bound by `with` lives to the end of the block.
 
 **Function values** (§7.4). A `nonescaping` value's code takes the environment first. For a closure, the environment is the address of its captures: in the caller's frame for a literal passed to a `nonescaping` parameter (borrowed captures are pointers, moved ones are stored there), or the closure value itself for an escaping closure. A `linear` closure's code moves or destroys what it owns. A non-capturing closure converts to `fn`.
 
@@ -300,6 +300,8 @@ A zero-sized value passed by value is not passed. One passed by pointer gets a n
 | a smaller error set (§9) | rebuilds the `Result` |
 | `fn` or a named function where `nonescaping` is expected | ignores or uses the environment |
 | a closure or function that is not `linear` where `linear` is expected (§7.4) | calls, then destroys the value |
+
+An adapter for a suspending function has a frame that counts toward the stack need (§12.7, §13).
 
 **Tier C** (`@extern`, `@repr(C)` items; §12.3, §13) has its own classifier per convention (`aapcs64`, `sysv64`, `win64`, `riscv64`), written here: LLVM does not classify aggregates for a front end. Scalars and pointers come in step 1, with `signext` or `zeroext` on narrow integers as the convention asks; aggregates and variadics in step 4. `vestra_start` (§13.1) is emitted for every program with a `main`; with one image it has no checks to make.
 

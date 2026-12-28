@@ -4,8 +4,8 @@ import VestraSyntax
 
 // The comparisons of structs, enums and tuples, which no source writes (§10,
 // docs/09-backend.md §9.2): `==` and each of `<` and its relatives. Two values
-// are compared part by part, in the order declared, and the first part that
-// differs decides. `Hash` and `Clone` have no method a program can name yet.
+// are compared part by part, in the order declared: `==` stops at the first part
+// that differs, and the others at the first of which one side is less. `Hash` and `Clone` have no method a program can name yet.
 extension MIRLowering {
     /// The function that answers `a op b` for two values of `type`.
     func comparison(_ op: BinaryOp, _ type: TypeID, span: SourceSpan) -> InstanceID {
@@ -47,7 +47,7 @@ extension MIRLowering {
             emit(.assign(.local(0), .use(value)))
             f.blocks[current].terminator = .returnNormally
         }
-        /// Goes on only if the two parts are equal, and answers if not.
+        /// Goes on only if the two parts decide nothing, and answers if they do.
         func part(_ x: MIRPlace, _ y: MIRPlace, _ partType: TypeID) throws {
             if properties.size(partType) == 0 { return }
             let scalar: Bool
@@ -57,7 +57,7 @@ extension MIRLowering {
             default: scalar = false
             }
             if !scalar && !isCompound(partType) { throw Unlowered(span: span, what: "comparing parts of this type") }
-            func compare(_ op: BinaryOp) -> Operand {
+            func compare(_ op: BinaryOp, _ x: MIRPlace, _ y: MIRPlace) -> Operand {
                 let result = local(boolType)
                 if scalar {
                     emit(.assign(.local(result), .binary(op, .copy(x), .copy(y), mode: .wrapping)))
@@ -74,12 +74,24 @@ extension MIRLowering {
                 }
                 return .copy(.local(result))
             }
-            let same = compare(.eq)
-            let differs = block(), next = block()
-            f.blocks[current].terminator = .branch(same, then: next, else: differs)
-            current = differs
-            answer(op == .eq ? .constant(.bool(false)) : compare(op))
-            current = next
+            if op == .eq {
+                let same = compare(.eq, x, y)
+                let differs = block(), next = block()
+                f.blocks[current].terminator = .branch(same, then: next, else: differs)
+                current = differs
+                answer(.constant(.bool(false)))
+                current = next
+                return
+            }
+            // Decided only if one side is less than the other (§10).
+            for (left, right, holds) in [(x, y, op == .lt || op == .lte), (y, x, op == .gt || op == .gte)] {
+                let less = compare(.lt, left, right)
+                let decided = block(), next = block()
+                f.blocks[current].terminator = .branch(less, then: decided, else: next)
+                current = decided
+                answer(.constant(.bool(holds)))
+                current = next
+            }
         }
         /// What holds of two values with no part that differs.
         let ifEqual = Operand.constant(.bool(op == .eq || op == .lte || op == .gte))
