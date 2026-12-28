@@ -292,3 +292,11 @@ extension CodeGenerator {
         put(record)
     }
 }
+
+extension CodeGenerator {
+    /// The address of a `static`: for a `@thread_local`, of this thread's one.
+    func staticPointer(_ id: Int) -> LLVMValueRef {
+        guard program.statics[id].isThreadLocal else { return statics[id] }
+        return intrinsic("llvm.threadlocal.address", [pointerType], [statics[id]])
+    }
+}

@@ -576,6 +576,7 @@ public final class CodeGenerator {
             LLVMSetLinkage(made, LLVMExternalWeakLinkage)
         }
         if one.isConstant { LLVMSetGlobalConstant(made, 1) }
+        if one.isThreadLocal { LLVMSetThreadLocal(made, 1) }
         if let section = one.section { LLVMSetSection(made, section) }
         setVisibility(made, one.visibility)
         return made
@@ -894,7 +895,7 @@ public final class CodeGenerator {
                 if case .addressOf(let source) = rvalue {
                     store(address(of: source, frame).0, frame.slots[place.localID], pointerBytes)
                 } else if case .staticAddress(let id) = rvalue {
-                    store(statics[id], frame.slots[place.localID], pointerBytes)
+                    store(staticPointer(id), frame.slots[place.localID], pointerBytes)
                 } else if case .reinterpret(let pointer, _) = rvalue {
                     store(load(pointerType, location(pointer, frame), pointerBytes), frame.slots[place.localID], pointerBytes)
                 } else if case .spanData(let source) = rvalue {
@@ -1310,7 +1311,7 @@ public final class CodeGenerator {
                 memcpy(destination, UInt32(alignment(loaded)), source, 1, constant(wordType, UInt64(size)))
             }
         case .staticAddress(let id):
-            store(statics[id], destination, pointerBytes)
+            store(staticPointer(id), destination, pointerBytes)
         case .functionAddress(let id):
             store(functions[id], destination, pointerBytes)
         case .spanData(let place):

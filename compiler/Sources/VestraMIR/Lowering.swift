@@ -31,6 +31,8 @@ public final class MIRLowering {
         case witness(Witness)
         /// The signature of a requirement as a method table holds it.
         case requirement(SymbolID, TypeID)
+        /// `access` of a `@thread_local static`, given a function of the type.
+        case threadAccess(SymbolID, TypeID)
         /// A fiber operation; `body` is the closure's type where it has one.
         case fiber(FiberOperation, body: TypeID)
     }
@@ -154,6 +156,7 @@ public final class MIRLowering {
                 case .hash(let type, let hasher): try lowerHash(type, hasher: hasher, id)
                 case .closure(let file, let expr, let arguments, _): try lowerClosureBody(file, expr, id, arguments)
                 case .adapter(let adapter): try lowerAdapter(adapter, id)
+                case .threadAccess(let symbol, let type): try lowerThreadAccess(symbol, type, id)
                 case .witness(let witness): try lowerWitness(witness, id)
                 // A signature has no body.
                 case .shape, .requirement, .fiber: break
@@ -229,7 +232,7 @@ public final class MIRLowering {
             arguments[id] = found
         case .witness(let witness):
             arguments[id] = witness.arguments
-        case .dropGlue, .comparison, .clone, .hash, .shape, .adapter, .requirement, .fiber: break
+        case .dropGlue, .comparison, .clone, .hash, .shape, .adapter, .requirement, .fiber, .threadAccess: break
         }
         out.functions.append(header(key, span: span))
         pending.append((key, id))
@@ -456,6 +459,8 @@ public final class MIRLowering {
                              MIRLocal(type: .address(hasher, writable: true), kind: .parameter(1), span: span)]
             header.parameters = [MIRParameter(local: 1, byPointer: true), MIRParameter(local: 2, byPointer: true)]
             return header
+        case .threadAccess(_, let type):
+            return threadAccessHeader(type, span: span)
         case .fiber(let operation, let body):
             return fiberHeader(operation, body, span: span)
         case .dropGlue(let type):

@@ -131,6 +131,8 @@ public final class TypedProgram {
     public let coercions: [FileID: [ExprID: TypeID]]
     public let suspendCallees: [SourceSpan: SuspendCallee]
     public let budgetObligations: [BudgetObligation]
+    /// The `access` of each `@thread_local static` that is reached (§4.3).
+    public internal(set) var threadLocalAccessors: [SymbolID: SymbolID] = [:]
     public let deriveSites: [DeriveSite]
     public let protocolComptimeChecks: [ProtocolComptimeCheck]
 

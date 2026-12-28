@@ -5,7 +5,7 @@ import VestraSyntax
 // Function values, closures, adapters, `dyn P` and capabilities
 // (docs/09-backend.md §9.7).
 extension FunctionBuilder {
-    private var pointerType: TypeID { types.intern(.nominal(symbols.mutPtrSym, [.type(types.uint8Type)])) }
+    var pointerType: TypeID { types.intern(.nominal(symbols.mutPtrSym, [.type(types.uint8Type)])) }
 
     private func isNonescaping(_ type: TypeID) -> Bool {
         if case .function(_, _, let nonescaping, _, _, _, _, _) = types[type] { return nonescaping }
@@ -796,13 +796,13 @@ extension FunctionBuilder {
     }
 
     /// The capabilities of `row`, from those this function is given.
-    private mutating func takeCapabilities(_ row: [CapEntry]) {
+    mutating func takeCapabilities(_ row: [CapEntry]) {
         let mine = lowering.passed(row)
         for (entry, parameter) in zip(mine, f.parameters.suffix(mine.count)) { capabilities[entry.cap] = bind(parameter) }
     }
 
     /// Returns what `call` gives, rebuilt where its error set is the smaller.
-    private mutating func forwardResult(_ call: Call, _ callee: MIRFunction, _ span: SourceSpan) throws {
+    mutating func forwardResult(_ call: Call, _ callee: MIRFunction, _ span: SourceSpan) throws {
         if callee.returnsNever {
             emit(.call(call, destination: nil), span)
             terminate(.unreachable, span)

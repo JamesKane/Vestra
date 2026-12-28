@@ -279,6 +279,7 @@ public struct MIRStatic: Sendable {
     public var isExternal = false
     public var isExported = false
     public var isWeak = false
+    public var isThreadLocal = false
     public var section: String? = nil
     public var visibility: String? = nil
 

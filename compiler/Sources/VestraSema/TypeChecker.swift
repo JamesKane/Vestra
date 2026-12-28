@@ -496,6 +496,7 @@ public final class TypeChecker {
         program.lowering = tables
         program.reflectiveCopies = reflectiveCopies
         program.predicateObligations = predicateObligations
+        program.threadLocalAccessors = threadLocalAccessors
         program.embedded = embedded
         program.boundCapabilities = boundCapabilities
         program.opaqueArguments = opaqueArguments

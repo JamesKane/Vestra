@@ -785,6 +785,10 @@ extension FunctionBuilder {
                 try lowerMapError(expr, base: base, args: args, into: destination)
                 return
             }
+            if let variable = program.threadLocalAccessors[symbol] {
+                try lowerThreadAccess(variable, symbol, function, info, expr, args: args, into: destination)
+                return
+            }
             if function.isBuiltin,
                try lowerFiber(expr, function, named: named, args: args, into: destination) { return }
             if function.isBuiltin { throw Unlowered(span: span, what: "`\(function.name)`") }
@@ -940,6 +944,12 @@ extension FunctionBuilder {
         if try lowerPointerBuiltin(member, expr, named: named, args: args, into: destination) { return }
         guard case .member(let base, _) = ast.arena[named].kind else { throw Unlowered(span: span, what: "`\(member.rawValue)`") }
         if try lowerViewBuiltin(member, expr, base: base, args: args, into: destination) { return }
+        // `cell.ptr()` is where the cell itself is (§12.1).
+        if member == .ptr, case .nominal(let sym, _) = types[type(of: base)], sym == symbols.rawCellSym {
+            let held = try materialize(base)
+            if let destination { emit(.assign(destination, .addressOf(held)), span) }
+            return
+        }
         let source = type(of: base)
         let target = type(of: expr)
         func store(_ rvalue: Rvalue, _ builder: inout FunctionBuilder) {

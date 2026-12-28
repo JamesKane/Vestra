@@ -14,7 +14,6 @@ extension MIRLowering {
               let ast = program.asts[file], case .static(let decl) = ast.arena.decls[Int(declID.rawValue)].kind else {
             throw Unlowered(span: span, what: "this `static`")
         }
-        if s.isThreadLocal { throw Unlowered(span: decl.span, what: "`@thread_local`") }
         let linkName = attribute("symbol", decl.attributes, in: file)
         var made = MIRStatic(
             symbolName: linkName ?? (s.isExtern ? s.name : "_V\(program.symbols[s.declModuleID].fullName).\(s.name)"),
@@ -23,6 +22,7 @@ extension MIRLowering {
         made.section = attribute("section", decl.attributes, in: file)
         made.visibility = visibility(decl.attributes, in: file)
         made.isWeak = s.isWeak
+        made.isThreadLocal = s.isThreadLocal
         made.isExternal = s.isExtern
         made.isExported = linkName != nil || made.section != nil || decl.attributes.contains { $0.name == "weak" }
         made.isWeak = decl.attributes.contains { $0.name == "weak" }
