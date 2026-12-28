@@ -1,0 +1,264 @@
+import VestraCore
+import VestraSema
+import VestraSyntax
+
+// The executable IR (docs/09-backend.md §9.3): monomorphic, with every
+// destruction and every check written out.
+
+public typealias LocalID = Int
+public typealias BlockID = Int
+public typealias InstanceID = Int
+
+public enum MIRType: Hashable, Sendable {
+    case value(TypeID)
+    /// Where a value of that type is.
+    case address(TypeID, writable: Bool)
+
+    public var type: TypeID {
+        switch self {
+        case .value(let t), .address(let t, _): return t
+        }
+    }
+}
+
+public struct MIRLocal: Sendable {
+    public enum Kind: Hashable, Sendable {
+        case result
+        case parameter(Int)
+        case binding(String)
+        case temporary
+        case flag
+    }
+    public let type: MIRType
+    public let kind: Kind
+    public let span: SourceSpan
+}
+
+public enum Projection: Hashable, Sendable {
+    /// By declaration index.
+    case field(Int)
+    case tupleElement(Int)
+    case payload(case: Int, field: Int)
+}
+
+public struct MIRPlace: Hashable, Sendable {
+    public enum Base: Hashable, Sendable {
+        case local(LocalID)
+        case pointee(LocalID)
+    }
+    public var base: Base
+    public var path: [Projection]
+
+    public init(_ base: Base, _ path: [Projection] = []) {
+        self.base = base
+        self.path = path
+    }
+    public static func local(_ id: LocalID) -> MIRPlace { MIRPlace(.local(id)) }
+    public func appending(_ p: Projection) -> MIRPlace { MIRPlace(base, path + [p]) }
+    public var localID: LocalID {
+        switch base {
+        case .local(let l), .pointee(let l): return l
+        }
+    }
+}
+
+public enum Constant: Hashable, Sendable {
+    /// The low bits of the value, in two's complement.
+    case int(UInt64, TypeID)
+    case float(Double, TypeID)
+    case bool(Bool)
+    case unit
+    case string([UInt8], TypeID)
+}
+
+public enum Operand: Hashable, Sendable {
+    case copy(MIRPlace)
+    case move(MIRPlace)
+    case constant(Constant)
+
+    public var place: MIRPlace? {
+        switch self {
+        case .copy(let p), .move(let p): return p
+        case .constant: return nil
+        }
+    }
+}
+
+public enum ArithMode: String, Hashable, Sendable {
+    case wrapping
+    case saturating
+}
+
+public enum Rvalue: Sendable {
+    case use(Operand)
+    case unary(UnaryOp, Operand)
+    case binary(BinaryOp, Operand, Operand, mode: ArithMode)
+    /// Whether `a op b` overflows, for `+`, `-` and `*`.
+    case overflows(BinaryOp, Operand, Operand)
+    /// Whether the value of an integer or float fits the integer type.
+    case fits(Operand, TypeID)
+    case convert(Operand, TypeID, saturating: Bool)
+    /// A tuple, a struct, or the payloads of an enum case, in declaration order.
+    case aggregate(TypeID, case: Int?, [Operand])
+    case addressOf(MIRPlace)
+    /// The case of an enum, as its tag.
+    case discriminant(MIRPlace)
+}
+
+public enum TrapKind: String, Hashable, Sendable {
+    case overflow, divideByZero, shiftRange, conversion
+}
+
+public struct Call: Sendable {
+    public let callee: InstanceID
+    public var arguments: [Operand]
+}
+
+public enum Statement: Sendable {
+    /// Into storage that holds no live value; it destroys nothing.
+    case assign(MIRPlace, Rvalue)
+    case call(Call, destination: MIRPlace?)
+    /// Destroy what is initialized there.
+    case drop(MIRPlace)
+    /// The value ends here without its `deinit`; its parts live on (§5.7).
+    case dissolve(MIRPlace)
+    case scopeEnd([LocalID])
+}
+
+public enum Terminator: Sendable {
+    case goto(BlockID)
+    case branch(Operand, then: BlockID, else: BlockID)
+    case switchInt(Operand, [(UInt64, BlockID)], otherwise: BlockID)
+    /// A trap of §9.1: panic unless the operand is `expected`.
+    case check(Operand, expected: Bool, TrapKind, then: BlockID)
+    case panic
+    case returnNormally
+    case unreachable
+
+    public var successors: [BlockID] {
+        switch self {
+        case .goto(let b): return [b]
+        case .branch(_, let a, let b): return [a, b]
+        case .switchInt(_, let cases, let other): return cases.map(\.1) + [other]
+        case .check(_, _, _, let next): return [next]
+        case .panic, .returnNormally, .unreachable: return []
+        }
+    }
+}
+
+public struct MIRBlock: Sendable {
+    public var statements: [(Statement, SourceSpan)] = []
+    public var terminator: Terminator = .unreachable
+    public var span: SourceSpan
+    public init(span: SourceSpan) { self.span = span }
+}
+
+public struct MIRParameter: Sendable {
+    public let local: LocalID
+    /// Passed as an address. A `sink` one is copied into the local on entry.
+    public let byPointer: Bool
+}
+
+public struct MIRFunction: Sendable {
+    public enum Convention: Sendable { case vestra, c }
+    public var symbolName: String
+    public var convention: Convention
+    public var parameters: [MIRParameter] = []
+    public var result: TypeID
+    public var returnsNever = false
+    public var locals: [MIRLocal] = []
+    /// Block 0 is the entry. A function declared elsewhere has none.
+    public var blocks: [MIRBlock] = []
+    public var isNoPanic = false
+    public var isExported = false
+    public var isPanicHandler = false
+    public var span: SourceSpan
+
+    public init(symbolName: String, convention: Convention, result: TypeID, span: SourceSpan) {
+        self.symbolName = symbolName
+        self.convention = convention
+        self.result = result
+        self.span = span
+    }
+}
+
+public struct MIRProgram: Sendable {
+    public var functions: [MIRFunction] = []
+    /// The function that destroys a value of each type that needs it.
+    public var dropGlue: [TypeID: InstanceID] = [:]
+    public var main: InstanceID? = nil
+    public var panicHandler: InstanceID? = nil
+    public init() {}
+}
+
+public enum MIRPrinter {
+    public static func print(_ f: MIRFunction, types: TypeTable, symbols: SymbolTable) -> String {
+        func name(_ t: MIRType) -> String {
+            switch t {
+            case .value(let t): return types.format(t, symbols: symbols)
+            case .address(let t, let writable): return "&\(writable ? "mut " : "")\(types.format(t, symbols: symbols))"
+            }
+        }
+        func place(_ p: MIRPlace) -> String {
+            var out: String
+            switch p.base {
+            case .local(let l): out = "_\(l)"
+            case .pointee(let l): out = "(*_\(l))"
+            }
+            for step in p.path {
+                switch step {
+                case .field(let i): out += ".\(i)"
+                case .tupleElement(let i): out += ".t\(i)"
+                case .payload(let c, let i): out += ".case\(c).\(i)"
+                }
+            }
+            return out
+        }
+        func operand(_ o: Operand) -> String {
+            switch o {
+            case .copy(let p): return "copy \(place(p))"
+            case .move(let p): return "move \(place(p))"
+            case .constant(let c): return "\(c)"
+            }
+        }
+        func rvalue(_ r: Rvalue) -> String {
+            switch r {
+            case .use(let a): return operand(a)
+            case .unary(let op, let a): return "\(op.rawValue)\(operand(a))"
+            case .binary(let op, let a, let b, let mode): return "\(mode) \(operand(a)) \(op.rawValue) \(operand(b))"
+            case .overflows(let op, let a, let b): return "overflows(\(operand(a)) \(op.rawValue) \(operand(b)))"
+            case .fits(let a, let t): return "fits(\(operand(a)), \(types.format(t, symbols: symbols)))"
+            case .convert(let a, let t, let saturating): return "\(saturating ? "saturate" : "convert")(\(operand(a)), \(types.format(t, symbols: symbols)))"
+            case .aggregate(let t, let c, let parts):
+                return "\(types.format(t, symbols: symbols))\(c.map { ".case\($0)" } ?? "")(\(parts.map(operand).joined(separator: ", ")))"
+            case .addressOf(let p): return "&\(place(p))"
+            case .discriminant(let p): return "discriminant(\(place(p)))"
+            }
+        }
+        var out = "func \(f.symbolName) {\n"
+        for (i, local) in f.locals.enumerated() { out += "  let _\(i): \(name(local.type))  // \(local.kind)\n" }
+        for (i, block) in f.blocks.enumerated() {
+            out += "bb\(i):\n"
+            for (statement, _) in block.statements {
+                switch statement {
+                case .assign(let p, let r): out += "  \(place(p)) = \(rvalue(r))\n"
+                case .call(let c, let d): out += "  \(d.map { "\(place($0)) = " } ?? "")call #\(c.callee)(\(c.arguments.map(operand).joined(separator: ", ")))\n"
+                case .drop(let p): out += "  drop \(place(p))\n"
+                case .dissolve(let p): out += "  dissolve \(place(p))\n"
+                case .scopeEnd(let ls): out += "  end \(ls.map { "_\($0)" }.joined(separator: ", "))\n"
+                }
+            }
+            switch block.terminator {
+            case .goto(let b): out += "  goto bb\(b)\n"
+            case .branch(let c, let a, let b): out += "  branch \(operand(c)) ? bb\(a) : bb\(b)\n"
+            case .switchInt(let v, let cases, let other):
+                out += "  switch \(operand(v)) [\(cases.map { "\($0.0): bb\($0.1)" }.joined(separator: ", "))] else bb\(other)\n"
+            case .check(let c, let expected, let kind, let next): out += "  check \(operand(c)) == \(expected) else \(kind), then bb\(next)\n"
+            case .panic: out += "  panic\n"
+            case .returnNormally: out += "  return\n"
+            case .unreachable: out += "  unreachable\n"
+            }
+        }
+        return out + "}\n"
+    }
+}

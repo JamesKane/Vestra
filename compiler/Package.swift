@@ -64,6 +64,7 @@ let package = Package(
         .library(name: "VestraSema", targets: ["VestraSema"]),
         .library(name: "VestraComptime", targets: ["VestraComptime"]),
         .library(name: "VestraVIL", targets: ["VestraVIL"]),
+        .library(name: "VestraMIR", targets: ["VestraMIR"]),
         .library(name: "VestraLLVM", targets: ["VestraLLVM"]),
         .library(name: "VestraDriver", targets: ["VestraDriver"]),
     ],
@@ -96,8 +97,12 @@ let package = Package(
             dependencies: ["VestraCore", "VestraDiagnostics", "VestraSyntax", "VestraSema", "VestraComptime"]
         ),
         .target(
+            name: "VestraMIR",
+            dependencies: ["VestraCore", "VestraDiagnostics", "VestraSyntax", "VestraSema"]
+        ),
+        .target(
             name: "VestraLLVM",
-            dependencies: ["CLLVM", "VestraCore", "VestraDiagnostics", "VestraVIL"],
+            dependencies: ["CLLVM", "VestraCore", "VestraSyntax", "VestraSema", "VestraMIR"],
             cSettings: llvmCSettings,
             swiftSettings: llvmSwiftSettings,
             linkerSettings: llvmLinkerSettings
@@ -111,6 +116,7 @@ let package = Package(
                 "VestraSema",
                 "VestraComptime",
                 "VestraVIL",
+                "VestraMIR",
                 "VestraLLVM",
             ],
             swiftSettings: llvmSwiftSettings

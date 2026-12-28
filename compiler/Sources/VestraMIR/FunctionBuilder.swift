@@ -1,0 +1,417 @@
+import VestraCore
+import VestraSema
+import VestraSyntax
+
+/// Builds one function: statements, scopes and the order of destruction.
+struct FunctionBuilder {
+    struct Frame {
+        enum Item {
+            case local(LocalID)
+            case deferred(Block)
+        }
+        /// A block's locals outlive the statements in it; the rest end with one.
+        let isBlock: Bool
+        var items: [Item] = []
+    }
+    struct Loop {
+        let label: String?
+        let continueTo: BlockID
+        let breakTo: BlockID
+        /// How many frames remain after leaving it, and after going round.
+        let breakDepth: Int
+        let continueDepth: Int
+    }
+    struct Binding {
+        let local: LocalID
+        let isAddress: Bool
+    }
+
+    unowned let lowering: MIRLowering
+    var f: MIRFunction
+    var file: FileID
+    var current: BlockID = 0
+    var frames: [Frame] = []
+    var loops: [Loop] = []
+    var names: [BindingID: Binding] = [:]
+    var receiver: Binding? = nil
+
+    init(lowering: MIRLowering, function: MIRFunction, file: FileID) {
+        self.lowering = lowering
+        self.f = function
+        self.file = file
+    }
+
+    var program: TypedProgram { lowering.program }
+    var types: TypeTable { program.types }
+    var symbols: SymbolTable { program.symbols }
+    var properties: TypeProperties { lowering.properties }
+    var ast: SourceFileAST { program.asts[file]! }
+    var trapRules: TrapRules { TrapRules(program: program, file: file, ast: ast) }
+
+    // MARK: - Blocks, locals, statements
+
+    mutating func newBlock(_ span: SourceSpan) -> BlockID {
+        f.blocks.append(MIRBlock(span: span))
+        return f.blocks.count - 1
+    }
+
+    mutating func emit(_ statement: Statement, _ span: SourceSpan) {
+        f.blocks[current].statements.append((statement, span))
+    }
+
+    mutating func terminate(_ terminator: Terminator) {
+        f.blocks[current].terminator = terminator
+    }
+
+    /// Ends the block with a jump and goes on in the target.
+    mutating func go(to block: BlockID) {
+        terminate(.goto(block))
+        current = block
+    }
+
+    /// What follows cannot be reached.
+    mutating func cut(_ terminator: Terminator, _ span: SourceSpan) {
+        terminate(terminator)
+        current = newBlock(span)
+    }
+
+    mutating func newLocal(_ type: MIRType, _ kind: MIRLocal.Kind, _ span: SourceSpan) -> LocalID {
+        f.locals.append(MIRLocal(type: type, kind: kind, span: span))
+        return f.locals.count - 1
+    }
+
+    /// A temporary of the innermost frame, which destroys it if nothing takes it.
+    mutating func temporary(_ type: TypeID, _ span: SourceSpan) -> LocalID {
+        let local = newLocal(.value(type), .temporary, span)
+        if properties.needsDrop(type) { frames[frames.count - 1].items.append(.local(local)) }
+        return local
+    }
+
+    /// A value only copied from, which destroys nothing.
+    mutating func scratch(_ type: TypeID, _ span: SourceSpan) -> LocalID {
+        newLocal(.value(type), .temporary, span)
+    }
+
+    mutating func addressTemporary(_ place: MIRPlace, writable: Bool, _ span: SourceSpan) -> LocalID {
+        let local = newLocal(.address(properties.type(of: place, in: f), writable: writable), .temporary, span)
+        emit(.assign(.local(local), .addressOf(place)), span)
+        return local
+    }
+
+    /// Puts a local under the block it is declared in.
+    mutating func declare(_ local: LocalID) {
+        let index = frames.lastIndex { $0.isBlock }!
+        frames[index].items.append(.local(local))
+    }
+
+    mutating func drop(_ place: MIRPlace, _ span: SourceSpan) throws {
+        let type = properties.type(of: place, in: f)
+        guard properties.needsDrop(type) else { return }
+        if properties.isLinear(type) { throw Unlowered(span: span, what: "`linear` values") }
+        _ = lowering.glue(type, span: span)
+        emit(.drop(place), span)
+    }
+
+    // MARK: - Scopes and exits (§5.5)
+
+    /// Runs `body` in a new frame, and leaves it.
+    mutating func scoped<T>(block: Bool, _ span: SourceSpan, _ body: (inout FunctionBuilder) throws -> T) throws -> T {
+        frames.append(Frame(isBlock: block))
+        let depth = frames.count - 1
+        let result = try body(&self)
+        try leave(to: depth, span)
+        frames.removeLast(frames.count - depth)
+        return result
+    }
+
+    /// Destroys what the frames above `depth` hold, innermost first. The frames
+    /// stay: an exit is one path of several.
+    mutating func leave(to depth: Int, _ span: SourceSpan) throws {
+        var index = frames.count - 1
+        while index >= depth {
+            for (position, item) in frames[index].items.enumerated().reversed() {
+                switch item {
+                case .local(let local):
+                    if case .value = f.locals[local].type { try drop(.local(local), span) }
+                case .deferred(let block):
+                    // As if written here, with what was declared before it.
+                    let saved = frames
+                    frames = Array(frames[0...index])
+                    frames[index].items = Array(frames[index].items[0..<position])
+                    try lowerBlock(block, into: nil)
+                    frames = saved
+                }
+            }
+            index -= 1
+        }
+    }
+
+    // MARK: - Functions
+
+    private mutating func open(_ span: SourceSpan) {
+        current = newBlock(span)
+        let body = newBlock(span)
+        go(to: body)
+        frames = [Frame(isBlock: true)]
+    }
+
+    mutating func lower(body: Block, symbol: FuncSymbol) throws -> MIRFunction {
+        let span = body.span
+        open(span)
+        var parameters = f.parameters[...]
+        if lowering.receiver(of: symbol) != nil {
+            let parameter = parameters.removeFirst()
+            receiver = bind(parameter)
+            if symbol.receiverMode == .sink { declare(parameter.local) }
+        }
+        for (index, parameter) in parameters.enumerated() {
+            names[.parameter(index)] = bind(parameter)
+            if symbol.params[index].mode == .sink { declare(parameter.local) }
+        }
+        try finish(body, span)
+        return f
+    }
+
+    mutating func lowerDeinit(body: Block, span: SourceSpan) throws -> MIRFunction {
+        open(span)
+        receiver = bind(f.parameters[0])
+        try finish(body, span)
+        return f
+    }
+
+    private func bind(_ parameter: MIRParameter) -> Binding {
+        if case .address = f.locals[parameter.local].type { return Binding(local: parameter.local, isAddress: true) }
+        return Binding(local: parameter.local, isAddress: false)
+    }
+
+    private mutating func finish(_ body: Block, _ span: SourceSpan) throws {
+        let result = types.unitType == f.result || f.returnsNever ? nil : MIRPlace.local(0)
+        try lowerBlock(body, into: result)
+        if f.returnsNever {
+            terminate(.unreachable)
+        } else {
+            try leave(to: 0, span)
+            terminate(.returnNormally)
+        }
+    }
+
+    // MARK: - Blocks and statements
+
+    /// The value of the last expression goes to `destination`.
+    mutating func lowerBlock(_ block: Block, into destination: MIRPlace?) throws {
+        try scoped(block: true, block.span) { b in
+            for (index, id) in block.statements.enumerated() {
+                let node = b.ast.arena.stmts[Int(id.rawValue)]
+                if let destination, index == block.statements.count - 1, case .expr(let value) = node.kind,
+                   b.type(of: value) != b.types.neverType {
+                    // Its temporaries end before the block's locals.
+                    try b.scoped(block: false, node.span) { try $0.lower(value, into: destination) }
+                } else {
+                    try b.lowerStatement(id)
+                }
+            }
+        }
+    }
+
+    mutating func lowerStatement(_ id: StmtID) throws {
+        let node = ast.arena.stmts[Int(id.rawValue)]
+        let span = node.span
+        switch node.kind {
+        case .binding(_, let pattern, _, let value):
+            try scoped(block: false, span) { try $0.lowerBinding(pattern, value, span) }
+
+        case .declare(_, _, _):
+            guard let type = program.declaredTypes[file]?[id] else { throw Unlowered(span: span, what: "this declaration") }
+            let local = newLocal(.value(type), .binding(""), span)
+            if case .declare(_, let name, _) = node.kind { f.locals[local] = MIRLocal(type: .value(type), kind: .binding(name), span: span) }
+            names[.declaration(id)] = Binding(local: local, isAddress: false)
+            declare(local)
+
+        case .discard(let value):
+            try scoped(block: false, span) { b in
+                let local = b.temporary(b.type(of: value), span)
+                try b.lower(value, into: .local(local))
+            }
+
+        case .expr(let value):
+            try scoped(block: false, span) { b in
+                let type = b.type(of: value)
+                if type == b.types.neverType || type == b.types.unitType {
+                    try b.lower(value, into: nil)
+                } else {
+                    let local = b.temporary(type, span)
+                    try b.lower(value, into: .local(local))
+                }
+            }
+
+        case .assign(let target, let op, let value):
+            try scoped(block: false, span) { try $0.lowerAssign(target, op, value, span) }
+
+        case .return(let value):
+            try scoped(block: false, span) { b in
+                if let value {
+                    if b.types.unitType == b.f.result {
+                        try b.lower(value, into: nil)
+                    } else {
+                        try b.lower(value, into: .local(0))
+                    }
+                }
+                try b.leave(to: 0, span)
+                b.cut(.returnNormally, span)
+            }
+
+        case .break(let label), .continue(let label):
+            let isBreak: Bool
+            if case .break = node.kind { isBreak = true } else { isBreak = false }
+            guard let loop = loops.last(where: { label == nil || $0.label == label }) else {
+                throw Unlowered(span: span, what: "this jump")
+            }
+            try leave(to: isBreak ? loop.breakDepth : loop.continueDepth, span)
+            cut(.goto(isBreak ? loop.breakTo : loop.continueTo), span)
+
+        case .while(let label, let condition, let body):
+            guard case .expr(let test) = condition else { throw Unlowered(span: span, what: "`while let`") }
+            let head = newBlock(span), inside = newBlock(span), after = newBlock(span)
+            go(to: head)
+            let value = try lowerCondition(test)
+            terminate(.branch(value, then: inside, else: after))
+            current = inside
+            loops.append(Loop(label: label, continueTo: head, breakTo: after, breakDepth: frames.count, continueDepth: frames.count))
+            try lowerBlock(body, into: nil)
+            loops.removeLast()
+            terminate(.goto(head))
+            current = after
+
+        case .for(let label, let pattern, let isSink, let iterable, let body):
+            guard !isSink, case .binary(let op, let low, let high) = ast.arena[iterable].kind,
+                  op == .rangeHalfOpen || op == .rangeClosed else { throw Unlowered(span: span, what: "`for` over other than a range") }
+            try scoped(block: false, span) {
+                try $0.lowerRangeLoop(label: label, pattern: pattern, closed: op == .rangeClosed, low: low, high: high, body: body, span: span)
+            }
+
+        case .with(let bindings, let body, _):
+            try requireMarkers(bindings)
+            try lowerBlock(body, into: nil)
+
+        case .defer(let block):
+            let index = frames.lastIndex { $0.isBlock }!
+            frames[index].items.append(.deferred(block))
+
+        case .asm:
+            throw Unlowered(span: span, what: "`asm`")
+        }
+    }
+
+    func requireMarkers(_ bindings: [WithBinding]) throws {
+        for binding in bindings {
+            guard binding.value == nil, let capability = program.boundCapabilities[binding.span], lowering.isErased(capability) else {
+                throw Unlowered(span: binding.span, what: "capabilities that have a value")
+            }
+        }
+    }
+
+    /// A condition's temporaries end before what it chooses (§5.5).
+    mutating func lowerCondition(_ expr: ExprID) throws -> Operand {
+        let result = scratch(types.boolType, ast.arena[expr].span)
+        try scoped(block: false, ast.arena[expr].span) { try $0.lower(expr, into: .local(result)) }
+        return .copy(.local(result))
+    }
+
+    private mutating func lowerRangeLoop(
+        label: String?, pattern: PatternID, closed: Bool, low: ExprID, high: ExprID, body: Block, span: SourceSpan
+    ) throws {
+        let binding = program.lowering.patternBindings[file]?[pattern]
+        let type = binding?.type ?? self.type(of: low)
+        let cursor = scratch(type, span), end = scratch(type, span)
+        try lower(low, into: .local(cursor))
+        try lower(high, into: .local(end))
+        let head = newBlock(span), inside = newBlock(span), step = newBlock(span), after = newBlock(span)
+        let test = scratch(types.boolType, span)
+        go(to: head)
+        emit(.assign(.local(test), .binary(closed ? .lte : .lt, .copy(.local(cursor)), .copy(.local(end)), mode: .wrapping)), span)
+        terminate(.branch(.copy(.local(test)), then: inside, else: after))
+        current = inside
+        if binding != nil {
+            let local = newLocal(.value(type), .binding(""), span)
+            emit(.assign(.local(local), .use(.copy(.local(cursor)))), span)
+            names[.pattern(pattern)] = Binding(local: local, isAddress: false)
+        }
+        loops.append(Loop(label: label, continueTo: step, breakTo: after, breakDepth: frames.count - 1, continueDepth: frames.count))
+        try lowerBlock(body, into: nil)
+        loops.removeLast()
+        go(to: step)
+        // A closed range may end at the type's largest value.
+        if closed {
+            let last = scratch(types.boolType, span)
+            emit(.assign(.local(last), .binary(.eq, .copy(.local(cursor)), .copy(.local(end)), mode: .wrapping)), span)
+            let advance = newBlock(span)
+            terminate(.branch(.copy(.local(last)), then: after, else: advance))
+            current = advance
+        }
+        emit(.assign(.local(cursor), .binary(.add, .copy(.local(cursor)), .constant(.int(1, type)), mode: .wrapping)), span)
+        terminate(.goto(head))
+        current = after
+    }
+
+    private mutating func lowerBinding(_ pattern: PatternID, _ value: ExprID, _ span: SourceSpan) throws {
+        var node = ast.arena.patterns[Int(pattern.rawValue)]
+        if case .inoutBinding(let inner) = node.kind { node = ast.arena.patterns[Int(inner.rawValue)] }
+        if let binding = program.lowering.patternBindings[file]?[pattern] {
+            let name: String
+            switch node.kind {
+            case .ident(let n), .letBinding(let n): name = n
+            default: name = ""
+            }
+            let local = newLocal(.value(binding.type), .binding(name), node.span)
+            try lower(value, into: .local(local))
+            names[.pattern(pattern)] = Binding(local: local, isAddress: false)
+            declare(local)
+        } else {
+            let type = self.type(of: value)
+            let local = temporary(type, span)
+            try lower(value, into: .local(local))
+            try bind(pattern, .local(local), .owned)
+        }
+    }
+
+    // MARK: - Assignment (§5.6, §5.7)
+
+    private mutating func lowerAssign(_ target: ExprID, _ op: AssignOp, _ value: ExprID, _ span: SourceSpan) throws {
+        if case .ident("_") = ast.arena[target].kind { throw Unlowered(span: span, what: "this assignment") }
+        guard let place = try place(of: target) else { throw Unlowered(span: span, what: "this assignment target") }
+        let type = properties.type(of: place, in: f)
+        if op == .assign {
+            let local = temporary(type, span)
+            try lower(value, into: .local(local))
+            try drop(place, span)
+            emit(.assign(place, .use(consumption(.local(local)))), span)
+            return
+        }
+        let binary: BinaryOp
+        switch op {
+        case .addAssign: binary = .add
+        case .subAssign: binary = .sub
+        case .mulAssign: binary = .mul
+        case .divAssign: binary = .div
+        case .remAssign: binary = .rem
+        case .bitAndAssign: binary = .bitAnd
+        case .bitOrAssign: binary = .bitOr
+        case .bitXorAssign: binary = .bitXor
+        case .shlAssign: binary = .shl
+        case .shrAssign: binary = .shr
+        case .assign: return
+        }
+        let old = scratch(type, span)
+        emit(.assign(.local(old), .use(.copy(place))), span)
+        let right = try operand(value)
+        let result = scratch(type, span)
+        try arithmetic(binary, .copy(.local(old)), right, operand: value, type: type, into: .local(result), span)
+        emit(.assign(place, .use(.copy(.local(result)))), span)
+    }
+
+    /// The value of a place, taken: moved where it cannot be copied.
+    func consumption(_ place: MIRPlace) -> Operand {
+        let type = properties.type(of: place, in: f)
+        return properties.needsDrop(type) || !properties.isCopyable(type) ? .move(place) : .copy(place)
+    }
+}

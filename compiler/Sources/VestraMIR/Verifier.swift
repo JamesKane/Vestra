@@ -1,0 +1,224 @@
+import VestraCore
+import VestraSema
+
+// The rules of docs/09-backend.md §9.9, read before drop elaboration. A failure
+// is a bug in the compiler.
+
+public struct MIRViolation: CustomStringConvertible, Sendable {
+    public let rule: Int
+    public let function: String
+    public let message: String
+    public var description: String { "MIR rule \(rule) in `\(function)`: \(message)" }
+}
+
+public struct MIRVerifier {
+    private let properties: TypeProperties
+
+    public init(properties: TypeProperties) { self.properties = properties }
+
+    public func verify(_ program: MIRProgram) -> [MIRViolation] {
+        program.functions.flatMap { verify($0, in: program) }
+    }
+
+    public func verify(_ f: MIRFunction, in program: MIRProgram) -> [MIRViolation] {
+        var found: [MIRViolation] = []
+        func fail(_ rule: Int, _ message: String) { found.append(MIRViolation(rule: rule, function: f.symbolName, message: message)) }
+        guard !f.blocks.isEmpty else { return [] }
+        let types = properties.types
+
+        // 1. Every type is concrete.
+        for (i, local) in f.locals.enumerated() where !isConcrete(local.type.type) {
+            fail(1, "_\(i) has the type `\(types.format(local.type.type, symbols: properties.symbols))`")
+        }
+
+        // 3. Every target exists.
+        for (i, block) in f.blocks.enumerated() {
+            for next in block.terminator.successors where !f.blocks.indices.contains(next) {
+                fail(3, "bb\(i) goes to bb\(next)")
+            }
+        }
+        if !found.isEmpty { return found }
+
+        // 2. Places and calls are well formed.
+        for block in f.blocks {
+            var places: [MIRPlace] = []
+            for (statement, _) in block.statements {
+                places += statement.operands.compactMap(\.place)
+                switch statement {
+                case .assign(let p, let r):
+                    places.append(p)
+                    if case .addressOf(let q) = r { places.append(q) }
+                    if case .discriminant(let q) = r { places.append(q) }
+                    if case .use(let value) = r, isValid(p, f), let source = value.place, isValid(source, f),
+                       properties.type(of: p, in: f) != properties.type(of: source, in: f) {
+                        fail(2, "an assignment between two types")
+                    }
+                case .call(let call, let destination):
+                    if let destination { places.append(destination) }
+                    if !program.functions.indices.contains(call.callee) {
+                        fail(2, "a call of no function")
+                    } else if program.functions[call.callee].parameters.count > call.arguments.count {
+                        fail(2, "a call with too few arguments")
+                    }
+                case .drop(let p), .dissolve(let p):
+                    places.append(p)
+                case .scopeEnd:
+                    break
+                }
+            }
+            places += block.terminator.operands.compactMap(\.place)
+            for place in places where !isValid(place, f) { fail(2, "no such place _\(place.localID)") }
+        }
+        if !found.isEmpty { return found }
+
+        // 8. A `@nopanic` instance.
+        if f.isNoPanic {
+            for block in f.blocks {
+                if case .check(_, _, let kind, _) = block.terminator { fail(8, "a check for \(kind)") }
+                if case .panic = block.terminator { fail(8, "a panic") }
+                for (statement, _) in block.statements {
+                    if case .call(let call, _) = statement, !program.functions[call.callee].isNoPanic {
+                        fail(8, "a call of `\(program.functions[call.callee].symbolName)`")
+                    }
+                    if case .drop(let p) = statement,
+                       let glue = program.dropGlue[properties.type(of: p, in: f)], !program.functions[glue].isNoPanic {
+                        fail(8, "a drop that may panic")
+                    }
+                }
+            }
+        }
+
+        // 7. `drop` is never of a `linear` value.
+        for block in f.blocks {
+            for (statement, _) in block.statements {
+                if case .drop(let p) = statement, properties.isLinear(properties.type(of: p, in: f)) {
+                    fail(7, "a drop of a `linear` value")
+                }
+            }
+        }
+
+        // Parts that need dropping are moved out right after `dissolve`.
+        for block in f.blocks {
+            for (i, (statement, _)) in block.statements.enumerated() {
+                guard case .dissolve(let p) = statement else { continue }
+                let type = properties.type(of: p, in: f)
+                guard properties.cases(of: type) == nil else { continue }
+                let after = block.statements[(i + 1)...].flatMap { s -> [MIRPlace] in
+                    if case .dissolve(let q) = s.0 { return [q] }
+                    return s.0.operands.compactMap { if case .move(let q) = $0 { return q }; return nil }
+                }
+                for (field, fieldType) in properties.fields(of: type).enumerated() where properties.needsDrop(fieldType) {
+                    if !after.contains(p.appending(.field(field))) { fail(6, "field \(field) is left in a dissolved value") }
+                }
+            }
+        }
+
+        // 4, 5, 6: initialization.
+        let tree = MoveTree(function: f, properties: properties)
+        let flow = InitFlow(function: f, tree: tree)
+        var dead: Set<PathKey> = []
+        for block in f.blocks {
+            for (statement, _) in block.statements { if case .dissolve(let p) = statement { dead.insert(PathKey(p)) } }
+        }
+        func underDissolved(_ place: MIRPlace) -> Bool {
+            var key = PathKey(place)
+            while !key.path.isEmpty {
+                key.path.removeLast()
+                if dead.contains(key) { return true }
+            }
+            return false
+        }
+        for (id, block) in f.blocks.enumerated() {
+            guard var state = flow.entry[id] else { continue }
+            func read(_ place: MIRPlace) {
+                guard let (node, _) = tree.find(place), !underDissolved(place) else { return }
+                if flow.state(of: node, in: state).contains(.maybeUninit) {
+                    fail(4, "_\(place.localID) is used where it may hold no value (bb\(id))")
+                }
+            }
+            func written(_ place: MIRPlace) {
+                guard let (node, exact) = tree.find(place), exact else { return }
+                if flow.state(of: node, in: state).contains(.maybeInit), properties.needsDrop(tree.nodes[node].type) {
+                    fail(5, "_\(place.localID) is assigned over a value that is not dropped (bb\(id))")
+                }
+            }
+            for (statement, _) in block.statements {
+                var moving = state
+                for operand in statement.operands {
+                    guard let place = operand.place else { continue }
+                    read(place)
+                    if case .move = operand { flow.uninitialize(place, in: &state) }
+                }
+                moving = state
+                switch statement {
+                case .assign(let p, let r):
+                    if case .addressOf(let q) = r, q.path.isEmpty == false { read(q) }
+                    if case .discriminant(let q) = r { read(q) }
+                    written(p)
+                case .call(_, let p?):
+                    written(p)
+                case .dissolve(let p):
+                    read(p)
+                case .scopeEnd(let locals):
+                    for local in locals { leak(local) }
+                case .call, .drop:
+                    break
+                }
+                state = moving
+                flow.apply(statement, to: &state)
+            }
+            func leak(_ local: LocalID) {
+                guard case .value = f.locals[local].type,
+                      let (node, _) = tree.find(.local(local)) else { return }
+                var pending = [node]
+                while let next = pending.popLast() {
+                    let n = tree.nodes[next]
+                    guard flow.state(of: next, in: state).contains(.maybeInit),
+                          properties.needsDrop(n.type) || properties.isLinear(n.type) else { continue }
+                    if n.children.isEmpty || properties.hasDeinit(n.type) {
+                        fail(6, "_\(local) is left holding a value (bb\(id))")
+                        return
+                    }
+                    pending += n.children
+                }
+            }
+            for operand in block.terminator.operands { if let p = operand.place { read(p) } }
+            if case .returnNormally = block.terminator {
+                for (node, n) in tree.nodes.enumerated() where n.parent == nil {
+                    if n.key.local == 0 && !n.key.deref && properties.size(n.type) > 0 && flow.state(of: node, in: state).contains(.maybeUninit) {
+                        fail(6, "the result is not written (bb\(id))")
+                    }
+                }
+                for (local, info) in f.locals.enumerated() where local != 0 && info.kind != .flag { leak(local) }
+            }
+        }
+        return found
+    }
+
+    private func isConcrete(_ type: TypeID) -> Bool {
+        switch properties.types[type] {
+        case .error, .typeParam, .assocType, .someBound, .intLiteral, .floatLiteral, .metatype, .module: return false
+        case .nominal(_, let args): return args.allSatisfy { if case .type(let t) = $0 { return isConcrete(t) }; return true }
+        case .tuple(let elements): return elements.allSatisfy { isConcrete($0) }
+        case .optional(let inner), .array(let inner, _): return isConcrete(inner)
+        default: return true
+        }
+    }
+
+    private func isValid(_ place: MIRPlace, _ f: MIRFunction) -> Bool {
+        guard f.locals.indices.contains(place.localID) else { return false }
+        let local = f.locals[place.localID]
+        if case .pointee = place.base, case .value = local.type { return false }
+        var type = local.type.type
+        for step in place.path {
+            switch step {
+            case .field(let i), .tupleElement(let i):
+                guard i < properties.fields(of: type).count else { return false }
+            case .payload(let c, let i):
+                guard let cases = properties.cases(of: type), c < cases.count, i < cases[c].count else { return false }
+            }
+            type = properties.type(of: step, in: type)
+        }
+        return true
+    }
+}

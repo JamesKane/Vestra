@@ -1,0 +1,784 @@
+import CLLVM
+import Foundation
+import VestraCore
+import VestraMIR
+import VestraSema
+import VestraSyntax
+
+/// The toolchain's `@panic_handler`, which a manifest chooses (§9).
+public enum PanicChoice: String, Sendable {
+    case abort, hang, reset
+}
+
+/// Emits one LLVM module for a `MIRProgram`. LLVM lays nothing out: every
+/// offset and size is `TargetLayout`'s (docs/09-backend.md §9.6).
+public final class CodeGenerator {
+    public struct Location: Sendable {
+        public let file: String
+        public let line: Int
+        public init(file: String, line: Int) {
+            self.file = file
+            self.line = line
+        }
+    }
+
+    private let program: MIRProgram
+    private let properties: TypeProperties
+    private let target: TargetConfig
+    private let module: LLVMModuleContext
+    private let locate: (SourceSpan) -> Location
+    private var context: LLVMContextRef { module.context }
+    private var builder: LLVMBuilderRef { module.builder }
+
+    private var functions: [LLVMValueRef] = []
+    private var functionTypes: [LLVMTypeRef] = []
+    private var strings: [[UInt8]: LLVMValueRef] = [:]
+    private var panic: (value: LLVMValueRef, type: LLVMTypeRef)!
+
+    private var types: TypeTable { properties.types }
+    private var symbols: SymbolTable { properties.symbols }
+    private var pointerBytes: Int { target.pointerBytes }
+
+    public init(
+        program: MIRProgram, properties: TypeProperties, target: TargetConfig, module: LLVMModuleContext,
+        locate: @escaping (SourceSpan) -> Location
+    ) {
+        self.program = program
+        self.properties = properties
+        self.target = target
+        self.module = module
+        self.locate = locate
+    }
+
+    // MARK: - LLVM types
+
+    private var voidType: LLVMTypeRef { LLVMVoidTypeInContext(context) }
+    private var pointerType: LLVMTypeRef { LLVMPointerTypeInContext(context, 0) }
+    private func intType(_ bits: Int) -> LLVMTypeRef { LLVMIntTypeInContext(context, UInt32(bits)) }
+    private var wordType: LLVMTypeRef { intType(target.pointerBits) }
+    private var byteType: LLVMTypeRef { intType(8) }
+
+    private func constant(_ type: LLVMTypeRef, _ value: UInt64) -> LLVMValueRef { LLVMConstInt(type, value, 0) }
+
+    private func functionType(_ result: LLVMTypeRef, _ parameters: [LLVMTypeRef], variadic: Bool = false) -> LLVMTypeRef {
+        var list: [LLVMTypeRef?] = parameters
+        return LLVMFunctionType(result, &list, UInt32(list.count), variadic ? 1 : 0)
+    }
+
+    /// The type of a value held in one register, or `nil` for an aggregate.
+    private func scalar(_ type: TypeID) -> LLVMTypeRef? {
+        switch types[type] {
+        case .primitive(let p):
+            switch p {
+            case .float32: return LLVMFloatTypeInContext(context)
+            case .float64: return LLVMDoubleTypeInContext(context)
+            case .bool: return byteType
+            case .unit, .never, .str, .strConst: return nil
+            default: return intType(properties.size(type) * 8)
+            }
+        case .nominal(let sym, _) where sym == symbols.ptrSym || sym == symbols.mutPtrSym:
+            return pointerType
+        case .function(let traits, _, let isNonescaping, _, _, _, _, _) where !isNonescaping && !traits.isEmpty:
+            return pointerType
+        default:
+            return nil
+        }
+    }
+
+    private func isSigned(_ type: TypeID) -> Bool {
+        if case .primitive(let p) = types[type] { return p.rawValue.hasPrefix("Int") }
+        return false
+    }
+
+    /// The words that carry a value of `type` in registers (§9.7).
+    private func words(_ type: TypeID) -> [(offset: Int, type: LLVMTypeRef)] {
+        let size = properties.size(type)
+        if size == 0 { return [] }
+        if let single = scalar(type) { return [(0, single)] }
+        let addresses = addressOffsets(type)
+        var out: [(Int, LLVMTypeRef)] = []
+        var offset = 0
+        while offset < size {
+            let length = min(pointerBytes, size - offset)
+            out.append((offset, addresses.contains(offset) ? pointerType : intType(length * 8)))
+            offset += length
+        }
+        return out
+    }
+
+    /// Where a value holds an address, which stays a pointer.
+    private func addressOffsets(_ type: TypeID) -> Set<Int> {
+        switch types[type] {
+        case .nominal(let sym, _) where sym == symbols.ptrSym || sym == symbols.mutPtrSym:
+            return [0]
+        case .primitive(.str), .primitive(.strConst):
+            return [0]
+        case .nominal(let sym, let args):
+            if case .struct = symbols[sym], let layout = properties.layout.layout(of: type) {
+                return layout.fields.reduce(into: []) { out, field in
+                    out.formUnion(addressOffsets(field.type).map { $0 + field.offset })
+                }
+            }
+            if let shape = properties.layout.enumShape(of: type), let cases = properties.cases(of: type) {
+                var out: Set<Int> = []
+                for index in cases.indices {
+                    for field in properties.layout.enumCaseFields(enumSym: sym, typeArgs: args, caseIndex: index) {
+                        out.formUnion(addressOffsets(field.type).map { $0 + shape.payloadOffset + field.offset })
+                    }
+                }
+                return out
+            }
+            return []
+        case .tuple:
+            return (properties.layout.layout(of: type)?.fields ?? []).reduce(into: []) { out, field in
+                out.formUnion(addressOffsets(field.type).map { $0 + field.offset })
+            }
+        default:
+            return []
+        }
+    }
+
+    private func alignment(_ type: TypeID) -> Int { max(1, properties.layout.layout(of: type)?.alignment ?? 1) }
+
+    // MARK: - Module
+
+    public func generate(panicChoice: PanicChoice?) throws {
+        for function in program.functions { declare(function) }
+        declarePanic(panicChoice)
+        for (index, function) in program.functions.enumerated() where !function.blocks.isEmpty {
+            define(index, function)
+        }
+        if let main = program.main { defineStart(main) }
+        try module.verify()
+    }
+
+    private struct Signature {
+        var type: LLVMTypeRef
+        var indirectResult: Bool
+    }
+
+    private func signature(of f: MIRFunction) -> Signature {
+        var parameters: [LLVMTypeRef] = []
+        var result = voidType
+        var indirect = false
+        let size = properties.size(f.result)
+        if !f.returnsNever && size > 0 {
+            if f.convention == .c {
+                result = scalar(f.result) ?? voidType
+            } else if size <= 2 * pointerBytes {
+                let parts = words(f.result)
+                if parts.count == 1 {
+                    result = parts[0].type
+                } else {
+                    var list: [LLVMTypeRef?] = parts.map(\.type)
+                    result = LLVMStructTypeInContext(context, &list, UInt32(list.count), 0)
+                }
+            } else {
+                indirect = true
+                parameters.append(pointerType)
+            }
+        }
+        for parameter in f.parameters {
+            if parameter.byPointer {
+                parameters.append(pointerType)
+            } else {
+                parameters += words(f.locals[parameter.local].type.type).map(\.type)
+            }
+        }
+        return Signature(type: functionType(result, parameters), indirectResult: indirect)
+    }
+
+    private var functionIndex: LLVMAttributeIndex { LLVMAttributeIndex(bitPattern: -1) }
+
+    private func attribute(_ function: LLVMValueRef, _ index: LLVMAttributeIndex, _ name: String, _ value: String? = nil) {
+        if let value {
+            let made = LLVMCreateStringAttribute(context, name, UInt32(name.utf8.count), value, UInt32(value.utf8.count))
+            LLVMAddAttributeAtIndex(function, index, made)
+        } else {
+            let kind = LLVMGetEnumAttributeKindForName(name, name.utf8.count)
+            LLVMAddAttributeAtIndex(function, index, LLVMCreateEnumAttribute(context, kind, 0))
+        }
+    }
+
+    /// What every function defined here carries.
+    private func decorate(_ function: LLVMValueRef) {
+        attribute(function, functionIndex, "nounwind")
+        // Frames are touched in order, in steps below the guard size (§9.1).
+        let guardSize = target.osName == "macos" ? 16384 : 4096
+        attribute(function, functionIndex, "probe-stack", "inline-asm")
+        attribute(function, functionIndex, "stack-probe-size", String(guardSize / 2))
+    }
+
+    private func declare(_ f: MIRFunction) {
+        let made = signature(of: f)
+        var name = f.symbolName
+        // Two declarations of one foreign function are one symbol.
+        if f.blocks.isEmpty, let existing = LLVMGetNamedFunction(module.module, name) {
+            functions.append(existing)
+            functionTypes.append(made.type)
+            return
+        }
+        if LLVMGetNamedFunction(module.module, name) != nil { name += ".\(functions.count)" }
+        let function = LLVMAddFunction(module.module, name, made.type)!
+        functions.append(function)
+        functionTypes.append(made.type)
+        if f.returnsNever { attribute(function, functionIndex, "noreturn") }
+        if !f.blocks.isEmpty {
+            decorate(function)
+            if !f.isExported { LLVMSetLinkage(function, LLVMInternalLinkage) }
+        }
+        if f.convention == .c {
+            // Narrow integers are widened by whoever passes them.
+            func extensionName(_ type: TypeID) -> String? {
+                guard properties.size(type) < 4, scalar(type) != nil else { return nil }
+                return isSigned(type) ? "signext" : "zeroext"
+            }
+            if let name = extensionName(f.result) { attribute(function, 0, name) }
+            for (position, parameter) in f.parameters.enumerated() {
+                if let name = extensionName(f.locals[parameter.local].type.type) {
+                    attribute(function, LLVMAttributeIndex(position + 1), name)
+                }
+            }
+        }
+    }
+
+    private func declarePanic(_ choice: PanicChoice?) {
+        let type = functionType(voidType, [pointerType, wordType, intType(32)])
+        let function = LLVMAddFunction(module.module, "__vestra_panic", type)!
+        attribute(function, functionIndex, "noreturn")
+        panic = (function, type)
+        if program.panicHandler == nil && choice == nil { return }
+        decorate(function)
+        LLVMPositionBuilderAtEnd(builder, LLVMAppendBasicBlockInContext(context, function, "entry"))
+        var arguments: [LLVMValueRef?] = (0..<3).map { LLVMGetParam(function, UInt32($0)) }
+        if let handler = program.panicHandler {
+            LLVMBuildCall2(builder, functionTypes[handler], functions[handler], &arguments, 3, "")
+        } else if choice == .abort {
+            let dprintfType = functionType(intType(32), [intType(32), pointerType], variadic: true)
+            let dprintf = LLVMGetNamedFunction(module.module, "dprintf") ?? LLVMAddFunction(module.module, "dprintf", dprintfType)!
+            let format = global(Array("panic at %.*s:%u\n".utf8) + [0])
+            var print: [LLVMValueRef?] = [
+                constant(intType(32), 2), format,
+                LLVMBuildTrunc(builder, arguments[1], intType(32), ""), arguments[0], arguments[2],
+            ]
+            LLVMBuildCall2(builder, dprintfType, dprintf, &print, 5, "")
+            let abortType = functionType(voidType, [])
+            let abort = LLVMGetNamedFunction(module.module, "abort") ?? LLVMAddFunction(module.module, "abort", abortType)!
+            LLVMBuildCall2(builder, abortType, abort, nil, 0, "")
+        } else if choice == .hang {
+            let loop = LLVMAppendBasicBlockInContext(context, function, "hang")
+            LLVMBuildBr(builder, loop)
+            LLVMPositionBuilderAtEnd(builder, loop)
+            LLVMBuildBr(builder, loop)
+            return
+        } else {
+            intrinsic("llvm.trap", [], [])
+        }
+        LLVMBuildUnreachable(builder)
+    }
+
+    /// `vestra_start` runs `main` and returns its status (§13.1).
+    private func defineStart(_ main: InstanceID) {
+        let i32 = intType(32)
+        let startType = functionType(i32, [])
+        let start = LLVMAddFunction(module.module, "vestra_start", startType)!
+        decorate(start)
+        LLVMPositionBuilderAtEnd(builder, LLVMAppendBasicBlockInContext(context, start, "entry"))
+        let result = LLVMBuildCall2(builder, functionTypes[main], functions[main], nil, 0, "")
+        let returnsStatus = properties.size(program.functions[main].result) == 4
+        LLVMBuildRet(builder, returnsStatus ? result : constant(i32, 0))
+        let error = LLVMAddGlobal(module.module, pointerType, "vestra_start_error")!
+        LLVMSetInitializer(error, LLVMConstPointerNull(pointerType))
+        let entry = LLVMAddFunction(module.module, "main", startType)!
+        decorate(entry)
+        LLVMPositionBuilderAtEnd(builder, LLVMAppendBasicBlockInContext(context, entry, "entry"))
+        LLVMBuildRet(builder, LLVMBuildCall2(builder, startType, start, nil, 0, ""))
+    }
+
+    private func global(_ bytes: [UInt8]) -> LLVMValueRef {
+        if let known = strings[bytes] { return known }
+        var values: [LLVMValueRef?] = bytes.map { constant(byteType, UInt64($0)) }
+        let array = LLVMConstArray2(byteType, &values, UInt64(values.count))
+        let made = LLVMAddGlobal(module.module, LLVMArrayType2(byteType, UInt64(bytes.count)), ".str")!
+        LLVMSetInitializer(made, array)
+        LLVMSetGlobalConstant(made, 1)
+        LLVMSetLinkage(made, LLVMPrivateLinkage)
+        strings[bytes] = made
+        return made
+    }
+
+    @discardableResult
+    private func intrinsic(_ name: String, _ overloads: [LLVMTypeRef], _ arguments: [LLVMValueRef]) -> LLVMValueRef {
+        let id = LLVMLookupIntrinsicID(name, name.utf8.count)
+        var chosen: [LLVMTypeRef?] = overloads
+        let declaration = LLVMGetIntrinsicDeclaration(module.module, id, &chosen, chosen.count)!
+        let type = LLVMIntrinsicGetType(context, id, &chosen, chosen.count)!
+        var list: [LLVMValueRef?] = arguments
+        return LLVMBuildCall2(builder, type, declaration, &list, UInt32(list.count), "")
+    }
+
+    // MARK: - Bodies
+
+    private struct Frame {
+        var function: MIRFunction
+        var llvm: LLVMValueRef
+        var slots: [LLVMValueRef]
+        var blocks: [LLVMBasicBlockRef]
+        var result: LLVMValueRef?
+    }
+
+    private func alloca(_ size: Int, _ alignment: Int) -> LLVMValueRef {
+        let made = LLVMBuildAlloca(builder, LLVMArrayType2(byteType, UInt64(size)), "")!
+        LLVMSetAlignment(made, UInt32(alignment))
+        return made
+    }
+
+    private func gep(_ base: LLVMValueRef, _ offset: Int) -> LLVMValueRef {
+        if offset == 0 { return base }
+        var index: [LLVMValueRef?] = [constant(wordType, UInt64(offset))]
+        return LLVMBuildGEP2(builder, byteType, base, &index, 1, "")
+    }
+
+    private func load(_ type: LLVMTypeRef, _ address: LLVMValueRef, _ alignment: Int) -> LLVMValueRef {
+        let value = LLVMBuildLoad2(builder, type, address, "")!
+        LLVMSetAlignment(value, UInt32(max(1, alignment)))
+        return value
+    }
+
+    private func store(_ value: LLVMValueRef, _ address: LLVMValueRef, _ alignment: Int) {
+        LLVMSetAlignment(LLVMBuildStore(builder, value, address), UInt32(max(1, alignment)))
+    }
+
+    /// The largest alignment that both allow.
+    private func aligned(_ alignment: Int, _ offset: Int) -> Int {
+        offset == 0 ? alignment : min(alignment, offset & -offset)
+    }
+
+    private func copy(_ source: LLVMValueRef, to destination: LLVMValueRef, _ type: TypeID) {
+        let size = properties.size(type)
+        guard size > 0 else { return }
+        if let single = scalar(type) {
+            store(load(single, source, alignment(type)), destination, alignment(type))
+        } else {
+            let align = UInt32(alignment(type))
+            LLVMBuildMemCpy(builder, destination, align, source, align, constant(wordType, UInt64(size)))
+        }
+    }
+
+    private func offset(of projection: Projection, in type: TypeID) -> Int {
+        switch projection {
+        case .field(let i), .tupleElement(let i):
+            return properties.layout.layout(of: type)!.fields.first { $0.declIndex == i }!.offset
+        case .payload(let c, let i):
+            guard case .nominal(let sym, let args) = types[type] else { return 0 }
+            return properties.layout.enumShape(of: type)!.payloadOffset
+                + properties.layout.enumCaseFields(enumSym: sym, typeArgs: args, caseIndex: c)[i].offset
+        }
+    }
+
+    private func address(of place: MIRPlace, _ frame: Frame) -> (LLVMValueRef, TypeID) {
+        let base: LLVMValueRef
+        switch place.base {
+        case .local(let l): base = frame.slots[l]
+        case .pointee(let l): base = load(pointerType, frame.slots[l], pointerBytes)
+        }
+        var type = frame.function.locals[place.localID].type.type
+        var offset = 0
+        for step in place.path {
+            offset += self.offset(of: step, in: type)
+            type = properties.type(of: step, in: type)
+        }
+        return (gep(base, offset), type)
+    }
+
+    /// Writes a constant to `destination`.
+    private func write(_ constant: Constant, _ destination: LLVMValueRef) {
+        switch constant {
+        case .int(let value, let type):
+            guard let scalar = scalar(type) else { return }
+            store(LLVMConstInt(scalar, value, 0), destination, alignment(type))
+        case .float(let value, let type):
+            guard let scalar = scalar(type) else { return }
+            store(LLVMConstReal(scalar, value), destination, alignment(type))
+        case .bool(let value):
+            store(self.constant(byteType, value ? 1 : 0), destination, 1)
+        case .unit:
+            break
+        case .string(let bytes, _):
+            store(global(bytes.isEmpty ? [0] : bytes), destination, pointerBytes)
+            store(self.constant(wordType, UInt64(bytes.count)), gep(destination, pointerBytes), pointerBytes)
+        }
+    }
+
+    private func type(of operand: Operand, _ frame: Frame) -> TypeID {
+        switch operand {
+        case .copy(let p), .move(let p): return properties.type(of: p, in: frame.function)
+        case .constant(.int(_, let t)), .constant(.float(_, let t)), .constant(.string(_, let t)): return t
+        case .constant(.bool): return types.boolType
+        case .constant(.unit): return types.unitType
+        }
+    }
+
+    /// Where the value of an operand is, a constant being put somewhere.
+    private func location(_ operand: Operand, _ frame: Frame) -> LLVMValueRef {
+        if let place = operand.place { return address(of: place, frame).0 }
+        let type = type(of: operand, frame)
+        let slot = alloca(properties.size(type), alignment(type))
+        if case .constant(let c) = operand { write(c, slot) }
+        return slot
+    }
+
+    private func value(_ operand: Operand, _ frame: Frame) -> LLVMValueRef {
+        let type = type(of: operand, frame)
+        let scalar = scalar(type)!
+        switch operand {
+        case .constant(.int(let v, _)): return LLVMConstInt(scalar, v, 0)
+        case .constant(.float(let v, _)): return LLVMConstReal(scalar, v)
+        case .constant(.bool(let v)): return constant(byteType, v ? 1 : 0)
+        default: return load(scalar, location(operand, frame), alignment(type))
+        }
+    }
+
+    private func define(_ index: Int, _ f: MIRFunction) {
+        let function = functions[index]
+        let entry = LLVMAppendBasicBlockInContext(context, function, "entry")
+        LLVMPositionBuilderAtEnd(builder, entry)
+        let indirect = signature(of: f).indirectResult
+        var frame = Frame(function: f, llvm: function, slots: [], blocks: [], result: indirect ? LLVMGetParam(function, 0) : nil)
+        for local in f.locals {
+            switch local.type {
+            case .value(let t): frame.slots.append(alloca(properties.size(t), alignment(t)))
+            case .address: frame.slots.append(alloca(pointerBytes, pointerBytes))
+            }
+        }
+        var argument: UInt32 = indirect ? 1 : 0
+        for parameter in f.parameters {
+            let type = f.locals[parameter.local].type.type
+            let slot = frame.slots[parameter.local]
+            if parameter.byPointer {
+                let incoming = LLVMGetParam(function, argument)!
+                argument += 1
+                if case .address = f.locals[parameter.local].type {
+                    store(incoming, slot, pointerBytes)
+                } else {
+                    copy(incoming, to: slot, type)
+                }
+            } else {
+                for word in words(type) {
+                    store(LLVMGetParam(function, argument), gep(slot, word.offset), aligned(alignment(type), word.offset))
+                    argument += 1
+                }
+            }
+        }
+        frame.blocks = f.blocks.indices.map { LLVMAppendBasicBlockInContext(context, function, "bb\($0)") }
+        LLVMBuildBr(builder, frame.blocks[0])
+        for (id, block) in f.blocks.enumerated() {
+            LLVMPositionBuilderAtEnd(builder, frame.blocks[id])
+            for (statement, _) in block.statements { emit(statement, frame) }
+            emit(block.terminator, block.span, frame)
+        }
+    }
+
+    private func emit(_ statement: Statement, _ frame: Frame) {
+        switch statement {
+        case .assign(let place, let rvalue):
+            // An address local is given its address.
+            if case .address = frame.function.locals[place.localID].type, case .local = place.base, place.path.isEmpty {
+                if case .addressOf(let source) = rvalue {
+                    store(address(of: source, frame).0, frame.slots[place.localID], pointerBytes)
+                }
+                return
+            }
+            let (destination, type) = address(of: place, frame)
+            emit(rvalue, into: destination, type, frame)
+        case .call(let call, let result):
+            emit(call, into: result, frame)
+        case .drop(let place):
+            let (value, type) = address(of: place, frame)
+            guard let glue = program.dropGlue[type] else { return }
+            var list: [LLVMValueRef?] = [value]
+            LLVMBuildCall2(builder, functionTypes[glue], functions[glue], &list, 1, "")
+        case .dissolve, .scopeEnd:
+            break
+        }
+    }
+
+    private func emit(_ call: Call, into destination: MIRPlace?, _ frame: Frame) {
+        let callee = program.functions[call.callee]
+        let made = signature(of: callee)
+        var arguments: [LLVMValueRef?] = []
+        var indirect: LLVMValueRef? = nil
+        if made.indirectResult {
+            indirect = destination.map { address(of: $0, frame).0 } ?? alloca(properties.size(callee.result), alignment(callee.result))
+            arguments.append(indirect)
+        }
+        for (position, operand) in call.arguments.enumerated() {
+            // The arguments of a variadic function beyond its parameters.
+            guard position < callee.parameters.count else { arguments.append(value(operand, frame)); continue }
+            let parameter = callee.parameters[position]
+            if parameter.byPointer {
+                if let place = operand.place, place.path.isEmpty, case .local = place.base,
+                   case .address = frame.function.locals[place.localID].type {
+                    arguments.append(load(pointerType, frame.slots[place.localID], pointerBytes))
+                } else {
+                    arguments.append(location(operand, frame))
+                }
+            } else {
+                let type = callee.locals[parameter.local].type.type
+                let parts = words(type)
+                if parts.isEmpty { continue }
+                let source = location(operand, frame)
+                for word in parts {
+                    arguments.append(load(word.type, gep(source, word.offset), aligned(alignment(type), word.offset)))
+                }
+            }
+        }
+        let result = LLVMBuildCall2(builder, functionTypes[call.callee], functions[call.callee], &arguments, UInt32(arguments.count), "")!
+        guard !made.indirectResult, !callee.returnsNever, properties.size(callee.result) > 0, let destination else { return }
+        let target = address(of: destination, frame).0
+        let parts = callee.convention == .c ? [(offset: 0, type: scalar(callee.result)!)] : words(callee.result)
+        for (i, word) in parts.enumerated() {
+            let part = parts.count == 1 ? result : LLVMBuildExtractValue(builder, result, UInt32(i), "")!
+            store(part, gep(target, word.offset), aligned(alignment(callee.result), word.offset))
+        }
+    }
+
+    private func emit(_ terminator: Terminator, _ span: SourceSpan, _ frame: Frame) {
+        switch terminator {
+        case .goto(let b):
+            LLVMBuildBr(builder, frame.blocks[b])
+        case .branch(let condition, let then, let otherwise):
+            let bit = LLVMBuildTrunc(builder, value(condition, frame), intType(1), "")
+            LLVMBuildCondBr(builder, bit, frame.blocks[then], frame.blocks[otherwise])
+        case .switchInt(let operand, let cases, let otherwise):
+            let subject = value(operand, frame)
+            let made = LLVMBuildSwitch(builder, subject, frame.blocks[otherwise], UInt32(cases.count))
+            for (number, block) in cases { LLVMAddCase(made, constant(LLVMTypeOf(subject), number), frame.blocks[block]) }
+        case .check(let condition, let expected, _, let next):
+            let bit = LLVMBuildTrunc(builder, value(condition, frame), intType(1), "")
+            let failed = LLVMAppendBasicBlockInContext(context, frame.llvm, "trap")!
+            if expected {
+                LLVMBuildCondBr(builder, bit, frame.blocks[next], failed)
+            } else {
+                LLVMBuildCondBr(builder, bit, failed, frame.blocks[next])
+            }
+            LLVMPositionBuilderAtEnd(builder, failed)
+            callPanic(span)
+        case .panic:
+            callPanic(span)
+        case .returnNormally:
+            let f = frame.function
+            let size = properties.size(f.result)
+            if f.returnsNever {
+                LLVMBuildUnreachable(builder)
+            } else if let indirect = frame.result {
+                copy(frame.slots[0], to: indirect, f.result)
+                LLVMBuildRetVoid(builder)
+            } else if size == 0 {
+                LLVMBuildRetVoid(builder)
+            } else {
+                let parts = f.convention == .c ? [(offset: 0, type: scalar(f.result)!)] : words(f.result)
+                let values = parts.map { load($0.type, gep(frame.slots[0], $0.offset), aligned(alignment(f.result), $0.offset)) }
+                if values.count == 1 {
+                    LLVMBuildRet(builder, values[0])
+                } else {
+                    var list: [LLVMValueRef?] = values
+                    LLVMBuildAggregateRet(builder, &list, UInt32(list.count))
+                }
+            }
+        case .unreachable:
+            LLVMBuildUnreachable(builder)
+        }
+    }
+
+    private func callPanic(_ span: SourceSpan) {
+        let location = locate(span)
+        let file = Array(location.file.utf8)
+        var arguments: [LLVMValueRef?] = [
+            global(file), constant(wordType, UInt64(file.count)), constant(intType(32), UInt64(location.line)),
+        ]
+        LLVMBuildCall2(builder, panic.type, panic.value, &arguments, 3, "")
+        LLVMBuildUnreachable(builder)
+    }
+
+    // MARK: - Rvalues
+
+    private func boolean(_ bit: LLVMValueRef) -> LLVMValueRef { LLVMBuildZExt(builder, bit, byteType, "") }
+
+    private func overflow(_ op: BinaryOp, _ signed: Bool, _ a: LLVMValueRef, _ b: LLVMValueRef) -> LLVMValueRef {
+        let name: String
+        switch op {
+        case .add: name = "add"
+        case .sub: name = "sub"
+        default: name = "mul"
+        }
+        let pair = intrinsic("llvm.\(signed ? "s" : "u")\(name).with.overflow", [LLVMTypeOf(a)], [a, b])
+        return LLVMBuildExtractValue(builder, pair, 1, "")
+    }
+
+    private func emit(_ rvalue: Rvalue, into destination: LLVMValueRef, _ type: TypeID, _ frame: Frame) {
+        func put(_ value: LLVMValueRef) { store(value, destination, alignment(type)) }
+        switch rvalue {
+        case .use(let operand):
+            if let place = operand.place {
+                copy(address(of: place, frame).0, to: destination, type)
+            } else if case .constant(let c) = operand {
+                write(c, destination)
+            }
+        case .unary(let op, let operand):
+            let source = self.type(of: operand, frame)
+            let v = value(operand, frame)
+            switch op {
+            case .negate: put(types.isFloat(source) ? LLVMBuildFNeg(builder, v, "") : LLVMBuildNeg(builder, v, ""))
+            case .logicalNot: put(LLVMBuildXor(builder, v, constant(byteType, 1), ""))
+            case .bitNot: put(LLVMBuildNot(builder, v, ""))
+            }
+        case .binary(let op, let lhs, let rhs, let mode):
+            put(binary(op, lhs, rhs, mode, frame))
+        case .overflows(let op, let lhs, let rhs):
+            let source = self.type(of: lhs, frame)
+            put(boolean(overflow(op, isSigned(source), value(lhs, frame), value(rhs, frame))))
+        case .fits(let operand, let target):
+            put(boolean(fits(operand, target, frame)))
+        case .convert(let operand, let target, let saturating):
+            put(convert(operand, target, saturating, frame))
+        case .aggregate(let whole, let index, let parts):
+            if let index {
+                guard let shape = properties.layout.enumShape(of: whole) else { return }
+                if shape.tagSize > 0 {
+                    store(constant(intType(shape.tagSize * 8), properties.tags(of: whole)[index]), destination, shape.tagSize)
+                }
+                for (i, part) in parts.enumerated() {
+                    emit(.use(part), into: gep(destination, offset(of: .payload(case: index, field: i), in: whole)),
+                         properties.cases(of: whole)![index][i], frame)
+                }
+            } else {
+                let isTuple: Bool
+                if case .tuple = types[whole] { isTuple = true } else { isTuple = false }
+                let fields = properties.fields(of: whole)
+                for (i, part) in parts.enumerated() {
+                    emit(.use(part), into: gep(destination, offset(of: isTuple ? .tupleElement(i) : .field(i), in: whole)), fields[i], frame)
+                }
+            }
+        case .addressOf(let place):
+            store(address(of: place, frame).0, destination, pointerBytes)
+        case .discriminant(let place):
+            let (base, whole) = address(of: place, frame)
+            guard let shape = properties.layout.enumShape(of: whole) else { return }
+            var tag = constant(wordType, 0)
+            if shape.tagSize > 0 {
+                let narrow = load(intType(shape.tagSize * 8), base, shape.tagSize)
+                tag = shape.tagSize * 8 < target.pointerBits ? LLVMBuildZExt(builder, narrow, wordType, "") : narrow
+            }
+            put(tag)
+        }
+    }
+
+    private func binary(_ op: BinaryOp, _ lhs: Operand, _ rhs: Operand, _ mode: ArithMode, _ frame: Frame) -> LLVMValueRef {
+        let source = type(of: lhs, frame)
+        let a = value(lhs, frame), b = value(rhs, frame)
+        let float = types.isFloat(source), signed = isSigned(source)
+        func integers(_ s: LLVMIntPredicate, _ u: LLVMIntPredicate) -> LLVMValueRef {
+            boolean(LLVMBuildICmp(builder, signed ? s : u, a, b, ""))
+        }
+        func floats(_ predicate: LLVMRealPredicate) -> LLVMValueRef { boolean(LLVMBuildFCmp(builder, predicate, a, b, "")) }
+        if mode == .saturating {
+            let prefix = signed ? "s" : "u"
+            switch op {
+            case .add: return intrinsic("llvm.\(prefix)add.sat", [LLVMTypeOf(a)], [a, b])
+            case .sub: return intrinsic("llvm.\(prefix)sub.sat", [LLVMTypeOf(a)], [a, b])
+            default:
+                // The sign of the product says which end it passed.
+                let bits = UInt64(LLVMGetIntTypeWidth(LLVMTypeOf(a)))
+                let product = LLVMBuildMul(builder, a, b, "")!
+                let most = LLVMConstInt(LLVMTypeOf(a), signed ? UInt64.max >> (65 - bits) : UInt64.max >> (64 - bits), 0)!
+                var bound = most
+                if signed {
+                    let negative = LLVMBuildICmp(builder, LLVMIntSLT, LLVMBuildXor(builder, a, b, ""), constant(LLVMTypeOf(a), 0), "")
+                    bound = LLVMBuildSelect(builder, negative, LLVMBuildNot(builder, most, ""), most, "")
+                }
+                return LLVMBuildSelect(builder, overflow(.mul, signed, a, b), bound, product, "")
+            }
+        }
+        switch op {
+        case .add, .wrapAdd: return float ? LLVMBuildFAdd(builder, a, b, "") : LLVMBuildAdd(builder, a, b, "")
+        case .sub, .wrapSub: return float ? LLVMBuildFSub(builder, a, b, "") : LLVMBuildSub(builder, a, b, "")
+        case .mul, .wrapMul: return float ? LLVMBuildFMul(builder, a, b, "") : LLVMBuildMul(builder, a, b, "")
+        case .div: return float ? LLVMBuildFDiv(builder, a, b, "") : signed ? LLVMBuildSDiv(builder, a, b, "") : LLVMBuildUDiv(builder, a, b, "")
+        case .rem: return float ? LLVMBuildFRem(builder, a, b, "") : signed ? LLVMBuildSRem(builder, a, b, "") : LLVMBuildURem(builder, a, b, "")
+        case .shl: return LLVMBuildShl(builder, a, b, "")
+        case .shr: return signed ? LLVMBuildAShr(builder, a, b, "") : LLVMBuildLShr(builder, a, b, "")
+        case .bitAnd: return LLVMBuildAnd(builder, a, b, "")
+        case .bitOr: return LLVMBuildOr(builder, a, b, "")
+        case .bitXor: return LLVMBuildXor(builder, a, b, "")
+        case .eq: return float ? floats(LLVMRealOEQ) : integers(LLVMIntEQ, LLVMIntEQ)
+        case .neq: return float ? floats(LLVMRealUNE) : integers(LLVMIntNE, LLVMIntNE)
+        case .lt: return float ? floats(LLVMRealOLT) : integers(LLVMIntSLT, LLVMIntULT)
+        case .lte: return float ? floats(LLVMRealOLE) : integers(LLVMIntSLE, LLVMIntULE)
+        case .gt: return float ? floats(LLVMRealOGT) : integers(LLVMIntSGT, LLVMIntUGT)
+        case .gte: return float ? floats(LLVMRealOGE) : integers(LLVMIntSGE, LLVMIntUGE)
+        case .rangeClosed, .rangeHalfOpen, .logicalAnd, .logicalOr, .nilCoalesce:
+            fatalError("lowered before code generation")
+        }
+    }
+
+    /// Whether the value is in the range of the integer type `target` (§4.2).
+    private func fits(_ operand: Operand, _ target: TypeID, _ frame: Frame) -> LLVMValueRef {
+        let source = type(of: operand, frame)
+        let v = value(operand, frame)
+        let bits = properties.size(target) * 8, signed = isSigned(target)
+        if types.isFloat(source) {
+            let real = LLVMTypeOf(v)
+            let limit = pow(2.0, Double(signed ? bits - 1 : bits))
+            let least = signed ? -limit : 0
+            // Truncation toward zero takes what is within one below the least.
+            let below = least - 1 == least ? LLVMBuildFCmp(builder, LLVMRealOGE, v, LLVMConstReal(real, least), "")
+                : LLVMBuildFCmp(builder, LLVMRealOGT, v, LLVMConstReal(real, least - 1), "")
+            let above = LLVMBuildFCmp(builder, LLVMRealOLT, v, LLVMConstReal(real, limit), "")
+            return LLVMBuildAnd(builder, below, above, "")
+        }
+        // Compared in a width that holds both types.
+        let wide = intType(130)
+        let value = isSigned(source) ? LLVMBuildSExt(builder, v, wide, "")! : LLVMBuildZExt(builder, v, wide, "")!
+        let one = LLVMConstInt(wide, 1, 0)!
+        let top = LLVMBuildShl(builder, one, LLVMConstInt(wide, UInt64(signed ? bits - 1 : bits), 0), "")!
+        let least = signed ? LLVMBuildNeg(builder, top, "")! : LLVMConstInt(wide, 0, 0)!
+        let above = LLVMBuildICmp(builder, LLVMIntSLT, value, top, "")
+        let below = LLVMBuildICmp(builder, LLVMIntSGE, value, least, "")
+        return LLVMBuildAnd(builder, above, below, "")
+    }
+
+    private func convert(_ operand: Operand, _ target: TypeID, _ saturating: Bool, _ frame: Frame) -> LLVMValueRef {
+        let source = type(of: operand, frame)
+        var v = value(operand, frame)
+        let result = scalar(target)!
+        switch (types.isFloat(source), types.isFloat(target)) {
+        case (true, true):
+            return properties.size(target) > properties.size(source)
+                ? LLVMBuildFPExt(builder, v, result, "") : LLVMBuildFPTrunc(builder, v, result, "")
+        case (false, true):
+            return isSigned(source) ? LLVMBuildSIToFP(builder, v, result, "") : LLVMBuildUIToFP(builder, v, result, "")
+        case (true, false):
+            if saturating {
+                return intrinsic("llvm.\(isSigned(target) ? "fptosi" : "fptoui").sat", [result, LLVMTypeOf(v)], [v])
+            }
+            return isSigned(target) ? LLVMBuildFPToSI(builder, v, result, "") : LLVMBuildFPToUI(builder, v, result, "")
+        case (false, false):
+            let from = properties.size(source) * 8, to = properties.size(target) * 8
+            if saturating {
+                let wide = intType(130)
+                var value = isSigned(source) ? LLVMBuildSExt(builder, v, wide, "")! : LLVMBuildZExt(builder, v, wide, "")!
+                let one = LLVMConstInt(wide, 1, 0)!
+                let top = LLVMBuildShl(builder, one, LLVMConstInt(wide, UInt64(isSigned(target) ? to - 1 : to), 0), "")!
+                let most = LLVMBuildSub(builder, top, one, "")!
+                let least = isSigned(target) ? LLVMBuildNeg(builder, top, "")! : LLVMConstInt(wide, 0, 0)!
+                value = intrinsic("llvm.smin", [wide], [value, most])
+                value = intrinsic("llvm.smax", [wide], [value, least])
+                return LLVMBuildTrunc(builder, value, result, "")
+            }
+            if to < from { v = LLVMBuildTrunc(builder, v, result, "") }
+            if to > from { v = isSigned(source) ? LLVMBuildSExt(builder, v, result, "") : LLVMBuildZExt(builder, v, result, "") }
+            return v
+        }
+    }
+}

@@ -181,6 +181,18 @@ public final class TargetLayout {
     }
 
     /// Computes payload field layouts for an enum case (used by `Type.of(T).cases`).
+    /// Where an enum's tag and payloads are: the tag first, and every payload
+    /// at the same offset (§9.6).
+    public func enumShape(of typeID: TypeID) -> (tagSize: Int, payloadOffset: Int)? {
+        guard case .nominal(let sym, _) = types[typeID], case .enum(let e) = symbols[sym],
+              let whole = layout(of: typeID) else { return nil }
+        let fieldless = e.cases.allSatisfy { $0.payloads.isEmpty }
+        if fieldless { return (whole.size, whole.size) }
+        let tag = e.cases.count <= 256 ? 1 : (e.cases.count <= 65536 ? 2 : 4)
+        let align = max(1, whole.alignment)
+        return (tag, (tag + align - 1) / align * align)
+    }
+
     public func enumCaseFields(
         enumSym: SymbolID,
         typeArgs: [TypeArg],
