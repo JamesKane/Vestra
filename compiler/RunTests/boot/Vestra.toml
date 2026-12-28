@@ -4,6 +4,7 @@ targets = ["aarch64-freestanding", "riscv64-freestanding"]
 
 [modules]
 "boot" = ["boot.vst"]
+"boot.arithmetic" = ["arithmetic.vst"]
 "boot.checks" = ["checks.vst"]
 
 [[image]]

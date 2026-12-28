@@ -529,6 +529,7 @@ extension TypeChecker {
                 continue
             }
             checkAssignable(from: argTy, to: finalParamTy, at: args[i].span)
+            requireWellFormedRows(finalParamTy, at: args[i].span)
             noteConversion(args[i].expr, from: argTy, to: finalParamTy)
             checkFunctionValueViewBounds(exprID: args[i].expr, targetType: finalParamTy, at: args[i].span)
         }
@@ -558,7 +559,12 @@ extension TypeChecker {
         if let f = funcInfo, !f.isBuiltin {
             // A reflective default is written as a `comptime func` but runs when
             // the program does, and may call what is not `comptime`.
-            if isInComptimeContext && !f.isComptime && !isInReflectiveDefault {
+            // A requirement of a standard protocol is judged by what runs: the
+            // type it is evaluated with may provide it or write it `comptime` (§10).
+            let isStandard = f.ownerType.map {
+                [symbols.eqProtoSym, symbols.ordProtoSym, symbols.cloneProtoSym, symbols.hashProtoSym].contains($0)
+            } ?? false
+            if isInComptimeContext && !f.isComptime && !isInReflectiveDefault && !isStandard {
                 diagnostics.error(
                     .typeMismatch,
                     "cannot call non-`comptime` function `\(f.name)` from a `comptime` context (§10)",
@@ -930,8 +936,11 @@ extension TypeChecker {
                     bound = found
                     wanted = isClosureLiteral(arg.expr) ? rules.substitute(found, with: inferred) : nil
                 } else if wanted == nil, needsContext(arg.expr) || isCall(arg.expr) || isClosureLiteral(arg.expr) {
-                    let known = rules.substitute(fieldTy, with: hint)
-                    if !typeContainsAnySymbol(known, in: unknown) { wanted = known }
+                    // Inside a generic type the hint for its parameter is the
+                    // parameter itself, so it is the hints that are looked for.
+                    if !typeContainsAnySymbol(fieldTy, in: unknown.filter { hint[$0] == nil }) {
+                        wanted = rules.substitute(fieldTy, with: hint)
+                    }
                 }
                 let argTy = checkExpr(arg.expr, expected: wanted)
                 if let bound { checkAssignable(from: argTy, to: rules.substitute(bound, with: inferred), at: arg.span) }

@@ -1,0 +1,9 @@
+module twohandlers
+
+// A program has exactly one `@panic_handler` (§9).
+// error: a program has one `@panic_handler`
+
+@panic_handler @nopanic func one(_ file: StrConst, _ line: UInt32) -> Never { while true {} }
+@panic_handler @nopanic func two(_ file: StrConst, _ line: UInt32) -> Never { while true {} }
+
+func main() -> Int32 { 0 }

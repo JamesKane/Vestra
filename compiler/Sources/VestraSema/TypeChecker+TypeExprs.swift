@@ -97,7 +97,10 @@ extension TypeChecker {
                         }
                     }
                     return .type(resolveType(t))
-                case .expr(let e): return .const(evalConstExpr(e) ?? .unevaluated("expr"))
+                case .expr(let e):
+                    var expected: TypeID? = nil
+                    if index < declared.count, case .constant(let type) = declared[index].kind { expected = type }
+                    return .const(constantArgument(e, as: expected) ?? .unevaluated("expr"))
                 case .assocBinding, .assocRow, .assocSet:
                     guard case .protocol(let p) = symbols[symID] else {
                         diagnostics.error(.typeMismatch, "only the associated members of a protocol are pinned (§7.3)", at: garg.span)
@@ -396,7 +399,9 @@ extension TypeChecker {
 
     // MARK: - Simple Constant Expression Folding (for array sizes & const generic args)
 
-    func evalConstExpr(_ exprID: ExprID) -> ConstArgValue? {
+    /// The value of a constant expression of type `expected`, where the operands
+    /// do not say their type. It computes as the program does when it runs.
+    func evalConstExpr(_ exprID: ExprID, as expected: TypeID? = nil) -> ConstArgValue? {
         if let known = foldedConstants[currentFile]?[exprID] { return known }
         switch currentAST.arena[exprID].kind {
         case .intLiteral(let raw):
@@ -442,66 +447,117 @@ extension TypeChecker {
             if case .ident("embedSize") = currentAST.arena[callee].kind { return embeddedSize(args).map { .int(Int64($0)) } }
             return nil
         case .arrayLiteral(let elements):
-            let values = elements.compactMap { evalConstExpr($0) }
+            let element = elementType(of: expected)
+            let values = elements.compactMap { evalConstExpr($0, as: element) }
             return values.count == elements.count ? .list(values) : nil
         case .arrayRepeat(let value, let count):
-            guard let element = evalConstExpr(value), let n = evalConstExpr(count)?.asInt, n >= 0, n <= 1 << 16 else { return nil }
+            guard let element = evalConstExpr(value, as: elementType(of: expected)),
+                  let n = evalConstExpr(count)?.asInt, n >= 0, n <= 1 << 16 else { return nil }
             return .list(Array(repeating: element, count: n))
         case .unary(.negate, let inner):
-            let operand = evalConstExpr(inner)
-            if case .int(let v) = operand {
-                return .int(-v)
+            // A literal is what is written, `-128` included; what takes it
+            // checks that it fits, as for `128`.
+            if case .intLiteral(let raw) = currentAST.arena[inner].kind {
+                switch parseIntConstValue(raw) {
+                case .int(let v): return .int(-v)
+                case .uint(let v): return v == 1 << 63 ? .int(.min) : nil
+                default: return nil
+                }
             }
-            if let operand, operand.isSymbolic { return .op("neg", [operand]) }
-            return nil
+            let kind = arithmeticKind(constantKind(inner) ?? integerKind(expected) ?? .int)
+            guard let operand = evalConstExpr(inner, as: types.primitive(kind)) else { return nil }
+            return .applying("neg", kind, [operand])
         case .binary(let op, let lhs, let rhs):
-            let lv = evalConstExpr(lhs)
-            let rv = evalConstExpr(rhs)
-            if let lv, let rv, lv.isSymbolic || rv.isSymbolic {
+            if op == .logicalAnd || op == .logicalOr {
+                guard case .bool(let l) = evalConstExpr(lhs), case .bool(let r) = evalConstExpr(rhs) else { return nil }
+                return .bool(op == .logicalAnd ? l && r : l || r)
+            }
+            let comparisons: [BinaryOp] = [.eq, .neq, .lt, .lte, .gt, .gte]
+            let shift = op == .shl || op == .shr
+            let own = constantKind(lhs) ?? (shift ? nil : constantKind(rhs))
+            let kind = arithmeticKind(own ?? (comparisons.contains(op) ? nil : integerKind(expected)) ?? .int)
+            let amount = arithmeticKind(shift ? constantKind(rhs) ?? .int : kind)
+            guard let lv = evalConstExpr(lhs, as: types.primitive(kind)),
+                  let rv = evalConstExpr(rhs, as: types.primitive(amount)) else { return nil }
+            if lv.isSymbolic || rv.isSymbolic {
                 let arithmetic: [BinaryOp] = [.add, .sub, .mul, .div, .rem, .wrapAdd, .wrapSub, .wrapMul, .shl, .shr, .bitAnd, .bitOr, .bitXor]
-                return arithmetic.contains(op) ? .op(op.rawValue, [lv, rv]) : nil
+                return arithmetic.contains(op) ? .op(op.rawValue, kind, [lv, rv]) : nil
             }
-            if case .bool(let l) = lv, case .bool(let r) = rv {
-                if op == .logicalAnd { return .bool(l && r) }
-                if op == .logicalOr { return .bool(l || r) }
+            guard let l = lv.integer(as: kind, pointerBits: target.pointerBits),
+                  let r = rv.integer(as: amount, pointerBits: target.pointerBits) else { return nil }
+            switch op {
+            case .eq: return .bool(l.compare(to: r) == 0)
+            case .neq: return .bool(l.compare(to: r) != 0)
+            case .lt: return .bool(l.compare(to: r) < 0)
+            case .lte: return .bool(l.compare(to: r) <= 0)
+            case .gt: return .bool(l.compare(to: r) > 0)
+            case .gte: return .bool(l.compare(to: r) >= 0)
+            default: return l.applying(op, r, pointerBits: target.pointerBits).flatMap { ConstArgValue($0) }
             }
-            if case .int(let l) = lv, case .int(let r) = rv {
-                switch op {
-                case .eq: return .bool(l == r)
-                case .neq: return .bool(l != r)
-                case .lt: return .bool(l < r)
-                case .lte: return .bool(l <= r)
-                case .gt: return .bool(l > r)
-                case .gte: return .bool(l >= r)
-                case .add, .wrapAdd: return .int(l &+ r)
-                case .sub, .wrapSub: return .int(l &- r)
-                case .mul, .wrapMul: return .int(l &* r)
-                case .div where r != 0: return .int(l / r)
-                case .rem where r != 0: return .int(l % r)
-                case .shl: return .int(l << r)
-                case .shr: return .int(l >> r)
-                case .bitOr: return .int(l | r)
-                case .bitAnd: return .int(l & r)
-                case .bitXor: return .int(l ^ r)
-                default: return nil
-                }
+        default:
+            return nil
+        }
+    }
+
+    /// A constant generic argument. Where it has no value because it overflows
+    /// its type, that is said (§4.1).
+    func constantArgument(_ expr: ExprID, as expected: TypeID?) -> ConstArgValue? {
+        if let value = evalConstExpr(expr, as: expected) { return value }
+        if let kind = constantKind(expr) ?? integerKind(expected) { checkConstantRange(expr, types.primitive(kind)) }
+        return nil
+    }
+
+    private func integerKind(_ type: TypeID?) -> PrimitiveKind? {
+        guard let type else { return nil }
+        switch types[type] {
+        case .primitive(let p): return p.isInteger ? p : nil
+        case .optional(let inner): return integerKind(inner)
+        default: return nil
+        }
+    }
+
+    private func elementType(of type: TypeID?) -> TypeID? {
+        if let type, case .array(let element, _) = types[type] { return element }
+        return nil
+    }
+
+    /// The fixed-width type that computes as `kind` does on this target.
+    private func arithmeticKind(_ kind: PrimitiveKind) -> PrimitiveKind {
+        switch kind {
+        case .int: return target.pointerBits == 32 ? .int32 : .int64
+        case .uint: return target.pointerBits == 32 ? .uint32 : .uint64
+        default: return kind
+        }
+    }
+
+    /// The integer type the operands of a constant expression give it; `nil` for
+    /// literals alone, which take the type wanted of them.
+    private func constantKind(_ exprID: ExprID) -> PrimitiveKind? {
+        switch currentAST.arena[exprID].kind {
+        case .ident(let name):
+            if let gpSym = genericScope[name] {
+                if case .genericConstParam(_, let type) = symbols[gpSym] { return integerKind(type) }
+                return nil
             }
-            if let lu = asUInt64(lv), let ru = asUInt64(rv) {
-                switch op {
-                case .add, .wrapAdd: return .uint(lu &+ ru)
-                case .sub, .wrapSub: return .uint(lu &- ru)
-                case .mul, .wrapMul: return .uint(lu &* ru)
-                case .div where ru != 0: return .uint(lu / ru)
-                case .rem where ru != 0: return .uint(lu % ru)
-                case .shl: return .uint(lu << ru)
-                case .shr: return .uint(lu >> ru)
-                case .bitOr: return .uint(lu | ru)
-                case .bitAnd: return .uint(lu & ru)
-                case .bitXor: return .uint(lu ^ ru)
-                default: return nil
-                }
+            if let sym = symbols[currentModule].members[name], case .const(let c) = symbols[sym] { return integerKind(c.type) }
+            return nil
+        case .member(let base, let name):
+            if case .typeOf = currentAST.arena[base].kind { return .int }
+            if case .ident("cfg") = currentAST.arena[base].kind { return .int }
+            if case .ident(let modName) = currentAST.arena[base].kind,
+               let modID = importedModule(modName, at: currentAST.arena[base].span),
+               let sym = symbols[modID].members[name], case .const(let c) = symbols[sym] {
+                return integerKind(c.type)
             }
             return nil
+        case .call(let callee, _):
+            if case .ident("embedSize") = currentAST.arena[callee].kind { return .int }
+            return nil
+        case .unary(.negate, let inner):
+            return constantKind(inner)
+        case .binary(let op, let lhs, let rhs):
+            if op == .shl || op == .shr { return constantKind(lhs) }
+            return constantKind(lhs) ?? constantKind(rhs)
         default:
             return nil
         }
@@ -516,6 +572,8 @@ extension TypeChecker {
         }
         let reported = diagnostics.diagnostics.count
         requireConstantNames(expr)
+        // An overflow of the operands' type is why it has no value (§4.1).
+        if let kind = constantKind(expr) { checkConstantRange(expr, types.primitive(kind)) }
         if diagnostics.diagnostics.count == reported { unfoldedLengths.append((currentFile, expr)) }
         return .unevaluated("len")
     }
@@ -539,14 +597,6 @@ extension TypeChecker {
             requireConstantNames(rhs)
         default:
             break
-        }
-    }
-
-    func asUInt64(_ v: ConstArgValue?) -> UInt64? {
-        switch v {
-        case .uint(let u): return u
-        case .int(let i) where i >= 0: return UInt64(i)
-        default: return nil
         }
     }
 

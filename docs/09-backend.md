@@ -18,6 +18,8 @@ The cost is two lowerings that can disagree about evaluation order, temporary li
 - `VestraLLVM` depends on `VestraMIR` instead of `VestraVIL`. No LLVM type leaves it.
 - A construct that lowering does not handle yet is a diagnostic `[unimplemented]`, never wrong code.
 
+**Optimization.** A debug build runs no LLVM IR pass. A release build runs `default<O2>`; `-O0` to `-O3` and `-Oz`, or the profile's `optimize`, choose another (LLVM 23 has no `default<Oz>`: `-Oz` is `O2` with `optsize`, and `optsize` is left off without an operating system, where it can make LLVM call a C function the program may not name). A suspending function is `noinline` in every build. Where a pipeline runs it is `optnone` during it and then has a few passes of its own (docs/10 §13). Its frame, and with it the stack a budget must cover, is **not** the same in debug and release. A build for no operating system, and `@nofp` code, is `no-builtins`. `--emit-llvm`, `--emit-asm`, `--emit-bitcode` and `--emit-object` write what the backend makes.
+
 ## 9.2 Monomorphization (§7.2)
 
 Lowering works from a list of instances, starting at the roots:
@@ -419,7 +421,7 @@ VIL has no drop instruction, so its drops are what these give once the state alo
 // probes: large           this function's frame is touched in steps
 ```
 
-Output is through `@extern("C") putchar`. Every run test is also compiled for `aarch64-freestanding` as a package, where a program has an `entry` and not a `main` (`main` and `panic = "abort"` are errors there, §13.2, so the manifest made for it has `entry` and `panic = "hang"`), and its object may have no undefined symbol beyond those the program declares and the §13 list. Every step keeps `swift test`, the conformance suite, the verifier and the event comparison green.
+Output is through `@extern("C") putchar`. Every run test is also compiled for `aarch64-freestanding` as a package, where a program has an `entry` and not a `main` (`main` and `panic = "abort"` are errors there, §13.2, so the manifest made for it has `panic = "hang"` and names as `entry` a `_start` added to the program, which calls its `main`; without a real entry an optimized build keeps next to nothing), and its object may have no undefined symbol beyond those the program declares and the §13 list. Every step keeps `swift test`, the conformance suite, the verifier and the event comparison green.
 
 | Step | Content | Exit criterion |
 |---|---|---|
@@ -430,3 +432,23 @@ Output is through `@extern("C") putchar`. Every run test is also compiled for `a
 | 4 | `static`, `const`, Tier C aggregates and variadics, volatile, atomics, `asm`, linkage attributes, `@interrupt`, `@naked`; freestanding aarch64 and riscv64 | a C program calls and is called; a fixture boots in QEMU |
 | 5 | closures, `dyn P`, capabilities, adapters | a test for each adapter of §9.7; `effects/` programs without fibers run |
 | 6 | SIMD, `vestrac audit`, frame sizes, stack budgets, fibers (§12.7) | `effects/` programs run; a budget exceeded is a link-time error |
+
+## 9.12 State
+
+Built and covered by run tests (debug and release): steps 0 to 6 above, lane-wise SIMD and the numeric methods, `@bits` fields with their overflow trap, `loadAs`, `RawCell` of a value with a `deinit`, double-word atomics on aarch64, a target's `cpu`, `some P` parameters, and a freestanding aarch64 kernel (`RunTests/kernel/`) that takes timer interrupts, whose drivers forbid `RawMemory`, `Mmio`, `Asm` and `Extern`, and whose typestate and capability wrappers compile in a release build to the same instructions as the code without them.
+
+**Runtime symbols (§13).** A freestanding image is linked with weak, hidden definitions of everything `vestrac build --runtime-symbols` lists: the four memory routines; `__divti3`, `__modti3`, `__udivti3` and `__umodti3`; the `__fix…ti` and `__float…ti…` conversions between 128-bit integers and floats; `fmod` and `fmodf`; and on `x86_64`, whose baseline has no such instruction, `fma` and `fmaf` for `mulAdd`. Under `[build] nofp` the float ones are left out. The arithmetic ones are written as LLVM IR (`RuntimeHelpers.swift`) and linked into the module. `RunTests/wide.vst` checks them against exact arithmetic on the host, and `boot/` runs the same checks with these definitions on both QEMU machines. A run test compiled without a system may leave undefined only what it declares and what is on the list.
+
+**`x86_64` and Linux.** Every run test but two (`aarch64` assembly, and a double-word atomic) is also built and run for `x86_64-macos`, fibers and the `effects/` drivers included, where the host can run it. The fiber routines keep six registers and the return address (56 bytes); a frame counts the 8 bytes a call pushes, and `-no-x86-call-frame-opt` stops LLVM pushing arguments, which its frame report leaves out. A program for `x86_64-linux` or `aarch64-linux` is linked by `zig cc -target <arch>-linux-gnu`, if `zig` is on the `PATH`, against glibc with every symbol bound at load; `--emit-object` writes the object instead. **No Linux program has been run**: the tests see only that they link and are ELF files for the machine. `c-libraries` are passed to the linker, on macOS and Linux.
+
+What remains:
+
+- **Stack budgets in debug.** Release builds optimize suspending functions (docs/10 §13), and `conformance/effects` F1–F8 and R5's accepted variant build with the budgets as written (`stack-factor` 1). On `aarch64-macos`, `FakeDb.user` and `FakeHttp.posts` of F2 need 272 bytes each, 336 through `user`'s adapter, of 512; R5's `Disk.save` needs exactly its 256. A debug build still needs a factor: F2's need 544 and 592 bytes, R5's 448. `RunTests/effects` gives 4 to the debug profile only.
+- **Targets.** Linux programs have not been run, and linking them needs `zig`: the specification names no linker or C library for them. `riscv64-linux`, Windows, `arm` and `wasm32` are not built. `x86_64` without a system has no boot test.
+- **`c-library` images** (§13) are not built.
+- **`@interrupt` entered by the hardware** works on `riscv64` only, and is refused elsewhere, as §12.3 allows.
+- **Dynamic linking** (§13.1, §13.3–§13.5) is not started.
+- **Compile-time floats** use the host's arithmetic, not a software IEEE one (§10).
+- **Open in the specification:** what `.min()` and `.max()` of float lanes give for NaN and signed zero (built as IEEE 754 `minimum` and `maximum`), and of `[0]T` (refused); and `select` is declared for any `T` but lowered only for numbers and `Bool`.
+
+- A 128-bit enum raw value that is negative or above 2^63-1 is reported unimplemented.

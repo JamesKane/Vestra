@@ -62,6 +62,11 @@ public struct MIRPlace: Hashable, Sendable {
     }
     public static func local(_ id: LocalID) -> MIRPlace { MIRPlace(.local(id)) }
     public func appending(_ p: Projection) -> MIRPlace { MIRPlace(base, path + [p]) }
+    /// Whether it is the whole of a local's own storage.
+    public var isLocal: Bool {
+        if case .local = base { return path.isEmpty }
+        return false
+    }
     public var localID: LocalID {
         switch base {
         case .local(let l), .pointee(let l): return l
@@ -96,6 +101,24 @@ public enum ArithMode: String, Hashable, Sendable {
     case saturating
 }
 
+public enum LaneOp: Hashable, Sendable {
+    /// Wrapping arithmetic, float arithmetic, division and bitwise operators.
+    case binary(BinaryOp)
+    /// `[N]Bool`.
+    case compare(BinaryOp)
+    /// By amounts of any integer type, modulo the width of a lane.
+    case shiftWrapping(left: Bool)
+    /// `mask`, `t`, `f`.
+    case select
+    case sum, min, max
+    case shuffle([Int])
+    case mulAdd
+    /// Whether any divisor lane is zero.
+    case anyZeroDivisor
+    /// Whether any lane divides the least signed value by -1.
+    case anyDivisionOverflow
+}
+
 public enum Rvalue: Sendable {
     case use(Operand)
     case unary(UnaryOp, Operand)
@@ -114,6 +137,9 @@ public enum Rvalue: Sendable {
     case loadUnaligned(MIRPlace)
     case staticAddress(Int)
     case functionAddress(InstanceID)
+    /// Lane by lane, on fixed arrays of one length (§11). The numeric
+    /// operations apply to single values too.
+    case lanes(LaneOp, [Operand])
     /// The value written `count` times, as a fixed array.
     case repeatElement(Operand, count: Int)
     /// The same bytes as a value of another type of the same layout.
@@ -127,8 +153,10 @@ public enum Rvalue: Sendable {
     case textOrder(MIRPlace, MIRPlace)
     /// A span of `count` values from where `data` is.
     case makeView(data: MIRPlace, count: Operand)
-    /// A `nonescaping` function value: the code and the address of its captures.
-    case makeFunction(InstanceID, FunctionEnvironment)
+    /// A `nonescaping` function value: the code and the address of its captures,
+    /// and where it suspends the stack a call of it needs. `captured` holds the
+    /// suspending function values that the code reaches through its captures.
+    case makeFunction(InstanceID, FunctionEnvironment, captured: [MIRPlace])
     /// A `dyn P`: the address of a value and the table of its methods.
     case makeDyn(data: MIRPlace, table: Int)
     /// The method at `index` in the table that `table` points to.
@@ -153,10 +181,10 @@ public struct Call: Sendable {
     public var arguments: [Operand]
     /// The address of the code, for a call through a value or a table.
     public var code: Operand? = nil
+    /// The `nonescaping` function value that is called.
+    public var value: MIRPlace? = nil
     /// A `linear` function value that this call runs, and so ends.
     public var consumed: MIRPlace? = nil
-    /// Whether the fiber may stop here (§12.7), for the frame's account.
-    public var isSuspending = false
 }
 
 public enum Statement: Sendable {
@@ -212,6 +240,30 @@ public struct MIRParameter: Sendable {
     public let byPointer: Bool
 }
 
+/// A fiber operation of §12.7, as a call's callee (docs/10-fibers.md).
+public enum FiberOperation: Hashable, Sendable {
+    case start, startBorrowed, resume, pause, stackAddress, stackSize
+}
+
+/// One thing that the stack need of a call may be; a need is the largest of
+/// several (§12.7).
+public indirect enum NeedTerm: Sendable {
+    /// The need of the function's own source of that number.
+    case source(Int)
+    /// The need of a function, given those of its sources in their order.
+    case of(InstanceID, [[NeedTerm]])
+    /// A declared budget, in bytes before the profile's factor, plus the
+    /// largest need among the suspending values passed to the call.
+    case budget(UInt64, [[NeedTerm]])
+}
+
+/// A function whose need must fit a declared budget, and where it says so.
+public struct BudgetCheck: Sendable {
+    public let instance: InstanceID
+    public let bytes: UInt64
+    public let span: SourceSpan
+}
+
 public struct MIRFunction: Sendable {
     public enum Convention: Sendable { case vestra, c }
     public enum ForeignConvention: Sendable { case aapcs64, sysv64, win64, riscv64 }
@@ -242,6 +294,21 @@ public struct MIRFunction: Sendable {
     public var usesNoFloat = false
     /// Only the signature of calls through values, not a function.
     public var isShape = false
+    /// Where the record of the fiber is: the word that `Suspend` is. A function
+    /// has one exactly if it may suspend.
+    public var suspendLocal: LocalID? = nil
+    /// Made by the compiler around what is written, so that nothing in it is
+    /// counted beyond its frame (§12.7).
+    public var isSynthesized = false
+    /// The locals of a closure's body or an adapter that hold, or are where,
+    /// the suspending function values its captures reach.
+    public var capturedNeeds: [LocalID] = []
+    /// The `@stack(max:)` of a signature that calls go through.
+    public var budget: UInt64? = nil
+    /// Not a function: what code generation does for a call of it.
+    public var fiber: FiberOperation? = nil
+    /// The code a new fiber runs, whose need `start` and `stackSize` take.
+    public var fiberEntry: InstanceID? = nil
     public var span: SourceSpan
 
     public init(symbolName: String, convention: Convention, result: TypeID, span: SourceSpan) {
@@ -269,6 +336,7 @@ public struct MIRStatic: Sendable {
     public var isExternal = false
     public var isExported = false
     public var isWeak = false
+    public var isThreadLocal = false
     public var section: String? = nil
     public var visibility: String? = nil
 
@@ -293,6 +361,7 @@ public struct MIRProgram: Sendable {
     /// The function that destroys a value of each type that needs it.
     public var dropGlue: [TypeID: InstanceID] = [:]
     public var witnessTables: [MIRWitnessTable] = []
+    public var budgets: [BudgetCheck] = []
     public var main: InstanceID? = nil
     public var panicHandler: InstanceID? = nil
     public init() {}
@@ -347,13 +416,14 @@ public enum MIRPrinter {
             case .loadUnaligned(let p): return "unaligned \(place(p))"
             case .staticAddress(let id): return "&static\(id)"
             case .functionAddress(let id): return "&#\(id)"
+            case .lanes(let op, let a): return "lanes.\(op)(\(a.map(operand).joined(separator: ", ")))"
             case .repeatElement(let a, let n): return "[\(operand(a)); \(n)]"
             case .reinterpret(let a, let t): return "\(operand(a)) as \(types.format(t, symbols: symbols))"
             case .spanData(let p): return "data(\(place(p)))"
             case .length(let p): return "length(\(place(p)))"
             case .textOrder(let a, let b): return "textOrder(\(place(a)), \(place(b)))"
             case .makeView(let p, let n): return "view(&\(place(p)), \(operand(n)))"
-            case .makeFunction(let id, let environment):
+            case .makeFunction(let id, let environment, _):
                 switch environment {
                 case .none: return "function #\(id)"
                 case .place(let p): return "function #\(id) over &\(place(p))"
@@ -400,5 +470,22 @@ public enum MIRPrinter {
             }
         }
         return out + "}\n"
+    }
+}
+
+extension Rvalue {
+    /// The places it reads, whether by copy, by move or by address.
+    public var places: [MIRPlace] {
+        var found = operands.compactMap(\.place)
+        switch self {
+        case .addressOf(let p), .volatileLoad(let p), .loadUnaligned(let p), .discriminant(let p), .spanData(let p),
+             .length(let p), .makeView(let p, _), .makeDyn(let p, _), .makeFunction(_, .place(let p), _):
+            found.append(p)
+        case .textOrder(let a, let b):
+            found += [a, b]
+        default:
+            break
+        }
+        return found
     }
 }

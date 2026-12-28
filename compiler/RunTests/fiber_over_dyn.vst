@@ -1,0 +1,17 @@
+// error: [stack-budget]
+// error: its budget is 64: `method.
+// error: Disk.save[3]
+module fiber_over_dyn
+
+protocol Store: Shareable { @stack(max: 64) func save() using Suspend }
+struct Disk[const N: Int] {}
+extension[const N: Int] Disk[N]: Store {
+    func save() using Suspend { Fiber.pause() }
+}
+func go(_ s: dyn Store) using Suspend { s.save() }
+
+func main() {
+    let disk = Disk[3]()
+    let body = { go(disk) }
+    _ = stackSize(of: body)
+}

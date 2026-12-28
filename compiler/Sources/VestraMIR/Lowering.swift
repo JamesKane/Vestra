@@ -31,6 +31,10 @@ public final class MIRLowering {
         case witness(Witness)
         /// The signature of a requirement as a method table holds it.
         case requirement(SymbolID, TypeID)
+        /// `access` of a `@thread_local static`, given a function of the type.
+        case threadAccess(SymbolID, TypeID)
+        /// A fiber operation; `body` is the closure's type where it has one.
+        case fiber(FiberOperation, body: TypeID)
     }
 
     let program: TypedProgram
@@ -96,6 +100,9 @@ public final class MIRLowering {
                     }
                 case .extension(let e):
                     for member in e.members { if case .decl(let m) = member { function(m) } }
+                // A reflective default is the one body a protocol has (§10).
+                case .protocol(let p):
+                    for member in p.members { if case .decl(let m) = member { function(m) } }
                 default:
                     break
                 }
@@ -149,17 +156,60 @@ public final class MIRLowering {
                 case .hash(let type, let hasher): try lowerHash(type, hasher: hasher, id)
                 case .closure(let file, let expr, let arguments, _): try lowerClosureBody(file, expr, id, arguments)
                 case .adapter(let adapter): try lowerAdapter(adapter, id)
+                case .threadAccess(let symbol, let type): try lowerThreadAccess(symbol, type, id)
                 case .witness(let witness): try lowerWitness(witness, id)
                 // A signature has no body.
-                case .shape, .requirement: break
+                case .shape, .requirement, .fiber: break
                 }
+                requireConcrete(id)
             } catch let error as Unlowered {
                 diagnostics.error(.unimplemented, "code generation does not yet handle \(error.what)", at: error.span)
             } catch {
                 diagnostics.error(.unimplemented, "code generation failed: \(error)")
             }
         }
+        // What the checker found a budget for, in every instance of it.
+        for obligation in program.budgetObligations {
+            for (id, origin) in origins.sorted(by: { $0.key < $1.key }) {
+                guard case .function(let symbol) = origin, case .func(let f) = program.symbols[symbol],
+                      f.span == obligation.function, out.functions[id].suspendLocal != nil,
+                      !out.functions[id].blocks.isEmpty else { continue }
+                out.budgets.append(BudgetCheck(instance: id, bytes: obligation.bytes, span: f.span))
+            }
+        }
+        // Once every callee's parameters are known.
+        for function in out.functions { requireKnownNeeds(function) }
         return out
+    }
+
+    /// The need of a suspending function reached through a table or an `fn` is
+    /// not computed yet (§12.7), and each other call's need must be told.
+    private func requireKnownNeeds(_ function: MIRFunction) {
+        guard function.suspendLocal != nil else { return }
+        let needs = SuspendingValues(function, functions: out.functions, properties: properties)
+        for block in function.blocks {
+            for (statement, span) in block.statements {
+                guard case .call(let call, _) = statement, out.functions[call.callee].fiber == nil,
+                      out.functions[call.callee].suspendLocal != nil, needs.need(of: call) == nil else { continue }
+                diagnostics.error(
+                    .unimplemented, "code generation does not yet handle the stack need of this call", at: span)
+            }
+        }
+    }
+
+    /// A type that the checker's record leaves open, such as that of a `nil`
+    /// given to a generic construction, cannot be lowered.
+    private func requireConcrete(_ id: InstanceID) {
+        let verifier = MIRVerifier(properties: properties)
+        let function = out.functions[id]
+        guard !function.blocks.isEmpty,
+              let open = function.locals.first(where: { !verifier.isConcrete($0.type.type) }) else { return }
+        diagnostics.error(
+            .unimplemented,
+            "code generation does not yet handle the type `\(program.types.format(open.type.type, symbols: program.symbols))` here",
+            at: open.span)
+        // What was made of it is not MIR.
+        out.functions[id].blocks = []
     }
 
     private func span(of symbol: SymbolID) -> SourceSpan {
@@ -168,7 +218,7 @@ public final class MIRLowering {
     }
 
     func isGeneric(_ f: FuncSymbol) -> Bool {
-        if !f.genericParams.isEmpty { return true }
+        if !f.genericParams.isEmpty || holdsUnboundSome(f, [:]) { return true }
         guard let owner = f.ownerType else { return false }
         switch program.symbols[owner] {
         case .struct(let s): return !s.genericParams.isEmpty
@@ -194,7 +244,7 @@ public final class MIRLowering {
             arguments[id] = found
         case .witness(let witness):
             arguments[id] = witness.arguments
-        case .dropGlue, .comparison, .clone, .hash, .shape, .adapter, .requirement: break
+        case .dropGlue, .comparison, .clone, .hash, .shape, .adapter, .requirement, .fiber, .threadAccess: break
         }
         out.functions.append(header(key, span: span))
         pending.append((key, id))
@@ -282,8 +332,13 @@ public final class MIRLowering {
     }
 
     /// The receiver's type as written and its mode, for a method.
-    func receiver(of f: FuncSymbol) -> (mode: ParamMode, type: TypeID)? {
+    /// `symbol` is that of `f`: what `self` is in an extension of a type with
+    /// no declaration of its own is recorded for the method.
+    func receiver(of f: FuncSymbol, _ symbol: SymbolID? = nil) -> (mode: ParamMode, type: TypeID)? {
         guard let owner = f.ownerType, !f.isStatic else { return nil }
+        if owner == program.symbols.typeSym, let symbol, let target = program.lowering.extensionSelfTypes[symbol] {
+            return (f.receiverMode ?? .read, target)
+        }
         return (f.receiverMode ?? .read, selfType(of: owner, [:]))
     }
 
@@ -354,11 +409,13 @@ public final class MIRLowering {
                 header.foreign = foreignConvention(written)
             }
             var types: [(ParamMode, TypeID, String)] = []
-            if let receiver = receiver(of: f) { types.append((receiver.mode, receiver.type, "self")) }
+            if let receiver = receiver(of: f, symbol) { types.append((receiver.mode, receiver.type, "self")) }
             types += f.params.map { ($0.mode, $0.type, $0.name) }
+            let receivers = types.count - f.params.count
             header.locals.append(MIRLocal(type: .value(result), kind: .result, span: f.span))
             for (index, (mode, declared, _)) in types.enumerated() {
-                let type = concrete(declared, arguments)
+                let given = index < receivers ? declared : givenSomes(declared, parameter: index - receivers, arguments)
+                let type = concrete(given, arguments)
                 // C takes an `inout` as a pointer and all else by value (§12.3).
                 let pointer = external == nil ? byPointer(mode, declared: declared, actual: type, result: result) : mode == .inout
                 header.parameters.append(MIRParameter(local: index + 1, byPointer: pointer))
@@ -379,10 +436,12 @@ public final class MIRLowering {
             var header = functionHeader(
                 "_Vadapt.\(out.functions.count)", adapter.shape, environment: adapter.environment, span: span)
             header.isNoPanic = isNoPanicAdapter(adapter)
+            header.isSynthesized = true
             return header
         case .witness(let witness):
             var header = requirementHeader(witness.requirement, witness.dynType, name: "_Vmethod.\(out.functions.count)", span: span)
             header.isNoPanic = isNoPanicMethod(witness.symbol)
+            header.isSynthesized = true
             return header
         case .requirement(let symbol, let dynType):
             var header = requirementHeader(symbol, dynType, name: "_Vrequirement.\(out.functions.count)", span: span)
@@ -421,6 +480,10 @@ public final class MIRLowering {
                              MIRLocal(type: .address(hasher, writable: true), kind: .parameter(1), span: span)]
             header.parameters = [MIRParameter(local: 1, byPointer: true), MIRParameter(local: 2, byPointer: true)]
             return header
+        case .threadAccess(_, let type):
+            return threadAccessHeader(type, span: span)
+        case .fiber(let operation, let body):
+            return fiberHeader(operation, body, span: span)
         case .dropGlue(let type):
             var header = MIRFunction(symbolName: "_Vdrop.\(out.functions.count)", convention: .vestra, result: unit, span: span)
             header.isNoPanic = dropsWithoutPanic(type, [])
@@ -506,6 +569,9 @@ public final class MIRLowering {
     private func lowerFunction(_ symbol: SymbolID, _ id: InstanceID, _ arguments: Arguments) throws {
         guard case .func(let f) = program.symbols[symbol] else { return }
         if f.isBuiltin { throw Unlowered(span: out.functions[id].span, what: "`\(f.name)`") }
+        if holdsUnboundSome(f, arguments) {
+            throw Unlowered(span: f.span, what: "a `some` parameter of a function used this way")
+        }
         if out.functions[id].convention == .c && out.functions[id].foreign == nil {
             throw Unlowered(span: f.span, what: "this calling convention")
         }
@@ -517,8 +583,11 @@ public final class MIRLowering {
         }
         // A declaration of something defined elsewhere.
         guard let (file, decl) = bodies[symbol], let body = decl.body else { return }
-        try requireNoSuspend(substitutedRow(f.capabilities, arguments), f.span)
-        var builder = FunctionBuilder(lowering: self, function: out.functions[id], file: file, arguments: arguments)
+        let reflection = reflection(of: symbol, arguments)
+        // What is outside its walks reads as in the first field's copy.
+        var builder = FunctionBuilder(
+            lowering: self, function: out.functions[id], file: reflection?.copies[0] ?? file, arguments: arguments)
+        builder.reflection = reflection
         out.functions[id] = try builder.lower(body: body, symbol: f)
     }
 
@@ -545,7 +614,16 @@ public final class MIRLowering {
                 return (.drop(place), span)
             }
         }
-        if let (element, count) = properties.array(type) {
+        if case .nominal(let sym, let args) = program.types[type], sym == program.symbols.rawCellSym,
+           case .type(let held)? = args.first {
+            // Destroying a cell destroys what is where the cell is (§12.4).
+            let address = f.locals.count
+            f.locals.append(MIRLocal(type: .address(held, writable: true), kind: .temporary, span: span))
+            _ = glue(held, span: span)
+            f.blocks[0].statements.append((.assign(.local(address), .reinterpret(.copy(.local(1)), held)), span))
+            f.blocks[0].statements.append((.drop(MIRPlace(.pointee(address))), span))
+            f.blocks[0].terminator = .returnNormally
+        } else if let (element, count) = properties.array(type) {
             // Last element first (§5.5).
             let word = program.types.intern(.primitive(.uint64))
             let next = f.locals.count, done = f.locals.count + 1

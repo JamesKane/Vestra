@@ -1,0 +1,91 @@
+// Locals aligned above 16 in suspending functions stay on the fiber's stack,
+// wherever it starts.
+// stdout: 1
+module fiber_realign
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func udigits(_ n: UInt) {
+    if n >= 10 { udigits(n / 10) }
+    put(48 + (n % 10).to[Int]())
+}
+
+func line(_ n: Int) {
+    if n < 0 { put(45); udigits(0 &- n.toWrapping[UInt]()) } else { udigits(n.toWrapping[UInt]()) }
+    put(10)
+}
+@noinit @repr(align(4096)) static MEMORY: [40000]UInt64
+static BASE: Atomic[Int] = Atomic(4096)
+func base() -> Int { BASE.load(order: .relaxed) }
+func paint() {
+    // Safety: the static is this program's alone.
+    with RawMemory {
+        let words = addr(MEMORY[0])
+        for i in 0..<40000 { words.offset(by: i).store(0x5a5a5a5a5a5a5a5a) }
+    }
+}
+func stack() -> MutPtr[UInt8] {
+    // Safety: room below and for the fiber above.
+    with RawMemory { addr(MEMORY[0]).offset(by: base()).cast[UInt8]() }
+}
+/// Bytes from the stack's start to the lowest word written; below 512 is in the reserve, below 0 outside the stack.
+func lowest() -> Int {
+    var n = 0
+    // Safety: the static is this program's alone.
+    with RawMemory {
+        let words = addr(MEMORY[0])
+        while n < 40000 && words.offset(by: n).load() == 0x5a5a5a5a5a5a5a5a { n += 1 }
+    }
+    (n - base()) * 8
+}
+func drive(_ first: sink Fiber) -> Int {
+    var next: Fiber? = first
+    var count = 0
+    while let fiber = sink next.take() {
+        // Safety: the stack is larger than the body needs.
+        with RawMemory { next = fiber.resume() }
+        count += 1
+    }
+    count
+}
+func one(_ body: sink nonescaping linear () using Suspend -> Unit) -> Int {
+    paint()
+    let size = stackSize(of: body)
+    // Safety: the stack is `stackSize` bytes and nothing else uses it.
+    with RawMemory {
+        let made = Fiber.startBorrowed(stack(), body)
+        _ = drive(made)
+    }
+    size
+}
+/// Runs `fiberMain` on exactly `stackSize` bytes at each 16-byte step of the stack's start, and prints the size and the least `lowest`.
+func worst() {
+    var least = 1000000
+    for k in 0..<STEPS {
+        BASE.store(4096 + 2 * k, order: .relaxed)
+        _ = one({ fiberMain() })
+        let low = lowest()
+        if low < least { least = low }
+    }
+    // The reserve is the lowest 512 bytes: none of it is written.
+    line(if least >= 512 { 1 } else { 0 })
+}
+const STEPS: Int = 8
+@repr(align(64)) struct Wide { var a: Int }
+func leaf(_ a: Int, _ b: Int, _ c: Int, _ d: Int, _ e: Int, _ f: Int, _ g: Int) using Suspend -> Int {
+    var w = Wide(a: a)
+    Fiber.pause()
+    w.a + b + c + d + e + f + g
+}
+func mid(_ a: Int) using Suspend -> Int {
+    var w = Wide(a: a)
+    let r = leaf(a, 1, 2, 3, 4, 5, 6)
+    w.a + r
+}
+func fiberMain() using Suspend { _ = mid(1) }
+func main() { worst() }

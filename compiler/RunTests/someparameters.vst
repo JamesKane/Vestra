@@ -1,0 +1,32 @@
+module someparameters
+
+// Each `some P` parameter is a type of its own, and each call takes its own
+// copy of the function (§7.3).
+// exit: 0
+
+protocol Named { func id() -> Int }
+
+struct Disk { let n: Int }
+struct Port { let n: UInt8 }
+
+extension Disk: Named { func id() -> Int { self.n } }
+extension Port: Named { func id() -> Int { self.n.to[Int]() * 100 } }
+
+func sum(_ a: some Named, _ b: some Named) -> Int { a.id() + b.id() }
+func first(_ a: [2]some Named) -> Int { a[0].id() + a[1].id() }
+func either(_ a: (some Named)?) -> Int {
+    if let x = a { x.id() } else { 0 }
+}
+func twice(_ a: some Named) -> Int { sum(a, a) }
+
+func main() -> Int32 {
+    if sum(Disk(n: 1), Port(n: 2)) != 201 { return 1 }
+    if sum(Port(n: 1), Disk(n: 2)) != 102 { return 2 }
+    let disks: [2]Disk = [Disk(n: 3), Disk(n: 4)]
+    if first(disks) != 7 { return 3 }
+    let port: Port? = Port(n: 5)
+    if either(port) != 500 { return 4 }
+    if twice(Disk(n: 6)) != 12 { return 5 }
+    if twice(Port(n: 6)) != 1200 { return 6 }
+    return 0
+}

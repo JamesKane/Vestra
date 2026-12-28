@@ -1,0 +1,107 @@
+// stdout: 1
+// stdout: 4
+// stdout: 1
+module fiber_registers
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+/// A stack with room below it, to see how much of it is used.
+@noinit @repr(align(16)) static MEMORY: [20000]UInt64
+
+/// Fills the memory, so that what a fiber writes shows.
+func paint() {
+    // Safety: the static is this program's alone.
+    with RawMemory {
+        let words = addr(MEMORY[0])
+        for i in 0..<20000 { words.offset(by: i).store(0x5a5a5a5a5a5a5a5a) }
+    }
+}
+
+/// Where a fiber's stack of the tests starts.
+func stack() -> MutPtr[UInt8] {
+    // Safety: room for 4 KiB below and for the fiber above.
+    with RawMemory { addr(MEMORY[512]).cast[UInt8]() }
+}
+
+/// Whether nothing was written below the stack, nor into its reserve of 512
+/// bytes (§12.7).
+func intact() -> Bool {
+    var same = true
+    // Safety: the static is this program's alone.
+    with RawMemory {
+        let words = addr(MEMORY[0])
+        for i in 0..<576 { if words.offset(by: i).load() != 0x5a5a5a5a5a5a5a5a { same = false } }
+    }
+    same
+}
+
+
+/// Resumes until the body returns, and gives the number of resumes.
+func drive(_ first: sink Fiber) -> Int {
+    var next: Fiber? = first
+    var count = 0
+    while let fiber = sink next.take() {
+        // Safety: the stack is larger than the body needs.
+        with RawMemory { next = fiber.resume() }
+        count += 1
+    }
+    count
+}
+
+func pause() using Suspend { Fiber.pause() }
+
+func many(_ seed: Int) using Suspend {
+    let a = seed + 1
+    let b = seed + 2
+    let c = seed + 3
+    let d = seed + 4
+    let e = seed + 5
+    let f = seed + 6
+    let g = seed + 7
+    let h = seed + 8
+    let i = seed + 9
+    let j = seed + 10
+    let k = seed + 11
+    let l = seed + 12
+    let m = seed + 13
+    let x0 = seed.to[Float64]() + 0.5
+    let x1 = x0 + 1.0
+    let x2 = x0 + 2.0
+    let x3 = x0 + 3.0
+    let x4 = x0 + 4.0
+    let x5 = x0 + 5.0
+    let x6 = x0 + 6.0
+    let x7 = x0 + 7.0
+    for _ in 0..<3 { pause() }
+    let sum = a + b + c + d + e + f + g + h + i + j + k + l + m
+    let real = x0 + x1 + x2 + x3 + x4 + x5 + x6 + x7
+    line(if sum == 13 * seed + 91 && real == 8.0 * seed.to[Float64]() + 32.0 { 1 } else { 0 })
+}
+
+func main() {
+    paint()
+    let mine = 1.25
+    let other = 1234567
+    // Safety: the stack is larger than the body needs.
+    with RawMemory {
+        let made = Fiber.start(stack(), { many(100) })
+        line(drive(made))
+    }
+    line(if intact() && mine * 4.0 == 5.0 && other == 1234567 { 1 } else { 0 })
+}

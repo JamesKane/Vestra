@@ -1,0 +1,14 @@
+// stdout: 3
+// stdout: 3
+
+/// With room for the two, and without it.
+func main() {
+    var ample: [65536]UInt8 = [0; 65536]
+    fx.run(ample.mutSpan(), blockSize: 16384, {
+        do { line(try sum()) } catch fx.Cancelled(_) { line(1) }
+    })
+    var scant: [32768]UInt8 = [0; 32768]
+    fx.run(scant.mutSpan(), blockSize: 16384, {
+        do { line(try sum()) } catch fx.Cancelled(_) { line(1) }
+    })
+}

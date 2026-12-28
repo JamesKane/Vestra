@@ -13,6 +13,8 @@ struct Build {
     let options: DriverOptions
     let sources = SourceManager()
     let diagnostics = DiagnosticEngine()
+    /// `audit --stack`: print what stack each function takes and link nothing.
+    var reportsStack = false
 
     /// What a checked program starts at and how it is built.
     private struct Plan {
@@ -30,10 +32,36 @@ struct Build {
         var entry: String? = nil
         var objects: [String] = []
         var linkerScript: String? = nil
+        /// `[build] nofp`.
+        var noFloat = false
+        /// The `stack-factor` of the profile (§12.7).
+        var stackFactor: UInt64 = 1
+        /// The `optimize` of the profile (§13.2).
+        var optimize: String? = nil
+        /// `c-libraries`, which a hosted program is linked with (§13).
+        var libraries: [String] = []
+    }
+
+    private func forSize(_ plan: Plan) -> Bool {
+        options.optimization.map { $0 == "Oz" } ?? (plan.optimize == "size")
+    }
+
+    /// The LLVM pipeline to run, if any. A release build is optimized for
+    /// speed unless its profile says otherwise.
+    private func pipeline(_ plan: Plan) -> String? {
+        // LLVM 23 has no `Oz` pipeline: it is `O2` over functions marked small.
+        if let level = options.optimization { return level == "O0" ? nil : "default<\(level == "Oz" ? "O2" : level)>" }
+        switch plan.optimize ?? (options.build.profile == "release" ? "speed" : "none") {
+        case "speed": return "default<O2>"
+        case "size": return "default<O2>"
+        default: return nil
+        }
     }
 
     /// Runs the command and returns the exit status.
     func execute(run: Bool) -> Int32 {
+        if options.listsRuntimeSymbols { return listRuntimeSymbols() }
+        diagnostics.generatesCode = true
         let plan = options.package.map(packagePlan) ?? loosePlan()
         guard let plan, !diagnostics.hasErrors else { return report(1) }
 
@@ -66,19 +94,45 @@ struct Build {
         do {
             try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
             let links = plan.main == nil && !options.emitObject
+            generator.noFloat = plan.noFloat
+            let passes = pipeline(plan)
+            generator.optimizing = passes != nil
+            generator.forSize = forSize(plan)
             try generator.generate(panicChoice: plan.panic, runtimeSymbols: links)
             if options.emitLLVM { print(module.printIR()) }
             let object = scratch.appendingPathComponent("\(plan.name).o").path
-            try module.emitObject(to: object, targetTriple: plan.target.triple, features: generator.targetFeatures)
-            guard plan.main != nil else {
-                if run {
-                    fputs("error[cli]: a program without an operating system cannot be run here\n", stderr)
-                    return 2
-                }
-                if options.emitObject {
-                    try FileManager.default.copyItem(atPath: object, toPath: options.output ?? "\(plan.name).o")
+            let frames = FrameSizes()
+            try module.emitObject(
+                to: object, targetTriple: plan.target.triple, cpu: plan.target.cpu ?? "generic", features: generator.targetFeatures,
+                passes: passes, refine: passes == nil ? [] : generator.summaries.values.map(\.symbol), frames: generator.summaries.isEmpty && !reportsStack ? nil : frames,
+                inspect: generator.summaries.isEmpty ? nil : generator.checkSuspending,
+                assembly: options.emitAssembly ? "\(options.output ?? plan.name).s" : nil,
+                bitcode: options.emitBitcode ? "\(options.output ?? plan.name).bc" : nil)
+            var objects = [object]
+            if reportsStack {
+                return try stackReport(generator, frames, program, plan, scratch) ? report(0) : report(1)
+            }
+            if !generator.summaries.isEmpty {
+                guard let data = try needs(of: generator, frames, program, plan, scratch) else { return report(1) }
+                objects += data
+            }
+            if run && (plan.main == nil || plan.target.osName != "macos") {
+                fputs("error[cli]: a program for another system cannot be run here\n", stderr)
+                return 2
+            }
+            if options.emitObject {
+                let output = options.output ?? "\(plan.name).o"
+                try? FileManager.default.removeItem(atPath: output)
+                if objects.count == 1 {
+                    try FileManager.default.copyItem(atPath: object, toPath: output)
                     return report(0)
                 }
+                let linker = plan.target.triple.contains("apple")
+                    ? ["ld", "-r", "-arch", plan.target.triple.hasPrefix("arm64") ? "arm64" : "x86_64"]
+                    : ["ld.lld", "-r"]
+                return try spawn("/usr/bin/env", linker + objects + ["-o", output]) == 0 ? report(0) : 1
+            }
+            guard plan.main != nil else {
                 guard let entry = plan.entry else {
                     fputs("error[cli]: the image has no `entry`\n", stderr)
                     return 1
@@ -86,11 +140,27 @@ struct Build {
                 // A missing entry symbol is a warning to the linker.
                 var arguments = ["ld.lld", "--fatal-warnings", "-e", entry, "-o", options.output ?? plan.name]
                 if let script = plan.linkerScript { arguments += ["-T", script] }
-                let linked = try spawn("/usr/bin/env", arguments + [object] + plan.objects)
+                let linked = try spawn("/usr/bin/env", arguments + objects + plan.objects)
                 return linked == 0 ? report(0) : 1
             }
             let output = options.output ?? (run ? scratch.appendingPathComponent(plan.name).path : plan.name)
-            let linked = try spawn("/usr/bin/cc", ["-target", plan.target.triple, object] + plan.objects + ["-o", output])
+            var inputs = objects + plan.objects + plan.libraries.map { "-l\($0)" }
+            let linked: Int32
+            if plan.target.osName == "linux" {
+                // The system's C compiler cannot link for Linux here; `zig`
+                // brings a linker and a C library, where it is installed.
+                guard Self.isOnPath("zig") else {
+                    fputs("error[build]: linking for Linux needs `zig`, which is not on the PATH; `--emit-object` writes the object\n", stderr)
+                    return 1
+                }
+                if let script = plan.linkerScript { inputs += ["-T", script] }
+                // Every symbol is bound before the program starts (§13).
+                linked = try spawn(
+                    "/usr/bin/env",
+                    ["zig", "cc", "-target", "\(plan.target.archName)-linux-gnu", "-Wl,-z,now"] + inputs + ["-o", output])
+            } else {
+                linked = try spawn("/usr/bin/cc", ["-target", plan.target.triple] + inputs + ["-o", output])
+            }
             if linked != 0 { return report(1) }
             _ = report(0)
             if !run { return 0 }
@@ -100,6 +170,213 @@ struct Build {
             fputs("error[build]: \(error)\n", stderr)
             return 1
         }
+    }
+
+    private static func isOnPath(_ program: String) -> Bool {
+        (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").contains {
+            FileManager.default.isExecutableFile(atPath: "\($0)/\(program)")
+        }
+    }
+
+    /// `build --runtime-symbols`: the exact list for a target (§13).
+    private func listRuntimeSymbols() -> Int32 {
+        let name = options.target ?? "aarch64-macos"
+        var target = TargetConfig.known[name]
+        var noFloat = false
+        if let directory = options.package {
+            guard let graph = PackageGraph.load(
+                directory, features: options.build.features, options: options.build.options,
+                sources: sources, diagnostics: diagnostics), !diagnostics.hasErrors else { return report(1) }
+            target = graph.targets[name]
+            noFloat = graph.root.noFloat
+        }
+        guard let target else {
+            fail("`\(name)` is not a target that is known (§13.2)")
+            return report(1)
+        }
+        guard let list = RuntimeSymbols.list(for: target, noFloat: noFloat) else {
+            diagnostics.error(.unimplemented, "no program is built for `\(name)` yet")
+            return report(1)
+        }
+        for symbol in list { print(symbol) }
+        return 0
+    }
+
+    /// The object that defines what `objects` of the program load, if it loads
+    /// any; `nil` if the program is in error.
+    private func needs(
+        of generator: CodeGenerator, _ frames: FrameSizes, _ program: MIRProgram, _ plan: Plan, _ scratch: URL
+    ) throws -> [String]? {
+        var solver = StackNeeds(
+            summaries: generator.summaries, frames: frames.sizes, savedSize: generator.savedSize,
+            factor: Int(clamping: plan.stackFactor))
+        let found: [InstanceID: Need]
+        do {
+            found = try solver.solve()
+        } catch StackNeeds.Failure.recursion(let chain) {
+            let names = chain.map { readable(generator.summaries[$0]?.symbol ?? program.functions[$0].symbolName) }
+            diagnostics.error(
+                .suspendingRecursion, "suspending functions may not recurse: \(names.joined(separator: " → ")) (§12.7)",
+                at: generator.summaries[chain[0]]?.span)
+            return nil
+        } catch StackNeeds.Failure.noFrame(let name) {
+            fputs("internal error: no frame size was reported for `\(name)`\n", stderr)
+            return nil
+        }
+        guard checkBudgets(program, generator, solver, found) else { return nil }
+        if generator.needRequests.isEmpty { return [] }
+        let module = LLVMModuleContext(name: "\(plan.name).needs", targetTriple: plan.target.triple)
+        var needs: [(NeedSymbol, Int)] = []
+        for symbol in generator.needRequests.sorted(by: { ($0.instance, $0.term) < ($1.instance, $1.term) }) {
+            guard let need = found[symbol.instance] else {
+                fputs("internal error: no stack need for instance \(symbol.instance)\n", stderr)
+                return nil
+            }
+            needs.append((symbol, need[symbol.term]))
+        }
+        module.defineNeeds(needs)
+        let object = scratch.appendingPathComponent("\(plan.name).needs.o").path
+        try module.emitObject(to: object, targetTriple: plan.target.triple, cpu: plan.target.cpu ?? "generic", features: generator.targetFeatures)
+        return [object]
+    }
+
+    /// Writes what `audit --stack` lists (§9.1); false if the program is in error.
+    private func stackReport(
+        _ generator: CodeGenerator, _ frames: FrameSizes, _ program: MIRProgram, _ plan: Plan, _ scratch: URL
+    ) throws -> Bool {
+        var needs: [InstanceID: Need] = [:]
+        var solver = StackNeeds(
+            summaries: generator.summaries, frames: frames.sizes, savedSize: generator.savedSize,
+            factor: Int(clamping: plan.stackFactor))
+        if !generator.summaries.isEmpty {
+            // Which also reports recursion and what is over its budget.
+            guard try self.needs(of: generator, frames, program, plan, scratch) != nil else { return false }
+            needs = try solver.solve()
+        }
+        print("== stack ==")
+        print("(Depths leave out failed checks and the helpers the compiler calls.)")
+        // `nil` where it is not known: a call through a value, a foreign
+        // function or recursion.
+        var depths: [InstanceID: Int?] = [:]
+        var entered: Set<InstanceID> = []
+        func depth(_ id: InstanceID) -> Int? {
+            if let found = depths[id] { return found }
+            let function = program.functions[id]
+            guard !function.blocks.isEmpty, entered.insert(id).inserted else { return nil }
+            defer { entered.remove(id) }
+            var deepest = 0
+            var known = true
+            for block in function.blocks {
+                for (statement, _) in block.statements {
+                    var callee: InstanceID? = nil
+                    switch statement {
+                    case .call(let call, _):
+                        let operation = program.functions[call.callee].fiber
+                        if call.code != nil || operation == .resume { known = false }
+                        else if operation == nil { callee = call.callee }
+                    case .drop(let place):
+                        callee = generator.glue(place, in: function)
+                    default:
+                        break
+                    }
+                    if let callee {
+                        if let below = depth(callee) { deepest = max(deepest, below) } else { known = false }
+                    }
+                }
+            }
+            // A function that was inlined away has no frame of its own.
+            let made = known ? deepest + (frames.sizes[generator.symbol(of: id)] ?? 0) : nil
+            depths[id] = .some(made)
+            return made
+        }
+        for id in program.functions.indices where !program.functions[id].blocks.isEmpty {
+            let symbol = generator.symbol(of: id)
+            guard let frame = frames.sizes[symbol] else { continue }
+            if let need = needs[id] {
+                var line = "\(readable(symbol)): frame \(frame)"
+                if let counted = generator.summaries[id]?.floor, counted > frame { line += ", counted \(counted) (§12.7)" }
+                line += ", needs \(need.own)"
+                for (source, value) in need.sources.sorted(by: { $0.key < $1.key }) {
+                    line += ", or \(value) plus the need of suspending value \(source + 1)"
+                }
+                print(line)
+                print("    " + chain([.function(id)] + need.chain, program, generator, solver))
+            } else {
+                print("\(readable(symbol)): frame \(frame), depth \(depth(id).map { String($0) } ?? "unknown")")
+            }
+        }
+        return true
+    }
+
+    /// Whether every need fits the budget declared for it; each that does not is
+    /// an error that shows the chain responsible (§12.7).
+    private func checkBudgets(
+        _ program: MIRProgram, _ generator: CodeGenerator, _ solver: StackNeeds, _ found: [InstanceID: Need]
+    ) -> Bool {
+        var reported: Set<SourceSpan> = []
+        var instances: Set<InstanceID> = []
+        for check in program.budgets.sorted(by: { ($0.instance, $0.bytes) < ($1.instance, $1.bytes) }) {
+            guard let need = found[check.instance] else { continue }
+            let budget = solver.scaled(check.bytes)
+            // Each constant of it; what its callers pass in is theirs.
+            var worst = (bytes: need.own, chain: need.chain)
+            for (source, value) in need.sources.sorted(by: { $0.key < $1.key }) where value > worst.bytes {
+                worst = (value, need.sourceChains[source] ?? [])
+            }
+            guard worst.bytes > budget, instances.insert(check.instance).inserted,
+                  reported.insert(check.span).inserted else { continue }
+            diagnostics.error(
+                .stackBudget,
+                "a function needs \(worst.bytes) bytes of stack where its budget is \(budget): "
+                    + chain([.function(check.instance)] + worst.chain, program, generator, solver) + " (§12.7)",
+                at: check.span)
+        }
+        return reported.isEmpty
+    }
+
+    /// The functions of a chain with their frames, and the largest locals of
+    /// the one with the largest frame.
+    private func chain(
+        _ steps: [NeedStep], _ program: MIRProgram, _ generator: CodeGenerator, _ solver: StackNeeds
+    ) -> String {
+        var written: [String] = []
+        var largest: (frame: Int, instance: InstanceID)? = nil
+        for step in steps {
+            switch step {
+            case .budget(let bytes):
+                written.append("a budget of \(bytes)")
+            case .function(let id):
+                let frame = (try? solver.frame(id)) ?? 0
+                written.append("`\(readable(generator.summaries[id]?.symbol ?? program.functions[id].symbolName))` (frame \(frame))")
+                if frame > largest?.frame ?? -1 { largest = (frame, id) }
+            }
+        }
+        var out = written.joined(separator: " → ")
+        if let largest {
+            let locals = largestLocals(largest.instance, program, generator)
+            if !locals.isEmpty { out += "; its largest locals are \(locals)" }
+        }
+        return out
+    }
+
+    /// A symbol as a diagnostic shows it.
+    private func readable(_ symbol: String) -> String {
+        symbol.hasPrefix("_V") ? String(symbol.dropFirst(2)) : symbol
+    }
+
+    /// The largest of what a suspending function counts, with their sizes.
+    private func largestLocals(_ id: InstanceID, _ program: MIRProgram, _ generator: CodeGenerator) -> String {
+        var found: [(name: String, size: Int)] = []
+        for local in generator.summaries[id]?.counted ?? [] {
+            let info = program.functions[id].locals[local]
+            let size = generator.size(info.type.type)
+            guard size > 2 * 8 else { continue }
+            var name = "a temporary"
+            if case .binding(let written) = info.kind, !written.isEmpty { name = "`\(written)`" }
+            found.append((name, size))
+        }
+        return found.sorted { ($1.size, $0.name) < ($0.size, $1.name) }.prefix(3)
+            .map { "\($0.name) (\($0.size) bytes)" }.joined(separator: ", ")
     }
 
     /// The program's own status, or 128 plus the signal that ended it.
@@ -201,12 +478,9 @@ struct Build {
             fail("`\(name)` is not a target that is known (§13.2)")
             return nil
         }
-        guard target.osName == "macos" || target.osName == "freestanding" else {
-            fail("programs are built for the host and, as objects, without a system")
-            return nil
-        }
-        if let cpu = target.cpu {
-            diagnostics.error(.unimplemented, "code generation does not yet handle the `cpu` of a target (`\(cpu)`)", at: graph.root.span)
+        let hosted = ["aarch64", "x86_64"].contains(target.archName)
+        guard target.osName == "macos" || target.osName == "freestanding" || target.osName == "linux" && hosted else {
+            fail("programs are built for macOS, for `aarch64` and `x86_64` Linux, and without a system")
             return nil
         }
         let check = ManifestCheck(
@@ -234,6 +508,8 @@ struct Build {
             typed: typed, files: asts.map(\.fileID), main: main, target: target,
             panic: image.panic.flatMap(PanicChoice.init(rawValue:)), names: names, name: image.name,
             entry: image.entry, objects: image.objects.map { graph.root.config.root + "/" + $0 },
-            linkerScript: image.linkerScript.map { graph.root.config.root + "/" + $0 })
+            linkerScript: image.linkerScript.map { graph.root.config.root + "/" + $0 }, noFloat: graph.root.noFloat,
+            stackFactor: graph.root.stackFactors[options.build.profile] ?? 1,
+            optimize: graph.root.optimize[options.build.profile], libraries: image.cLibraries)
     }
 }

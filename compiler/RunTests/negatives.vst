@@ -1,0 +1,21 @@
+module negatives
+
+// Negative constants of types narrower than a word, stored side by side.
+func main() -> Int32 {
+    let a: [3]Int32 = [-9, 40, 77]
+    if a[0] != -9 || a[1] != 40 || a[2] != 77 { return 1 }
+    let b: [4]Int8 = [-1, 2, -3, 4]
+    if b[0] != -1 || b[1] != 2 || b[2] != -3 || b[3] != 4 { return 2 }
+    let c: (Int16, Int16, Int16, Int16) = (-2, 5, -6, 7)
+    let (p, q, r, s) = c
+    if p != -2 || q != 5 || r != -6 || s != 7 { return 3 }
+    let wide: Int128 = -5
+    let five: Int128 = 5
+    if wide + five != 0 { return 4 }
+    let least = Int128.min
+    let one: Int128 = -1
+    if least.addingSaturating(one) != least || Int128.max &+ 1 != least { return 5 }
+    let quotient = least.toChecked[Int64]()
+    if quotient != nil { return 6 }
+    return 0
+}

@@ -1,0 +1,132 @@
+// stdout: 1
+// stdout: 2
+// stdout: 1
+// stdout: 1
+// stdout: 1
+module fiber_migrate
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+/// A stack with room below it, to see how much of it is used.
+@noinit @repr(align(16)) static MEMORY: [20000]UInt64
+
+/// Fills the memory, so that what a fiber writes shows.
+func paint() {
+    // Safety: the static is this program's alone.
+    with RawMemory {
+        let words = addr(MEMORY[0])
+        for i in 0..<20000 { words.offset(by: i).store(0x5a5a5a5a5a5a5a5a) }
+    }
+}
+
+/// Where a fiber's stack of the tests starts.
+func stack() -> MutPtr[UInt8] {
+    // Safety: room for 4 KiB below and for the fiber above.
+    with RawMemory { addr(MEMORY[512]).cast[UInt8]() }
+}
+
+/// Whether nothing was written below the stack, nor into its reserve of 512
+/// bytes (§12.7).
+func intact() -> Bool {
+    var same = true
+    // Safety: the static is this program's alone.
+    with RawMemory {
+        let words = addr(MEMORY[0])
+        for i in 0..<576 { if words.offset(by: i).load() != 0x5a5a5a5a5a5a5a5a { same = false } }
+    }
+    same
+}
+
+
+/// Resumes until the body returns, and gives the number of resumes.
+func drive(_ first: sink Fiber) -> Int {
+    var next: Fiber? = first
+    var count = 0
+    while let fiber = sink next.take() {
+        // Safety: the stack is larger than the body needs.
+        with RawMemory { next = fiber.resume() }
+        count += 1
+    }
+    count
+}
+
+@extern("C") func pthread_create(_ thread: MutPtr[UInt], _ attributes: UInt, _ body: @extern("C") fn(MutPtr[UInt8]) -> UInt, _ argument: MutPtr[UInt8]) using Extern -> Int32
+@extern("C") func pthread_join(_ thread: UInt, _ result: UInt) using Extern -> Int32
+
+@thread_local static ME: RawCell[Int] = RawCell(0)
+
+@noinit static SLOT: [1]UInt64
+@noinit static THREAD: UInt
+
+func set(_ n: Int) {
+    ME.access({ cell =>
+        // Safety: this thread's own cell.
+        with RawMemory { cell.ptr().store(n) }
+    })
+}
+
+func get() -> Int {
+    ME.access({ cell =>
+        // Safety: as above.
+        with RawMemory { cell.ptr().load() }
+    })
+}
+
+/// Reads its thread's cell from a fiber, on whichever thread it then runs.
+func body() using Suspend {
+    line(ME.access({ cell =>
+        // Safety: as above.
+        with RawMemory { cell.ptr().load() }
+    }))
+    Fiber.pause()
+    line(ME.access({ cell =>
+        // Safety: as above.
+        with RawMemory { cell.ptr().load() }
+    }))
+}
+
+/// The second thread: it resumes the fiber that the first one started.
+@extern("C") func other(_ argument: MutPtr[UInt8]) -> UInt {
+    set(2)
+    // Safety: the first thread put the fiber there and waits for this one.
+    with RawMemory {
+        let fiber = addr(SLOT[0]).cast[Fiber]().take()
+        var rest: Fiber? = fiber.resume()
+        while let more = sink rest.take() { rest = more.resume() }
+        line(1)
+    }
+    0
+}
+
+func main() {
+    paint()
+    set(1)
+    // Safety: the stack is larger than the body needs, the slot holds one fiber
+    // at a time, and the threads run one after the other.
+    with RawMemory, Extern {
+        let made = Fiber.start(stack(), { body() })
+        if let again = sink made.resume() {
+            addr(SLOT[0]).cast[Fiber]().initialize(again)
+        }
+        _ = pthread_create(addr(THREAD), 0, other, stack())
+        _ = pthread_join(addr(THREAD).load(), 0)
+    }
+    line(if get() == 1 { 1 } else { 0 })
+    line(if intact() { 1 } else { 0 })
+}

@@ -1,0 +1,130 @@
+// stdout: 1
+// stdout: 2
+// stdout: 3
+// stdout: 4
+// stdout: 5
+// stdout: 6 7 8.5 9 end
+// stdout: 901
+// stdout: 1
+// stdout: 1
+module fiber_abi
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+/// A stack with room below it, to see how much of it is used.
+@noinit @repr(align(16)) static MEMORY: [20000]UInt64
+
+/// Fills the memory, so that what a fiber writes shows.
+func paint() {
+    // Safety: the static is this program's alone.
+    with RawMemory {
+        let words = addr(MEMORY[0])
+        for i in 0..<20000 { words.offset(by: i).store(0x5a5a5a5a5a5a5a5a) }
+    }
+}
+
+/// Where a fiber's stack of the tests starts.
+func stack() -> MutPtr[UInt8] {
+    // Safety: room for 4 KiB below and for the fiber above.
+    with RawMemory { addr(MEMORY[512]).cast[UInt8]() }
+}
+
+/// Whether nothing was written below the stack, nor into its reserve of 512
+/// bytes (§12.7).
+func intact() -> Bool {
+    var same = true
+    // Safety: the static is this program's alone.
+    with RawMemory {
+        let words = addr(MEMORY[0])
+        for i in 0..<576 { if words.offset(by: i).load() != 0x5a5a5a5a5a5a5a5a { same = false } }
+    }
+    same
+}
+
+
+/// Resumes until the body returns, and gives the number of resumes.
+func drive(_ first: sink Fiber) -> Int {
+    var next: Fiber? = first
+    var count = 0
+    while let fiber = sink next.take() {
+        // Safety: the stack is larger than the body needs.
+        with RawMemory { next = fiber.resume() }
+        count += 1
+    }
+    count
+}
+
+@extern("C") func printf(_ format: Ptr[UInt8], ...) -> Int32
+@extern("C") func fflush(_ stream: UInt) -> Int32
+
+static FORMAT: [20]UInt8 = [37, 100, 32, 37, 108, 100, 32, 37, 46, 49, 102, 32, 37, 100, 32, 101, 110, 100, 10, 0]
+
+struct Big { let a: Int; let b: Int; let c: Int; let d: Int }
+struct Owner { let n: Int
+    deinit { line(self.n) }
+}
+
+func ten(_ a: Int, _ b: Int, _ c: Int, _ d: Int, _ e: Int, _ f: Int, _ g: Int, _ h: Int, _ i: Int, _ j: Int) -> Int {
+    a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i + 10 * j
+}
+
+func mixed(_ x: Float64, _ a: Int, _ y: Float32, _ z: Float64) -> Float64 {
+    x + a.to[Float64]() + y.to[Float64]() + z
+}
+
+func big(_ n: Int) -> Big { Big(a: n, b: n + 1, c: n + 2, d: n + 3) }
+
+/// Suspending, with more arguments than there are registers.
+func wide(_ a: Int, _ b: Int, _ c: Int, _ d: Int, _ e: Int, _ f: Int, _ g: Int, _ h: Int, _ i: Int, _ j: Int, _ v: Big) using Suspend -> Big {
+    Fiber.pause()
+    Big(a: v.a + a, b: v.b + b, c: v.c + i, d: v.d + j)
+}
+
+func body() using Suspend {
+    let owner = Owner(n: 901)
+    line(if ten(1, 2, 3, 4, 5, 6, 7, 8, 9, 10) == 385 { 1 } else { 0 })
+    line(if mixed(0.5, 2, 3.25, 4.0) == 9.75 { 2 } else { 0 })
+    let made = big(10)
+    line(if made.d == 13 { 3 } else { 0 })
+    let back = wide(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, made)
+    line(if back.a == 11 && back.b == 13 && back.c == 21 && back.d == 23 { 4 } else { 0 })
+    let one: Float64 = 5.5
+    line(if one % 2.0 == 1.5 { 5 } else { 0 })
+    let six: Int32 = 6
+    let seven = 7
+    let real: Float64 = 8.5
+    let nine: Int32 = 9
+    // Safety: the format is a NUL-terminated constant with arguments to match.
+    with RawMemory, Extern {
+        _ = printf(addr(FORMAT[0]), six, seven, real, nine)
+        _ = fflush(0)
+    }
+}
+
+func main() {
+    paint()
+    // Safety: the stack is larger than the body needs.
+    with RawMemory {
+        let made = Fiber.start(stack(), { body() })
+        // What C buffers comes out in order.
+        let count = drive(made)
+        line(if count == 2 { 1 } else { 0 })
+    }
+    line(if intact() { 1 } else { 0 })
+}

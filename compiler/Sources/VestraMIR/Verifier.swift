@@ -50,7 +50,7 @@ public struct MIRVerifier {
                     if case .addressOf(let q) = r { places.append(q) }
                     switch r {
                     case .volatileLoad(let q), .loadUnaligned(let q), .discriminant(let q), .spanData(let q), .length(let q), .makeView(let q, _),
-                         .makeDyn(let q, _), .makeFunction(_, .place(let q)), .makeFunction(_, .moved(let q)):
+                         .makeDyn(let q, _), .makeFunction(_, .place(let q), _), .makeFunction(_, .moved(let q), _):
                         places.append(q)
                     case .textOrder(let a, let b):
                         places += [a, b]
@@ -102,6 +102,21 @@ public struct MIRVerifier {
             }
         }
 
+        // 9. What suspends is called only where the function itself does, and
+        // such a function has no `asm` (docs/10-fibers.md §8).
+        if let record = f.suspendLocal, !f.parameters.contains(where: { $0.local == record }) { fail(9, "a `Suspend` word that is no parameter") }
+        for block in f.blocks {
+            for (statement, _) in block.statements {
+                if case .asm = statement, f.suspendLocal != nil { fail(9, "`asm` in a suspending function") }
+                guard case .call(let call, _) = statement, f.suspendLocal == nil else { continue }
+                let callee = program.functions[call.callee]
+                if callee.fiber == .pause || callee.fiber == .stackAddress
+                    || (callee.fiber == nil && callee.suspendLocal != nil) {
+                    fail(9, "a suspending call of `\(callee.symbolName)` from a function that does not suspend")
+                }
+            }
+        }
+
         // 7. `drop` is never of a `linear` value.
         for block in f.blocks {
             for (statement, _) in block.statements {
@@ -129,6 +144,9 @@ public struct MIRVerifier {
                 }
             }
         }
+
+        // 10. Nothing is read once its storage has ended.
+        for local in readAfterEnd(f) { fail(10, "_\(local) is read after its storage has ended") }
 
         // 4, 5, 6: initialization.
         let tree = MoveTree(function: f, properties: properties)
@@ -172,7 +190,7 @@ public struct MIRVerifier {
                     if case .addressOf(let q) = r, q.path.isEmpty == false { read(q) }
                     switch r {
                     case .discriminant(let q), .spanData(let q), .length(let q), .makeView(let q, _), .makeDyn(let q, _),
-                         .makeFunction(_, .place(let q)): read(q)
+                         .makeFunction(_, .place(let q), _): read(q)
                     case .textOrder(let a, let b): read(a); read(b)
                     default: break
                     }
@@ -224,13 +242,64 @@ public struct MIRVerifier {
         return found
     }
 
-    private func isConcrete(_ type: TypeID) -> Bool {
+    /// The locals that may be read after `scopeEnd` and before a whole write.
+    private func readAfterEnd(_ f: MIRFunction) -> [LocalID] {
+        var bad: Set<LocalID> = []
+        var entry = [Set<LocalID>?](repeating: nil, count: f.blocks.count)
+        entry[0] = []
+        var work: [BlockID] = [0]
+        while let id = work.popLast() {
+            var ended = entry[id]!
+            func read(_ places: [MIRPlace]) {
+                for place in places { bad.formUnion(ended.intersection(FrameStorage.locals(place))) }
+            }
+            /// A write of all of a local's own storage gives it back.
+            func write(_ place: MIRPlace) {
+                if place.isLocal { ended.remove(place.localID) } else { read([place]) }
+            }
+            for (statement, _) in f.blocks[id].statements {
+                read(statement.operands.compactMap(\.place))
+                switch statement {
+                case .assign(let p, let r): read(r.places); write(p)
+                case .call(let call, let destination):
+                    read([call.value].compactMap { $0 })
+                    if let destination { write(destination) }
+                case .drop(let p), .dissolve(let p), .forget(let p): read([p])
+                case .volatileStore(let p, _), .storeUnaligned(let p, _): write(p)
+                case .atomic(let a):
+                    read([a.place])
+                    if let p = a.destination { write(p) }
+                case .asm(let a): a.outputs.forEach(write)
+                case .scopeEnd(let locals): ended.formUnion(locals)
+                case .fence: break
+                }
+            }
+            read(f.blocks[id].terminator.operands.compactMap(\.place))
+            for next in f.blocks[id].terminator.successors {
+                let merged = entry[next]?.union(ended) ?? ended
+                if merged != entry[next] {
+                    entry[next] = merged
+                    work.append(next)
+                }
+            }
+        }
+        return bad.sorted()
+    }
+
+    func isConcrete(_ type: TypeID) -> Bool {
         switch properties.types[type] {
         case .error, .typeParam, .assocType, .someBound, .intLiteral, .floatLiteral, .metatype, .module: return false
         case .nominal(_, let args): return args.allSatisfy { if case .type(let t) = $0 { return isConcrete(t) }; return true }
         case .tuple(let elements): return elements.allSatisfy { isConcrete($0) }
         case .optional(let inner), .array(let inner, _): return isConcrete(inner)
         case .errorSet(let members): return members.allSatisfy { isConcrete($0) }
+        // A row parameter is an entry whose capability is its type parameter.
+        case .function(_, _, _, _, let params, let row, let thrown, let result):
+            return params.allSatisfy { isConcrete($0.type) } && row.allSatisfy { isConcrete($0.cap) }
+                && thrown.map(isConcrete) != false && isConcrete(result)
+        case .closure:
+            guard let info = properties.types.closureInfo(type) else { return true }
+            return isConcrete(info.signature) && info.captures.allSatisfy { isConcrete($0.type) }
         default: return true
         }
     }

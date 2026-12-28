@@ -1,0 +1,78 @@
+// stdout: 7AA
+// stdout: 1
+module fiber_budgets
+
+@extern("C") func putchar(_ c: Int32) -> Int32
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+protocol Store: Shareable { @stack(max: 512) func save() using Suspend -> Int }
+struct Disk {}
+extension Disk: Store {
+    func save() using Suspend -> Int {
+        Fiber.pause()
+        7
+    }
+}
+
+/// A stack with room below it, to see how much of it is used.
+@noinit @repr(align(16)) static MEMORY: [20000]UInt64
+
+/// Fills the memory, so that what a fiber writes shows.
+func paint() {
+    // Safety: the static is this program's alone.
+    with RawMemory {
+        let words = addr(MEMORY[0])
+        for i in 0..<20000 { words.offset(by: i).store(0x5a5a5a5a5a5a5a5a) }
+    }
+}
+
+/// Where a fiber's stack of the tests starts.
+func stack() -> MutPtr[UInt8] {
+    // Safety: room for 4 KiB below and for the fiber above.
+    with RawMemory { addr(MEMORY[512]).cast[UInt8]() }
+}
+
+/// Whether nothing was written below the stack, nor into its reserve of 512
+/// bytes (§12.7).
+func intact() -> Bool {
+    var same = true
+    // Safety: the static is this program's alone.
+    with RawMemory {
+        let words = addr(MEMORY[0])
+        for i in 0..<576 { if words.offset(by: i).load() != 0x5a5a5a5a5a5a5a5a { same = false } }
+    }
+    same
+}
+
+func go(_ s: dyn Store) using Suspend { put(48 + s.save()) }
+
+func named() using Suspend { Fiber.pause(); put(65) }
+
+func through(_ f: @stack(max: 512) fn() using Suspend -> Unit) using Suspend { f() }
+
+func as_value(_ f: nonescaping () using Suspend -> Unit) using Suspend { f() }
+
+func run(_ body: sink nonescaping linear () using Suspend -> Unit) -> Int {
+    let size = stackSize(of: body)
+    // Safety: the static is this program's alone, and the fiber ends here.
+    with RawMemory {
+        var next: Fiber? = Fiber.startBorrowed(stack(), body)
+        while let fiber = sink next.take() { next = fiber.resume() }
+    }
+    size
+}
+
+func main() {
+    paint()
+    let disk = Disk()
+    let f: @stack(max: 512) fn() using Suspend -> Unit = named
+    _ = run({ go(disk) })
+    _ = run({ through(f) })
+    _ = run({ as_value(f) })
+    put(10)
+    put(if intact() { 49 } else { 48 })
+    put(10)
+}

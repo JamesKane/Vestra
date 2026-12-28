@@ -16,10 +16,17 @@ extension FunctionBuilder {
             if let target { return concrete(target) }
             return types.intern(.primitive(found == types.intLiteralType ? .int : .float64))
         }
+        // A literal passed to a `nonescaping` parameter is recorded with the
+        // parameter's type as the callee writes it, over its own row and types:
+        // what it is here is what the call expects, whose size counts (§12.7).
+        if case .closure = ast.arena[expr].kind, let expected = expectedTypes[expr],
+           types.closureInfo(concrete(found)) == nil {
+            return expected
+        }
         return concrete(found)
     }
 
-    private func primitive(_ type: TypeID) -> PrimitiveKind? {
+    func primitive(_ type: TypeID) -> PrimitiveKind? {
         if case .primitive(let p) = types[type] { return p }
         return nil
     }
@@ -32,7 +39,8 @@ extension FunctionBuilder {
 
     /// The type a value has once it is wrapped.
     private func wrappedType(of expr: ExprID) throws -> TypeID {
-        if isConverted(expr) { return concrete(program.lowering.conversions[file]![expr]!.target) }
+        // As `lowerConverted` makes it: what the call expects, where it says.
+        if isConverted(expr) { return expectedTypes[expr] ?? concrete(program.lowering.conversions[file]![expr]!.target) }
         var result = type(of: expr)
         for _ in 0..<(try wraps(expr)) { result = types.optional(result) }
         return result
@@ -89,6 +97,7 @@ extension FunctionBuilder {
             guard let inner = try lazyPlace(value) else { return nil }
             return { b in try b.unwrap(try inner(&b), node.span) }
         case .bracketApply(let base, let args):
+            if let found = try reflectedPlace(base, args, node.span) { return found }
             return try element(base, args, node.span)
         default:
             return nil
@@ -143,7 +152,8 @@ extension FunctionBuilder {
         switch node.kind {
         case .intLiteral(let text):
             if let p = primitive(type), p == .float32 || p == .float64 {
-                return .float(Double(text.filter { $0 != "_" }) ?? 0, type)
+                guard let value = floatValue(text, p) else { throw Unlowered(span: node.span, what: "this literal") }
+                return .float(value, type)
             }
             guard let value = integer(text) else { throw Unlowered(span: node.span, what: "integers of more than 64 bits") }
             return .int(value, type)
@@ -151,7 +161,7 @@ extension FunctionBuilder {
             guard let byte = bytes(of: text, quote: "'").first else { throw Unlowered(span: node.span, what: "this literal") }
             return .int(UInt64(byte), type)
         case .floatLiteral(let text):
-            guard let value = Double(text.filter { $0 != "_" }) else { throw Unlowered(span: node.span, what: "this literal") }
+            guard let value = floatValue(text, primitive(type)) else { throw Unlowered(span: node.span, what: "this literal") }
             return .float(value, type)
         case .boolLiteral(let value):
             return .bool(value)
@@ -172,6 +182,16 @@ extension FunctionBuilder {
         }
     }
 
+    /// A literal's value, rounded once, to the precision it is held in.
+    func floatValue(_ text: String, _ kind: PrimitiveKind?) -> Double? {
+        let digits = text.filter { $0 != "_" }
+        // An integer in another base, which `Double` does not read.
+        if ["0x", "0o", "0b"].contains(where: digits.hasPrefix), let whole = integer(digits) {
+            return kind == .float32 ? Double(Float(whole)) : Double(whole)
+        }
+        return kind == .float32 ? Float(digits).map(Double.init) : Double(digits)
+    }
+
     private func integer(_ text: String) -> UInt64? {
         let digits = text.filter { $0 != "_" }
         for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] where digits.hasPrefix(prefix) {
@@ -181,7 +201,7 @@ extension FunctionBuilder {
     }
 
     /// The bytes of a literal as written, with its escapes.
-    private func bytes(of text: String, quote: Character) -> [UInt8] {
+    func bytes(of text: String, quote: Character) -> [UInt8] {
         var body = Substring(text)
         if body.first == "b" { body = body.dropFirst() }
         if body.first == quote { body = body.dropFirst() }
@@ -300,6 +320,8 @@ extension FunctionBuilder {
         }
         switch node.kind {
         case .ident, .selfLower, .member:
+            if case .member(let base, let name) = node.kind,
+               try lowerFieldFact(base, name, into: destination, span) { return }
             if let place = try place(of: expr) {
                 if destination != nil { store(.use(consumption(place)), &self) }
                 return
@@ -383,9 +405,11 @@ extension FunctionBuilder {
         case .closure:
             try lowerClosureLiteral(expr, into: destination)
 
-        // Run when the instance was checked (§10); nothing is left to do.
         case .comptimeBlock:
-            break
+            try lowerComptimeValue(expr, into: destination)
+
+        case .comptimeExpr(let inner):
+            if !(try lowerComptimeChoice(inner, into: destination)) { try lowerComptimeValue(expr, into: destination) }
 
         case .copy(let inner):
             if let place = try place(of: inner) {
@@ -409,6 +433,7 @@ extension FunctionBuilder {
             try lowerBinary(op, lhs, rhs, into: destination, span)
 
         case .if(let condition, let thenBlock, let elseBranch):
+            if try lowerFieldChoice(expr, into: destination) { return }
             guard case .expr(let test) = condition else {
                 guard case .let(let pattern, let isSink, let scrutinee) = condition else { return }
                 try lowerIfLet(pattern, isSink: isSink, scrutinee, then: thenBlock, else: elseBranch, into: destination, span)
@@ -429,6 +454,7 @@ extension FunctionBuilder {
             go(to: after)
 
         case .match(let isSink, let scrutinee, let arms):
+            if try lowerFieldChoice(expr, into: destination) { return }
             try scoped(block: false, span) {
                 try $0.lowerMatch(expr, isSink: isSink, scrutinee: scrutinee, arms: arms, into: destination, span: span)
             }
@@ -488,12 +514,39 @@ extension FunctionBuilder {
         let type = type(of: expr)
         var symbol: SymbolID? = nil
         switch program.lowering.members[file]?[expr] {
+        // What a type takes, which the instance settles (§10).
+        case .builtin(.size), .builtin(.alignment):
+            guard case .member(let base, let name) = node.kind, let written = program.lowering.namedTypes[file]?[base],
+                  let layout = properties.layout.layout(of: concrete(written)) else { break }
+            let value = UInt64(name == "size" ? layout.size : layout.alignment)
+            if let destination { emit(.assign(destination, .use(.constant(.int(value, type)))), node.span) }
+            return
         case .enumCase(_, let index):
             if let destination { emit(.assign(destination, .aggregate(type, case: index, [])), node.span) }
             return
         case .builtin(.max), .builtin(.min):
             guard types.isInteger(type), case .member(_, let which) = node.kind else { break }
             let bits = properties.size(type) * 8
+            // A `Constant` holds 64 bits: the ends of a wider type are computed.
+            if bits > 64 {
+                let signed = trapRules.isSigned(type)
+                if let destination {
+                    if signed && which == "min" {
+                        emit(.assign(destination, .binary(
+                            .shl, .constant(.int(1, type)), .constant(.int(UInt64(bits - 1), type)), mode: .wrapping)), node.span)
+                    } else if signed {
+                        let least = scratch(type, node.span)
+                        emit(.assign(.local(least), .binary(
+                            .shl, .constant(.int(1, type)), .constant(.int(UInt64(bits - 1), type)), mode: .wrapping)), node.span)
+                        emit(.assign(destination, .unary(.bitNot, .copy(.local(least)))), node.span)
+                    } else if which == "max" {
+                        emit(.assign(destination, .unary(.bitNot, .constant(.int(0, type)))), node.span)
+                    } else {
+                        emit(.assign(destination, .use(.constant(.int(0, type)))), node.span)
+                    }
+                }
+                return
+            }
             let most = UInt64.max >> (64 - bits + (trapRules.isSigned(type) ? 1 : 0))
             let value = which == "max" ? most : trapRules.isSigned(type) ? ~most : 0
             if let destination { emit(.assign(destination, .use(.constant(.int(value, type)))), node.span) }
@@ -528,23 +581,7 @@ extension FunctionBuilder {
             return
         }
         if let symbol, case .const = symbols[symbol], let value = lowering.evaluator.evaluateConst(symID: symbol) {
-            let constant: Constant?
-            switch value {
-            case .int(let v) where v.hi == 0 || v.hi == UInt64.max && types.isInteger(type): constant = .int(v.lo, type)
-            case .bool(let v): constant = .bool(v)
-            case .float32(let v): constant = .float(Double(Float(bitPattern: v)), type)
-            case .float64(let v): constant = .float(Double(bitPattern: v), type)
-            default: constant = nil
-            }
-            if let constant, constant != .unit {
-                if let destination { emit(.assign(destination, .use(.constant(constant))), node.span) }
-                return
-            }
-            // Each use is a fresh copy of the value (§4.3).
-            let id = try lowering.constantStorage(symbol, type, value, span: node.span)
-            let address = newLocal(.address(type, writable: false), .temporary, node.span)
-            emit(.assign(.local(address), .staticAddress(id)), node.span)
-            if let destination { emit(.assign(destination, .use(consumption(MIRPlace(.pointee(address))))), node.span) }
+            try store(value, of: type, as: symbol, into: destination, node.span)
             return
         }
         throw Unlowered(span: node.span, what: "this name")
@@ -577,22 +614,33 @@ extension FunctionBuilder {
                 emit(.assign(.local(zero), .binary(.eq, b, .constant(.int(0, type)), mode: .wrapping)), span)
                 try check(.use(.copy(.local(zero))), expected: false, .divideByZero, span)
                 if signed {
+                    // Negation overflows for the least value alone, whatever the width.
                     let least = scratch(types.boolType, span), minusOne = scratch(types.boolType, span)
-                    let minimum = UInt64(bitPattern: width == 64 ? Int64.min : -(Int64(1) << (width - 1)))
-                    emit(.assign(.local(least), .binary(.eq, a, .constant(.int(minimum, type)), mode: .wrapping)), span)
+                    emit(.assign(.local(least), .overflows(.sub, .constant(.int(0, type)), a)), span)
                     emit(.assign(.local(minusOne), .binary(.eq, b, .constant(.int(UInt64.max, type)), mode: .wrapping)), span)
                     try check(.binary(.bitAnd, .copy(.local(least)), .copy(.local(minusOne)), mode: .wrapping), expected: false, .overflow, span)
                 }
             case .shl, .shr:
                 guard !trapRules.cannotTrap(op, by: operand, of: type) else { break }
-                // A negative amount is a large unsigned one.
-                let word = types.intern(.primitive(.uint64))
+                // A negative amount is a large unsigned one. The amount may
+                // have 128 bits, so none are dropped before the test.
+                let word = types.intern(.primitive(.uint128))
                 let amount = scratch(word, span)
                 emit(.assign(.local(amount), .convert(b, word, saturating: false)), span)
                 try check(.binary(.lt, .copy(.local(amount)), .constant(.int(UInt64(width), word)), mode: .wrapping), expected: true, .shiftRange, span)
             default:
                 break
             }
+        }
+        if case .array(let lane, _) = types[type] {
+            if (op == .div || op == .rem) && types.isInteger(lane) {
+                try check(.lanes(.anyZeroDivisor, [b]), expected: false, .divideByZero, span)
+                if trapRules.isSigned(lane) {
+                    try check(.lanes(.anyDivisionOverflow, [a, b]), expected: false, .overflow, span)
+                }
+            }
+            emit(.assign(destination, .lanes(.binary(op), [a, b])), span)
+            return
         }
         emit(.assign(destination, .binary(op, a, b, mode: .wrapping)), span)
     }
@@ -647,6 +695,13 @@ extension FunctionBuilder {
             }
             return
         }
+        if case .array = types[type], !compares {
+            let a = try operand(lhs), b = try operand(rhs)
+            let result = scratch(type, span)
+            try arithmetic(op, a, b, operand: rhs, type: type, into: .local(result), span)
+            if let destination { emit(.assign(destination, .use(.copy(.local(result)))), span) }
+            return
+        }
         guard let kind = primitive(type), kind != .str, kind != .strConst else {
             if case .nominal(let sym, _) = types[type], sym == symbols.ptrSym || sym == symbols.mutPtrSym {} else {
                 throw Unlowered(span: span, what: "operators on this type")
@@ -661,7 +716,12 @@ extension FunctionBuilder {
         default:
             break
         }
-        let a = try operand(lhs), b = try operand(rhs)
+        // The checker leaves an integer literal beside a float literal an `Int`.
+        func adopted(_ operand: Operand) -> Operand {
+            guard types.isFloat(type), case .constant(.int(let v, _)) = operand else { return operand }
+            return .constant(.float(Double(Int64(bitPattern: v)), type))
+        }
+        let a = adopted(try operand(lhs)), b = adopted(try operand(rhs))
         let result = scratch(self.type(ofResultOf: op, type), span)
         try arithmetic(op, a, b, operand: rhs, type: type, into: .local(result), span)
         if let destination { emit(.assign(destination, .use(.copy(.local(result)))), span) }
@@ -704,6 +764,7 @@ extension FunctionBuilder {
 
     private mutating func lowerCall(_ expr: ExprID, callee: ExprID, args: [CallArg], into destination: MIRPlace?) throws {
         let span = ast.arena[expr].span
+        if try lowerMake(callee, args, into: destination) { return }
         guard let info = program.lowering.calls[file]?[callee] else { throw Unlowered(span: span, what: "this call") }
         var named = callee
         if case .bracketApply(let inner, _) = ast.arena[callee].kind { named = inner }
@@ -731,7 +792,6 @@ extension FunctionBuilder {
             // `Atomic(v)` and `RawCell(v)` have the layout of `v` (§12.1).
             if case .nominal(let sym, let typeArgs) = types[built], sym == symbols.atomicSym || sym == symbols.rawCellSym,
                case .type(let element)? = typeArgs.first, args.count == 1 {
-                if properties.needsDrop(element) { throw Unlowered(span: span, what: "a `RawCell` of a value with a `deinit`") }
                 let value = try consume(args[0].expr)
                 if let destination { emit(.assign(destination, .reinterpret(value, built)), span) }
                 return
@@ -772,15 +832,34 @@ extension FunctionBuilder {
                 try lowerFence(function.name, args: args, span)
                 return
             }
+            if function.isBuiltin && function.name == "select" && args.count == 3 {
+                try lowerSelect(expr, args: args, into: destination)
+                return
+            }
             if function.isBuiltin && function.name == "mapError", case .member(let base, _) = ast.arena[named].kind {
                 try lowerMapError(expr, base: base, args: args, into: destination)
                 return
             }
+            if let variable = program.threadLocalAccessors[symbol] {
+                try lowerThreadAccess(variable, symbol, function, info, expr, args: args, into: destination)
+                return
+            }
+            if function.isBuiltin,
+               try lowerFiber(expr, function, named: named, args: args, into: destination) { return }
             if function.isBuiltin { throw Unlowered(span: span, what: "`\(function.name)`") }
             var base: ExprID? = nil
             if case .member(let found, _) = ast.arena[named].kind { base = found }
             if let base, try lowerDynamicCall(expr, symbol, function, info, base: base, args: args, into: destination) { return }
-            let target = try resolve(symbol, function, info, base: base, span)
+            var target = try resolve(symbol, function, info, base: base, span)
+            // Each `some` of a parameter is what the argument is (§7.3).
+            if case .func(let taken) = symbols[target.symbol] {
+                for (index, source) in info.parameters.enumerated() where index < taken.params.count {
+                    guard case .written(let position) = source else { continue }
+                    lowering.bindSomes(
+                        taken.params[index].type, to: concrete(type(of: args[position].expr)), parameter: index,
+                        into: &target.arguments)
+                }
+            }
             guard case .func(let chosen) = symbols[target.symbol] else { throw Unlowered(span: span, what: "this call") }
             let id = lowering.instance(.function(target.symbol, target.arguments), span: chosen.span)
             let header = lowering.out.functions[id]
@@ -789,7 +868,7 @@ extension FunctionBuilder {
             // The capabilities follow the declared parameters, as the header has them.
             let row = lowering.passed(lowering.substitutedRow(chosen.capabilities, target.arguments))
             parameters = parameters.dropLast(row.count)
-            if let receiver = lowering.receiver(of: chosen) {
+            if let receiver = lowering.receiver(of: chosen, target.symbol) {
                 guard let base else { throw Unlowered(span: span, what: "this receiver") }
                 let parameter = parameters.removeFirst()
                 operands.append(try argument(base, mode: receiver.mode, byPointer: parameter.byPointer))
@@ -929,8 +1008,21 @@ extension FunctionBuilder {
         if try lowerPointerBuiltin(member, expr, named: named, args: args, into: destination) { return }
         guard case .member(let base, _) = ast.arena[named].kind else { throw Unlowered(span: span, what: "`\(member.rawValue)`") }
         if try lowerViewBuiltin(member, expr, base: base, args: args, into: destination) { return }
+        if try lowerNumericBuiltin(member, expr, base: base, args: args, into: destination) { return }
+        // `cell.ptr()` is where the cell itself is (§12.1).
+        if member == .ptr, case .nominal(let sym, _) = types[type(of: base)], sym == symbols.rawCellSym {
+            let held = try materialize(base)
+            if let destination { emit(.assign(destination, .addressOf(held)), span) }
+            return
+        }
         let source = type(of: base)
         let target = type(of: expr)
+        // And `unwrap` gives back the value it has the layout of.
+        if member == .unwrap, case .nominal(let sym, _) = types[source], sym == symbols.rawCellSym {
+            let value = try consume(base)
+            if let destination { emit(.assign(destination, .reinterpret(value, target)), span) }
+            return
+        }
         func store(_ rvalue: Rvalue, _ builder: inout FunctionBuilder) {
             if let destination { builder.emit(.assign(destination, rvalue), span) }
         }

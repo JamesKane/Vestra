@@ -15,6 +15,8 @@ struct Image {
     var linkerScript: String? = nil
     var panic: String? = nil
     var usesLibraries = false
+    /// The C libraries it is loaded with, in the order to be searched (§13).
+    var cLibraries: [String] = []
     var span: SourceSpan
 }
 
@@ -36,6 +38,8 @@ struct Package {
     var noFloat = false
     /// What a profile multiplies every stack budget by (§12.7).
     var stackFactors: [String: UInt64] = [:]
+    /// The `optimize` of each profile that says.
+    var optimize: [String: String] = [:]
     var span: SourceSpan
 }
 
@@ -236,6 +240,7 @@ private struct ManifestReader {
             if let p = read.panic, !["abort", "hang", "reset"].contains(p) { error("`panic` is \"abort\", \"hang\" or \"reset\"", offset) }
             for key in ["exports", "copies"] { _ = strings(image[key], "`\(key)`") }
             for key in ["uses", "c-libraries"] where !strings(image[key], "`\(key)`").isEmpty { read.usesLibraries = true }
+            read.cLibraries = strings(image["c-libraries"], "`c-libraries`")
             for one in strings(image["objects"], "`objects`") {
                 _ = inside(one, offset)
                 read.objects.append(one)
@@ -263,6 +268,7 @@ private struct ManifestReader {
                 if let o = string(profile["optimize"], "`optimize`"), !["none", "size", "speed"].contains(o) {
                     error("`optimize` is \"none\", \"size\" or \"speed\"", profile["optimize"]!.offset)
                 }
+                if let o = profile["optimize"].flatMap({ string($0, "`optimize`") }) { package.optimize[key] = o }
                 _ = boolean(profile["debug-info"], "`debug-info`")
                 if let factor = positive(profile["stack-factor"], "`stack-factor`") { package.stackFactors[key] = UInt64(factor) }
             }

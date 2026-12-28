@@ -1,0 +1,332 @@
+// stdout: 1
+// stdout: 1
+// stdout: 2
+// stdout: 1
+// stdout: 1
+// stdout: 1
+// stdout: 1
+// stdout: 2
+// stdout: 1
+// stdout: 1
+// stdout: 1
+// stdout: 3
+// stdout: 1
+// stdout: 1
+// stdout: 1
+// stdout: 1
+// stdout: 8
+// stdout: 1
+// stdout: 1
+// stdout: 4
+// stdout: 1
+// stdout: 1
+// stdout: 1
+// stdout: 1
+// stdout: 3
+// stdout: 1
+// stdout: 1
+// stdout: 6
+// stdout: 1
+// stdout: 1
+// stdout: 1
+// stdout: 1
+// stdout: 4
+// stdout: 1
+module fiber_live
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+/// A stack with room below it, to see how much of it is used.
+@noinit @repr(align(16)) static MEMORY: [20000]UInt64
+
+/// Fills the memory, so that what a fiber writes shows.
+func paint() {
+    // Safety: the static is this program's alone.
+    with RawMemory {
+        let words = addr(MEMORY[0])
+        for i in 0..<20000 { words.offset(by: i).store(0x5a5a5a5a5a5a5a5a) }
+    }
+}
+
+/// Where a fiber's stack of the tests starts.
+func stack() -> MutPtr[UInt8] {
+    // Safety: room for 4 KiB below and for the fiber above.
+    with RawMemory { addr(MEMORY[512]).cast[UInt8]() }
+}
+
+/// Whether nothing was written below the stack, nor into its reserve of 512
+/// bytes (§12.7).
+func intact() -> Bool {
+    var same = true
+    // Safety: the static is this program's alone.
+    with RawMemory {
+        let words = addr(MEMORY[0])
+        for i in 0..<576 { if words.offset(by: i).load() != 0x5a5a5a5a5a5a5a5a { same = false } }
+    }
+    same
+}
+
+
+/// Fills the worker's stack with other things between two resumes, so that what
+/// a fiber left there shows.
+func scrub(_ seed: Int) -> Int {
+    var junk: [256]Int = [seed; 256]
+    junk[seed % 256] += 1
+    var sum = 0
+    for i in 0..<256 { sum += junk[i] }
+    sum
+}
+
+/// Resumes until the body returns, and gives the number of resumes.
+func drive(_ first: sink Fiber) -> Int {
+    var next: Fiber? = first
+    var count = 0
+    while let fiber = sink next.take() {
+        // Safety: the stack is larger than the body needs.
+        with RawMemory { next = fiber.resume() }
+        _ = scrub(count)
+        count += 1
+    }
+    count
+}
+
+func run(_ body: sink nonescaping linear () using Suspend -> Unit) {
+    paint()
+    let size = stackSize(of: body)
+    // Safety: the stack is `stackSize` bytes, nothing else uses it, and the
+    // fiber ends before this returns.
+    with RawMemory { line(drive(Fiber.startBorrowed(stack(), body))) }
+    line(if intact() && size < 8000 { 1 } else { 0 })
+}
+
+struct Trio { var a: Int; var b: Int; var c: Int }
+
+enum Shape { case flat(Int, Int), round(Trio) }
+
+func pause(_ n: Int) using Suspend -> Int {
+    Fiber.pause()
+    n
+}
+
+func ok(_ good: Bool) { line(if good { 1 } else { 0 }) }
+
+func total(_ s: Span[Int]) -> Int {
+    var sum = 0
+    for i in 0..<s.count { sum += s[i] }
+    sum
+}
+
+/// Writes through what it borrows on both sides of a pause.
+func bump(_ x: inout Int, _ t: inout Trio) using Suspend {
+    x += 1
+    Fiber.pause()
+    x += 10
+    t.b += x
+}
+
+func read(_ t: Trio, _ a: [6]Int) using Suspend -> Int {
+    Fiber.pause()
+    t.a + t.b + t.c + a[5]
+}
+
+func scalars(_ n: Int) using Suspend {
+    let a = n * 3
+    var b = n + 1
+    let f = n.to[Float64]() * 0.5
+    let early = n * 7
+    ok(early == 7 * n)
+    Fiber.pause()
+    b += a
+    ok(b == 4 * n + 1 && f * 2.0 == n.to[Float64]())
+}
+
+func aggregates(_ n: Int) using Suspend {
+    var t = Trio(a: n, b: n + 1, c: n + 2)
+    var list: [6]Int = [n; 6]
+    list[2] = 100
+    let shape = Shape.round(t)
+    let gone = Trio(a: 9, b: 9, c: 9)
+    ok(gone.a + gone.c == 18)
+    Fiber.pause()
+    t.c += list[2]
+    ok(t.a == n && t.c == n + 102 && list[5] == n)
+    match shape {
+        case .round(let r): ok(r.a == n && r.c == n + 2)
+        case .flat: ok(false)
+    }
+}
+
+/// What a view looks at, and what is borrowed, stays where it is.
+func borrowed(_ n: Int) using Suspend {
+    var list: [8]Int = [n; 8]
+    list[7] = n + 7
+    let view = list.span()
+    var x = n
+    var t = Trio(a: 1, b: 2, c: 3)
+    Fiber.pause()
+    ok(total(view) == 8 * n + 7)
+    bump(&x, &t)
+    ok(x == n + 11 && t.b == n + 13)
+}
+
+/// Temporaries made before a pause and used after it.
+func held(_ n: Int) using Suspend {
+    let sum = read(Trio(a: n, b: pause(n + 1), c: pause(n + 2)), [pause(n + 3); 6])
+    ok(sum == 4 * n + 6)
+    let (first, second, third) = (Trio(a: n, b: n, c: n), pause(5), [n; 6])
+    ok(first.c + second + third[0] == 2 * n + 5)
+    let choice = if n > 0 { Trio(a: pause(1), b: n * 2, c: pause(n)) } else { Trio(a: 0, b: 0, c: 0) }
+    ok(choice.a + choice.b + choice.c == 3 * n + 1)
+}
+
+/// Storage of one round is not that of the next, and what a branch does not
+/// hold across a pause may share room with what another does.
+func loops(_ n: Int) using Suspend {
+    var carried = 0
+    for i in 0..<6 {
+        let here = Trio(a: i, b: n, c: i + n)
+        if i % 2 == 0 {
+            let other: [6]Int = [here.c; 6]
+            carried += other[i]
+        } else {
+            Fiber.pause()
+            carried += here.a + here.b
+        }
+        var spare: [6]Int = [carried; 6]
+        spare[i] += 1
+        carried += spare[i] - spare[(i + 1) % 6]
+    }
+    // Rounds 0, 2 and 4 add i + n, rounds 1, 3 and 5 too, and each adds 1.
+    ok(carried == 15 + 6 * n + 6)
+}
+
+@noinit static WORD: Int
+
+/// What the resumer changes between two resumes is read anew.
+func watch(_ seen: inout Int) using Suspend {
+    // Safety: the static is this program's alone.
+    with RawMemory {
+        let word = addr(WORD)
+        for _ in 0..<3 {
+            let before = word.load()
+            Fiber.pause()
+            seen = seen * 100 + (word.load() - before)
+        }
+    }
+}
+
+func shared() {
+    var seen = 0
+    paint()
+    // Safety: the static and the stack are this program's alone, the stack is
+    // larger than the body needs, and the fiber ends here.
+    with RawMemory {
+        let word = addr(WORD)
+        word.store(1)
+        var next: Fiber? = Fiber.startBorrowed(stack(), { watch(&seen) })
+        var add = 1
+        while let fiber = sink next.take() {
+            next = fiber.resume()
+            word.store(word.load() + add)
+            add += 1
+        }
+    }
+    ok(seen == 10203 && intact())
+}
+
+struct Big { var words: [30]Int; var tag: Int }
+struct Wider { var one: Big; var two: Big }
+
+@repr(align(64)) struct Line { var a: Int; var b: Int }
+
+func seven() -> Int { 7 }
+
+func arm(_ n: Int) using Suspend -> Int { Fiber.pause(); n + 1 }
+func leg(_ n: Int) using Suspend -> Int { Fiber.pause(); n + 2 }
+
+func fill(_ n: Int) -> Big { Big(words: [n; 30], tag: n) }
+
+/// Copies of every size stay in the frame, or go to the worker's stack.
+func large(_ n: Int) using Suspend {
+    var big = fill(n)
+    let wide = Wider(one: fill(n), two: fill(n + 1))
+    var line = Line(a: n, b: n)
+    big.words[29] += seven()
+    Fiber.pause()
+    big.words[0] += 1
+    let kept = big
+    let both = wide
+    Fiber.pause()
+    line.b += both.two.words[29]
+    ok(kept.words[29] == n + 7 && kept.words[0] == n + 1 && both.one.tag == n)
+    ok(line.a == n && line.b == 2 * n + 1)
+}
+
+/// Which of two suspending functions is called stays a direct call.
+func choose(_ n: Int) using Suspend {
+    var sum = 0
+    for i in 0..<4 { sum += if i % 2 == 0 { arm(n + i) } else { leg(n + i) } }
+    match n % 3 {
+        case 0: sum += arm(1)
+        case 1: sum += leg(1)
+        default: sum += arm(2)
+    }
+    ok(sum == 4 * n + 14)
+}
+
+/// What the worker returns is stored through an address, on both sides of a
+/// pause.
+func store(_ x: inout Int) using Suspend {
+    x = seven()
+    Fiber.pause()
+    x += seven()
+}
+
+func twice(_ f: nonescaping () using Suspend -> Unit) using Suspend {
+    f()
+    Fiber.pause()
+    f()
+}
+
+func written(_ n: Int) using Suspend {
+    var x = n
+    store(&x)
+    ok(x == 14)
+    var list: [4]Int = [n; 4]
+    var view = list.mutSpan()
+    view[1] = seven()
+    Fiber.pause()
+    view[2] = view[1] + 1
+    ok(total(list.span()) == 2 * n + 15)
+    var count = 0
+    twice({ count += n })
+    ok(count == 2 * n)
+}
+
+func main() {
+    run({ scalars(11) })
+    run({ aggregates(12) })
+    run({ borrowed(13) })
+    run({ held(14) })
+    run({ loops(15) })
+    shared()
+    run({ large(16) })
+    run({ choose(9) })
+    run({ written(17) })
+}

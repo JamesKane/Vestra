@@ -1,0 +1,35 @@
+// `rawValue` of a narrow raw type is written as narrow as it is.
+// stdout: 300
+// stdout: 300
+// stdout: -2
+module rawvalue
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    if n < 0 { put(45); digits(0 - n) } else { digits(n) }
+    put(10)
+}
+
+enum Rw: Int16 { case lo = -2; case hi = 300 }
+struct In { var a: UInt8; var r: Rw }
+func mk() -> In { In(a: 7, r: .hi) }
+func get(_ i: In) -> Int { i.r.rawValue.to[Int]() }
+func low(_ r: Rw) -> Int { r.rawValue.to[Int]() }
+
+func main() {
+    line(get(mk()))
+    let r = Rw.hi
+    line(r.rawValue.to[Int]())
+    line(low(.lo))
+}

@@ -1,0 +1,34 @@
+// floor
+// error: bytes of stack where its budget is 1000
+// error: a temporary (512 bytes)
+module fiber_floor_budget
+
+struct Big { var a: [64]Int }
+
+func big(_ n: Int) -> Big { Big(a: [n; 64]) }
+
+func pause(_ n: Int) using Suspend -> Int {
+    Fiber.pause()
+    n
+}
+
+protocol Store: Shareable { @stack(max: 1000) func save(_ n: Int) using Suspend -> Int }
+struct Disk {}
+
+/// Neither temporary outlives its statement, and an optimized build drops both,
+/// yet the two count: 1024 bytes where one would fit.
+extension Disk: Store {
+    func save(_ n: Int) using Suspend -> Int {
+        let x = big(n).a[3] + pause(n)
+        let y = big(n).a[3] + pause(n)
+        x + y
+    }
+}
+
+func go(_ s: dyn Store) using Suspend { _ = s.save(1) }
+
+func main() {
+    let disk = Disk()
+    let body = { go(disk) }
+    _ = stackSize(of: body)
+}

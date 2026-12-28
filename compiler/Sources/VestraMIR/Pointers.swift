@@ -57,6 +57,11 @@ extension FunctionBuilder {
             emit(.assign(result(&self), .reinterpret(try operand(args[0].expr), target)), span)
             return true
         }
+        // The same address, called as C calls (§12.3).
+        if member == .asFunction {
+            emit(.assign(result(&self), .reinterpret(try operand(base), target)), span)
+            return true
+        }
         if member == .address, pointee(of: source) != nil || properties.isFunctionPointer(source) {
             emit(.assign(result(&self), .reinterpret(try operand(base), target)), span)
             return true

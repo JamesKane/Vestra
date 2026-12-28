@@ -1,0 +1,60 @@
+// factor: 4
+// stdout: 1
+// stdout: 1
+module fiber_factor
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+// What is over the budget as written is within it four times over (§12.7).
+func named() using Suspend { Fiber.pause() }
+func through(_ f: @stack(max: 64) fn() using Suspend -> Unit) using Suspend { f() }
+
+/// A stack with room below it, to see how much of it is used.
+@noinit @repr(align(16)) static MEMORY: [20000]UInt64
+
+/// Fills the memory, so that what a fiber writes shows.
+func paint() {
+    // Safety: the static is this program's alone.
+    with RawMemory {
+        let words = addr(MEMORY[0])
+        for i in 0..<20000 { words.offset(by: i).store(0x5a5a5a5a5a5a5a5a) }
+    }
+}
+
+/// Where a fiber's stack of the tests starts.
+func stack() -> MutPtr[UInt8] {
+    // Safety: room for 4 KiB below and for the fiber above.
+    with RawMemory { addr(MEMORY[512]).cast[UInt8]() }
+}
+
+/// Whether nothing was written below the stack, nor into its reserve of 512
+/// bytes (§12.7).
+func intact() -> Bool {
+    var same = true
+    // Safety: the static is this program's alone.
+    with RawMemory {
+        let words = addr(MEMORY[0])
+        for i in 0..<576 { if words.offset(by: i).load() != 0x5a5a5a5a5a5a5a5a { same = false } }
+    }
+    same
+}
+
+func main() {
+    paint()
+    let body = { through(named) }
+    let size = stackSize(of: body)
+    // Safety: the static is this program's alone, the stack is larger than the
+    // body needs, and the fiber ends here.
+    with RawMemory {
+        var next: Fiber? = Fiber.start(stack(), body)
+        while let fiber = sink next.take() { next = fiber.resume() }
+    }
+    // Safety: putchar only writes a byte.
+    with Extern {
+        if size > 512 { _ = putchar(49) }
+        _ = putchar(10)
+        _ = putchar(if intact() { 49 } else { 48 })
+        _ = putchar(10)
+    }
+}

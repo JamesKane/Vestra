@@ -67,6 +67,16 @@ struct VerifierTests {
         .assign(.local(1), .aggregate(type, case: nil, [.constant(.int(1, m.program.types.intType))]))
     }
 
+    @Test("Nothing is read once its storage has ended")
+    func ended() throws {
+        let m = try module()
+        let number = m.program.types.intType
+        let set = Statement.assign(.local(1), .use(.constant(.int(1, number))))
+        let read = Statement.assign(.local(1), .use(.copy(.local(1))))
+        #expect(rules(m, local: number, [set, .scopeEnd([1]), read]).contains(10))
+        #expect(!rules(m, local: number, [set, .scopeEnd([1]), set, read]).contains(10))
+    }
+
     @Test("a value made and dropped breaks nothing")
     func sound() throws {
         let m = try module()

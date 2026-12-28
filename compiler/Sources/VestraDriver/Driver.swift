@@ -13,6 +13,7 @@ public struct DriverOptions: Sendable {
         case dumpVIL
         case build
         case run
+        case audit
         case version
         case help
         case error(String)
@@ -30,8 +31,16 @@ public struct DriverOptions: Sendable {
     public var panic: String? = nil
     public var emitMIR = false
     public var emitLLVM = false
+    public var emitAssembly = false
+    public var emitBitcode = false
     /// Stop at the object of a program without an operating system.
     public var emitObject = false
+    /// Print what the compiler may call without the program naming it (§13).
+    public var listsRuntimeSymbols = false
+    /// `-O0` to `-O3` or `-Oz`, over what the profile says.
+    public var optimization: String? = nil
+    /// What `audit` was asked for; empty asks for everything.
+    public var reports: [AuditReport] = []
 
     public init(command: Command, libFiles: [String] = [], inputFiles: [String] = [], build: BuildInputs = BuildInputs()) {
         self.build = build
@@ -61,6 +70,8 @@ public enum Driver {
             return parseFileCommand(.build, args: Array(args.dropFirst()))
         case "run":
             return parseFileCommand(.run, args: Array(args.dropFirst()))
+        case "audit":
+            return parseFileCommand(.audit, args: Array(args.dropFirst()))
         case "dump-vil":
             return parseFileCommand(.dumpVIL, args: Array(args.dropFirst()))
         default:
@@ -77,12 +88,18 @@ public enum Driver {
         var allTargets = false
         var output: String? = nil
         var panic: String? = nil
-        var emitMIR = false, emitLLVM = false, emitObject = false
+        var emitMIR = false, emitLLVM = false, emitObject = false, emitAssembly = false, emitBitcode = false
+        var optimization: String? = nil
+        var listsRuntimeSymbols = false
         let builds = cmd == .build || cmd == .run
+        var reports: [AuditReport] = []
         var i = 0
         while i < args.count {
             let arg = args[i]
-            if arg == "--lib" {
+            if cmd == .audit, arg.hasPrefix("--"), let report = AuditReport(rawValue: String(arg.dropFirst(2))) {
+                reports.append(report)
+                i += 1
+            } else if arg == "--lib" {
                 guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
                     return DriverOptions(command: .error("`--lib` requires a file path argument"))
                 }
@@ -97,8 +114,17 @@ public enum Driver {
             } else if builds && arg == "--emit-mir" {
                 emitMIR = true
                 i += 1
+            } else if cmd == .build && arg == "--runtime-symbols" {
+                listsRuntimeSymbols = true
+                i += 1
             } else if builds && arg == "--emit-object" {
                 emitObject = true
+                i += 1
+            } else if builds && ["-O0", "-O1", "-O2", "-O3", "-Oz"].contains(arg) {
+                optimization = String(arg.dropFirst())
+                i += 1
+            } else if builds && (arg == "--emit-asm" || arg == "--emit-bitcode") {
+                if arg == "--emit-asm" { emitAssembly = true } else { emitBitcode = true }
                 i += 1
             } else if builds && arg == "--emit-llvm" {
                 emitLLVM = true
@@ -149,17 +175,22 @@ public enum Driver {
         options.panic = panic
         options.emitMIR = emitMIR
         options.emitLLVM = emitLLVM
+        options.emitAssembly = emitAssembly
+        options.emitBitcode = emitBitcode
         options.emitObject = emitObject
+        options.optimization = optimization
+        options.listsRuntimeSymbols = listsRuntimeSymbols
+        options.reports = reports
         if let panic, !["abort", "hang", "reset"].contains(panic) {
             return DriverOptions(command: .error("`--panic` is `abort`, `hang` or `reset`"))
         }
         if package != nil && panic != nil {
             return DriverOptions(command: .error("a manifest chooses `panic`"))
         }
-        if package != nil && ((cmd != .check && !builds) || !inputs.isEmpty || !libs.isEmpty || build.packageRoot != nil) {
-            return DriverOptions(command: .error("`--package` goes with `check`, `build` and `run`, and takes the files from the manifest"))
+        if package != nil && ((cmd != .check && cmd != .audit && !builds) || !inputs.isEmpty || !libs.isEmpty || build.packageRoot != nil) {
+            return DriverOptions(command: .error("`--package` goes with `check`, `audit`, `build` and `run`, and takes the files from the manifest"))
         }
-        if package == nil && (target != nil || allTargets) {
+        if package == nil && (target != nil && !listsRuntimeSymbols || allTargets) {
             return DriverOptions(command: .error("`--target` and `--all-targets` go with `--package`"))
         }
         return options
@@ -184,6 +215,8 @@ public enum Driver {
             return runDumpVIL(options: options)
         case .check:
             return runCheck(options: options)
+        case .audit:
+            return runAudit(options: options)
         case .build:
             return Build(options: options).execute(run: false)
         case .run:
@@ -198,12 +231,20 @@ public enum Driver {
           check [--lib <file.vst>]... <file.vst>...     Type- and safety-check Vestra sources
           dump-ast [--lib <file.vst>]... <file.vst>...  Parse and print AST for Vestra sources
           dump-vil [--lib <file.vst>]... <file.vst>...  Lower and print VIL CFG for Vestra sources
-          build [-o <path>] [--panic <choice>] <file.vst>  Build a program
+          audit [--unsafe] [--capabilities] [--asm] [--linkage] [--stack] <file.vst>...
+                                                        Report what needs review (all but the stack, if none
+                                                        is named)
+          build [-o <path>] [--panic <choice>] <file.vst>  Build a program (also -O0..-O3, -Oz;
+                                                        --emit-llvm, --emit-mir print the IR; --emit-object,
+                                                        --emit-asm, --emit-bitcode write .o, .s, .bc)
+          build --runtime-symbols [--target <name>]     List what the compiler may call that a program
+                                                        does not name
           run [--panic <choice>] <file.vst>             Build a program and run it
           version                                       Print compiler version
 
         A package, from its `Vestra.toml`:
           check --package <dir> [--target <name> | --all-targets]
+          audit --package <dir> [--target <name>]
           build | run --package <dir> [--target <name>]
 
         Build inputs, which a manifest may also state:
@@ -213,7 +254,31 @@ public enum Driver {
           --package-root <dir> What `embedBytes` paths are relative to (default: the first file's folder)
         """
 
-    private static func runPackageCheck(_ directory: String, options: DriverOptions) -> Int32 {
+    /// What a program that passed the check is made of.
+    private typealias Checked = (asts: [SourceFileAST], sources: SourceManager, typed: TypedProgram)
+
+    private static func runAudit(options: DriverOptions) -> Int32 {
+        var checked: Checked? = nil
+        let status = runCheck(options: options) { checked = $0 }
+        guard status == 0, let checked else { return status == 0 ? 1 : status }
+        let reports = options.reports.isEmpty ? AuditReport.unnamed : options.reports
+        var found = 0 as Int32
+        if reports != [.stack] {
+            let (text, problems) = Audit(asts: checked.asts, sources: checked.sources, typed: checked.typed).render(reports)
+            print(text, terminator: "")
+            for problem in problems { fputs("error[audit]: \(problem)\n", stderr) }
+            if !problems.isEmpty { found = 1 }
+        }
+        if reports.contains(.stack) {
+            fflush(stdout)
+            var build = Build(options: options)
+            build.reportsStack = true
+            found = max(found, build.execute(run: false))
+        }
+        return found
+    }
+
+    private static func runPackageCheck(_ directory: String, options: DriverOptions, then: (Checked) -> Void) -> Int32 {
         let sources = SourceManager()
         let diagnostics = DiagnosticEngine()
         func finish() -> Int32 {
@@ -256,7 +321,8 @@ public enum Driver {
                 continue
             }
             let found = DiagnosticEngine()
-            check.run(target: target, into: found)
+            let typed = check.run(target: target, into: found)
+            if let typed, !found.hasErrors { then((asts, sources, typed)) }
             for one in found.diagnostics where said.insert(one).inserted { diagnostics.emit(one) }
         }
         Attributes.reportUnknown(in: asts, to: diagnostics)
@@ -306,11 +372,11 @@ public enum Driver {
         return 0
     }
 
-    private static func runCheck(options: DriverOptions) -> Int32 {
+    private static func runCheck(options: DriverOptions, then: (Checked) -> Void = { _ in }) -> Int32 {
         let sources = SourceManager()
         let diagnostics = DiagnosticEngine()
 
-        if let package = options.package { return runPackageCheck(package, options: options) }
+        if let package = options.package { return runPackageCheck(package, options: options, then: then) }
 
         if options.inputFiles.isEmpty {
             diagnostics.error(.ioError, "no input files provided to `vestrac check`")
@@ -334,7 +400,7 @@ public enum Driver {
             return 1
         }
 
-        let status = analyze(libASTs: libASTs, inputASTs: inputASTs, build: options.build, diagnostics: diagnostics)
+        let (status, typed) = analyze(libASTs: libASTs, inputASTs: inputASTs, build: options.build, diagnostics: diagnostics)
         Attributes.reportUnknown(in: libASTs + inputASTs, to: diagnostics)
         diagnostics.flushDeferred()
 
@@ -347,23 +413,24 @@ public enum Driver {
         if !diagnostics.diagnostics.isEmpty {
             fputs(diagnostics.renderAll(using: sources) + "\n", stderr)
         }
+        if status == 0, let typed { then((libASTs + inputASTs, sources, typed)) }
         return status
     }
 
     /// The passes after parsing. Each runs only if the ones before it found no error.
-    private static func analyze(libASTs: [SourceFileAST], inputASTs: [SourceFileAST], build: BuildInputs, diagnostics: DiagnosticEngine) -> Int32 {
+    private static func analyze(libASTs: [SourceFileAST], inputASTs: [SourceFileAST], build: BuildInputs, diagnostics: DiagnosticEngine) -> (Int32, TypedProgram?) {
         let typed = checkProgram(libFiles: libASTs, sourceFiles: inputASTs, diagnostics: diagnostics, build: build)
-        if diagnostics.hasErrors { return 1 }
+        if diagnostics.hasErrors { return (1, nil) }
 
         let comptime = ComptimeEvaluator(program: typed, diagnostics: diagnostics)
         _ = comptime.runAll()
-        if diagnostics.hasErrors { return 1 }
+        if diagnostics.hasErrors { return (1, nil) }
 
         let vilBuilder = VILBuilder(program: typed, diagnostics: diagnostics)
         let vilFunctions = vilBuilder.buildAll()
         let verifier = VILVerifier(program: typed, diagnostics: diagnostics)
         verifier.verifyAll(vilFunctions)
-        return diagnostics.hasErrors ? 1 : 0
+        return (diagnostics.hasErrors ? 1 : 0, typed)
     }
 
     private static func runDumpVIL(options: DriverOptions) -> Int32 {

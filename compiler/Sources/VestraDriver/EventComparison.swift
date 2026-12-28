@@ -275,14 +275,14 @@ private struct MIRSide {
             case .binary(_, let a, let b, _), .overflows(_, let a, let b):
                 use(a, &state)
                 use(b, &state)
-            case .aggregate(_, _, let parts):
+            case .aggregate(_, _, let parts), .lanes(_, let parts):
                 for part in parts { use(part, &state) }
             case .spanData(let view):
                 if case .local(let target) = place.base { state.viewed[target] = name(view, state) }
             case .addressOf, .discriminant, .length, .volatileLoad, .loadUnaligned, .staticAddress, .functionAddress,
                  .makeDyn, .textOrder:
                 break
-            case .makeFunction(_, let environment):
+            case .makeFunction(_, let environment, _):
                 if case .moved(let place) = environment { use(.move(place), &state) }
                 if case .pointer(let operand) = environment { use(operand, &state) }
             case .tableSlot(let table, _):

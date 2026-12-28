@@ -65,9 +65,12 @@ extension FunctionBuilder {
                 }
             }
             try leave(to: depth, arm.span)
+            let made = frames[depth].locals
             frames.removeLast(frames.count - depth)
             terminate(.goto(after))
             current = next
+            // What was made while the arm was tried ends where it is passed over.
+            if !made.isEmpty { emit(.scopeEnd(made), arm.span) }
         }
         terminate(.unreachable)
         current = after
@@ -95,13 +98,13 @@ extension FunctionBuilder {
             case .enumCase(_, let index):
                 try testCase(index, place, else: fail, span)
             case .constant(let symbol):
-                guard case .const(let c) = symbols[symbol], let value = c.value else { throw Unlowered(span: span, what: "this constant") }
-                switch value {
-                case .int(let v): equals(.int(UInt64(bitPattern: v), type), &self)
-                case .uint(let v): equals(.int(v, type), &self)
-                case .bool(let v): equals(.bool(v), &self)
-                default: throw Unlowered(span: span, what: "this constant")
+                // The constant is compared as `==` compares it (§6.2).
+                guard case .const = symbols[symbol], let value = lowering.evaluator.evaluateConst(symID: symbol) else {
+                    throw Unlowered(span: span, what: "this constant")
                 }
+                let held = scratch(type, span)
+                try store(value, of: type, as: symbol, into: .local(held), span)
+                try matches(place, .local(held), type, require: { require($0, &$1) }, &self, span)
             }
             return
         }
@@ -120,6 +123,16 @@ extension FunctionBuilder {
             equals(.int(isNegative ? 0 &- found : found, type), &self)
         case .boolLiteral(let value):
             equals(.bool(value), &self)
+        case .floatLiteral(let text):
+            guard let value = floatValue(text.filter { $0 != " " }, primitive(type)) else { throw Unlowered(span: span, what: "this literal") }
+            equals(.float(value, type), &self)
+        case .byteCharLiteral(let text):
+            guard let byte = bytes(of: text, quote: "'").first else { throw Unlowered(span: span, what: "this literal") }
+            equals(.int(UInt64(byte), type), &self)
+        case .stringLiteral(let text):
+            let held = scratch(type, span)
+            emit(.assign(.local(held), .use(.constant(.string(bytes(of: text, quote: "\""), type)))), span)
+            try matches(place, .local(held), type, require: { require($0, &$1) }, &self, span)
         case .nilLiteral:
             try testCase(0, place, else: fail, span)
         case .optionalSome(let inner):
@@ -150,6 +163,28 @@ extension FunctionBuilder {
         default:
             throw Unlowered(span: span, what: "this pattern")
         }
+    }
+
+    /// Goes to `fail` unless the value at `place` equals the one at `other`.
+    private func matches(
+        _ place: MIRPlace, _ other: MIRPlace, _ type: TypeID,
+        require: (Operand, inout FunctionBuilder) -> Void, _ builder: inout FunctionBuilder, _ span: SourceSpan
+    ) throws {
+        let flag = builder.scratch(builder.types.boolType, span)
+        if case .primitive(let p) = builder.types[type], p == .str || p == .strConst {
+            let order = builder.scratch(builder.types.intType, span)
+            builder.emit(.assign(.local(order), .textOrder(place, other)), span)
+            builder.emit(.assign(.local(flag), .binary(
+                .eq, .copy(.local(order)), .constant(.int(0, builder.types.intType)), mode: .wrapping)), span)
+        } else if builder.lowering.isCompound(type) {
+            let a = builder.addressTemporary(place, writable: false, span)
+            let b = builder.addressTemporary(other, writable: false, span)
+            let id = builder.lowering.comparison(.eq, type, span: span)
+            builder.emit(.call(Call(callee: id, arguments: [.copy(.local(a)), .copy(.local(b))]), destination: .local(flag)), span)
+        } else {
+            builder.emit(.assign(.local(flag), .binary(.eq, .copy(place), .copy(other), mode: .wrapping)), span)
+        }
+        require(.copy(.local(flag)), &builder)
     }
 
     mutating func testCase(_ index: Int, _ place: MIRPlace, else fail: BlockID, _ span: SourceSpan) throws {
@@ -191,8 +226,9 @@ extension FunctionBuilder {
         guard properties.needsDrop(type) else { return }
         let local = newLocal(.value(type), .temporary, span)
         // The statement's frame; in a match arm, which is a block, the match's.
-        let statement = frames.lastIndex { !$0.isBlock }
-        frames[statement ?? frames.count - 1].items.append(.local(local))
+        let statement = frames.lastIndex { !$0.isBlock } ?? frames.count - 1
+        keep(local, in: statement)
+        frames[statement].items.append(.local(local))
         emit(.assign(.local(local), .use(.move(place))), span)
     }
 
@@ -218,6 +254,7 @@ extension FunctionBuilder {
             } else {
                 let writable = binding.isMutable || binding.inInoutPattern
                 let local = shared[name] ?? newLocal(.address(concrete(binding.type), writable: writable), .binding(name), span)
+                if shared[name] == nil { declare(local) }
                 shared[name] = local
                 emit(.assign(.local(local), .addressOf(place)), span)
                 names[.pattern(pattern)] = Binding(local: local, isAddress: true)

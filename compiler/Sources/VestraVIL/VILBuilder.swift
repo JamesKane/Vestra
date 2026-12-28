@@ -92,31 +92,20 @@ public final class VILBuilder {
                 }
             }
         case .extension(let ext):
-            let selfTy = resolveExtSelfType(ext.targetType, fileID: fileID, ast: ast, moduleID: moduleID)
             for m in ext.members {
                 if case .decl(let mDeclID) = m,
                    case .function(let fn) = ast.arena[mDeclID].kind,
                    fn.body != nil,
                    let mSymID = program.declSymbols[fileID]?[mDeclID]
                 {
-                    out.append(buildFunction(fn, symID: mSymID, ownerType: selfTy.map { writtenSelfType($0, of: mSymID) }, fileID: fileID, ast: ast, moduleID: moduleID))
+                    // Of a built-in type as of any other, so that `self` is checked (§5.4).
+                    let selfTy = program.lowering.extensionSelfTypes[mSymID]
+                    out.append(buildFunction(fn, symID: mSymID, ownerType: selfTy, fileID: fileID, ast: ast, moduleID: moduleID))
                 }
             }
         default:
             break
         }
-    }
-
-    /// `self` in a method of `extension Box[Int]` is a `Box[Int]`.
-    private func writtenSelfType(_ selfType: TypeID, of method: SymbolID) -> TypeID {
-        guard case .func(let f) = program.symbols[method], !f.extensionArguments.isEmpty,
-              case .nominal(let sym, let args) = program.types[selfType] else { return selfType }
-        let written = args.map { argument -> TypeArg in
-            guard case .type(let t) = argument, case .typeParam(let param) = program.types[t],
-                  let wanted = f.extensionArguments[param] else { return argument }
-            return .type(wanted)
-        }
-        return program.types.intern(.nominal(sym, written))
     }
 
     private func nominalSelfType(_ symID: SymbolID) -> TypeID {
@@ -144,18 +133,6 @@ public final class VILBuilder {
         default:
             return program.types.errorType
         }
-    }
-
-    private func resolveExtSelfType(_ tyExpr: TypeExprID, fileID: FileID, ast: SourceFileAST, moduleID: ModuleID) -> TypeID? {
-        guard case .named(let path, _) = ast.arena[tyExpr].kind, path.parts.count == 1 else { return nil }
-        let name = path.parts[0]
-        if let prim = PrimitiveKind(rawValue: name) {
-            return program.types.intern(.primitive(prim))
-        }
-        if let sym = program.symbols[moduleID].members[name] {
-            return nominalSelfType(sym)
-        }
-        return nil
     }
 
     /// A `deinit` body, checked like a method that reads `self`.
@@ -220,7 +197,11 @@ public final class VILBuilder {
         let bounded = parseBoundedAttributes(fn.attributes, ast: ast)
 
         let vilFn = VILFunction(
-            name: fSym.ownerType.map { "\(program.symbols.name(of: $0)).\(fn.name)" } ?? fn.name,
+            // A primitive has no symbol of its own to be named by.
+            name: fSym.ownerType.map { owner in
+                let written = owner == program.symbols.typeSym ? ownerType.map { program.types.format($0, symbols: program.symbols) } : nil
+                return "\(written ?? program.symbols.name(of: owner)).\(fn.name)"
+            } ?? fn.name,
             symbol: symID,
             fileID: fileID,
             moduleID: moduleID,
@@ -351,20 +332,7 @@ public final class VILBuilder {
     }
 
     public func isImplicitlyCopyable(_ ty: TypeID, typeParamBounds: [SymbolID: [TypeID]] = [:]) -> Bool {
-        switch program.types[ty] {
-        case .typeParam:
-            return program.rules.conforms(ty, to: program.symbols.primitiveProtoSym, typeParamBounds: typeParamBounds)
-        case .error, .intLiteral, .floatLiteral, .metatype, .module:
-            return true
-        case .primitive(.str), .dynBound:
-            return true
-        case .nominal(let sym, _) where sym == program.symbols.spanSym:
-            return true
-        default:
-            guard program.rules.isTrivial(ty) else { return false }
-            let size = layout.layout(of: ty)?.size ?? 0
-            return size <= 64
-        }
+        program.rules.isImplicitlyCopyable(ty, typeParamBounds: typeParamBounds) { layout.layout(of: $0)?.size }
     }
 
     public func hasDeinitType(_ ty: TypeID, visited: Set<TypeID> = []) -> Bool {
@@ -504,6 +472,7 @@ private final class FnLowerCtx {
     func isTemporary(_ expr: ExprID) -> Bool {
         switch ast.arena[expr].kind {
         case .call, .try, .tuple, .arrayLiteral, .if, .match, .do: return true
+        case .comptimeExpr(let inner): return isTemporary(inner)
         case .forceUnwrap(let inner): return isTemporary(inner)
         case .binary(let op, _, _): return op == .nilCoalesce
         default: return false
@@ -528,6 +497,8 @@ private final class FnLowerCtx {
     var nextBorrowID: Int = 0
     var nextLoopID: Int = 0
     var activeWithDepth: Int? = nil
+    /// The `if`s and `match`es written after `comptime`.
+    private var comptimeBranches: Set<ExprID> = []
 
     /// Tracks outer names already bound as closure captures in this closure.
     var captureLocals: [String: LocalID] = [:]
@@ -992,7 +963,16 @@ private final class FnLowerCtx {
         case .assign(let targetExpr, let op, let valueExpr):
             // §5.6: Evaluate LHS sub-expressions first, then RHS, then store.
             let targetPlace = lowerLValuePlace(targetExpr)
+            // `p op= e` is `p = p op e`: what is not copied is borrowed until then (§5.6).
+            var held: LocalID? = nil
+            if op != .assign, let place = targetPlace,
+               !builder.isImplicitlyCopyable(exprType(targetExpr), typeParamBounds: typeParamBounds) {
+                let borrow = makeTemp(type: exprType(targetExpr), span: ast.arena[targetExpr].span)
+                emit(.loanBorrow(dest: borrow, place: place, mode: .read, span: ast.arena[targetExpr].span))
+                held = borrow
+            }
             let rhsVal = lowerExpr(valueExpr, mode: .sink)
+            if let held { emit(.loanUse(held, span: node.span)) }
             if op != .assign {
                 let binary: BinaryOp? = switch op {
                 case .divAssign: .div
@@ -1585,6 +1565,8 @@ private final class FnLowerCtx {
                 builder.diagnostics.error(.typeMismatch, "a repeat literal takes an implicitly copyable value or a `const` (§11)", at: ast.arena[valExpr].span)
             }
             let tmp = makeTemp(type: ty, span: node.span)
+            // The value is now part of the array, and not dropped on its own.
+            if let made = v.localID, fn.locals[made.rawValue].kind == .temp { fn.consumedTemps.insert(made) }
             // The temporary holds the array from here, as a stack need counts it (§12.7).
             emit(.initPlace(Place(root: tmp), value: .unit, isNilInit: false, span: node.span))
             derive(tmp, from: [v], span: node.span)
@@ -1594,9 +1576,23 @@ private final class FnLowerCtx {
             return lowerCall(calleeExpr: calleeExpr, args: args, resultType: ty, span: node.span)
 
         case .if(let cond, let thenBlock, let elseBranch):
-            return lowerIf(condition: cond, thenBlock: thenBlock, elseBranch: elseBranch, resultType: ty, span: node.span)
+            if let choice = activeChoice(exprID) {
+                // The other branch is inactive, and nothing here follows it (§10).
+                let taken: ElseBranch? = choice == 0 ? .block(thenBlock) : elseBranch
+                return lowerChosen(taken, resultType: ty, span: node.span)
+            }
+            return lowerIf(
+                condition: cond, thenBlock: thenBlock, elseBranch: elseBranch, resultType: ty, span: node.span,
+                isComptime: comptimeBranches.contains(exprID))
 
         case .match(let isSink, let scrutExpr, let arms):
+            if let choice = activeChoice(exprID) {
+                switch arms[choice].body {
+                case .block(let block): return lowerChosen(.block(block), resultType: ty, span: node.span)
+                case .stmt(let stmt):
+                    return lowerChosen(.block(Block(statements: [stmt], span: arms[choice].span)), resultType: ty, span: node.span)
+                }
+            }
             return lowerMatch(isSink: isSink, isInout: ast.arena.inoutMatches.contains(exprID), scrutinee: scrutExpr, arms: arms, resultType: ty, span: node.span)
 
         case .do(let body, let catches):
@@ -1605,8 +1601,27 @@ private final class FnLowerCtx {
         case .closure(_, let params, let body):
             return lowerClosure(params: params, body: body, closureType: ty, span: node.span)
 
-        case .comptimeBlock, .comptimeExpr:
+        // Run by the compiler: it reads no local, and nothing leaves it.
+        case .comptimeBlock:
             return LoweredValue(operand: .constant("comptime"), type: ty)
+
+        // What `comptime if` and `comptime match` choose is ordinary code (§10).
+        case .comptimeExpr(let inner):
+            var head: ExprID? = inner
+            while let current = head {
+                head = nil
+                switch ast.arena[current].kind {
+                case .if(.expr, _, let otherwise):
+                    comptimeBranches.insert(current)
+                    if case .expr(let chained) = otherwise { head = chained }
+                case .match:
+                    comptimeBranches.insert(current)
+                default:
+                    break
+                }
+            }
+            guard comptimeBranches.contains(inner) else { return LoweredValue(operand: .constant("comptime"), type: ty) }
+            return lowerExpr(inner, mode: mode)
         }
     }
 
@@ -1995,9 +2010,9 @@ private final class FnLowerCtx {
                cell == builder.program.symbols.rawCellSym
             {
                 let value = lowerExpr(recvExpr, mode: .sink)
-                let dst = makeTemp(type: resultType, span: span)
-                derive(dst, from: [value], span: span)
-                return LoweredValue(operand: .local(dst), type: resultType, localID: dst)
+                // The result is what was taken from the cell, under another type:
+                // nothing is left of the cell to destroy.
+                return LoweredValue(operand: value.operand, type: resultType, localID: value.localID)
             }
 
             // `Optional.take()` / `.put(v)` / `.replace(v)` (§5.5, §5.7)
@@ -2346,7 +2361,8 @@ private final class FnLowerCtx {
         thenBlock: Block,
         elseBranch: ElseBranch?,
         resultType: TypeID,
-        span: SourceSpan
+        span: SourceSpan,
+        isComptime: Bool
     ) -> LoweredValue {
         let thenBB = fn.addBlock(label: "if.then")
         let elseBB = fn.addBlock(label: "if.else")
@@ -2358,8 +2374,12 @@ private final class FnLowerCtx {
 
         switch condition {
         case .expr(let condExpr):
-            nilCheckPlace = detectNilComparison(condExpr)
-            lowerCondition(condExpr)
+            // A `comptime` condition is not run. Where the generic arguments decide
+            // it, either branch may be taken.
+            if !isComptime {
+                nilCheckPlace = detectNilComparison(condExpr)
+                lowerCondition(condExpr)
+            }
             terminate(.condBr(thenBlock: thenBB, elseBlock: elseBB))
 
         case .let(let patID, let isSink, let scrutExpr):
@@ -2439,6 +2459,26 @@ private final class FnLowerCtx {
         }
         if !currentBlockTerminated { terminate(.br(mergeBB)) }
         switchToBlock(mergeBB)
+        return LoweredValue(operand: dst.map { .local($0) } ?? .unit, type: resultType, localID: dst)
+    }
+
+    private func activeChoice(_ expr: ExprID) -> Int? {
+        comptimeBranches.contains(expr) ? builder.program.lowering.cfgChoices[fileID]?[expr] : nil
+    }
+
+    /// The active branch of a `comptime if` or `match`, as part of the function.
+    private func lowerChosen(_ branch: ElseBranch?, resultType: TypeID, span: SourceSpan) -> LoweredValue {
+        let wantRes = resultType != builder.program.types.unitType
+        let dst = wantRes ? makeTemp(type: resultType, span: span) : nil
+        switch branch {
+        case .block(let block):
+            if let value = lowerBlock(block, expectedResult: wantRes) { forward([value]); derive(dst, from: [value], span: span) }
+        case .expr(let chained):
+            let value = lowerExpr(chained, mode: wantRes ? .sink : .read)
+            forward([value]); derive(dst, from: [value], span: span)
+        case nil:
+            break
+        }
         return LoweredValue(operand: dst.map { .local($0) } ?? .unit, type: resultType, localID: dst)
     }
 

@@ -1,0 +1,24 @@
+module comptimedead
+
+// exit: 3
+// What a `comptime if` leaves out is not run (§10).
+func f() -> Int32 {
+    comptime if 1 > 2 {
+        comptime { assert(false, "dead") }
+    } else if 2 > 3 {
+        comptime { assert(false, "dead too") }
+    } else {
+        return 3
+    }
+    0
+}
+
+func h[const N: Int]() -> Int32 {
+    comptime if N > 2 {
+        comptime { assert(N < 9, "big") }
+        return 1
+    }
+    0
+}
+
+func main() -> Int32 { f() + h[1]() + h[2]() }

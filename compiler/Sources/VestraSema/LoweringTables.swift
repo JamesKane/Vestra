@@ -131,6 +131,18 @@ public struct LoweringTables: Sendable {
     public var closureCaptures: [FileID: [ExprID: [Capture]]] = [:]
     /// The row a closure's head captures (§8.2).
     public var capturedRows: [FileID: [ExprID: [TypeID]]] = [:]
+    /// The branch that a `comptime if` or `match` on a field's kind takes, in a
+    /// copy of a reflective default: 0 for `then`, or the arm.
+    public var fieldChoices: [FileID: [ExprID: Int]] = [:]
+    /// The same for a `comptime if` or `match` that the configuration and the
+    /// constants decide. Only that branch is active (§10).
+    public var cfgChoices: [FileID: [ExprID: Int]] = [:]
+    /// The type that each `Type.of` names.
+    public var namedTypes: [FileID: [ExprID: TypeID]] = [:]
+    /// The lane list of each `shuffle[I]` (§11), keyed by the bracketed expression.
+    public var shuffles: [FileID: [ExprID: ConstArgValue]] = [:]
+    /// What `self` is in each method that an `extension` adds.
+    public var extensionSelfTypes: [SymbolID: TypeID] = [:]
 
     public init() {}
 }

@@ -5,7 +5,7 @@ import VestraSyntax
 // Function values, closures, adapters, `dyn P` and capabilities
 // (docs/09-backend.md §9.7).
 extension FunctionBuilder {
-    private var pointerType: TypeID { types.intern(.nominal(symbols.mutPtrSym, [.type(types.uint8Type)])) }
+    var pointerType: TypeID { types.intern(.nominal(symbols.mutPtrSym, [.type(types.uint8Type)])) }
 
     private func isNonescaping(_ type: TypeID) -> Bool {
         if case .function(_, _, let nonescaping, _, _, _, _, _) = types[type] { return nonescaping }
@@ -105,21 +105,22 @@ extension FunctionBuilder {
         }
         if isNonescaping(target) {
             let adapter = MIRLowering.Adapter(source: .function(symbol, found), shape: target, environment: true)
-            emit(.assign(destination, .makeFunction(lowering.instance(.adapter(adapter), span: span), .none)), span)
+            emit(.assign(destination, .makeFunction(lowering.instance(.adapter(adapter), span: span), .none, captured: [])), span)
             return
         }
         let id = lowering.instance(.function(symbol, found), span: function.span)
         let shape = lowering.instance(.shape(target, environment: false), span: span)
-        if lowering.sameConvention(lowering.out.functions[id], lowering.out.functions[shape]) {
-            emit(.assign(destination, .functionAddress(id)), span)
-        } else {
+        var code = id
+        if !lowering.sameConvention(lowering.out.functions[id], lowering.out.functions[shape]) {
             let adapter = MIRLowering.Adapter(source: .function(symbol, found), shape: target, environment: false)
-            emit(.assign(destination, .functionAddress(lowering.instance(.adapter(adapter), span: span))), span)
+            code = lowering.instance(.adapter(adapter), span: span)
         }
+        lowering.requireBudget(target, code, span)
+        emit(.assign(destination, .functionAddress(code)), span)
     }
 
     /// The code of a closure type, and whether it is what values of `target` hold.
-    private mutating func closureCode(_ type: TypeID, environment: Bool, _ span: SourceSpan) throws -> InstanceID {
+    mutating func closureCode(_ type: TypeID, environment: Bool, _ span: SourceSpan) throws -> InstanceID {
         guard let origin = lowering.closureOrigin(type) else { throw Unlowered(span: span, what: "this closure") }
         return lowering.instance(.closure(origin.file, origin.expr, origin.arguments, environment: environment), span: span)
     }
@@ -148,6 +149,7 @@ extension FunctionBuilder {
                 guard lowering.sameConvention(lowering.out.functions[code], lowering.out.functions[shape]) else {
                     throw Unlowered(span: span, what: "this closure as an `fn` of another row or error set")
                 }
+                lowering.requireBudget(target, code, span)
                 emit(.assign(destination, .functionAddress(code)), span)
                 return
             }
@@ -160,7 +162,7 @@ extension FunctionBuilder {
             }
             // What runs once takes the captures with it.
             let taken = once && (info.isLinear || drops)
-            emit(.assign(destination, .makeFunction(code, taken ? .moved(place) : .place(place))), span)
+            emit(.assign(destination, .makeFunction(code, taken ? .moved(place) : .place(place), captured: [])), span)
             return
         }
         guard isValueType(source) else { throw Unlowered(span: span, what: "this function value") }
@@ -183,12 +185,15 @@ extension FunctionBuilder {
             }
             let adapter = MIRLowering.Adapter(source: .value(source), shape: target, environment: true)
             let code = lowering.instance(.adapter(adapter), span: span)
-            emit(.assign(destination, .makeFunction(code, isLinearSignature(source) ? .moved(place) : .place(place))), span)
+            // The adapter reaches the value through its environment (§7.4).
+            let captured = properties.isSuspendingValue(source) ? [place] : []
+            emit(.assign(destination, .makeFunction(
+                code, isLinearSignature(source) ? .moved(place) : .place(place), captured: captured)), span)
             return
         }
         let adapter = MIRLowering.Adapter(source: .pointer(source), shape: target, environment: true)
         let code = lowering.instance(.adapter(adapter), span: span)
-        emit(.assign(destination, .makeFunction(code, .pointer(.copy(place)))), span)
+        emit(.assign(destination, .makeFunction(code, .pointer(.copy(place)), captured: [])), span)
     }
 
     // MARK: - Closure literals
@@ -295,6 +300,10 @@ extension FunctionBuilder {
             // It holds its captures itself (§7.4).
             var parts: [Operand] = []
             for capture in info.captures {
+                // It would be a field, which may not hold one (§7.4).
+                guard !properties.isSuspendingValue(capture.type) else {
+                    throw Unlowered(span: span, what: "a closure value that holds a suspending function value")
+                }
                 guard let root = captures.first(where: { $0.name == capture.name })?.root else {
                     throw Unlowered(span: span, what: "capturing `\(capture.name)`")
                 }
@@ -309,6 +318,7 @@ extension FunctionBuilder {
         guard isValueType(type) else { throw Unlowered(span: span, what: "this closure") }
         if !isNonescaping(type) {
             let code = lowering.instance(.closure(file, expr, arguments, environment: false), span: span)
+            lowering.requireBudget(type, code, span)
             if let destination { emit(.assign(destination, .functionAddress(code)), span) }
             return
         }
@@ -316,6 +326,10 @@ extension FunctionBuilder {
         let environment = try closureEnvironment(expr, span)
         var environmentPlace: MIRPlace? = nil
         var moves = false
+        // The suspending function values that the body reaches, in the order
+        // it binds them.
+        var captured: [MIRPlace] = []
+        let held = program.lowering.closureCaptures[file]?[expr] ?? []
         if !environment.items.isEmpty {
             let tuple = types.intern(.tuple(environment.items.map(\.type)))
             var parts: [Operand] = []
@@ -326,6 +340,10 @@ extension FunctionBuilder {
                 case .variable(let root):
                     guard let binding = names[root] else { throw Unlowered(span: span, what: "this capture") }
                     source = bindingPlace(binding)
+                    if let capture = held.first(where: { $0.root == root }),
+                       properties.isSuspendingValue(concrete(capture.type)) {
+                        captured.append(source)
+                    }
                 case .capability(let capability):
                     guard let binding = capabilities[capability] else { throw Unlowered(span: span, what: "this capability") }
                     source = bindingPlace(binding)
@@ -348,7 +366,13 @@ extension FunctionBuilder {
         }
         guard let destination else { return }
         let made: FunctionEnvironment = environmentPlace.map { moves ? .moved($0) : .place($0) } ?? .none
-        emit(.assign(destination, .makeFunction(code, made)), span)
+        emit(.assign(destination, .makeFunction(code, made, captured: captured)), span)
+    }
+
+    /// The capabilities a closure holds, a row parameter being its entries.
+    private func capturedCapabilities(_ expr: ExprID) -> [TypeID] {
+        let captured = program.lowering.capturedRows[file]?[expr] ?? []
+        return lowering.substitutedRow(captured.map { CapEntry(cap: $0, isInout: false) }, arguments).map(\.cap)
     }
 
     /// The same list is read where the closure is written and in its body.
@@ -366,9 +390,9 @@ extension FunctionBuilder {
                 out.items.append(.init(kind: .variable(capture.root), isMoved: false, type: pointerType))
             }
         }
-        for capability in program.lowering.capturedRows[file]?[expr] ?? [] {
-            let capability = concrete(capability)
-            if !lowering.isErased(capability) {
+        for capability in capturedCapabilities(expr) {
+            // A closure that suspends is given its own fiber's word (§12.7).
+            if !lowering.isErased(capability) && !lowering.isSuspend(capability) {
                 out.items.append(.init(kind: .capability(capability), isMoved: false, type: pointerType))
             }
         }
@@ -382,7 +406,6 @@ extension FunctionBuilder {
         let span = body.span
         let signature = lowering.closureSignature(file, expr, arguments)
         guard let shape = lowering.functionShape(signature) else { throw Unlowered(span: span, what: "this closure") }
-        try lowering.requireNoSuspend(shape.row, span)
         open(span)
         if let parts = properties.result(f.result), isThrowing(signature) { throwing = parts }
         var parameters = f.parameters[...]
@@ -431,6 +454,9 @@ extension FunctionBuilder {
                 }
                 let part = MIRPlace(.pointee(held.local), [.tupleElement(index)])
                 var binding: Binding
+                guard !properties.isSuspendingValue(capture.type) else {
+                    throw Unlowered(span: span, what: "a closure value that holds a suspending function value")
+                }
                 if info.isLinear {
                     // Each capture of a closure that runs once is a local of its own.
                     let local = newLocal(.value(capture.type), .binding(capture.name), span)
@@ -454,9 +480,10 @@ extension FunctionBuilder {
             items.append((.variable(capture.root), once && capture.isMoved,
                           once && capture.isMoved ? concrete(capture.type) : pointerType))
         }
-        for capability in program.lowering.capturedRows[file]?[expr] ?? [] {
-            let capability = concrete(capability)
-            if !lowering.isErased(capability) { items.append((.capability(capability), false, pointerType)) }
+        for capability in capturedCapabilities(expr) {
+            if !lowering.isErased(capability) && !lowering.isSuspend(capability) {
+                items.append((.capability(capability), false, pointerType))
+            }
         }
         guard !items.isEmpty else { return }
         let tuple = types.intern(.tuple(items.map(\.2)))
@@ -477,6 +504,9 @@ extension FunctionBuilder {
                 } else {
                     names[root] = address(concrete(capture.type), .reinterpret(.copy(part), concrete(capture.type)))
                 }
+                if properties.isSuspendingValue(concrete(capture.type)) {
+                    f.capturedNeeds.append(names[root]!.local)
+                }
             case .capability(let capability):
                 capabilities[capability] = address(lowering.capabilityValueType(capability), .reinterpret(.copy(part), lowering.capabilityValueType(capability)))
             }
@@ -486,7 +516,6 @@ extension FunctionBuilder {
     // MARK: - Calls through values
 
     mutating func capabilityArguments(_ row: [CapEntry], _ span: SourceSpan) throws -> [Operand] {
-        try lowering.requireNoSuspend(row, span)
         return try row.map { entry in
             guard let binding = capabilities[entry.cap] else {
                 throw Unlowered(span: span, what: "the capability `\(types.format(entry.cap, symbols: symbols))` here")
@@ -564,6 +593,7 @@ extension FunctionBuilder {
         operands += try capabilityArguments(lowering.passed(shape.row), span)
         var made = Call(callee: id, arguments: operands)
         made.code = .copy(.local(held))
+        if environment { made.value = place }
         if isLinearSignature(type) { made.consumed = place }
         finishCall(made, header, expr, into: destination, span)
     }
@@ -694,6 +724,7 @@ extension FunctionBuilder {
         operands += try capabilityArguments(lowering.passed(shape.row), span)
         var made = Call(callee: id, arguments: operands)
         made.code = code
+        if code != nil && isNonescaping(type) { made.value = place }
         if linear { made.consumed = place }
         emitCall(made, header, into: destination, span)
     }
@@ -714,7 +745,7 @@ extension MIRLowering {
         for (symbol, body) in bodies where body.file == file {
             if let block = body.decl.body, block.span.start <= at.start, at.end <= block.span.end,
                case .func(let f) = program.symbols[symbol] {
-                return (receiver(of: f)?.type, ())
+                return (receiver(of: f, symbol)?.type, ())
             }
         }
         for (owner, body) in deinits where body.file == file {
@@ -762,7 +793,13 @@ extension MIRLowering {
             let target = try implementation(of: requirement, function, protocol: proto, for: type, found, span)
             let witness = Witness(
                 requirement: requirement, dynType: dynType, symbol: target.symbol, arguments: target.arguments, receiver: type)
-            methods.append(instance(.witness(witness), span: span))
+            let method = instance(.witness(witness), span: span)
+            // What is in the slot is what a call through it runs (§12.7).
+            if let bytes = function.stackBudget, out.functions[method].suspendLocal != nil,
+               case .func(let chosen) = program.symbols[target.symbol] {
+                out.budgets.append(BudgetCheck(instance: method, bytes: bytes, span: chosen.span))
+            }
+            methods.append(method)
         }
         out.witnessTables[id].methods = methods
         return id
@@ -791,13 +828,13 @@ extension FunctionBuilder {
     }
 
     /// The capabilities of `row`, from those this function is given.
-    private mutating func takeCapabilities(_ row: [CapEntry]) {
+    mutating func takeCapabilities(_ row: [CapEntry]) {
         let mine = lowering.passed(row)
         for (entry, parameter) in zip(mine, f.parameters.suffix(mine.count)) { capabilities[entry.cap] = bind(parameter) }
     }
 
     /// Returns what `call` gives, rebuilt where its error set is the smaller.
-    private mutating func forwardResult(_ call: Call, _ callee: MIRFunction, _ span: SourceSpan) throws {
+    mutating func forwardResult(_ call: Call, _ callee: MIRFunction, _ span: SourceSpan) throws {
         if callee.returnsNever {
             emit(.call(call, destination: nil), span)
             terminate(.unreachable, span)
@@ -824,13 +861,13 @@ extension FunctionBuilder {
             let ok = newBlock(span), bad = newBlock(span), after = newBlock(span)
             terminate(.switchInt(.copy(.local(tag)), [(0, ok)], otherwise: bad))
             current = ok
-            if properties.needsDrop(callee.result) { emit(.dissolve(.local(made)), span) }
+            if properties.needsDrop(callee.result) || properties.isLinear(callee.result) { emit(.dissolve(.local(made)), span) }
             let value: Operand = had.ok == types.unitType ? .constant(.unit)
                 : consumption(MIRPlace(.local(made), [.payload(case: 0, field: 0)]))
             emit(.assign(.local(0), .aggregate(f.result, case: 0, [value])), span)
             terminate(.goto(after))
             current = bad
-            if properties.needsDrop(callee.result) { emit(.dissolve(.local(made)), span) }
+            if properties.needsDrop(callee.result) || properties.isLinear(callee.result) { emit(.dissolve(.local(made)), span) }
             let error = newLocal(.value(had.error), .temporary, span)
             emit(.assign(.local(error), .use(consumption(MIRPlace(.local(made), [.payload(case: 1, field: 0)])))), span)
             let converted = newLocal(.value(wanted.error), .temporary, span)
@@ -846,7 +883,6 @@ extension FunctionBuilder {
     mutating func lowerAdapter(_ adapter: MIRLowering.Adapter) throws -> MIRFunction {
         let span = f.span
         guard let shape = lowering.functionShape(adapter.shape) else { throw Unlowered(span: span, what: "this adapter") }
-        try lowering.requireNoSuspend(shape.row, span)
         open(span)
         takeCapabilities(shape.row)
         let first = adapter.environment ? 1 : 0
@@ -856,6 +892,7 @@ extension FunctionBuilder {
         var operands: [Operand] = []
         let callee: InstanceID
         var code: Operand? = nil
+        var value: MIRPlace? = nil
         var row: [CapEntry] = []
         var position = 0
         var after: MIRPlace? = nil
@@ -889,6 +926,8 @@ extension FunctionBuilder {
             operands.append(.copy(.local(data)))
             code = .copy(.local(pointer))
             position = 1
+            value = MIRPlace(.pointee(held))
+            if properties.isSuspendingValue(type) { f.capturedNeeds = [held] }
         case .pointer(let type):
             guard let inner = lowering.functionShape(type) else { throw Unlowered(span: span, what: "this adapter") }
             callee = lowering.instance(.shape(type, environment: false), span: span)
@@ -900,6 +939,7 @@ extension FunctionBuilder {
         operands += try capabilityArguments(lowering.passed(row), span)
         var made = Call(callee: callee, arguments: operands)
         made.code = code
+        made.value = value
         if let after {
             // It runs once, and then ends.
             if header.result == types.unitType { emit(.call(made, destination: nil), span) }
@@ -923,7 +963,6 @@ extension FunctionBuilder {
         }
         let asked = lowering.substitutedRow(
             requirement.capabilities, lowering.requirementArguments(witness.requirement, witness.dynType))
-        try lowering.requireNoSuspend(asked, span)
         open(span)
         takeCapabilities(asked)
         let count = requirement.params.count
@@ -933,7 +972,7 @@ extension FunctionBuilder {
         let header = lowering.out.functions[id]
         var operands: [Operand] = []
         var position = 0
-        if let receiver = lowering.receiver(of: chosen) ?? (chosen.ownerType == nil ? nil : (.read, witness.receiver)) {
+        if let receiver = lowering.receiver(of: chosen, witness.symbol) ?? (chosen.ownerType == nil ? nil : (.read, witness.receiver)) {
             // The data pointer is the receiver.
             let held = newLocal(.address(witness.receiver, writable: receiver.mode == .inout), .temporary, span)
             emit(.assign(.local(held), .reinterpret(.copy(.local(f.parameters[0].local)), witness.receiver)), span)

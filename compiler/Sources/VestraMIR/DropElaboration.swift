@@ -84,7 +84,7 @@ public struct DropElaboration {
                 for operand in statement.operands { if case .move(let p) = operand { before += changes(p, false, span) } }
                 switch statement {
                 case .scopeEnd:
-                    continue
+                    f.blocks[current].statements.append((statement, span))
                 case .dissolve(let p), .forget(let p):
                     f.blocks[current].statements += changes(p, false, span)
                 case .drop(let p):

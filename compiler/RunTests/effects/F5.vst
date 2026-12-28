@@ -1,0 +1,10 @@
+// stdout: 8
+
+func main() {
+    var memory: [524288]UInt8 = [0; 524288]
+    fx.run(memory.mutSpan(), blockSize: 16384, {
+        do { line(try walk(3)) }
+        catch fx.Cancelled(_) { line(1) }
+        catch fx.NoStacks(_) { line(2) }
+    })
+}

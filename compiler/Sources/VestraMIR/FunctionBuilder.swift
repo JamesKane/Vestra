@@ -15,6 +15,8 @@ struct FunctionBuilder {
         /// A block's locals outlive the statements in it; the rest end with one.
         let isBlock: Bool
         var items: [Item] = []
+        /// What was made here, whose storage ends when it is left (§12.7).
+        var locals: [LocalID] = []
     }
     struct Loop {
         let label: String?
@@ -52,6 +54,9 @@ struct FunctionBuilder {
     var expectedTypes: [ExprID: TypeID] = [:]
     /// The type of `self` where the closure being lowered is written.
     var outerReceiverType: TypeID = TypeID(0)
+    /// Set in an adopted reflective default.
+    var reflection: Reflection? = nil
+    var closureReturn: ClosureReturn? = nil
 
     init(lowering: MIRLowering, function: MIRFunction, file: FileID, arguments: MIRLowering.Arguments) {
         self.lowering = lowering
@@ -101,7 +106,15 @@ struct FunctionBuilder {
 
     mutating func newLocal(_ type: MIRType, _ kind: MIRLocal.Kind, _ span: SourceSpan) -> LocalID {
         f.locals.append(MIRLocal(type: type, kind: kind, span: span))
-        return f.locals.count - 1
+        let local = f.locals.count - 1
+        if !frames.isEmpty { frames[frames.count - 1].locals.append(local) }
+        return local
+    }
+
+    /// Makes a local last as long as the frame at `index`.
+    mutating func keep(_ local: LocalID, in index: Int) {
+        for i in frames.indices { frames[i].locals.removeAll { $0 == local } }
+        frames[index].locals.append(local)
     }
 
     /// A temporary of the innermost frame, which destroys it if nothing takes it.
@@ -146,6 +159,7 @@ struct FunctionBuilder {
     /// Puts a local under the block it is declared in.
     mutating func declare(_ local: LocalID) {
         let index = frames.lastIndex { $0.isBlock }!
+        keep(local, in: index)
         frames[index].items.append(.local(local))
     }
 
@@ -205,6 +219,7 @@ struct FunctionBuilder {
                     frames = saved
                 }
             }
+            if !frames[index].locals.isEmpty { emit(.scopeEnd(frames[index].locals), span) }
             index -= 1
         }
     }
@@ -331,6 +346,12 @@ struct FunctionBuilder {
 
         case .return(let value):
             try scoped(block: false, span) { b in
+                if let inside = b.closureReturn {
+                    if let value { try b.lower(value, into: inside.destination) }
+                    try b.leave(to: inside.depth, span)
+                    b.cut(.goto(inside.exit), span)
+                    return
+                }
                 try b.lowerReturn(value, span)
                 try b.leave(to: 0, span)
                 b.cut(.returnNormally, span)
@@ -354,8 +375,13 @@ struct FunctionBuilder {
             }
             let head = newBlock(span), inside = newBlock(span), after = newBlock(span)
             go(to: head)
-            let value = try lowerCondition(test)
-            terminate(.branch(value, then: inside, else: after))
+            // `while true` is left only by a `break`, so it has no other way out.
+            if case .boolLiteral(true) = ast.arena[test].kind {
+                terminate(.goto(inside))
+            } else {
+                let value = try lowerCondition(test)
+                terminate(.branch(value, then: inside, else: after))
+            }
             current = inside
             loops.append(Loop(label: label, continueTo: head, breakTo: after, breakDepth: frames.count, continueDepth: frames.count))
             try lowerBlock(body, into: nil)
@@ -364,6 +390,7 @@ struct FunctionBuilder {
             current = after
 
         case .for(let label, let pattern, let isSink, let iterable, let body):
+            if try lowerWalk(label: label, pattern: pattern, iterable: iterable, body: body, span) { return }
             guard !isSink, case .binary(let op, let low, let high) = ast.arena[iterable].kind,
                   op == .rangeHalfOpen || op == .rangeClosed else {
                 try scoped(block: false, span) {

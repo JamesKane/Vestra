@@ -1,0 +1,119 @@
+// stdout: 1
+// stdout: 2
+// stdout: 10
+// stdout: 3
+// stdout: 11
+// stdout: 4
+// stdout: 12
+// stdout: 5
+// stdout: 6
+// stdout: 1
+module fiber_nested
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+/// A stack with room below it, to see how much of it is used.
+@noinit @repr(align(16)) static MEMORY: [20000]UInt64
+
+/// Fills the memory, so that what a fiber writes shows.
+func paint() {
+    // Safety: the static is this program's alone.
+    with RawMemory {
+        let words = addr(MEMORY[0])
+        for i in 0..<20000 { words.offset(by: i).store(0x5a5a5a5a5a5a5a5a) }
+    }
+}
+
+/// Where a fiber's stack of the tests starts.
+func stack() -> MutPtr[UInt8] {
+    // Safety: room for 4 KiB below and for the fiber above.
+    with RawMemory { addr(MEMORY[512]).cast[UInt8]() }
+}
+
+/// Whether nothing was written below the stack, nor into its reserve of 512
+/// bytes (§12.7).
+func intact() -> Bool {
+    var same = true
+    // Safety: the static is this program's alone.
+    with RawMemory {
+        let words = addr(MEMORY[0])
+        for i in 0..<576 { if words.offset(by: i).load() != 0x5a5a5a5a5a5a5a5a { same = false } }
+    }
+    same
+}
+
+
+/// Resumes until the body returns, and gives the number of resumes.
+func drive(_ first: sink Fiber) -> Int {
+    var next: Fiber? = first
+    var count = 0
+    while let fiber = sink next.take() {
+        // Safety: the stack is larger than the body needs.
+        with RawMemory { next = fiber.resume() }
+        count += 1
+    }
+    count
+}
+
+@noinit @repr(align(16)) static INNER: [4096]UInt64
+
+func inner() using Suspend {
+    line(10)
+    Fiber.pause()
+    line(11)
+    Fiber.pause()
+    line(12)
+}
+
+/// Resumes a fiber of its own from a fiber, and pauses between.
+func outer() using Suspend {
+    var next: Fiber? = start()
+    var turn = 3
+    while let fiber = sink next.take() {
+        next = resume(fiber)
+        if turn < 5 {
+            line(turn)
+            turn += 1
+            Fiber.pause()
+        }
+    }
+}
+
+func start() -> Fiber {
+    // Safety: the stack is larger than the body needs.
+    with RawMemory { Fiber.start(addr(INNER).cast[UInt8](), { inner() }) }
+}
+
+func resume(_ fiber: sink Fiber) -> Fiber? {
+    // Safety: as above.
+    with RawMemory { fiber.resume() }
+}
+
+func main() {
+    paint()
+    line(1)
+    // Safety: the stack is larger than the body needs.
+    with RawMemory {
+        let made = Fiber.start(stack(), { outer() })
+        line(2)
+        line(2 + drive(made))
+    }
+    line(6)
+    line(if intact() { 1 } else { 0 })
+}

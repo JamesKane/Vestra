@@ -77,11 +77,10 @@ extension MIRLowering {
     /// The entries of a row that are passed, in the order they are passed in: by
     /// qualified name, then by arguments as printed (§9.7).
     func passed(_ row: [CapEntry]) -> [CapEntry] {
-        row.filter { !isErased($0.cap) }.map { (properties.orderName($0.cap), $0) }.sorted { $0.0 < $1.0 }.map(\.1)
-    }
-
-    func requireNoSuspend(_ row: [CapEntry], _ span: SourceSpan) throws {
-        if row.contains(where: { isSuspend($0.cap) }) { throw Unlowered(span: span, what: "suspending functions") }
+        let ordered = row.filter { !isErased($0.cap) }.map { (properties.orderName($0.cap), $0) }
+            .sorted { $0.0 < $1.0 }.map(\.1)
+        // `Suspend` comes last (§9.7).
+        return ordered.filter { !isSuspend($0.cap) } + ordered.filter { isSuspend($0.cap) }
     }
 
     func isSuspend(_ capability: TypeID) -> Bool {
@@ -104,6 +103,15 @@ extension MIRLowering {
     /// capability struct as a pointer (§9.7).
     func addCapabilities(_ row: [CapEntry], to header: inout MIRFunction, span: SourceSpan) {
         for entry in passed(row) {
+            if isSuspend(entry.cap) {
+                // One word: the record of the fiber (§12.7).
+                let local = header.locals.count
+                header.locals.append(MIRLocal(
+                    type: .value(recordType), kind: .parameter(header.parameters.count), span: span))
+                header.parameters.append(MIRParameter(local: local, byPointer: false))
+                header.suspendLocal = local
+                continue
+            }
             let type = capabilityValueType(entry.cap)
             let pointer = protocolOf(entry.cap) == nil || !program.rules.isEscapable(header.result)
             let local = header.locals.count
@@ -112,6 +120,11 @@ extension MIRLowering {
                 kind: .parameter(header.parameters.count), span: span))
             header.parameters.append(MIRParameter(local: local, byPointer: pointer))
         }
+    }
+
+    /// The type of the word that `Suspend` is.
+    var recordType: TypeID {
+        program.types.intern(.nominal(program.symbols.mutPtrSym, [.type(program.types.uint8Type)]))
     }
 
     // MARK: - Function types
@@ -143,6 +156,7 @@ extension MIRLowering {
             symbolName: name, convention: shape.convention == 0 ? .vestra : .c, result: shape.result, span: span)
         header.returnsNever = shape.result == program.types.neverType
         header.isNoPanic = shape.isNoPanic
+        header.budget = budget(of: type)
         if shape.convention != 0 {
             let written = SemaRules.foreignConventionNames[shape.convention - 1]
             header.isNamedConvention = written != "C" && written != "efiapi"
@@ -166,6 +180,18 @@ extension MIRLowering {
         }
         addCapabilities(shape.row, to: &header, span: span)
         return header
+    }
+
+    /// The `@stack(max:)` of a function type.
+    func budget(of type: TypeID) -> UInt64? {
+        guard case .function(let traits, _, _, _, _, _, _, _) = program.types[type] else { return nil }
+        return traits.budget
+    }
+
+    /// Records that `code`, called as a value of `type`, must fit its budget.
+    func requireBudget(_ type: TypeID, _ code: InstanceID, _ span: SourceSpan) {
+        guard let bytes = budget(of: type), out.functions[code].suspendLocal != nil else { return }
+        out.budgets.append(BudgetCheck(instance: code, bytes: bytes, span: span))
     }
 
     /// Whether code with the one signature can be called as the other.
@@ -197,11 +223,94 @@ extension MIRLowering {
         return (literal.file, literal.expr, made?.arguments ?? [:])
     }
 
+    // MARK: - `some` parameters (§7.3)
+
+    /// The key of the type an instance gives one `some` of a parameter. It names
+    /// no symbol; the checker numbers the `some`s of each parameter from zero.
+    func hiddenKey(_ parameter: Int, _ slot: Int) -> SymbolID { SymbolID(UInt32.max - UInt32(parameter * 256 + slot)) }
+
+    /// Whether each `some` written in a parameter of `f` has its type in an instance.
+    func holdsUnboundSome(_ f: FuncSymbol, _ arguments: Arguments) -> Bool {
+        var unbound = false
+        for (index, parameter) in f.params.enumerated() {
+            var slot = 0
+            replacingSomes(parameter.type, nil, slot: &slot) { number, _ in
+                if arguments[hiddenKey(index, number)] == nil { unbound = true }
+                return nil
+            }
+        }
+        return unbound
+    }
+
+    /// What each `some` of the parameter `parameter` stands for when it is given
+    /// a value of type `actual`.
+    func bindSomes(_ declared: TypeID, to actual: TypeID, parameter: Int, into found: inout Arguments) {
+        var slot = 0
+        replacingSomes(declared, actual, slot: &slot) { number, given in
+            if let given { found[hiddenKey(parameter, number)] = .type(given) }
+            return nil
+        }
+    }
+
+    /// `declared`, as parameter `parameter`, with its `some`s as the instance has them.
+    func givenSomes(_ declared: TypeID, parameter: Int, _ arguments: Arguments) -> TypeID {
+        var slot = 0
+        return replacingSomes(declared, nil, slot: &slot) { number, _ in
+            if case .type(let given)? = arguments[hiddenKey(parameter, number)] { return given }
+            return nil
+        }
+    }
+
+    /// Visits the `some`s of a written type in the checker's order, beside the
+    /// part of `actual` in the same place.
+    @discardableResult
+    private func replacingSomes(
+        _ type: TypeID, _ actual: TypeID?, slot: inout Int, _ visit: (Int, TypeID?) -> TypeID?
+    ) -> TypeID {
+        let types = program.types
+        switch types[type] {
+        case .someBound(_, nil):
+            slot += 1
+            return visit(slot - 1, actual) ?? type
+        case .nominal(let sym, let args):
+            var given: [TypeArg] = []
+            if let actual, case .nominal(sym, let found) = types[actual] { given = found }
+            return types.intern(.nominal(sym, args.enumerated().map {
+                guard case .type(let t) = $0.element else { return $0.element }
+                var other: TypeID? = nil
+                if $0.offset < given.count, case .type(let found) = given[$0.offset] { other = found }
+                return .type(replacingSomes(t, other, slot: &slot, visit))
+            }))
+        case .array(let element, let count):
+            var other: TypeID? = nil
+            if let actual, case .array(let found, _) = types[actual] { other = found }
+            return types.array(element: replacingSomes(element, other, slot: &slot, visit), count: count)
+        case .optional(let wrapped):
+            // A value of the wrapped type goes where the optional one is taken.
+            var other = actual
+            if let actual, case .optional(let found) = types[actual] { other = found }
+            return types.optional(replacingSomes(wrapped, other, slot: &slot, visit))
+        case .tuple(let elements):
+            var given: [TypeID] = []
+            if let actual, case .tuple(let found) = types[actual] { given = found }
+            return types.intern(.tuple(elements.enumerated().map {
+                replacingSomes($0.element, $0.offset < given.count ? given[$0.offset] : nil, slot: &slot, visit)
+            }))
+        default:
+            return type
+        }
+    }
+
     /// A closure written in a generic body is a type of its own in each instance.
     func instantiateClosures(_ type: TypeID, _ arguments: Arguments) -> TypeID {
         let types = program.types
         func inner(_ t: TypeID) -> TypeID { instantiateClosures(t, arguments) }
         switch types[type] {
+        case .someBound(_, let origin?):
+            if let parameter = origin.parameter, case .type(let given)? = arguments[hiddenKey(parameter, origin.slot)] {
+                return given
+            }
+            return type
         case .closure(let index):
             if closureInstances[type] != nil || closureLiterals[type] == nil { return type }
             let key = ClosureKey(origin: type, arguments: arguments)
@@ -314,6 +423,7 @@ extension MIRLowering {
         var header = MIRFunction(symbolName: name, convention: .vestra, result: result, span: span)
         header.returnsNever = result == program.types.neverType
         header.isNoPanic = f.attributes.contains { $0.name == "nopanic" }
+        header.budget = f.stackBudget
         let pointer = program.types.intern(.nominal(program.symbols.mutPtrSym, [.type(program.types.uint8Type)]))
         header.locals = [MIRLocal(type: .value(result), kind: .result, span: span),
                          MIRLocal(type: .value(pointer), kind: .temporary, span: span)]

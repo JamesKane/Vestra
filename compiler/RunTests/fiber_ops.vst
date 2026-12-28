@@ -1,0 +1,69 @@
+// What LLVM would make calls of in a suspending function: `mulAdd`, 128-bit
+// arithmetic, float remainder, comparisons, copies and lanes. The build fails
+// if one is left on the fiber's stack.
+// stdout: 1877
+module fiber_ops
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func udigits(_ n: UInt) {
+    if n >= 10 { udigits(n / 10) }
+    put(48 + (n % 10).to[Int]())
+}
+
+func line(_ n: Int) {
+    if n < 0 { put(45); udigits(0 &- n.toWrapping[UInt]()) } else { udigits(n.toWrapping[UInt]()) }
+    put(10)
+}
+struct P { var a: [40]Int }
+static WIDE: Atomic[Int] = Atomic(3)
+func suspOps(_ a: Int128, _ b: Int128, _ x: Float64, _ y: Float32, _ u: UInt64, _ s: Str, _ t: Str) using Suspend -> Int {
+    Fiber.pause()
+    var n = 0
+    n = n &+ (a * b).toWrapping[Int]()
+    n = n &+ (a << 3).toWrapping[Int]()
+    n = n &+ (a >> b).toWrapping[Int]()
+    n = n &+ a.multiplyingSaturating(b).toWrapping[Int]()
+    let (m, o) = a.multiplyingChecked(b)
+    n = n &+ m.toWrapping[Int]()
+    n = n &+ (a / b).toWrapping[Int]()
+    n = n &+ a.to[Float64]().toSaturating[Int]()
+    n = n &+ x.toSaturating[Int128]().toWrapping[Int]()
+    n = n &+ u.to[Float32]().toSaturating[Int]()
+    n = n &+ u.to[Float64]().toSaturating[Int]()
+    n = n &+ (x % 3.0).toSaturating[Int]()
+    n = n &+ x.mulAdd(x, x).toSaturating[Int]()
+    n = n &+ y.mulAdd(y, y).toSaturating[Int]()
+    n = n &+ y.toSaturating[UInt64]().toWrapping[Int]()
+    if s == t { n = n &+ 1 }
+    if s < t { n = n &+ 1 }
+    var p = P(a: [n; 40])
+    let q = copy p
+    p.a[2] = q.a[3]
+    var big: [100]Int = [n; 100]
+    let big2 = copy big
+    if big == big2 { n = n &+ 1 }
+    let v: [4]Float32 = [y; 4]
+    let w = v * v + v
+    n = n &+ w.sum().toSaturating[Int]()
+    let iv: [4]Int = [n; 4]
+    n = n &+ (iv / [3; 4]).sum()
+    n = n &+ WIDE.fetchAdd(1, order: .relaxed)
+    n = n &+ (u / 7).toWrapping[Int]() &+ (n % 1000003)
+    Fiber.pause()
+    n &+ p.a[2] &+ big[5]
+}
+func fiberMain() using Suspend { line(suspOps(3, 4, 5.0, 6.0, 7, "a", "b")) }
+@noinit @repr(align(16)) static MEMORY: [8000]UInt64
+func main() {
+    // Safety: the stack is this program's alone and large.
+    with RawMemory {
+        var next: Fiber? = Fiber.start(addr(MEMORY[0]).cast[UInt8](), { fiberMain() })
+        while let fiber = sink next.take() { next = fiber.resume() }
+    }
+}

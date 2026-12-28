@@ -106,6 +106,36 @@ extension FunctionBuilder {
             guard let array = properties.array(type(of: base)) else { return false }
             let place = try materialize(base)
             emit(.assign(result, .makeView(data: place, count: constant(array.count))), span)
+        case .loadAs:
+            // `nil` unless all of the value's bytes are in the span (§4.2).
+            guard let view = properties.span(type(of: base)), args.count == 1,
+                  case .optional(let wanted) = types[target] else { return false }
+            let place = try materialize(base)
+            let index = try indexValue(args[0].expr)
+            let size = constant(properties.size(wanted))
+            let length = count(of: place, span)
+            let holds = scratch(types.boolType, span), last = scratch(indexType, span), inside = scratch(types.boolType, span)
+            let some = newBlock(span), none = newBlock(span), after = newBlock(span), room = newBlock(span)
+            emit(.assign(.local(holds), .binary(.gte, length, size, mode: .wrapping)), span)
+            terminate(.branch(.copy(.local(holds)), then: room, else: none))
+            current = room
+            emit(.assign(.local(last), .binary(.sub, length, size, mode: .wrapping)), span)
+            emit(.assign(.local(inside), .binary(.lte, .copy(.local(index)), .copy(.local(last)), mode: .wrapping)), span)
+            terminate(.branch(.copy(.local(inside)), then: some, else: none))
+            current = some
+            let bytes = data(of: place, element: view.element, span)
+            let found = newLocal(.address(wanted, writable: false), .temporary, span)
+            let value = scratch(wanted, span)
+            let first = newLocal(.address(view.element, writable: false), .temporary, span)
+            emit(.assign(.local(first), .addressOf(bytes.appending(.element(index)))), span)
+            emit(.assign(.local(found), .reinterpret(.copy(.local(first)), wanted)), span)
+            emit(.assign(.local(value), .loadUnaligned(MIRPlace(.pointee(found)))), span)
+            emit(.assign(result, .aggregate(target, case: 1, [.copy(.local(value))])), span)
+            go(to: after)
+            current = none
+            emit(.assign(result, .aggregate(target, case: 0, [])), span)
+            go(to: after)
+            current = after
         case .str, .bytes:
             let value = try operand(base)
             emit(.assign(result, .reinterpret(value, target)), span)
@@ -265,6 +295,7 @@ extension FunctionBuilder {
         current = ended
         // `nil` ends without running anything.
         emit(.dissolve(.local(found)), span)
+        try leave(to: header + 1, span)
         terminate(.goto(after))
         current = inside
         let taken = temporary(item, span)

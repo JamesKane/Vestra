@@ -1,0 +1,181 @@
+module kernel
+
+// Boots, takes three timer interrupts and powers off.
+
+import kernel.hal
+import kernel.serial
+import kernel.clock
+
+// Safety: the reset vector: it sets a stack and calls `kmain`, which never returns.
+@naked @section(".text.boot") @extern("C") func _start() {
+    // Safety: nothing else runs yet. Floating point is enabled before any
+    // compiled code, which may use its registers.
+    with Asm {
+        asm(sym: [main: kmain, table: vectors]) {
+            "adrp x0, __stack_top"
+            "add x0, x0, :lo12:__stack_top"
+            "mov sp, x0"
+            "mov x0, #(3 << 20)"
+            "msr cpacr_el1, x0"
+            "adrp x0, {table}"
+            "add x0, x0, :lo12:{table}"
+            "msr vbar_el1, x0"
+            "isb"
+            "bl {main}"
+        }
+    }
+}
+
+// Safety: the vector table, which the linker script puts on a 2 KiB boundary.
+// Only the interrupt of the current level is expected: the rest hang.
+@naked @section(".text.vectors") @extern("C") func vectors() {
+    // Safety: entered by the hardware alone, at these offsets.
+    with Asm {
+        asm(sym: [irq: irqStub]) {
+            ".rept 5\nb .\n.balign 128\n.endr"
+            "b {irq}"
+            ".balign 128"
+            ".rept 10\nb .\n.balign 128\n.endr"
+        }
+    }
+}
+
+// Safety: saves what the C convention lets the handler change, builds its
+// frame and returns from the interrupt (§12.3).
+@naked @extern("C") func irqStub() {
+    // Safety: entered from the vector table, on the interrupted code's stack.
+    with Asm {
+        asm(sym: [handler: onInterrupt]) {
+            "sub sp, sp, #688"
+            "stp x0, x1, [sp, #0]"
+            "stp x2, x3, [sp, #16]"
+            "stp x4, x5, [sp, #32]"
+            "stp x6, x7, [sp, #48]"
+            "stp x8, x9, [sp, #64]"
+            "stp x10, x11, [sp, #80]"
+            "stp x12, x13, [sp, #96]"
+            "stp x14, x15, [sp, #112]"
+            "stp x16, x17, [sp, #128]"
+            "stp x18, x29, [sp, #144]"
+            "str x30, [sp, #160]"
+            "stp q0, q1, [sp, #176]"
+            "stp q2, q3, [sp, #208]"
+            "stp q4, q5, [sp, #240]"
+            "stp q6, q7, [sp, #272]"
+            "stp q16, q17, [sp, #304]"
+            "stp q18, q19, [sp, #336]"
+            "stp q20, q21, [sp, #368]"
+            "stp q22, q23, [sp, #400]"
+            "stp q24, q25, [sp, #432]"
+            "stp q26, q27, [sp, #464]"
+            "stp q28, q29, [sp, #496]"
+            "stp q30, q31, [sp, #528]"
+            "stp q8, q9, [sp, #560]"
+            "stp q10, q11, [sp, #592]"
+            "stp q12, q13, [sp, #624]"
+            "stp q14, q15, [sp, #656]"
+            "mov x0, sp"
+            "bl {handler}"
+            "ldp q0, q1, [sp, #176]"
+            "ldp q2, q3, [sp, #208]"
+            "ldp q4, q5, [sp, #240]"
+            "ldp q6, q7, [sp, #272]"
+            "ldp q16, q17, [sp, #304]"
+            "ldp q18, q19, [sp, #336]"
+            "ldp q20, q21, [sp, #368]"
+            "ldp q22, q23, [sp, #400]"
+            "ldp q24, q25, [sp, #432]"
+            "ldp q26, q27, [sp, #464]"
+            "ldp q28, q29, [sp, #496]"
+            "ldp q30, q31, [sp, #528]"
+            "ldp q8, q9, [sp, #560]"
+            "ldp q10, q11, [sp, #592]"
+            "ldp q12, q13, [sp, #624]"
+            "ldp q14, q15, [sp, #656]"
+            "ldp x0, x1, [sp, #0]"
+            "ldp x2, x3, [sp, #16]"
+            "ldp x4, x5, [sp, #32]"
+            "ldp x6, x7, [sp, #48]"
+            "ldp x8, x9, [sp, #64]"
+            "ldp x10, x11, [sp, #80]"
+            "ldp x12, x13, [sp, #96]"
+            "ldp x14, x15, [sp, #112]"
+            "ldp x16, x17, [sp, #128]"
+            "ldp x18, x29, [sp, #144]"
+            "ldr x30, [sp, #160]"
+            "add sp, sp, #688"
+            "eret"
+        }
+    }
+}
+
+/// The interrupted code's general registers, as the stub saved them.
+@repr(C) struct Frame { var registers: [22]UInt }
+
+static TICKS: Atomic[Int] = Atomic(0)
+static STRAY: Atomic[Int] = Atomic(0)
+@noinit static PAGE: [4096]UInt8
+
+@interrupt func onInterrupt(_ frame: inout Frame) {
+    if hal.acknowledgeTimer() {
+        _ = TICKS.fetchAdd(1)
+    } else {
+        _ = STRAY.fetchAdd(1)
+    }
+}
+
+@panic_handler @nopanic func onPanic(_ file: StrConst, _ line: UInt32) -> Never {
+    with hal.Console = hal.console() {
+        serial.text("panic ")
+        serial.text(file.str())
+        hal.send(10)
+    }
+    powerOff()
+}
+
+@nopanic func powerOff() -> Never {
+    // Safety: PSCI `SYSTEM_OFF`, which does not return.
+    with Asm { asm(clobbers: ["x0"], options: [noreturn]) { "movz x0, #0x0008\nmovk x0, #0x8400, lsl #16\nhvc #0\nb ." } }
+}
+
+// The drivers' wrappers under names that the test can find: `run.py` compares
+// each with the `raw_` function of the machine module in an optimized build.
+@symbol("wrapped_greet") @nopanic func wrappedGreet() { serial.greet() }
+@symbol("wrapped_arm") @nopanic func wrappedArm(_ period: UInt) { clock.arm(period) }
+
+@extern("C") func kmain() -> Never {
+    with hal.Console = hal.console() {
+        serial.text("kernel up\n")
+        hal.enableTimerInterrupt()
+        hal.unmaskInterrupts()
+        for turn in 1..<4 {
+            clock.start(1000)
+            // Masked while looking, so that the one interrupt cannot come
+            // between the test and the wait and leave the core asleep.
+            hal.maskInterrupts()
+            while TICKS.load() < turn {
+                hal.waitForInterrupt()
+                hal.unmaskInterrupts()
+                hal.maskInterrupts()
+            }
+            hal.unmaskInterrupts()
+            serial.line("tick", turn)
+        }
+        serial.line("stray", STRAY.load())
+        // Safety: the page is this core's alone.
+        with RawMemory {
+            var page = MutSpan.raw(addr(PAGE).cast[UInt8](), count: 4096)
+            for i in 0..<4096 { page[i] = 1 }
+            var sum = 0
+            for i in 0..<4096 { sum += page[i].to[Int]() }
+            serial.line("page", sum)
+        }
+        serial.greet()
+        hal.send(10)
+        var index = 4
+        serial.line("bounds", index)
+        let table: [4]Int = [1, 2, 3, 4]
+        serial.line("not reached", table[index])
+    }
+    powerOff()
+}

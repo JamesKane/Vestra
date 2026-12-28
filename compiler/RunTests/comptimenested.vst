@@ -1,0 +1,24 @@
+module comptimenested
+
+// A `comptime` block inside another expression runs, and a failing condition
+// is an error (§10).
+// error: [comptime-assert]: nested
+// error: [comptime-assert]: taken
+// error: [comptime-assert]: condition
+
+func g(_ x: Int) -> Int { x }
+comptime func boom() -> Bool { assert(false, "condition"); true }
+
+func nested() -> Int { g(g(comptime { assert(false, "nested"); 1 })) }
+
+func taken() -> Int {
+    comptime if 1 < 2 { comptime { assert(false, "taken") } }
+    0
+}
+
+func condition() -> Int {
+    comptime if boom() { return 1 }
+    0
+}
+
+func main() -> Int32 { 0 }

@@ -30,18 +30,23 @@ extension TypeChecker {
     /// over: `self[f]` is of that type, and `Self.make` must produce it (§10).
     func checkAdoptedDefaults(in files: [SourceFileAST]) {
         var jobs: [(adoption: Int, name: String, field: TypeID, isLet: Bool)] = []
+        /// The fields that each job's copy of the body stands for.
+        var fieldsOfJob: [Int: [Int]] = [:]
         for (index, adoption) in adoptions.enumerated() {
             guard case .protocol(let proto) = symbols[adoption.protocolSym],
                   case .nominal(let target, let args) = types[adoption.target],
                   case .struct(let record) = symbols[target] else { continue }
             let subst = rules.buildSubstitution(params: record.genericParams, args: args)
             for name in proto.reflectiveDefaults.keys.sorted() {
-                var seen: Set<String> = []
-                for field in record.fields {
+                var seen: [String: Int] = [:]
+                for (position, field) in record.fields.enumerated() {
                     let type = rules.substitute(field.type, with: subst)
-                    if seen.insert("\(type.rawValue) \(!field.isMutable)").inserted {
+                    let key = "\(type.rawValue) \(!field.isMutable)"
+                    if seen[key] == nil {
+                        seen[key] = jobs.count
                         jobs.append((index, name, type, !field.isMutable))
                     }
+                    fieldsOfJob[seen[key]!, default: []].append(position)
                 }
             }
         }
@@ -50,7 +55,7 @@ extension TypeChecker {
         func rank(_ type: TypeID) -> Int {
             rules.isCopyable(type) ? 0 : rules.isDiscardable(type) ? 1 : 2
         }
-        for job in jobs.enumerated().sorted(by: { (rank($0.element.field), $0.offset) < (rank($1.element.field), $1.offset) }).map(\.element) {
+        for (number, job) in jobs.enumerated().sorted(by: { (rank($0.element.field), $0.offset) < (rank($1.element.field), $1.offset) }) {
             let adoption = adoptions[job.adoption]
             guard case .protocol(let proto) = symbols[adoption.protocolSym], let adopted = proto.reflectiveDefaults[job.name],
                   let ast = files.first(where: { $0.fileID == adopted.fileID }),
@@ -70,12 +75,18 @@ extension TypeChecker {
             let savedSelf = currentSelfType, savedBounds = typeParamBounds
             currentSelfType = nominalSelfType(symID: adoption.protocolSym, genericParams: proto.genericParams)
             typeParamBounds = adoption.bounds
+            forgetOptionalNotes(within: ast.arena[adopted.declID].span)
             let before = diagnostics.diagnostics.count
             reflectedField = job.field
             isInReflectiveDefault = true
             checkFuncBody(fn, symID: adopted.symID, ownerType: adoption.protocolSym)
             isInReflectiveDefault = false
             reflectedField = nil
+            if case .nominal(let target, _) = types[adoption.target] {
+                let key = ReflectiveDefaultKey(protocolSym: adoption.protocolSym, target: target, name: job.name)
+                let copy = keepReflectiveCopy()
+                for field in fieldsOfJob[number] ?? [] { reflectiveCopies[key, default: [:]][field] = copy }
+            }
             if diagnostics.diagnostics.count > before {
                 diagnostics.error(
                     .typeMismatch,
@@ -202,7 +213,7 @@ extension TypeChecker {
         case .comptimeBlock(let block):
             let savedComptime = isInComptimeContext
             isInComptimeContext = true
-            checkBlockInFreshScope(block, expected: types.unitType)
+            sealed("comptime") { checkBlockInFreshScope(block, expected: types.unitType) }
             isInComptimeContext = savedComptime
 
         case .const(let c):
@@ -252,6 +263,14 @@ extension TypeChecker {
                     at: st.span
                 )
             }
+            // A fiber may leave a value there and go on on another thread.
+            if isThreadLocal && !rules.conforms(expected, to: symbols.sendableProtoSym, typeParamBounds: typeParamBounds) {
+                diagnostics.error(
+                    .typeMismatch,
+                    "`@thread_local static` `\(st.name)` must have a `Sendable` type, found `\(types.format(expected, symbols: symbols))` (§4.3)",
+                    at: st.span
+                )
+            }
             if let capName = rules.firstHeldStructCapability(in: expected) {
                 diagnostics.error(
                     .forbiddenCapability,
@@ -298,7 +317,7 @@ extension TypeChecker {
                 case .comptimeRequirement(let block, _):
                     let savedComptime = isInComptimeContext
                     isInComptimeContext = true
-                    checkBlockInFreshScope(block, expected: types.unitType)
+                    sealed("comptime") { checkBlockInFreshScope(block, expected: types.unitType) }
                     isInComptimeContext = savedComptime
                 case .assocType:
                     break
@@ -939,8 +958,8 @@ extension TypeChecker {
             return checkExpr(expr, expected: expectedExprType)
 
         case .return(let expr):
-            if deferLoopBase != nil {
-                diagnostics.error(.typeMismatch, "`return` cannot leave a `defer` block", at: node.span)
+            if sealedLoopBase != nil {
+                diagnostics.error(.typeMismatch, "`return` cannot leave a `\(sealedBlock)` block", at: node.span)
             }
             if isReturnOpen {
                 let got = expr.map { checkExpr($0, expected: returnedType) } ?? types.unitType
@@ -965,8 +984,8 @@ extension TypeChecker {
             if let target = label.map({ loopStack.lastIndex(of: $0) }) ?? loopStack.indices.last {
                 brokenLoops.insert(target)
             }
-            if let base = deferLoopBase, (label.map({ loopStack.lastIndex(of: $0) }) ?? loopStack.indices.last).map({ $0 < base }) ?? false {
-                diagnostics.error(.typeMismatch, "`break` cannot leave a `defer` block", at: node.span)
+            if let base = sealedLoopBase, (label.map({ loopStack.lastIndex(of: $0) }) ?? loopStack.indices.last).map({ $0 < base }) ?? false {
+                diagnostics.error(.typeMismatch, "`break` cannot leave a `\(sealedBlock)` block", at: node.span)
             } else if loopStack.isEmpty {
                 diagnostics.error(.typeMismatch, "`break` is only valid inside a loop", at: node.span)
             } else if let lbl = label, !loopStack.contains(lbl) {
@@ -975,8 +994,8 @@ extension TypeChecker {
             return types.neverType
 
         case .continue(let label):
-            if let base = deferLoopBase, (label.map({ loopStack.lastIndex(of: $0) }) ?? loopStack.indices.last).map({ $0 < base }) ?? false {
-                diagnostics.error(.typeMismatch, "`continue` cannot leave a `defer` block", at: node.span)
+            if let base = sealedLoopBase, (label.map({ loopStack.lastIndex(of: $0) }) ?? loopStack.indices.last).map({ $0 < base }) ?? false {
+                diagnostics.error(.typeMismatch, "`continue` cannot leave a `\(sealedBlock)` block", at: node.span)
             } else if loopStack.isEmpty {
                 diagnostics.error(.typeMismatch, "`continue` is only valid inside a loop", at: node.span)
             } else if let lbl = label, !loopStack.contains(lbl) {
@@ -1082,14 +1101,7 @@ extension TypeChecker {
 
         case .defer(let body):
             // The block runs at each exit, so nothing in it may leave it (§5.5).
-            let savedBase = deferLoopBase, savedDo = doErrors, savedThrows = currentThrowsType
-            deferLoopBase = loopStack.count
-            doErrors = nil
-            currentThrowsType = nil
-            _ = checkBlock(body, expected: types.unitType)
-            deferLoopBase = savedBase
-            doErrors = savedDo
-            currentThrowsType = savedThrows
+            _ = sealed("defer") { checkBlock(body, expected: types.unitType) }
             return types.unitType
 
         case .declare(let isMutable, let name, let typeExpr):

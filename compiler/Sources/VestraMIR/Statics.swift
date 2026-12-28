@@ -14,15 +14,22 @@ extension MIRLowering {
               let ast = program.asts[file], case .static(let decl) = ast.arena.decls[Int(declID.rawValue)].kind else {
             throw Unlowered(span: span, what: "this `static`")
         }
-        if s.isThreadLocal { throw Unlowered(span: decl.span, what: "`@thread_local`") }
         let linkName = attribute("symbol", decl.attributes, in: file)
         var made = MIRStatic(
             symbolName: linkName ?? (s.isExtern ? s.name : "_V\(program.symbols[s.declModuleID].fullName).\(s.name)"),
             size: properties.size(s.type),
             alignment: max(1, properties.layout.layout(of: s.type)?.alignment ?? 1))
+        // `@repr(align(N))` on the `static` raises its alignment (§6.3).
+        for one in decl.attributes where one.name == "repr" {
+            let asked = properties.layout.parseRepr(attributes: [one], declFileID: file, diagnostics: nil)
+            // An amount this cannot evaluate is not quietly dropped.
+            guard asked.minAlign > 1 || isAlignOne(one, in: file) else { throw Unlowered(span: span, what: "this `@repr`") }
+            made.alignment = max(made.alignment, asked.minAlign)
+        }
         made.section = attribute("section", decl.attributes, in: file)
         made.visibility = visibility(decl.attributes, in: file)
         made.isWeak = s.isWeak
+        made.isThreadLocal = s.isThreadLocal
         made.isExternal = s.isExtern
         made.isExported = linkName != nil || made.section != nil || decl.attributes.contains { $0.name == "weak" }
         made.isWeak = decl.attributes.contains { $0.name == "weak" }
@@ -49,8 +56,8 @@ extension MIRLowering {
     }
 
     /// A read-only copy of a constant's value, for the uses that copy it.
-    func constantStorage(_ symbol: SymbolID, _ type: TypeID, _ value: ComptimeValue, span: SourceSpan) throws -> Int {
-        if let known = staticIDs[symbol] { return known }
+    func constantStorage(_ symbol: SymbolID?, _ type: TypeID, _ value: ComptimeValue, span: SourceSpan) throws -> Int {
+        if let symbol, let known = staticIDs[symbol] { return known }
         var made = MIRStatic(
             symbolName: "_Vconst.\(out.statics.count)", size: properties.size(type),
             alignment: max(1, properties.layout.layout(of: type)?.alignment ?? 1))
@@ -60,7 +67,7 @@ extension MIRLowering {
         made.bytes = image.bytes
         made.strings = image.strings
         let id = out.statics.count
-        staticIDs[symbol] = id
+        if let symbol { staticIDs[symbol] = id }
         out.statics.append(made)
         return id
     }
@@ -75,6 +82,14 @@ extension MIRLowering {
 
     func attribute(_ name: String, _ attributes: [Attribute], in file: FileID) -> String? {
         attributes.first { $0.name == name }.flatMap { string(of: $0, in: file) }
+    }
+
+    /// Whether the attribute is `@repr(align(1))`, which asks for nothing.
+    private func isAlignOne(_ attribute: Attribute, in file: FileID) -> Bool {
+        guard let ast = program.asts[file], let arg = attribute.args.first,
+              case .call(_, let amounts) = ast.arena[arg.expr].kind, let amount = amounts.first,
+              case .intLiteral("1") = ast.arena[amount.expr].kind else { return false }
+        return true
     }
 
     func visibility(_ attributes: [Attribute], in file: FileID) -> String? {

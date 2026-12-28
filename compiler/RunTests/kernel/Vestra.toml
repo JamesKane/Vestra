@@ -1,0 +1,16 @@
+[package]
+name = "kernel"
+targets = ["aarch64-freestanding"]
+
+[modules]
+"kernel" = ["kernel.vst"]
+"kernel.hal" = ["hal.vst"]
+"kernel.serial" = ["serial.vst"]
+"kernel.clock" = ["clock.vst"]
+
+[[image]]
+name = "kernel"
+kind = "program"
+targets = ["aarch64-freestanding"]
+entry = "_start"
+linker-script = "kernel.ld"

@@ -112,6 +112,13 @@ extension TypeChecker {
                 return types.errorType
             }
 
+        // A tuple has the methods of the standard protocols its elements give it, and
+        // an `fn` pointer is `Clone` (§7.3, §10).
+        case .tuple, .function:
+            if let standard = standardMember(name, of: baseTy, exprID: exprID, at: span) { return standard }
+            diagnostics.error(.noMember, "type `\(types.format(baseTy, symbols: symbols))` has no member `\(name)`", at: span)
+            return types.errorType
+
         case .optional(let inner):
             switch name {
             case "take":
@@ -441,6 +448,16 @@ extension TypeChecker {
             }
             let still = types.intern(.assocType(base: newBase, protocolSym: pSym, name: name))
             return rules.projectionPins[still] ?? still
+        case .nominal(let symbol, let args) where !args.isEmpty:
+            // `Span[Self]`, `Result[Self, E]` and the like.
+            func replaced(_ type: TypeID) -> TypeID { replaceProtocolSelf(type, protoSelf: protoSelf, with: replacement) }
+            return types.intern(.nominal(symbol, args.map { arg in
+                switch arg {
+                case .type(let t): return .type(replaced(t))
+                case .errors(let members): return .errors(types.errorMembers(types.errorSet(members.map(replaced))))
+                default: return arg
+                }
+            }))
         case .errorSet(let members):
             return types.errorSet(members.map { replaceProtocolSelf($0, protoSelf: protoSelf, with: replacement) }) ?? types.neverType
         case .optional(let inner):

@@ -48,7 +48,7 @@ extension FunctionBuilder {
             targets.append((UInt64(index), block))
             current = block
             // The set ends and what it held is taken.
-            if properties.needsDrop(from) { emit(.dissolve(.local(source)), span) }
+            if properties.needsDrop(from) || properties.isLinear(from) { emit(.dissolve(.local(source)), span) }
             let part = MIRPlace.local(source).appending(.payload(case: index, field: 0))
             if case .errorSet = types[target] {
                 wrap(consumption(part), case: wanted.firstIndex(of: member)!, into: destination, target, span)
@@ -115,8 +115,12 @@ extension FunctionBuilder {
         let error = MIRPlace.local(result).appending(.payload(case: 1, field: 0))
         /// The value, taken out of the `Result`, which ends.
         func succeed(into place: MIRPlace?, _ b: inout FunctionBuilder) {
-            if b.properties.needsDrop(whole) { b.emit(.dissolve(.local(result)), span) }
-            if parts.ok == b.types.unitType || parts.ok == b.types.neverType { return }
+            if b.properties.needsDrop(whole) || b.properties.isLinear(whole) { b.emit(.dissolve(.local(result)), span) }
+            if parts.ok == b.types.neverType { return }
+            if parts.ok == b.types.unitType {
+                if let place { b.emit(.assign(place, .use(.constant(.unit))), span) }
+                return
+            }
             let target = place ?? .local(b.temporary(parts.ok, span))
             b.emit(.assign(target, .use(b.consumption(ok))), span)
         }
@@ -133,10 +137,12 @@ extension FunctionBuilder {
             if parts.error == types.neverType {
                 terminate(.unreachable)
             } else {
-                if properties.needsDrop(whole) { emit(.dissolve(.local(result)), span) }
+                if properties.needsDrop(whole) || properties.isLinear(whole) { emit(.dissolve(.local(result)), span) }
                 let taken = newLocal(.value(parts.error), .temporary, span)
                 emit(.assign(.local(taken), .use(consumption(error))), span)
                 if let context = doStack.last {
+                    // The error outlives what is left on the way to the `catch`.
+                    keep(taken, in: context.depth - 1)
                     try leave(to: context.depth, span)
                     let landing = newBlock(span)
                     terminate(.goto(landing))
@@ -153,7 +159,7 @@ extension FunctionBuilder {
             let bad = newBlock(span), good = newBlock(span), after = newBlock(span)
             terminate(.switchInt(.copy(.local(tag)), [(1, bad)], otherwise: good))
             current = good
-            if properties.needsDrop(whole) { emit(.dissolve(.local(result)), span) }
+            if properties.needsDrop(whole) || properties.isLinear(whole) { emit(.dissolve(.local(result)), span) }
             let value: Operand
             if parts.ok == types.unitType {
                 value = .constant(.unit)
@@ -244,8 +250,10 @@ extension FunctionBuilder {
             } else {
                 terminate(.goto(next))
             }
+            let made = frames[depth].locals
             frames.removeLast(frames.count - depth)
             current = next
+            if !made.isEmpty { emit(.scopeEnd(made), clause.span) }
         }
         terminate(.unreachable)
     }

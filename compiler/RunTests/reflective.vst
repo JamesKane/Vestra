@@ -1,0 +1,138 @@
+// stdout: 33
+// stdout: 33
+// stdout: 0
+// stdout: 1
+// stdout: 0
+// stdout: 123
+// stdout: 2
+// stdout: 4
+// stdout: 101
+// stdout: 120
+// stdout: 7
+// stdout: 912
+// stdout: 908
+// stdout: 99
+// stdout: 900
+// stdout: 999
+// stdout: 912
+// stdout: 908
+module reflective
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+protocol Tally {
+    comptime func tally() -> Int {
+        var n = 0
+        for f in Type.of(Self).fields {
+            comptime if f.type.kind == .primitive { n += self[f].to[Int]() } else { n += self[f].tally() }
+        }
+        n
+    }
+}
+struct A { let x: Int8; let y: UInt16 }
+derive(Tally) for A
+struct B { let a: A; let k: Int }
+derive(Tally) for B
+
+protocol Zero {
+    comptime static func zero() -> Self { Self.make({ f => 0 }) }
+}
+derive(Zero) for A
+
+protocol Walks {
+    comptime func same(_ other: Self) -> Bool {
+        for f in Type.of(Self).fields {
+            if self[f] != other[f] { return false }
+        }
+        true
+    }
+    comptime func where_() -> Int {
+        var n = 0
+        for f in Type.of(Self).fields {
+            if self[f] == 0 { continue }
+            if self[f] == 9 { break }
+            n = n * 10 + f.offset + f.size
+        }
+        n
+    }
+    comptime func named() -> Int {
+        var n = 0
+        for f in Type.of(Self).fields { n += f.name.count }
+        n
+    }
+}
+struct C { let one: UInt8; let two: UInt8; let three: UInt8 }
+derive(Walks) for C
+
+protocol Count {
+    comptime func ints() -> Int {
+        var n = 0
+        for f in Type.of(Self).fields {
+            comptime match f.type.kind {
+                case .primitive: n += 1
+                case _: n += 100
+            }
+        }
+        n
+    }
+}
+derive(Count) for B
+
+struct Noisy { var n: Int
+    deinit { line(900 + self.n) } }
+protocol Fill {
+    comptime static func filled(_ from: Int) -> Self {
+        var next = from
+        Self.make({ f =>
+            next += 4
+            if next > 100 { return Noisy(n: 0) }
+            Noisy(n: next)
+        })
+    }
+}
+struct Pair { var a: Noisy; var b: Noisy }
+derive(Fill) for Pair
+
+func b(_ x: Bool) -> Int { if x { 1 } else { 0 } }
+func total[T: Tally](_ t: T) -> Int { t.tally() }
+func made[T: Fill]() -> T { T.filled(4) }
+
+func discardOne() {
+    let p = Pair.filled(4)
+    line(p.a.n - 1)
+}
+
+func main() {
+    let v = B(a: A(x: 1, y: 2), k: 30)
+    line(v.tally())
+    line(total(v))
+    line(A.zero().tally())
+    let c = C(one: 1, two: 2, three: 3)
+    line(b(c.same(c)))
+    line(b(c.same(C(one: 1, two: 2, three: 4))))
+    line(c.where_())
+    line(C(one: 0, two: 2, three: 9).where_() - 0)
+    line(C(one: 9, two: 2, three: 3).named() - 7)
+    line(v.ints())
+    line(C(one: 1, two: 0, three: 0).where_() * 120)
+    discardOne()
+    let q: Pair = made()
+    let r = Pair.filled(95)
+    line(r.a.n + r.b.n)
+}

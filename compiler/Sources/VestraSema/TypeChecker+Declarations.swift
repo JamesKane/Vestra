@@ -328,7 +328,7 @@ extension TypeChecker {
             if case .const(let c) = ast.arena[declID].kind,
                let symID = declSymbols[ast.fileID]?[declID] {
                 let annotated = c.type.map { resolveType($0) }
-                let val = evalConstExpr(c.value)
+                let val = evalConstExpr(c.value, as: annotated)
                 // A call or a construction has a type only once the signatures do.
                 let isLate = annotated == nil && !isReadableAlone(c.value)
                 let ty = annotated ?? (isLate ? types.errorType : types.defaultLiteralType(checkExpr(c.value, expected: nil)))
@@ -524,7 +524,7 @@ extension TypeChecker {
                     }
                 case .const(let c):
                     let ty = c.type.map { resolveType($0) } ?? types.intType
-                    let val = evalConstExpr(c.value)
+                    let val = evalConstExpr(c.value, as: ty)
                     let cSym = symbols.addSymbol(.const(ConstSymbol(
                         name: c.name,
                         visibility: c.visibility,
@@ -633,12 +633,25 @@ extension TypeChecker {
         var methods: [String: SymbolID] = [:]
         var staticMethods: [String: SymbolID] = [:]
         var consts: [String: SymbolID] = [:]
+        var nextRawValue: ConstArgValue? = .int(0)
 
         for member in e.members {
             switch member {
             case .case(let c):
                 let payloads = c.payloads.map { ($0.label, resolveType($0.type)) }
-                let rv = c.rawValue.flatMap { evalConstExpr($0) }
+                // §6.2: a case of a raw type without a value has the one after the case before it.
+                var rv = c.rawValue.flatMap { evalConstExpr($0, as: sym.rawType) }
+                if let written = c.rawValue, rv == nil, let raw = sym.rawType, !isWide(raw) {
+                    diagnostics.error(.typeMismatch, "a raw value is a constant that fits its raw type (§6.2)", at: currentAST.arena[written].span)
+                }
+                if c.rawValue == nil, sym.rawType != nil { rv = nextRawValue }
+                nextRawValue = rv.flatMap {
+                    switch $0 {
+                    case .int(let v): return v < .max ? .int(v + 1) : .uint(UInt64(v) + 1)
+                    case .uint(let v): return v < .max ? .uint(v + 1) : nil
+                    default: return nil
+                    }
+                }
                 cases.append(EnumCaseInfo(name: c.name, payloads: payloads, rawValue: rv, span: c.span))
             case .deinit(let attributes, _, _, _):
                 sym.hasDeinit = true
@@ -665,7 +678,7 @@ extension TypeChecker {
                         declModuleID: currentModule,
                         span: c.span,
                         type: ty,
-                        value: evalConstExpr(c.value)
+                        value: evalConstExpr(c.value, as: ty)
                     )))
                     consts[c.name] = cSym
                 default:
@@ -682,6 +695,11 @@ extension TypeChecker {
         sym.staticMethods = staticMethods
         sym.consts = consts
         symbols.updateSymbol(symID) { $0 = .enum(sym) }
+    }
+
+    private func isWide(_ type: TypeID) -> Bool {
+        if case .primitive(let p) = types[type] { return p == .int128 || p == .uint128 }
+        return false
     }
 
     func resolveProtocolDecl(_ p: ProtocolDecl, symID: SymbolID) {
@@ -1046,6 +1064,7 @@ extension TypeChecker {
                 if case .function(let fn) = currentAST.arena[mDeclID].kind {
                     let mSymID = createAndResolveMethod(fn, ownerType: ownerSym ?? symbols.typeSym)
                     declSymbols[currentFile]?[mDeclID] = mSymID
+                    tables.extensionSelfTypes[mSymID] = targetTy
                     if !constraints.predicates.isEmpty {
                         symbols.updateSymbol(mSymID) { kind in
                             if case .func(var f) = kind {
@@ -2229,7 +2248,7 @@ extension TypeChecker {
         for file in files {
             for attribute in file.allAttributes where attribute.name == "stack" && seen.insert(attribute.span).inserted {
                 if handledStack.contains(attribute.span) {
-                    diagnostics.warning(.deferredToCodegen, "only what could fit in no build is rejected for this stack budget: this compiler generates no code yet", at: attribute.span)
+                    diagnostics.warning(.deferredToCodegen, "this stack budget is checked in full only when code is generated", at: attribute.span)
                 } else {
                     diagnostics.error(.typeMismatch, "`@stack` is written only on a protocol requirement or before an `fn` type (§12.7)", at: attribute.span)
                 }
@@ -2255,9 +2274,12 @@ extension TypeChecker {
 
     func noteDynamicUse(_ type: TypeID, at span: SourceSpan) {
         if case .nominal(let sym, let args) = types[type], case .protocol = symbols[sym] {
-            var pinned: Set<String> = []
-            for case .pin(let name, _) in args { pinned.insert(name) }
-            dynamicUses.append((sym, pinned, span))
+            var pinned: Set<String> = [], suspending: Set<String> = []
+            for case .pin(let name, let value) in args {
+                pinned.insert(name)
+                if case .row(let row) = value, row.contains(where: { isSuspend($0.cap) }) { suspending.insert(name) }
+            }
+            dynamicUses.append((sym, pinned, suspending, span))
         }
     }
 
@@ -2276,7 +2298,12 @@ extension TypeChecker {
                 }
                 for (name, method) in p.methods.sorted(by: { $0.key < $1.key }) {
                     guard case .func(let f) = symbols[method], f.receiverMode != .sink, !f.isStatic,
-                          f.capabilities.contains(where: { isSuspend($0.cap) }),
+                          f.capabilities.contains(where: { entry in
+                              if isSuspend(entry.cap) { return true }
+                              // A row that a pin fills in counts as one written.
+                              if case .assocType(_, _, let row) = types[entry.cap] { return use.suspending.contains(row) }
+                              return false
+                          }),
                           !f.attributes.contains(where: { $0.name == "stack" }),
                           reported.insert(use.span).inserted
                     else { continue }

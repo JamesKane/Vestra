@@ -1,0 +1,42 @@
+module rawcell
+
+// A cell destroys what it holds, and `unwrap` gives it back (§12.4).
+// exit: 0
+// stdout: 3
+// stdout: 2
+// stdout: 1
+
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+struct Tag {
+    let n: Int32
+    deinit {
+        // Safety: C's `putchar` takes any value.
+        with Extern {
+            _ = putchar(48 + self.n)
+            _ = putchar(10)
+        }
+    }
+}
+
+struct Holder { let cell: RawCell[Tag] }
+
+func dropped() {
+    let cell = RawCell(Tag(n: 3))
+}
+
+func given() {
+    let cell = RawCell(Tag(n: 2))
+    let tag = cell.unwrap()
+}
+
+func held() {
+    let holder = Holder(cell: RawCell(Tag(n: 1)))
+}
+
+func main() -> Int32 {
+    dropped()
+    given()
+    held()
+    return 0
+}

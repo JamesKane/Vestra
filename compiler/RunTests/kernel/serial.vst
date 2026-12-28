@@ -1,0 +1,31 @@
+module kernel.serial
+
+// A driver: it can write only because it is given a `Console`.
+forbid RawMemory, Mmio, Asm, Extern
+
+import kernel.hal
+
+@nopanic public func text(_ s: Str) using hal.Console {
+    for b in s.bytes() { hal.send(b) }
+}
+
+public func number(_ n: Int) using hal.Console {
+    if n >= 10 { number(n / 10) }
+    hal.send(48 + (n % 10).to[UInt8]())
+}
+
+public func line(_ label: Str, _ n: Int) using hal.Console {
+    text(label)
+    hal.send(32)
+    number(n)
+    hal.send(10)
+}
+
+/// What `raw_greet` does, through the capability.
+
+@nopanic public func greet() {
+    with hal.Console = hal.console() {
+        hal.send(79)
+        hal.send(75)
+    }
+}

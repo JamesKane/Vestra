@@ -6,6 +6,7 @@
 // stdout: 7
 // stdout: 12
 // stdout: 257
+// no-x86_64: its templates and registers are `aarch64` ones
 module assembly
 
 // Safety: the C library's `putchar` takes and returns an int.

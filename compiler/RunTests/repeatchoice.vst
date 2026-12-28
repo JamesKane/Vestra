@@ -1,0 +1,36 @@
+// A repeat literal of values that are not copied, chosen by `if` and `match` (§11).
+// stdout: 1
+// stdout: 1
+// stdout: 2
+// stdout: 2
+module repeatchoice
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func line(_ n: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern {
+        _ = putchar((48 + n).to[Int32]())
+        _ = putchar(10)
+    }
+}
+
+unique struct Slot { var n: Int }
+
+const WIDE = true
+const WAY = 2
+
+comptime func slot(_ n: Int) -> Slot { Slot(n: n) }
+
+func main() {
+    let a: [2]Slot = [if WIDE { slot(1) } else { slot(0) }; 2]
+    let b: [2]Slot = [match WAY {
+        case 2: slot(2)
+        default: slot(0)
+    }; 2]
+    line(a[0].n)
+    line(a[1].n)
+    line(b[0].n)
+    line(b[1].n)
+}

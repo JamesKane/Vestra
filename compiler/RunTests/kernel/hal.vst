@@ -1,0 +1,112 @@
+module kernel.hal
+
+// The only module that touches the machine: QEMU's `virt` with a PL011 at
+// 0x0900_0000, a GICv2 and the physical timer of `aarch64`. Everything it
+// gives out is a capability or a typestate, so that the drivers can forbid
+// raw memory, devices, assembly and C.
+
+const UART: UInt = 0x0900_0000
+const GIC_DISTRIBUTOR: UInt = 0x0800_0000
+const GIC_CPU: UInt = 0x0801_0000
+/// The physical timer's interrupt.
+const TIMER: UInt32 = 30
+
+@nopanic func write32(_ address: UInt, _ value: UInt32) {
+    // Safety: each caller gives the address of a device register of `virt`.
+    with RawMemory, Mmio { volatileStore(MutPtr[UInt32].fromAddress(address), value) }
+}
+
+@nopanic func read32(_ address: UInt) -> UInt32 {
+    // Safety: as above.
+    with RawMemory, Mmio { volatileLoad(Ptr[UInt32].fromAddress(address)) }
+}
+
+// MARK: - The serial port
+
+/// The right to write to the serial port.
+public capability struct Console { private let data: UInt }
+
+@nopanic public func console() -> Console { Console(data: UART) }
+
+@nopanic public func send(_ byte: UInt8) using Console {
+    // Safety: a `Console` is only made with the port's data register, which
+    // takes one byte at a time, and QEMU's is always ready.
+    with RawMemory, Mmio { volatileStore(MutPtr[UInt8].fromAddress(Console.data), byte) }
+}
+
+// MARK: - The timer
+
+/// A timer that does not run.
+public struct IdleTimer { private let period: UInt }
+/// A timer that has been given its period and will interrupt.
+public struct ArmedTimer { private let period: UInt }
+
+@nopanic public func timer(_ period: UInt) -> IdleTimer { IdleTimer(period: period) }
+
+extension IdleTimer {
+    /// Starts the timer. An armed timer has no `arm`, so it is armed once.
+    @nopanic public sink func arm() -> ArmedTimer {
+        // Safety: these two registers are this core's timer.
+        with Asm {
+            asm(in: [period: self.period], options: [nomem]) { "msr cntp_tval_el0, {period}" }
+            asm(clobbers: ["x0"], options: [nomem]) { "mov x0, #1\nmsr cntp_ctl_el0, x0\nisb" }
+        }
+        ArmedTimer(period: self.period)
+    }
+}
+
+// MARK: - Interrupts
+
+/// Lets the timer's interrupt reach this core.
+public func enableTimerInterrupt() {
+    write32(GIC_DISTRIBUTOR, 1)
+    write32(GIC_DISTRIBUTOR + 0x100, 1 << TIMER)
+    write32(GIC_CPU + 4, 0xff)
+    write32(GIC_CPU, 1)
+}
+
+public func unmaskInterrupts() {
+    // Safety: the vector table is in place before anything calls this. A
+    // pending interrupt is taken before the next instruction.
+    with Asm { asm(options: []) { "msr daifclr, #2\nisb" } }
+}
+
+public func maskInterrupts() {
+    // Safety: masking changes nothing but when an interrupt is taken.
+    with Asm { asm(options: []) { "msr daifset, #2" } }
+}
+
+@nopanic public func waitForInterrupt() {
+    // Safety: waiting changes nothing. A pending interrupt ends the wait even
+    // while it is masked.
+    with Asm { asm(options: []) { "wfi" } }
+}
+
+/// Takes the pending interrupt, stops the timer and says it is done with.
+@nopanic public func acknowledgeTimer() -> Bool {
+    let pending = read32(GIC_CPU &+ 0xc)
+    // Safety: stopping the timer lowers its interrupt line.
+    with Asm { asm(options: [nomem]) { "msr cntp_ctl_el0, xzr\nisb" } }
+    write32(GIC_CPU &+ 0x10, pending)
+    (pending & 0x3ff) == TIMER
+}
+
+// MARK: - What the wrappers are compared with
+
+/// Writes `OK`, with nothing between the program and the device.
+@symbol("raw_greet") @nopanic public func rawGreet() {
+    // Safety: the port's data register.
+    with RawMemory, Mmio {
+        volatileStore(MutPtr[UInt8].fromAddress(UART), 79)
+        volatileStore(MutPtr[UInt8].fromAddress(UART), 75)
+    }
+}
+
+/// Arms the timer, with nothing between the program and its registers.
+@symbol("raw_arm") @nopanic public func rawArm(_ period: UInt) {
+    // Safety: these two registers are this core's timer.
+    with Asm {
+        asm(in: [period: period], options: [nomem]) { "msr cntp_tval_el0, {period}" }
+        asm(clobbers: ["x0"], options: [nomem]) { "mov x0, #1\nmsr cntp_ctl_el0, x0\nisb" }
+    }
+}
