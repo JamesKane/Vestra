@@ -19,6 +19,13 @@ extension MIRLowering {
             symbolName: linkName ?? (s.isExtern ? s.name : "_V\(program.symbols[s.declModuleID].fullName).\(s.name)"),
             size: properties.size(s.type),
             alignment: max(1, properties.layout.layout(of: s.type)?.alignment ?? 1))
+        // `@repr(align(N))` on the `static` raises its alignment (§6.3).
+        for one in decl.attributes where one.name == "repr" {
+            let asked = properties.layout.parseRepr(attributes: [one], declFileID: file, diagnostics: nil)
+            // An amount this cannot evaluate is not quietly dropped.
+            guard asked.minAlign > 1 || isAlignOne(one, in: file) else { throw Unlowered(span: span, what: "this `@repr`") }
+            made.alignment = max(made.alignment, asked.minAlign)
+        }
         made.section = attribute("section", decl.attributes, in: file)
         made.visibility = visibility(decl.attributes, in: file)
         made.isWeak = s.isWeak
@@ -75,6 +82,14 @@ extension MIRLowering {
 
     func attribute(_ name: String, _ attributes: [Attribute], in file: FileID) -> String? {
         attributes.first { $0.name == name }.flatMap { string(of: $0, in: file) }
+    }
+
+    /// Whether the attribute is `@repr(align(1))`, which asks for nothing.
+    private func isAlignOne(_ attribute: Attribute, in file: FileID) -> Bool {
+        guard let ast = program.asts[file], let arg = attribute.args.first,
+              case .call(_, let amounts) = ast.arena[arg.expr].kind, let amount = amounts.first,
+              case .intLiteral("1") = ast.arena[amount.expr].kind else { return false }
+        return true
     }
 
     func visibility(_ attributes: [Attribute], in file: FileID) -> String? {
