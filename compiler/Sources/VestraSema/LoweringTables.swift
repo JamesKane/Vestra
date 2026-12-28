@@ -137,6 +137,8 @@ public struct LoweringTables: Sendable {
     /// The same for a `comptime if` or `match` that the configuration and the
     /// constants decide. Only that branch is active (§10).
     public var cfgChoices: [FileID: [ExprID: Int]] = [:]
+    /// What `self` is in each method that an `extension` adds.
+    public var extensionSelfTypes: [SymbolID: TypeID] = [:]
 
     public init() {}
 }

@@ -32,6 +32,38 @@ struct OwnershipAuditTests {
         return !diags.hasErrors
     }
 
+    @Test("The active branch of `comptime if` is checked with its function (§10)", arguments: [
+        "func f() { let u = U(n: 1); comptime if cfg.os == .macos { eatU(u) }; eatU(u) }",
+        "func f() { let u = U(n: 1); comptime match cfg.os { case .macos: eatU(u)\n default: () }; eatU(u) }",
+        "func f[const N: Int]() { let u = U(n: 1); comptime if N > 0 { eatU(u) }; eatU(u) }",
+        "func f() { comptime if cfg.os == .linux { eat(mk()) }; let x = mk() }",
+        "@nopanic func f(_ a: Int) { comptime if cfg.os == .macos { _ = a + 1 } }",
+        "func f() -> Int { comptime { return 1 } }",
+        "func f() { while true { comptime { break } } }",
+    ])
+    func activeBranches(_ program: String) {
+        #expect(!accepted(program))
+    }
+
+    @Test("A branch left out moves nothing", arguments: [
+        "func f() { let u = U(n: 1); comptime if cfg.os == .linux { eatU(u) }; eatU(u) }",
+        "func f() { var x: Int; comptime if cfg.os == .macos { x = 1 }; _ = x }",
+    ])
+    func inactiveBranches(_ program: String) {
+        #expect(accepted(program))
+    }
+
+    @Test("`self` of an extension of a built-in type is checked like any other (§5.4)", arguments: [
+        "extension[T] Span[T] { func me() -> Span[Span[T]] { Span.of(self) } }",
+        "extension Span[Int] { func me() -> Span[Span[Int]] { Span.of(self) } }",
+        "extension[T] Ptr[T] { func me() -> Span[Ptr[T]] { Span.of(self) } }",
+        "extension Int { func me() -> Span[Int] { Span.of(self) } }",
+        "extension Str { func me() -> Span[Str] { Span.of(self) } }",
+    ])
+    func builtinReceivers(_ program: String) {
+        #expect(!accepted(program))
+    }
+
     @Test("Moves through `??`, implicit cases, `?.` and guards", arguments: [
         "func f(_ a: sink U?) { let b = a ?? U(n: 2); let c = a ?? U(n: 3); eatU(b); eatU(c) }",
         "enum En { case a(U) }\nfunc f() -> En { let x = U(n: 1); let e: En = .a(x); eatU(x); return e }",

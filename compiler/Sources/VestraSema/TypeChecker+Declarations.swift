@@ -1046,6 +1046,7 @@ extension TypeChecker {
                 if case .function(let fn) = currentAST.arena[mDeclID].kind {
                     let mSymID = createAndResolveMethod(fn, ownerType: ownerSym ?? symbols.typeSym)
                     declSymbols[currentFile]?[mDeclID] = mSymID
+                    tables.extensionSelfTypes[mSymID] = targetTy
                     if !constraints.predicates.isEmpty {
                         symbols.updateSymbol(mSymID) { kind in
                             if case .func(var f) = kind {

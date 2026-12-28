@@ -92,31 +92,20 @@ public final class VILBuilder {
                 }
             }
         case .extension(let ext):
-            let selfTy = resolveExtSelfType(ext.targetType, fileID: fileID, ast: ast, moduleID: moduleID)
             for m in ext.members {
                 if case .decl(let mDeclID) = m,
                    case .function(let fn) = ast.arena[mDeclID].kind,
                    fn.body != nil,
                    let mSymID = program.declSymbols[fileID]?[mDeclID]
                 {
-                    out.append(buildFunction(fn, symID: mSymID, ownerType: selfTy.map { writtenSelfType($0, of: mSymID) }, fileID: fileID, ast: ast, moduleID: moduleID))
+                    // Of a built-in type as of any other, so that `self` is checked (§5.4).
+                    let selfTy = program.lowering.extensionSelfTypes[mSymID]
+                    out.append(buildFunction(fn, symID: mSymID, ownerType: selfTy, fileID: fileID, ast: ast, moduleID: moduleID))
                 }
             }
         default:
             break
         }
-    }
-
-    /// `self` in a method of `extension Box[Int]` is a `Box[Int]`.
-    private func writtenSelfType(_ selfType: TypeID, of method: SymbolID) -> TypeID {
-        guard case .func(let f) = program.symbols[method], !f.extensionArguments.isEmpty,
-              case .nominal(let sym, let args) = program.types[selfType] else { return selfType }
-        let written = args.map { argument -> TypeArg in
-            guard case .type(let t) = argument, case .typeParam(let param) = program.types[t],
-                  let wanted = f.extensionArguments[param] else { return argument }
-            return .type(wanted)
-        }
-        return program.types.intern(.nominal(sym, written))
     }
 
     private func nominalSelfType(_ symID: SymbolID) -> TypeID {
@@ -144,18 +133,6 @@ public final class VILBuilder {
         default:
             return program.types.errorType
         }
-    }
-
-    private func resolveExtSelfType(_ tyExpr: TypeExprID, fileID: FileID, ast: SourceFileAST, moduleID: ModuleID) -> TypeID? {
-        guard case .named(let path, _) = ast.arena[tyExpr].kind, path.parts.count == 1 else { return nil }
-        let name = path.parts[0]
-        if let prim = PrimitiveKind(rawValue: name) {
-            return program.types.intern(.primitive(prim))
-        }
-        if let sym = program.symbols[moduleID].members[name] {
-            return nominalSelfType(sym)
-        }
-        return nil
     }
 
     /// A `deinit` body, checked like a method that reads `self`.
@@ -220,7 +197,11 @@ public final class VILBuilder {
         let bounded = parseBoundedAttributes(fn.attributes, ast: ast)
 
         let vilFn = VILFunction(
-            name: fSym.ownerType.map { "\(program.symbols.name(of: $0)).\(fn.name)" } ?? fn.name,
+            // A primitive has no symbol of its own to be named by.
+            name: fSym.ownerType.map { owner in
+                let written = owner == program.symbols.typeSym ? ownerType.map { program.types.format($0, symbols: program.symbols) } : nil
+                return "\(written ?? program.symbols.name(of: owner)).\(fn.name)"
+            } ?? fn.name,
             symbol: symID,
             fileID: fileID,
             moduleID: moduleID,
