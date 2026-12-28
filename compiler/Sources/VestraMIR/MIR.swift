@@ -146,6 +146,7 @@ public enum Statement: Sendable {
     case volatileStore(MIRPlace, Operand)
     case storeUnaligned(MIRPlace, Operand)
     case atomic(AtomicOp)
+    case asm(InlineAsm)
     /// Without an ordering, only the compiler is ordered.
     case fence(Int?)
 }
@@ -197,6 +198,15 @@ public struct MIRFunction: Sendable {
     public var isNoPanic = false
     public var isExported = false
     public var isPanicHandler = false
+    public var section: String? = nil
+    public var visibility: String? = nil
+    public var isWeak = false
+    public var isNaked = false
+    public var isInterrupt = false
+    public var inline: String? = nil
+    /// LLVM's `target-features`, from `@cpu` and `@nofp`.
+    public var features: [String] = []
+    public var usesNoFloat = false
     public var span: SourceSpan
 
     public init(symbolName: String, convention: Convention, result: TypeID, span: SourceSpan) {
@@ -237,6 +247,8 @@ public struct MIRStatic: Sendable {
 public struct MIRProgram: Sendable {
     public var functions: [MIRFunction] = []
     public var statics: [MIRStatic] = []
+    /// Module-level assembly, in the order written (§12.3).
+    public var assembly: [String] = []
     /// The function that destroys a value of each type that needs it.
     public var dropGlue: [TypeID: InstanceID] = [:]
     public var main: InstanceID? = nil
@@ -315,6 +327,8 @@ public enum MIRPrinter {
                 case .atomic(let a):
                     out += "  \(a.destination.map { place($0) + " = " } ?? "")atomic \(a.kind.rawValue) \(place(a.place))"
                     out += [a.expected, a.value].compactMap { $0 }.map { " " + operand($0) }.joined() + " \(a.order) \(a.failure)\n"
+                case .asm(let a):
+                    out += "  \(a.outputs.map { place($0) }.joined(separator: ", ")) asm \(a.template.debugDescription) \(a.constraints)\n"
                 case .fence(let order): out += "  fence \(order.map(String.init) ?? "compiler")\n"
                 case .scopeEnd(let ls): out += "  end \(ls.map { "_\($0)" }.joined(separator: ", "))\n"
                 }

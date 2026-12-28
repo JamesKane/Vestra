@@ -1,0 +1,125 @@
+// stdout: 5
+// stdout: 23
+// stdout: 48
+// stdout: 8
+// stdout: 34
+// stdout: 7
+// stdout: 12
+// stdout: 257
+module assembly
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+static SEEN: UInt64 = 11
+const SHIFT: Int = 4
+
+func add(_ a: UInt64, _ b: UInt64) -> UInt64 {
+    var sum: UInt64
+    // Safety: adds two registers.
+    with Asm {
+        asm(out: [r: &sum], in: [x: a, y: b], options: [nomem, preservesFlags]) { "add {r}, {x}, {y}" }
+    }
+    sum
+}
+
+func addNarrow(_ a: UInt32, _ b: UInt32) -> UInt32 {
+    var sum: UInt32
+    // Safety: adds two registers.
+    with Asm { asm(out: [r: &sum], in: [x: a, y: b]) { "add {r}, {x}, {y}" } }
+    sum
+}
+
+func bump(_ a: UInt64) -> UInt64 {
+    var v = a
+    // Safety: changes only its operand.
+    with Asm { asm(inout: [v: &v], const: [n: SHIFT]) { "lsl {v}, {v}, #{n}" } }
+    v
+}
+
+func pinned(_ a: UInt64) -> UInt64 {
+    var out: UInt64
+    // Safety: copies one pinned register through another.
+    with Asm {
+        asm(out: ["x0": &out], in: ["x1": a], clobbers: ["x2"]) {
+            "mov x2, x1"
+            "mov x0, x2"
+        }
+    }
+    out
+}
+
+func both() -> Int {
+    var a: UInt64
+    var b: UInt64
+    // Safety: writes its two outputs.
+    with Asm { asm(out: [a: &a, b: &b]) { "mov {a}, #3\nmov {b}, #4" } }
+    (a * 10 + b).to[Int]()
+}
+
+@naked @extern("C") func seven() -> UInt64 {
+    // Safety: follows the C convention and returns.
+    with Asm {
+        asm {
+            "mov x0, #7"
+            "ret"
+        }
+    }
+}
+
+/// Calls a function through its symbol.
+@inline(.never) func twelve() -> UInt64 {
+    var v: UInt64
+    // Safety: `seven` takes nothing and writes only `x0` and the link register.
+    with Asm {
+        asm(out: ["x0": &v], sym: [f: seven], clobbers: ["x30"]) {
+            "bl {f}"
+            "add x0, x0, #5"
+        }
+    }
+    v
+}
+
+/// Braces of the assembly's own are doubled.
+func lanes(_ p: Ptr[UInt8]) -> UInt64 {
+    var low: UInt64
+    // Safety: reads sixteen bytes at `p`.
+    with Asm {
+        asm(out: [low: &low], in: [p: p.address], clobbers: ["v0"]) {
+            "ld1 {{v0.16b}}, [{p}]"
+            "umov {low}, v0.d[0]"
+        }
+    }
+    low
+}
+
+static BYTES: [16]UInt8 = [1; 16]
+
+func main() {
+    line(add(2, 3).to[Int]())
+    line(addNarrow(20, 3).to[Int]())
+    line(bump(3).to[Int]())
+    line(pinned(8).to[Int]())
+    line(both())
+    // Safety: `seven` is defined above.
+    with Extern { line(seven().to[Int]()) }
+    line(twelve().to[Int]())
+    line((lanes(addr(BYTES[0])) & 65535).to[Int]())
+    // Safety: a barrier changes nothing.
+    with Asm { asm { "dmb ish" } }
+}

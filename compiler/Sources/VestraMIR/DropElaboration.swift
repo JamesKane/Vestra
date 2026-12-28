@@ -114,6 +114,10 @@ public struct DropElaboration {
                     f.blocks[current].statements += before
                     f.blocks[current].statements.append((statement, span))
                     if let p = a.destination { f.blocks[current].statements += changes(p, true, span) }
+                case .asm(let a):
+                    f.blocks[current].statements += before
+                    f.blocks[current].statements.append((statement, span))
+                    for p in a.outputs { f.blocks[current].statements += changes(p, true, span) }
                 case .volatileStore, .storeUnaligned, .fence:
                     f.blocks[current].statements += before
                     f.blocks[current].statements.append((statement, span))

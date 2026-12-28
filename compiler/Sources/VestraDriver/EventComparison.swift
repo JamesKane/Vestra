@@ -309,7 +309,7 @@ private struct MIRSide {
             if isTemporary(place.localID) {
                 takenApart.insert(state.origin[place.localID] ?? function.locals[place.localID].span)
             }
-        case .forget, .scopeEnd, .volatileStore, .storeUnaligned, .atomic, .fence:
+        case .forget, .scopeEnd, .volatileStore, .storeUnaligned, .atomic, .fence, .asm:
             break
         }
     }

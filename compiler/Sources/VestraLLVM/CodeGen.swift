@@ -156,6 +156,7 @@ public final class CodeGenerator {
     // MARK: - Module
 
     public func generate(panicChoice: PanicChoice?) throws {
+        for text in program.assembly { LLVMAppendModuleInlineAsm(module.module, text, text.utf8.count) }
         for function in program.functions { declare(function) }
         for one in program.statics { statics.append(define(one)) }
         declarePanic(panicChoice)
@@ -237,6 +238,18 @@ public final class CodeGenerator {
         functions.append(function)
         functionTypes.append(made.type)
         if f.returnsNever { attribute(function, functionIndex, "noreturn") }
+        if let section = f.section { LLVMSetSection(function, section) }
+        setVisibility(function, f.visibility)
+        if f.isWeak { LLVMSetLinkage(function, f.blocks.isEmpty ? LLVMExternalWeakLinkage : LLVMWeakAnyLinkage) }
+        if !f.features.isEmpty { attribute(function, functionIndex, "target-features", f.features.joined(separator: ",")) }
+        if f.usesNoFloat { attribute(function, functionIndex, "noimplicitfloat") }
+        if f.inline == "always" { attribute(function, functionIndex, "alwaysinline") }
+        if f.inline == "never" { attribute(function, functionIndex, "noinline") }
+        if f.inline == "hint" { attribute(function, functionIndex, "inlinehint") }
+        if f.isNaked {
+            attribute(function, functionIndex, "naked")
+            attribute(function, functionIndex, "noinline")
+        }
         if !f.blocks.isEmpty {
             decorate(function)
             if !f.isExported { LLVMSetLinkage(function, LLVMInternalLinkage) }
@@ -528,6 +541,15 @@ public final class CodeGenerator {
         let function = functions[index]
         let entry = LLVMAppendBasicBlockInContext(context, function, "entry")
         LLVMPositionBuilderAtEnd(builder, entry)
+        if f.isNaked {
+            // The block is the whole body: no frame, and nothing moved (§12.3).
+            let none = Frame(function: f, llvm: function, slots: [], blocks: [], result: nil)
+            for block in f.blocks {
+                for (statement, _) in block.statements { if case .asm(let body) = statement { emit(body, none) } }
+            }
+            LLVMBuildUnreachable(builder)
+            return
+        }
         let indirect = signature(of: f).indirectResult
         var frame = Frame(function: f, llvm: function, slots: [], blocks: [], result: indirect ? LLVMGetParam(function, 0) : nil)
         for local in f.locals {
@@ -602,6 +624,8 @@ public final class CodeGenerator {
             }
         case .atomic(let op):
             emit(op, frame)
+        case .asm(let block):
+            emit(block, frame)
         case .fence(let order):
             _ = LLVMBuildFence(builder, order.map(atomicOrdering) ?? LLVMAtomicOrderingSequentiallyConsistent, order == nil ? 1 : 0, "")
         case .dissolve, .forget, .scopeEnd:
@@ -653,6 +677,41 @@ public final class CodeGenerator {
             let tuple = self.address(of: destination, frame).1
             store(boolean(LLVMBuildExtractValue(builder, pair, 1, "")!), gep(self.address(of: destination, frame).0, offset(of: .tupleElement(0), in: tuple)), 1)
             keep(LLVMBuildExtractValue(builder, pair, 0, "")!, at: offset(of: .tupleElement(1), in: tuple))
+        }
+    }
+
+    private func emit(_ block: InlineAsm, _ frame: Frame) {
+        var arguments: [LLVMValueRef?] = []
+        var parameters: [LLVMTypeRef?] = []
+        for input in block.inputs {
+            let made: LLVMValueRef
+            switch input {
+            case .value(let operand): made = value(operand, frame)
+            case .function(let id): made = functions[id]
+            case .staticSymbol(let id): made = statics[id]
+            }
+            arguments.append(made)
+            parameters.append(LLVMTypeOf(made))
+        }
+        let outputs = block.outputs.map { address(of: $0, frame) }
+        var results: [LLVMTypeRef?] = outputs.map { scalar($0.1) }
+        let result: LLVMTypeRef
+        switch results.count {
+        case 0: result = voidType
+        case 1: result = results[0]!
+        default: result = LLVMStructTypeInContext(context, &results, UInt32(results.count), 0)
+        }
+        let type = LLVMFunctionType(result, &parameters, UInt32(parameters.count), 0)!
+        let constraints = block.constraints.joined(separator: ",")
+        // x86 is written destination first, as `out dx, al` is.
+        let dialect = target.triple.hasPrefix("x86_64") ? LLVMInlineAsmDialectIntel : LLVMInlineAsmDialectATT
+        let assembly = LLVMGetInlineAsm(
+            type, block.template, block.template.utf8.count, constraints, constraints.utf8.count,
+            block.isVolatile ? 1 : 0, 0, dialect, 0)!
+        let made = LLVMBuildCall2(builder, type, assembly, &arguments, UInt32(arguments.count), "")!
+        for (i, output) in outputs.enumerated() {
+            let part = outputs.count == 1 ? made : LLVMBuildExtractValue(builder, made, UInt32(i), "")!
+            store(part, output.0, alignment(output.1))
         }
     }
 

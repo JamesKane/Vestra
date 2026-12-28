@@ -129,6 +129,7 @@ extension Statement {
         case .volatileStore(_, let value), .storeUnaligned(_, let value): return [value]
         case .atomic(let a): return [a.expected, a.value].compactMap { $0 }
         case .fence: return []
+        case .asm(let a): return a.inputs.compactMap { if case .value(let v) = $0 { return v }; return nil }
         }
     }
 }
@@ -205,6 +206,7 @@ struct InitFlow {
         case .call(_, let p?): initialize(p, in: &state)
         case .drop(let p), .dissolve(let p), .forget(let p): uninitialize(p, in: &state)
         case .atomic(let a): if let p = a.destination { initialize(p, in: &state) }
+        case .asm(let a): for p in a.outputs { initialize(p, in: &state) }
         case .call, .scopeEnd, .volatileStore, .storeUnaligned, .fence: break
         }
     }

@@ -348,8 +348,8 @@ struct FunctionBuilder {
             let index = frames.lastIndex { $0.isBlock }!
             frames[index].items.append(.deferred(block))
 
-        case .asm:
-            throw Unlowered(span: span, what: "`asm`")
+        case .asm(let args, let templates):
+            try scoped(block: false, span) { try $0.lowerAsm(args, templates: templates, span) }
         }
     }
 

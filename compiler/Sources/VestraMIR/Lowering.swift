@@ -107,6 +107,19 @@ public final class MIRLowering {
                 }
             }
         }
+        for file in files {
+            guard let ast = program.asts[file] else { continue }
+            for declID in ast.declarations {
+                guard case .moduleAsm(let stmt) = ast.arena.decls[Int(declID.rawValue)].kind else { continue }
+                do {
+                    try moduleAssembly(stmt, in: file)
+                } catch let error as Unlowered {
+                    diagnostics.error(.unimplemented, "code generation does not yet handle \(error.what)", at: error.span)
+                } catch {
+                    diagnostics.error(.unimplemented, "code generation failed: \(error)")
+                }
+            }
+        }
         while let (key, id) = pending.popLast() {
             do {
                 switch key {
@@ -279,6 +292,7 @@ public final class MIRLowering {
             header.isNoPanic = f.attributes.contains { $0.name == "nopanic" } || bodies[symbol]?.decl.body == nil
             header.isExported = external != nil || linkName != nil
             header.isPanicHandler = f.attributes.contains { $0.name == "panic_handler" }
+            apply(f.attributes, of: f.declFileID, to: &header, span: f.span)
             var types: [(ParamMode, TypeID, String)] = []
             if let receiver = receiver(of: f) { types.append((receiver.mode, receiver.type, "self")) }
             types += f.params.map { ($0.mode, $0.type, $0.name) }
@@ -318,6 +332,38 @@ public final class MIRLowering {
             header.parameters = [MIRParameter(local: 1, byPointer: true)]
             return header
         }
+    }
+
+    /// What the attributes of a function ask of its symbol and its code.
+    private func apply(_ attributes: [Attribute], of file: FileID, to header: inout MIRFunction, span: SourceSpan) {
+        header.section = attribute("section", attributes, in: file)
+        header.visibility = visibility(attributes, in: file)
+        for one in attributes {
+            switch one.name {
+            case "weak": header.isWeak = true
+            case "naked": header.isNaked = true
+            case "interrupt": header.isInterrupt = true
+            case "nofp":
+                header.usesNoFloat = true
+                switch architecture {
+                case "aarch64": header.features += ["-fp-armv8", "-neon"]
+                case "riscv64": header.features += ["-f", "-d"]
+                default: header.features += ["-x87", "-sse", "-mmx"]
+                }
+            case "cpu":
+                guard let ast = program.asts[file] else { break }
+                for arg in one.args {
+                    if case .stringLiteral(let text) = ast.arena[arg.expr].kind { header.features.append("+" + MIRLowering.text(text)) }
+                }
+            case "inline":
+                guard let ast = program.asts[file], let arg = one.args.first,
+                      case .implicitMember(let kind) = ast.arena[arg.expr].kind else { header.inline = "hint"; break }
+                header.inline = kind
+            default:
+                break
+            }
+        }
+        if header.section != nil || header.isWeak || header.isNaked || header.isInterrupt { header.isExported = true }
     }
 
     /// The arguments as a symbol name shows them.

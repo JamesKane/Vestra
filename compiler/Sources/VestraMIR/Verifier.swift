@@ -71,6 +71,8 @@ public struct MIRVerifier {
                 case .atomic(let a):
                     places.append(a.place)
                     if let p = a.destination { places.append(p) }
+                case .asm(let a):
+                    places += a.outputs
                 case .scopeEnd, .fence:
                     break
                 }
@@ -178,6 +180,8 @@ public struct MIRVerifier {
                     for local in locals { leak(local) }
                 case .atomic(let a):
                     if let p = a.destination { written(p) }
+                case .asm(let a):
+                    a.outputs.forEach(written)
                 case .call, .drop, .forget, .volatileStore, .storeUnaligned, .fence:
                     break
                 }
