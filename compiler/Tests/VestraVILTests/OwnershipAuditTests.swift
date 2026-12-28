@@ -526,3 +526,27 @@ extension OwnershipAuditTests {
         #expect(accepted(base + "run({ say(v[0])\n say(x[0]) })\n x[0] = 9 }"))
     }
 }
+
+extension OwnershipAuditTests {
+    @Test("A lent closure stores into a captured view within that view's bound (§5.4)")
+    func storeIntoACapturedView() {
+        let base = "func run(_ f: nonescaping () -> Unit) { f() }\nfunc say(_ x: Int) {}\nfunc f() { var x: [2]Int = [1, 2]\n var y: [2]Int = [1, 2]\n var v = Span.of(x[0])\n "
+        for body in [
+            "run({ v = Span.of(x[0]) })\n say(v[0])",
+            "var w = Span.of(x[0])\n run({ v = w })\n say(v[0])",
+        ] {
+            #expect(accepted(base + body + " }"), "\(body)")
+        }
+        for body in [
+            "run({ v = Span.of(y[0]) })\n say(v[0])",
+            "run({ var z: [2]Int = [1, 2]\n v = Span.of(z[0]) })\n say(v[0])",
+            "var w = Span.of(y[0])\n run({ v = w })",
+            "var w = Span.of(x[0])\n run({ w = Span.of(y[0])\n v = w })",
+            "run({ v = Span.of(x[0]) })\n x[0] = 3\n say(v[0])",
+            "run({ run({ v = Span.of(y[0]) }) })",
+            "run({ v = Span.of(x[0])\n x[0] = 2 })",
+        ] {
+            #expect(!accepted(base + body + " }"), "\(body)")
+        }
+    }
+}

@@ -132,15 +132,37 @@ public final class VILVerifier {
     }
 
     public func verify(_ fn: VILFunction) {
-        if !fn.isClosure { verifying = fn.symbol }
-        fn.computePredecessors()
-        let pass1 = runPass1InitAndMove(fn)
-        runPass2Linearity(fn, stateAtInst: pass1)
-        var loans = LoanAnalysis(
+        verify(fn, isLent: false)
+    }
+
+    private func loanAnalysis(of fn: VILFunction, reporting diagnostics: DiagnosticEngine) -> LoanAnalysis {
+        LoanAnalysis(
             fn: fn, program: program, diagnostics: diagnostics,
             allowedReturn: computeAllowedReturnViewSources(for: fn),
             isUnionPlace: { self.isUnionPlace($0, in: fn) },
             typeOfPlace: { self.resolvePlaceType($0, in: fn) })
+    }
+
+    private func verify(_ fn: VILFunction, isLent: Bool) {
+        if !fn.isClosure { verifying = fn.symbol }
+        fn.computePredecessors()
+        let pass1 = runPass1InitAndMove(fn)
+        runPass2Linearity(fn, stateAtInst: pass1)
+        // The closures lent here are analysed first, for what they store into
+        // their captures; what else is wrong in them is reported below.
+        let lent = Set(fn.blocks.flatMap(\.instructions).compactMap { inst -> SourceSpan? in
+            if case .loanClosure(_, _, let span) = inst { return span }
+            return nil
+        })
+        var loans = loanAnalysis(of: fn, reporting: diagnostics)
+        loans.isLent = isLent
+        for closure in fn.nestedClosures where lent.contains(closure.span) {
+            closure.computePredecessors()
+            var inner = loanAnalysis(of: closure, reporting: DiagnosticEngine())
+            inner.isLent = true
+            inner.run()
+            loans.lentStores[closure.span, default: []] += inner.captureStores
+        }
         loans.run()
         var suspend = SuspendCheck(
             fn: fn, program: program, diagnostics: diagnostics, loansAtCall: loans.loansAtCall,
@@ -160,7 +182,7 @@ public final class VILVerifier {
         runPass5NoPanicAndDeinit(fn, stateAtInst: pass1)
 
         for closure in fn.nestedClosures {
-            verify(closure)
+            verify(closure, isLent: lent.contains(closure.span))
         }
     }
 
