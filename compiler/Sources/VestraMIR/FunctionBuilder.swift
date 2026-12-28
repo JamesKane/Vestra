@@ -52,6 +52,9 @@ struct FunctionBuilder {
     var expectedTypes: [ExprID: TypeID] = [:]
     /// The type of `self` where the closure being lowered is written.
     var outerReceiverType: TypeID = TypeID(0)
+    /// Set in an adopted reflective default.
+    var reflection: Reflection? = nil
+    var closureReturn: ClosureReturn? = nil
 
     init(lowering: MIRLowering, function: MIRFunction, file: FileID, arguments: MIRLowering.Arguments) {
         self.lowering = lowering
@@ -331,6 +334,12 @@ struct FunctionBuilder {
 
         case .return(let value):
             try scoped(block: false, span) { b in
+                if let inside = b.closureReturn {
+                    if let value { try b.lower(value, into: inside.destination) }
+                    try b.leave(to: inside.depth, span)
+                    b.cut(.goto(inside.exit), span)
+                    return
+                }
                 try b.lowerReturn(value, span)
                 try b.leave(to: 0, span)
                 b.cut(.returnNormally, span)
@@ -364,6 +373,7 @@ struct FunctionBuilder {
             current = after
 
         case .for(let label, let pattern, let isSink, let iterable, let body):
+            if try lowerWalk(label: label, pattern: pattern, iterable: iterable, body: body, span) { return }
             guard !isSink, case .binary(let op, let low, let high) = ast.arena[iterable].kind,
                   op == .rangeHalfOpen || op == .rangeClosed else {
                 try scoped(block: false, span) {

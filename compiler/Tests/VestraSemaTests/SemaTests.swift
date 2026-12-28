@@ -1584,3 +1584,29 @@ func auditAccepted(source: String) {
     #expect(auditErrors(base + "struct B { let a: A\n let k: Int }\nderive(Tally) for B") == [])
     #expect(!auditErrors(base + "struct B { let x: No }\nderive(Tally) for B").isEmpty)
 }
+
+@Test func aRepeatLiteralOfWhatIsNotCopiedTakesWhatCanBeEvaluatedAtCompileTime() {
+    let base = """
+    struct Slot { var lock: Atomic[UInt32] }
+    extension Slot { static func made() -> Slot { Slot(lock: Atomic(0)) }
+        comptime static func empty(_ n: UInt32) -> Slot { Slot(lock: Atomic(n)) } }
+    const N: UInt32 = 3
+
+    """
+    for good in [
+        "static s: [4]Slot = [Slot.empty(N); 4]",
+        "func f() { _ = [Slot.empty(N + 1); 4] }",
+        "func f() { _ = [(Slot(lock: Atomic(N)), 1); 4] }",
+        "func f(n: Int) { _ = [n; 4] }",
+    ] {
+        #expect(auditErrors(base + good) == [], "\(good)")
+    }
+    for bad in [
+        "func f() { _ = [Slot.made(); 4] }",
+        "func f(n: UInt32) { _ = [Slot.empty(n); 4] }",
+        "func f(n: UInt32) { _ = [Slot(lock: Atomic(n)); 4] }",
+        "func f() { let x = Slot.empty(1)\n _ = [x; 4] }",
+    ] {
+        #expect(!auditErrors(base + bad).isEmpty, "\(bad)")
+    }
+}

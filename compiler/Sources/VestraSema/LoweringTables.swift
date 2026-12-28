@@ -131,6 +131,9 @@ public struct LoweringTables: Sendable {
     public var closureCaptures: [FileID: [ExprID: [Capture]]] = [:]
     /// The row a closure's head captures (§8.2).
     public var capturedRows: [FileID: [ExprID: [TypeID]]] = [:]
+    /// The branch that a `comptime if` or `match` on a field's kind takes, in a
+    /// copy of a reflective default: 0 for `then`, or the arm.
+    public var fieldChoices: [FileID: [ExprID: Int]] = [:]
 
     public init() {}
 }

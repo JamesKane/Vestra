@@ -112,6 +112,13 @@ extension TypeChecker {
                 return types.errorType
             }
 
+        // A tuple has the methods of the standard protocols its elements give it, and
+        // an `fn` pointer is `Clone` (§7.3, §10).
+        case .tuple, .function:
+            if let standard = standardMember(name, of: baseTy, exprID: exprID, at: span) { return standard }
+            diagnostics.error(.noMember, "type `\(types.format(baseTy, symbols: symbols))` has no member `\(name)`", at: span)
+            return types.errorType
+
         case .optional(let inner):
             switch name {
             case "take":

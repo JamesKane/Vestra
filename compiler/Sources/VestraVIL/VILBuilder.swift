@@ -351,20 +351,7 @@ public final class VILBuilder {
     }
 
     public func isImplicitlyCopyable(_ ty: TypeID, typeParamBounds: [SymbolID: [TypeID]] = [:]) -> Bool {
-        switch program.types[ty] {
-        case .typeParam:
-            return program.rules.conforms(ty, to: program.symbols.primitiveProtoSym, typeParamBounds: typeParamBounds)
-        case .error, .intLiteral, .floatLiteral, .metatype, .module:
-            return true
-        case .primitive(.str), .dynBound:
-            return true
-        case .nominal(let sym, _) where sym == program.symbols.spanSym:
-            return true
-        default:
-            guard program.rules.isTrivial(ty) else { return false }
-            let size = layout.layout(of: ty)?.size ?? 0
-            return size <= 64
-        }
+        program.rules.isImplicitlyCopyable(ty, typeParamBounds: typeParamBounds) { layout.layout(of: $0)?.size }
     }
 
     public func hasDeinitType(_ ty: TypeID, visited: Set<TypeID> = []) -> Bool {
@@ -1585,6 +1572,8 @@ private final class FnLowerCtx {
                 builder.diagnostics.error(.typeMismatch, "a repeat literal takes an implicitly copyable value or a `const` (§11)", at: ast.arena[valExpr].span)
             }
             let tmp = makeTemp(type: ty, span: node.span)
+            // The value is now part of the array, and not dropped on its own.
+            if let made = v.localID, fn.locals[made.rawValue].kind == .temp { fn.consumedTemps.insert(made) }
             // The temporary holds the array from here, as a stack need counts it (§12.7).
             emit(.initPlace(Place(root: tmp), value: .unit, isNilInit: false, span: node.span))
             derive(tmp, from: [v], span: node.span)
