@@ -1426,6 +1426,10 @@ extension TypeChecker {
             let fields = fieldTypes
             afterDeclarations { [unowned self] in
                 guard case .protocol(let proto) = symbols[protoSym], proto.reflectiveDefaults.isEmpty else { return }
+                // `Ord` and `Hash` refine `Eq`, which may be derived later or written.
+                if protoSym == symbols.ordProtoSym || protoSym == symbols.hashProtoSym {
+                    checkSuperConformances(of: proto, [], targetTy, at: currentAST.arena[protoExpr].span)
+                }
                 for f in fields {
                     if !rules.conforms(f.type, to: protoSym, typeParamBounds: typeParamBounds) {
                         diagnostics.error(

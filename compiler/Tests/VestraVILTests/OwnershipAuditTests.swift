@@ -194,6 +194,19 @@ struct OwnershipAuditTests {
         #expect(!g("let x = [1, 2]\nvar w = V(at: A.span())\nif x[0] == 1 { w = V(at: x.span()) }\ntry call({ => throw copy w })"))
     }
 
+    @Test("The standard protocols are declared, and their operators are calls (§7.3)")
+    func standardProtocols() {
+        let p = "struct D { let n: Int }\nderive(Eq) for D\nstruct W { let n: Int }\nextension W: Eq { func eq(_ o: W) -> Bool { true } }\n"
+        #expect(accepted(p + "@nopanic func f(_ a: Int, _ d: D) -> Bool { a.compare(a) == Ordering.less && a.eq(a) && d.eq(d) && d == d }"))
+        #expect(!accepted(p + "@nopanic func f(_ w: W) -> Bool { w == w }"))
+        #expect(!accepted(p + "@nopanic func f(_ w: W?) -> Bool { w == w }"))
+        #expect(!accepted(p + "@nopanic func f[T: Eq](_ a: T) -> Bool { a == a }"))
+        #expect(!accepted("struct R { let n: Int }\nderive(Ord) for R"))
+        #expect(accepted("struct R { let n: Int }\nderive(Ord) for R\nderive(Eq) for R"))
+        #expect(!accepted("func f[T: Ord](_ a: T) {}\nfunc g(_ a: (Int, Int)) { f(a) }"))
+        #expect(!accepted("func g(_ x: Float64) { _ = x.compare(x) }"))
+    }
+
     @Test("Defaults inside closures and inside defaults count")
     func nestedDefaults() {
         let log = "struct Log {}\nfunc say() using Log -> Int { 1 }\nfunc a(_ x: Int = say()) using Log -> Int { x }\nfunc b(_ y: Int = a()) -> Int { y }\n"

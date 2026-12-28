@@ -2253,7 +2253,11 @@ private final class FnLowerCtx {
         // Determine @nopanic status
         let calleeIsNoPanic: Bool
         let isIndirect: Bool
-        if let f = fSym {
+        if builder.program.standardCallees[fileID]?.contains(rawCallee) == true,
+           case .function(_, let np, _, _, _, _, _, _) = builder.program.types[calleeTy] {
+            calleeIsNoPanic = np
+            isIndirect = false
+        } else if let f = fSym {
             calleeIsNoPanic = f.attributes.contains { $0.name == "nopanic" } || f.isBuiltin
             isIndirect = false
         } else if case .function(_, let np, _, _, _, _, _, _) = builder.program.types[calleeTy] {

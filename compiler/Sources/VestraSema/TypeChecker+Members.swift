@@ -74,6 +74,7 @@ extension TypeChecker {
                 calleeFuncSymbol[exprID] = mSym
                 return funcType(of: f, subst: [:])
             }
+            if let standard = standardMember(name, of: baseTy, exprID: exprID, at: span) { return standard }
             diagnostics.error(.noMember, "type `\(p.rawValue)` has no member `\(name)`", at: span)
             return types.errorType
 
@@ -106,6 +107,7 @@ extension TypeChecker {
             case "mutSpan":
                 return types.function(returnType: types.intern(.nominal(symbols.mutSpanSym, [.type(elem)])))
             default:
+                if let standard = standardMember(name, of: baseTy, exprID: exprID, at: span) { return standard }
                 diagnostics.error(.noMember, "array type has no member `\(name)`", at: span)
                 return types.errorType
             }
@@ -121,6 +123,7 @@ extension TypeChecker {
             case "isNil":
                 return types.boolType
             default:
+                if let standard = standardMember(name, of: baseTy, exprID: exprID, at: span) { return standard }
                 diagnostics.error(.noMember, "optional type has no member `\(name)`", at: span)
                 return types.errorType
             }
@@ -299,6 +302,7 @@ extension TypeChecker {
                     return funcType(of: f, subst: subst)
                 }
                 if let adopted = adoptedMember(name, of: baseTy, isStatic: false, exprID: exprID, at: span) { return adopted }
+                if let standard = standardMember(name, of: baseTy, exprID: exprID, at: span) { return standard }
                 diagnostics.error(.noMember, "type `\(s.name)` has no member `\(name)`", at: span)
                 return types.errorType
 
@@ -324,6 +328,7 @@ extension TypeChecker {
                 }
                 if name == "rawValue", let raw = e.rawType { return raw }
                 if let adopted = adoptedMember(name, of: baseTy, isStatic: false, exprID: exprID, at: span) { return adopted }
+                if let standard = standardMember(name, of: baseTy, exprID: exprID, at: span) { return standard }
                 diagnostics.error(.noMember, "enum `\(e.name)` has no member `\(name)`", at: span)
                 return types.errorType
 
@@ -387,6 +392,7 @@ extension TypeChecker {
                   case .protocol(let proto) = symbols[protoSym] else { continue }
             if let mSym = proto.methods[name], case .func(let f) = symbols[mSym] {
                 calleeFuncSymbol[exprID] = mSym
+                if !f.genericParams.isEmpty { pendingGenericFunc[exprID] = (mSym, []) }
                 let protoSelf = nominalSelfType(symID: protoSym, genericParams: proto.genericParams)
                 // Substitute protocol's Self with the concrete receiver type (e.g. `S` in `S.Item`).
                 let rawFnTy = funcType(of: f, subst: [:])
@@ -607,6 +613,74 @@ extension TypeChecker {
             diagnostics.error(.noMember, "type `\(types.format(inner, symbols: symbols))` has no static member `\(name)`", at: span)
             return types.errorType
         }
+    }
+
+    /// The method of a standard protocol that a built-in type, or a derived
+    /// conformance, has without its being written (§7.3).
+    private func standardMember(_ name: String, of type: TypeID, exprID: ExprID, at span: SourceSpan) -> TypeID? {
+        let proto: SymbolID
+        switch name {
+        case "eq": proto = symbols.eqProtoSym
+        case "compare": proto = symbols.ordProtoSym
+        case "hash": proto = symbols.hashProtoSym
+        case "clone": proto = symbols.cloneProtoSym
+        default: return nil
+        }
+        guard rules.conforms(type, to: proto, typeParamBounds: typeParamBounds),
+              let found = lookupProtocolMethod(in: [types.intern(.nominal(proto, []))], selfType: type, name: name, exprID: exprID, at: span),
+              case .function(var traits, _, let nonescaping, let brands, let params, let row, let thrown, let result) = types[found]
+        else { return nil }
+        // `hash` calls the hasher, which promises nothing.
+        let called = name == "hash" ? [nil] : standardCalls(name, on: type)
+        standardCallees[currentFile, default: [:]][exprID] = called
+        if called.allSatisfy({ $0.map { $0.isBuiltin || $0.attributes.contains { $0.name == "nofp" } } ?? false }) {
+            traits.insert(.nofp)
+        }
+        let isNoPanic = called.allSatisfy { $0.map { $0.attributes.contains { $0.name == "nopanic" } } ?? false }
+        return types.function(
+            traits: traits, isNoPanic: isNoPanic, isNonescaping: nonescaping, brands: brands, params: params,
+            capabilities: row, throwsType: thrown, returnType: result)
+    }
+
+    /// The written methods that `eq`, `compare` or `clone` on a value of `type`
+    /// runs; `nil` stands for one that is not known here, which promises nothing.
+    func standardCalls(_ name: String, on type: TypeID) -> [FuncSymbol?] {
+        var seen: Set<TypeID> = [], found: [FuncSymbol?] = []
+        func walk(_ type: TypeID) {
+            guard seen.insert(type).inserted else { return }
+            switch types[type] {
+            case .typeParam, .assocType, .someBound, .dynBound:
+                found.append(nil)
+            case .array(let element, _): walk(element)
+            case .optional(let inner): walk(inner)
+            case .tuple(let elements): elements.forEach(walk)
+            case .nominal(let sym, let args):
+                let written: SymbolID?
+                let parts: [TypeID]
+                let params: [GenericParamInfo]
+                switch symbols[sym] {
+                case .struct(let s):
+                    if s.isBuiltin { return }
+                    (written, parts, params) = (s.methods[name], s.fields.map(\.type), s.genericParams)
+                case .enum(let e):
+                    if e.isBuiltin { return }
+                    (written, parts, params) = (e.methods[name], e.cases.flatMap { $0.payloads.map(\.type) }, e.genericParams)
+                default:
+                    found.append(nil)
+                    return
+                }
+                if let written, case .func(let f) = symbols[written] {
+                    found.append(f)
+                } else {
+                    let subst = rules.buildSubstitution(params: params, args: args)
+                    parts.forEach { walk(rules.substitute($0, with: subst)) }
+                }
+            default:
+                break
+            }
+        }
+        walk(type)
+        return found
     }
 
     /// A reflective default that `derive` adopted is a member of the type (§10).

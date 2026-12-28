@@ -39,6 +39,8 @@ public final class TypeChecker {
     var volatileParams: Set<SymbolID> = []
     var typeArgumentUses: [(param: SymbolID, argument: TypeID, span: SourceSpan)] = []
     var trappingStores: Set<SourceSpan> = []
+    /// What each call of a standard method that was not written runs (§7.3).
+    var standardCallees: [FileID: [ExprID: [FuncSymbol?]]] = [:]
     /// Where a value is wrapped in an `Optional` or viewed as a `dyn P` or a
     /// `Span`, and the type it takes there.
     var coercions: [FileID: [ExprID: TypeID]] = [:]
@@ -461,6 +463,7 @@ public final class TypeChecker {
             maybeSuspendingCalls: maybeSuspendingCalls,
             genericCalls: genericCalls,
             trappingStores: trappingStores,
+            standardCallees: standardCallees.mapValues { Set($0.keys) },
             coercions: coercions,
             suspendCallees: suspendCallees,
             budgetObligations: budgetObligations,

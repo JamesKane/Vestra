@@ -507,12 +507,13 @@ public struct SemaRules {
             return !p.isFloat
         case .intLiteral, .floatLiteral:
             return true
+        // Arrays, tuples and optionals are never `Ord` (§10).
         case .array(let elem, _):
-            return conforms(elem, to: protoSym, typeParamBounds: typeParamBounds)
+            return protoSym != symbols.ordProtoSym && conforms(elem, to: protoSym, typeParamBounds: typeParamBounds)
         case .tuple(let elems):
-            return elems.allSatisfy { conforms($0, to: protoSym, typeParamBounds: typeParamBounds) }
+            return protoSym != symbols.ordProtoSym && elems.allSatisfy { conforms($0, to: protoSym, typeParamBounds: typeParamBounds) }
         case .optional(let inner):
-            return conforms(inner, to: protoSym, typeParamBounds: typeParamBounds)
+            return protoSym != symbols.ordProtoSym && conforms(inner, to: protoSym, typeParamBounds: typeParamBounds)
         case .nominal(let sym, _):
             // Pointers compare with `==` and `!=` alone (§12.1).
             if sym == symbols.ptrSym || sym == symbols.mutPtrSym {

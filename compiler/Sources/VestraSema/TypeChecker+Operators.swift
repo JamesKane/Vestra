@@ -21,10 +21,30 @@ extension TypeChecker {
             default: break
             }
         }
+        if conforms { checkOperatorCall(isEquality ? "eq" : "compare", on: type, op, at: span) }
         if !conforms {
             var hint = ""
             if !isEquality, case .array = types[type] { hint = ": compare lanes with `laneLt`" }
             diagnostics.error(.typeMismatch, "`\(types.format(type, symbols: symbols))` does not conform to `\(symbols.name(of: proto))`, which `\(op.rawValue)` needs\(hint)", at: span)
+        }
+    }
+
+    /// §7.3: on a type that is not built in, an operator counts as a call of its
+    /// method, and is held to what the body promises.
+    private func checkOperatorCall(_ method: String, on type: TypeID, _ op: BinaryOp, at span: SourceSpan) {
+        let called = standardCalls(method, on: type)
+        func all(_ keeps: (FuncSymbol) -> Bool) -> Bool {
+            called.allSatisfy { $0.map { $0.isBuiltin || keeps($0) } ?? false }
+        }
+        let what = "`\(op.rawValue)` here calls `\(method)`, which is not"
+        if isInNoPanicFunction && !all({ $0.attributes.contains { $0.name == "nopanic" } }) {
+            diagnostics.error(.noPanicViolation, "\(what) `@nopanic` (§9.1)", at: span)
+        }
+        for cap in currentWithout where !all({ $0.without.contains(cap) }) {
+            diagnostics.error(.forbiddenCapability, "\(what) `@without(\(types.format(cap, symbols: symbols)))` (§8.5)", at: span)
+        }
+        if isInNoFloatFunction && !all({ $0.attributes.contains { $0.name == "nofp" } }) {
+            diagnostics.error(.typeMismatch, "\(what) `@nofp` (§12.3)", at: span)
         }
     }
 
