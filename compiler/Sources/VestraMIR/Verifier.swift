@@ -102,6 +102,21 @@ public struct MIRVerifier {
             }
         }
 
+        // 9. What suspends is called only where the function itself does, and
+        // such a function has no `asm` (docs/10-fibers.md §8).
+        if let record = f.suspendLocal, !f.parameters.contains(where: { $0.local == record }) { fail(9, "a `Suspend` word that is no parameter") }
+        for block in f.blocks {
+            for (statement, _) in block.statements {
+                if case .asm = statement, f.suspendLocal != nil { fail(9, "`asm` in a suspending function") }
+                guard case .call(let call, _) = statement, f.suspendLocal == nil else { continue }
+                let callee = program.functions[call.callee]
+                if callee.fiber == .pause || callee.fiber == .stackAddress
+                    || (callee.fiber == nil && callee.suspendLocal != nil) {
+                    fail(9, "a suspending call of `\(callee.symbolName)` from a function that does not suspend")
+                }
+            }
+        }
+
         // 7. `drop` is never of a `linear` value.
         for block in f.blocks {
             for (statement, _) in block.statements {
