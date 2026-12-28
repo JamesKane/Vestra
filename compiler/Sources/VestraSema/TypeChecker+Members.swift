@@ -631,9 +631,9 @@ extension TypeChecker {
               case .function(var traits, _, let nonescaping, let brands, let params, let row, let thrown, let result) = types[found]
         else { return nil }
         // `hash` calls the hasher, which promises nothing.
-        let called = name == "hash" ? [nil] : standardCalls(name, on: type)
+        let (called, comparesFloats) = name == "hash" ? ([nil], false) : standardCalls(name, on: type)
         standardCallees[currentFile, default: [:]][exprID] = called
-        if called.allSatisfy({ $0.map { $0.isBuiltin || $0.attributes.contains { $0.name == "nofp" } } ?? false }) {
+        if !comparesFloats, called.allSatisfy({ $0.map { $0.isBuiltin || $0.attributes.contains { $0.name == "nofp" } } ?? false }) {
             traits.insert(.nofp)
         }
         let isNoPanic = called.allSatisfy { $0.map { $0.attributes.contains { $0.name == "nopanic" } } ?? false }
@@ -644,8 +644,9 @@ extension TypeChecker {
 
     /// The written methods that `eq`, `compare` or `clone` on a value of `type`
     /// runs; `nil` stands for one that is not known here, which promises nothing.
-    func standardCalls(_ name: String, on type: TypeID) -> [FuncSymbol?] {
-        var seen: Set<TypeID> = [], found: [FuncSymbol?] = []
+    /// And whether what is provided for it works on a float itself.
+    func standardCalls(_ name: String, on type: TypeID) -> (called: [FuncSymbol?], usesFloats: Bool) {
+        var seen: Set<TypeID> = [], found: [FuncSymbol?] = [], usesFloats = false
         func walk(_ type: TypeID) {
             guard seen.insert(type).inserted else { return }
             switch types[type] {
@@ -676,11 +677,11 @@ extension TypeChecker {
                     parts.forEach { walk(rules.substitute($0, with: subst)) }
                 }
             default:
-                break
+                if types.isFloat(type) { usesFloats = true }
             }
         }
         walk(type)
-        return found
+        return (found, usesFloats)
     }
 
     /// A reflective default that `derive` adopted is a member of the type (§10).
