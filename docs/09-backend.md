@@ -18,6 +18,8 @@ The cost is two lowerings that can disagree about evaluation order, temporary li
 - `VestraLLVM` depends on `VestraMIR` instead of `VestraVIL`. No LLVM type leaves it.
 - A construct that lowering does not handle yet is a diagnostic `[unimplemented]`, never wrong code.
 
+**Optimization.** A debug build runs no LLVM IR pass. A release build runs `default<O2>`; `-O0` to `-O3` and `-Oz`, or the profile's `optimize`, choose another (LLVM 23 has no `default<Oz>`: `-Oz` is `O2` with `optsize`, and `optsize` is left off without an operating system, where it can make LLVM call a C function the program may not name). A suspending function is `optnone` and `noinline` in every build (docs/10 §5.2), so its frame, and with it a stack budget, is the same in debug and release. A build for no operating system, and `@nofp` code, is `no-builtins`. `--emit-llvm`, `--emit-asm`, `--emit-bitcode` and `--emit-object` write what the backend makes.
+
 ## 9.2 Monomorphization (§7.2)
 
 Lowering works from a list of instances, starting at the roots:
@@ -430,3 +432,17 @@ Output is through `@extern("C") putchar`. Every run test is also compiled for `a
 | 4 | `static`, `const`, Tier C aggregates and variadics, volatile, atomics, `asm`, linkage attributes, `@interrupt`, `@naked`; freestanding aarch64 and riscv64 | a C program calls and is called; a fixture boots in QEMU |
 | 5 | closures, `dyn P`, capabilities, adapters | a test for each adapter of §9.7; `effects/` programs without fibers run |
 | 6 | SIMD, `vestrac audit`, frame sizes, stack budgets, fibers (§12.7) | `effects/` programs run; a budget exceeded is a link-time error |
+
+## 9.12 State
+
+Built and covered by run tests (debug and release): steps 0 to 6 above, lane-wise SIMD and the numeric methods, `@bits` fields with their overflow trap, `loadAs`, `RawCell` of a value with a `deinit`, double-word atomics on aarch64, a target's `cpu`, `some P` parameters, and a freestanding aarch64 kernel (`RunTests/kernel/`) that takes timer interrupts, whose drivers forbid `RawMemory`, `Mmio`, `Asm` and `Extern`, and whose typestate and capability wrappers compile in a release build to the same instructions as the code without them.
+
+What remains:
+
+- **Stack budgets in release.** Suspending functions are not optimized, so a release build needs the stack a debug build does: `conformance/effects` F2 needs 544 bytes where its budget is 512, and R5's accepted variant 448 where 256 is written. The run tests give these a `stack-factor` of 4. Optimizing suspending frames needs a design that keeps §5.2 of docs/10 true.
+- **Arithmetic helpers.** No weak implementations are supplied, and `--runtime-symbols` is not built. Without an operating system, `%` of floats needs `fmod` or `fmodf`, and 128-bit division `__divti3` and its kin, from the program.
+- **Targets.** Hosted programs are built for macOS only; Linux is not, on either architecture. x86_64 has no run test beyond the C ABI one.
+- **`@interrupt` entered by the hardware** works on `riscv64` only, and is refused elsewhere, as §12.3 allows.
+- **Dynamic linking** (§13.1, §13.3–§13.5) is not started.
+- **Compile-time floats** use the host's arithmetic, not a software IEEE one (§10).
+- **Open in the specification:** what `.min()` and `.max()` of float lanes give for NaN and signed zero (built as IEEE 754 `minimum` and `maximum`), and of `[0]T` (refused); and `select` is declared for any `T` but lowered only for numbers and `Bool`.

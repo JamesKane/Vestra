@@ -102,7 +102,7 @@ The `prologepilog` analysis remark, enabled once (`LLVMParseCommandLineOptions` 
 
 ### 5.2 Locals that must count
 
-§12.7 counts variables live across a suspending call even if an optimizer could remove them. The invariant that guarantees it: **no lifetime markers and no SROA/mem2reg on suspending functions**, so every alloca stays whole and uncoloured in the reported frame. A test checks it. Any later IR pipeline must keep it.
+§12.7 counts variables live across a suspending call even if an optimizer could remove them. The invariant that guarantees it: **no lifetime markers and no SROA/mem2reg on suspending functions**, so every alloca stays whole and uncoloured in the reported frame. A test checks it. Any later IR pipeline must keep it. The release pipeline does, by marking every suspending function `optnone` and `noinline`, and listing them in `llvm.compiler.used` so that none is dropped before its frame is read.
 
 ### 5.3 Summaries
 
