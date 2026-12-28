@@ -219,6 +219,15 @@ public final class TargetLayout {
         return result
     }
 
+    /// A case's fields with offsets from the start of the whole value (§10).
+    public func caseFieldsInValue(enumType typeID: TypeID, caseIndex: Int) -> [FieldLayout] {
+        guard case .nominal(let sym, let args) = types[typeID], let shape = enumShape(of: typeID) else { return [] }
+        return enumCaseFields(enumSym: sym, typeArgs: args, caseIndex: caseIndex).map {
+            FieldLayout(name: $0.name, type: $0.type, offset: shape.payloadOffset + $0.offset,
+                        size: $0.size, declIndex: $0.declIndex)
+        }
+    }
+
     // MARK: - Core Layout Computation
 
     private func computeLayout(of typeID: TypeID) -> TypeLayoutInfo? {

@@ -1282,8 +1282,11 @@ public final class ComptimeEvaluator {
                 {
                     let okSize = layout.layout(of: okTy)?.size ?? 0
                     let errSize = layout.layout(of: errTy)?.size ?? 0
-                    let c1 = ComptimeValue.caseValue(ownerType: typeID, caseName: "ok", fields: [FieldLayout(name: "0", type: okTy, offset: 0, size: okSize, declIndex: 0)])
-                    let c2 = ComptimeValue.caseValue(ownerType: typeID, caseName: "err", fields: [FieldLayout(name: "0", type: errTy, offset: 0, size: errSize, declIndex: 0)])
+                    // `Result[T, Never]` is laid out as `T` (§9); otherwise the tag comes first.
+                    let align = max(layout.layout(of: okTy)?.alignment ?? 1, layout.layout(of: errTy)?.alignment ?? 1)
+                    let start = errTy == program.types.neverType ? 0 : align
+                    let c1 = ComptimeValue.caseValue(ownerType: typeID, caseName: "ok", fields: [FieldLayout(name: "0", type: okTy, offset: start, size: okSize, declIndex: 0)])
+                    let c2 = ComptimeValue.caseValue(ownerType: typeID, caseName: "err", fields: [FieldLayout(name: "0", type: errTy, offset: start, size: errSize, declIndex: 0)])
                     return .array(elementType: caseTy, elements: [c1, c2])
                 }
                 if case .enum(let e) = program.symbols[sym] {
@@ -1291,7 +1294,7 @@ public final class ComptimeEvaluator {
                         ComptimeValue.caseValue(
                             ownerType: typeID,
                             caseName: c.name,
-                            fields: layout.enumCaseFields(enumSym: sym, typeArgs: args, caseIndex: idx)
+                            fields: layout.caseFieldsInValue(enumType: typeID, caseIndex: idx)
                         )
                     }
                     return .array(elementType: caseTy, elements: cases)

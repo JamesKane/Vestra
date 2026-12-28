@@ -110,4 +110,20 @@ struct LayoutTests {
         """)
         #expect(!diags.hasErrors, "\(diags.diagnostics)")
     }
+
+    @Test("a case field's offset is from the start of the whole value (§10)")
+    func caseFieldOffsets() throws {
+        let (program, diags) = check("""
+        module m
+        enum E { case a, b(UInt64, UInt8) }
+        """)
+        #expect(!diags.hasErrors)
+        let index = try #require(program.symbols.symbols.firstIndex { symbol in
+            if case .enum(let e) = symbol { return e.name == "E" }
+            return false
+        })
+        let type = program.types.intern(.nominal(SymbolID(UInt32(index)), []))
+        let layout = TargetLayout(program: program)
+        #expect(layout.caseFieldsInValue(enumType: type, caseIndex: 1).map(\.offset) == [8, 16])
+    }
 }
