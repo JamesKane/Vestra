@@ -1,6 +1,7 @@
 import CLLVM
 import Foundation
 import VestraCore
+import VestraMIR
 
 public enum LLVMBackendError: Error, CustomStringConvertible {
     case verificationFailed(String)
@@ -79,14 +80,28 @@ public final class LLVMModuleContext {
         return raw.map { String(cString: $0) } ?? ""
     }
 
+    /// Defines each need as a constant, for the object that loads it.
+    public func defineNeeds(_ needs: [InstanceID: Int]) {
+        let word = LLVMInt64TypeInContext(context)
+        for (instance, value) in needs.sorted(by: { $0.key < $1.key }) {
+            let global = LLVMAddGlobal(module, word, CodeGenerator.needSymbol(instance))!
+            LLVMSetInitializer(global, LLVMConstInt(word, UInt64(value), 0))
+            LLVMSetGlobalConstant(global, 1)
+            LLVMSetVisibility(global, LLVMHiddenVisibility)
+            LLVMSetAlignment(global, 8)
+        }
+    }
+
     /// Emits a native object file (`.o`) for the given target triple.
     public func emitObject(
         to outputPath: String,
         targetTriple: String? = nil,
         cpu: String = "generic",
         features: String = "",
-        optLevel: LLVMCodeGenOptLevel = LLVMCodeGenLevelDefault
+        optLevel: LLVMCodeGenOptLevel = LLVMCodeGenLevelDefault,
+        frames: FrameSizes? = nil
     ) throws {
+        frames?.listen(to: context)
         LLVMTargets.initializeAll()
         let triple = targetTriple ?? LLVMTargets.defaultTriple
         LLVMSetTarget(module, triple)

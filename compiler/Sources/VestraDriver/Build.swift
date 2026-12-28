@@ -30,6 +30,8 @@ struct Build {
         var entry: String? = nil
         var objects: [String] = []
         var linkerScript: String? = nil
+        /// `[build] nofp`.
+        var noFloat = false
     }
 
     /// Runs the command and returns the exit status.
@@ -66,18 +68,34 @@ struct Build {
         do {
             try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
             let links = plan.main == nil && !options.emitObject
+            generator.noFloat = plan.noFloat
             try generator.generate(panicChoice: plan.panic, runtimeSymbols: links)
             if options.emitLLVM { print(module.printIR()) }
             let object = scratch.appendingPathComponent("\(plan.name).o").path
-            try module.emitObject(to: object, targetTriple: plan.target.triple, features: generator.targetFeatures)
+            let frames = FrameSizes()
+            try module.emitObject(
+                to: object, targetTriple: plan.target.triple, features: generator.targetFeatures,
+                frames: generator.summaries.isEmpty ? nil : frames)
+            var objects = [object]
+            if !generator.summaries.isEmpty {
+                guard let data = try needs(of: generator, frames, program, plan, scratch) else { return report(1) }
+                objects += data
+            }
             guard plan.main != nil else {
                 if run {
                     fputs("error[cli]: a program without an operating system cannot be run here\n", stderr)
                     return 2
                 }
                 if options.emitObject {
-                    try FileManager.default.copyItem(atPath: object, toPath: options.output ?? "\(plan.name).o")
-                    return report(0)
+                    let output = options.output ?? "\(plan.name).o"
+                    if objects.count == 1 {
+                        try FileManager.default.copyItem(atPath: object, toPath: output)
+                        return report(0)
+                    }
+                    let linker = plan.target.triple.contains("apple")
+                        ? ["ld", "-r", "-arch", plan.target.triple.hasPrefix("arm64") ? "arm64" : "x86_64"]
+                        : ["ld.lld", "-r"]
+                    return try spawn("/usr/bin/env", linker + objects + ["-o", output]) == 0 ? report(0) : 1
                 }
                 guard let entry = plan.entry else {
                     fputs("error[cli]: the image has no `entry`\n", stderr)
@@ -86,11 +104,11 @@ struct Build {
                 // A missing entry symbol is a warning to the linker.
                 var arguments = ["ld.lld", "--fatal-warnings", "-e", entry, "-o", options.output ?? plan.name]
                 if let script = plan.linkerScript { arguments += ["-T", script] }
-                let linked = try spawn("/usr/bin/env", arguments + [object] + plan.objects)
+                let linked = try spawn("/usr/bin/env", arguments + objects + plan.objects)
                 return linked == 0 ? report(0) : 1
             }
             let output = options.output ?? (run ? scratch.appendingPathComponent(plan.name).path : plan.name)
-            let linked = try spawn("/usr/bin/cc", ["-target", plan.target.triple, object] + plan.objects + ["-o", output])
+            let linked = try spawn("/usr/bin/cc", ["-target", plan.target.triple] + objects + plan.objects + ["-o", output])
             if linked != 0 { return report(1) }
             _ = report(0)
             if !run { return 0 }
@@ -100,6 +118,34 @@ struct Build {
             fputs("error[build]: \(error)\n", stderr)
             return 1
         }
+    }
+
+    /// The object that defines what `objects` of the program load, if it loads
+    /// any; `nil` if the program is in error.
+    private func needs(
+        of generator: CodeGenerator, _ frames: FrameSizes, _ program: MIRProgram, _ plan: Plan, _ scratch: URL
+    ) throws -> [String]? {
+        var solver = StackNeeds(
+            summaries: generator.summaries, frames: frames.sizes, savedSize: generator.savedSize)
+        let found: [InstanceID: Int]
+        do {
+            found = try solver.solve()
+        } catch StackNeeds.Failure.recursion(let chain) {
+            let names = chain.map { generator.summaries[$0]?.symbol ?? program.functions[$0].symbolName }
+            diagnostics.error(
+                .suspendingRecursion, "suspending functions may not recurse: \(names.joined(separator: " → ")) (§12.7)",
+                at: generator.summaries[chain[0]]?.span)
+            return nil
+        } catch StackNeeds.Failure.noFrame(let name) {
+            fputs("internal error: no frame size was reported for `\(name)`\n", stderr)
+            return nil
+        }
+        if generator.needRequests.isEmpty { return [] }
+        let module = LLVMModuleContext(name: "\(plan.name).needs", targetTriple: plan.target.triple)
+        module.defineNeeds(found.filter { generator.needRequests.contains($0.key) })
+        let object = scratch.appendingPathComponent("\(plan.name).needs.o").path
+        try module.emitObject(to: object, targetTriple: plan.target.triple, features: generator.targetFeatures)
+        return [object]
     }
 
     /// The program's own status, or 128 plus the signal that ended it.
@@ -234,6 +280,6 @@ struct Build {
             typed: typed, files: asts.map(\.fileID), main: main, target: target,
             panic: image.panic.flatMap(PanicChoice.init(rawValue:)), names: names, name: image.name,
             entry: image.entry, objects: image.objects.map { graph.root.config.root + "/" + $0 },
-            linkerScript: image.linkerScript.map { graph.root.config.root + "/" + $0 })
+            linkerScript: image.linkerScript.map { graph.root.config.root + "/" + $0 }, noFloat: graph.root.noFloat)
     }
 }

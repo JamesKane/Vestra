@@ -77,11 +77,10 @@ extension MIRLowering {
     /// The entries of a row that are passed, in the order they are passed in: by
     /// qualified name, then by arguments as printed (§9.7).
     func passed(_ row: [CapEntry]) -> [CapEntry] {
-        row.filter { !isErased($0.cap) }.map { (properties.orderName($0.cap), $0) }.sorted { $0.0 < $1.0 }.map(\.1)
-    }
-
-    func requireNoSuspend(_ row: [CapEntry], _ span: SourceSpan) throws {
-        if row.contains(where: { isSuspend($0.cap) }) { throw Unlowered(span: span, what: "suspending functions") }
+        let ordered = row.filter { !isErased($0.cap) }.map { (properties.orderName($0.cap), $0) }
+            .sorted { $0.0 < $1.0 }.map(\.1)
+        // `Suspend` comes last (§9.7).
+        return ordered.filter { !isSuspend($0.cap) } + ordered.filter { isSuspend($0.cap) }
     }
 
     func isSuspend(_ capability: TypeID) -> Bool {
@@ -104,6 +103,15 @@ extension MIRLowering {
     /// capability struct as a pointer (§9.7).
     func addCapabilities(_ row: [CapEntry], to header: inout MIRFunction, span: SourceSpan) {
         for entry in passed(row) {
+            if isSuspend(entry.cap) {
+                // One word: the record of the fiber (§12.7).
+                let local = header.locals.count
+                header.locals.append(MIRLocal(
+                    type: .value(recordType), kind: .parameter(header.parameters.count), span: span))
+                header.parameters.append(MIRParameter(local: local, byPointer: false))
+                header.suspendLocal = local
+                continue
+            }
             let type = capabilityValueType(entry.cap)
             let pointer = protocolOf(entry.cap) == nil || !program.rules.isEscapable(header.result)
             let local = header.locals.count
@@ -112,6 +120,11 @@ extension MIRLowering {
                 kind: .parameter(header.parameters.count), span: span))
             header.parameters.append(MIRParameter(local: local, byPointer: pointer))
         }
+    }
+
+    /// The type of the word that `Suspend` is.
+    var recordType: TypeID {
+        program.types.intern(.nominal(program.symbols.mutPtrSym, [.type(program.types.uint8Type)]))
     }
 
     // MARK: - Function types

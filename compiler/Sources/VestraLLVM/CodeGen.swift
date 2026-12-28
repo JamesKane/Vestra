@@ -22,24 +22,35 @@ public final class CodeGenerator {
         }
     }
 
-    private let program: MIRProgram
+    let program: MIRProgram
     let properties: TypeProperties
     let target: TargetConfig
-    private let module: LLVMModuleContext
-    private let locate: (SourceSpan) -> Location
+    let module: LLVMModuleContext
+    let locate: (SourceSpan) -> Location
     var context: LLVMContextRef { module.context }
     var builder: LLVMBuilderRef { module.builder }
 
-    private var functions: [LLVMValueRef] = []
-    private var functionTypes: [LLVMTypeRef] = []
-    private var strings: [[UInt8]: LLVMValueRef] = [:]
-    private var statics: [LLVMValueRef] = []
-    private var tables: [LLVMValueRef] = []
-    private var panic: (value: LLVMValueRef, type: LLVMTypeRef)!
+    var functions: [LLVMValueRef] = []
+    var functionTypes: [LLVMTypeRef] = []
+    var strings: [[UInt8]: LLVMValueRef] = [:]
+    var statics: [LLVMValueRef] = []
+    var tables: [LLVMValueRef] = []
+    var panic: (value: LLVMValueRef, type: LLVMTypeRef)!
+
+    /// `[build] nofp`.
+    public var noFloat = false
+    var fiberRuntime: FiberRuntime?
+    /// Whether what is being written runs on a fiber's stack.
+    var inSuspending = false
+    var summary = FiberSummary()
+    /// What each suspending function calls, from which its stack need follows.
+    public internal(set) var summaries: [InstanceID: FiberSummary] = [:]
+    /// The functions whose need the object loads.
+    public internal(set) var needRequests: Set<InstanceID> = []
 
     var types: TypeTable { properties.types }
     var symbols: SymbolTable { properties.symbols }
-    private var pointerBytes: Int { target.pointerBytes }
+    var pointerBytes: Int { target.pointerBytes }
 
     public init(
         program: MIRProgram, properties: TypeProperties, target: TargetConfig, module: LLVMModuleContext,
@@ -54,7 +65,7 @@ public final class CodeGenerator {
 
     // MARK: - LLVM types
 
-    private var voidType: LLVMTypeRef { LLVMVoidTypeInContext(context) }
+    var voidType: LLVMTypeRef { LLVMVoidTypeInContext(context) }
     var pointerType: LLVMTypeRef { LLVMPointerTypeInContext(context, 0) }
     func intType(_ bits: Int) -> LLVMTypeRef { LLVMIntTypeInContext(context, UInt32(bits)) }
     var wordType: LLVMTypeRef { intType(target.pointerBits) }
@@ -62,7 +73,7 @@ public final class CodeGenerator {
 
     func constant(_ type: LLVMTypeRef, _ value: UInt64) -> LLVMValueRef { LLVMConstInt(type, value, 0) }
 
-    private func functionType(_ result: LLVMTypeRef, _ parameters: [LLVMTypeRef], variadic: Bool = false) -> LLVMTypeRef {
+    func functionType(_ result: LLVMTypeRef, _ parameters: [LLVMTypeRef], variadic: Bool = false) -> LLVMTypeRef {
         var list: [LLVMTypeRef?] = parameters
         return LLVMFunctionType(result, &list, UInt32(list.count), variadic ? 1 : 0)
     }
@@ -78,7 +89,7 @@ public final class CodeGenerator {
             case .unit, .never, .str, .strConst: return nil
             default: return intType(properties.size(type) * 8)
             }
-        case .nominal(let sym, _) where sym == symbols.ptrSym || sym == symbols.mutPtrSym:
+        case .nominal(let sym, _) where sym == symbols.ptrSym || sym == symbols.mutPtrSym || sym == symbols.fiberSym:
             return pointerType
         case .function(let traits, _, let isNonescaping, _, _, _, _, _) where !isNonescaping && !traits.isEmpty:
             return pointerType
@@ -87,13 +98,13 @@ public final class CodeGenerator {
         }
     }
 
-    private func isSigned(_ type: TypeID) -> Bool {
+    func isSigned(_ type: TypeID) -> Bool {
         if case .primitive(let p) = types[type] { return p.rawValue.hasPrefix("Int") }
         return false
     }
 
     /// The words that carry a value of `type` in registers (§9.7).
-    private func words(_ type: TypeID) -> [(offset: Int, type: LLVMTypeRef)] {
+    func words(_ type: TypeID) -> [(offset: Int, type: LLVMTypeRef)] {
         let size = properties.size(type)
         if size == 0 { return [] }
         if let single = scalar(type) { return [(0, single)] }
@@ -109,9 +120,9 @@ public final class CodeGenerator {
     }
 
     /// Where a value holds an address, which stays a pointer.
-    private func addressOffsets(_ type: TypeID) -> Set<Int> {
+    func addressOffsets(_ type: TypeID) -> Set<Int> {
         switch types[type] {
-        case .nominal(let sym, _) where sym == symbols.ptrSym || sym == symbols.mutPtrSym:
+        case .nominal(let sym, _) where sym == symbols.ptrSym || sym == symbols.mutPtrSym || sym == symbols.fiberSym:
             return [0]
         case .primitive(.str), .primitive(.strConst):
             return [0]
@@ -167,6 +178,10 @@ public final class CodeGenerator {
     /// What every function is compiled for. With the memory unit off, an access
     /// that is not aligned faults.
     public var targetFeatures: String {
+        // No Vestra code may use a register that a switch does not then save.
+        if noFloat && target.archName == "aarch64" {
+            return (target.triple.hasPrefix("aarch64-unknown-none") ? "+strict-align," : "") + "-fp-armv8,-neon"
+        }
         if target.triple.hasPrefix("aarch64-unknown-none") { return "+strict-align" }
         // RV64GC: without `A` an atomic is a call that takes a lock.
         if target.triple.hasPrefix("riscv64") { return "+m,+a,+f,+d,+c" }
@@ -181,6 +196,14 @@ public final class CodeGenerator {
                 LLVMMDStringInContext2(context, abi, abi.utf8.count))
         }
         for text in program.assembly { LLVMAppendModuleInlineAsm(module.module, text, text.utf8.count) }
+        if program.functions.contains(where: { $0.fiber != nil || ($0.suspendLocal != nil && !$0.blocks.isEmpty) }) {
+            guard let runtime = FiberRuntime(target: target, noFloat: noFloat) else {
+                throw LLVMBackendError.emissionFailed("fibers are not implemented for \(target.triple)")
+            }
+            fiberRuntime = runtime
+            let text = runtime.assembly
+            LLVMAppendModuleInlineAsm(module.module, text, text.utf8.count)
+        }
         for function in program.functions { declare(function) }
         for one in program.statics { statics.append(define(one)) }
         for table in program.witnessTables { tables.append(define(table)) }
@@ -193,12 +216,12 @@ public final class CodeGenerator {
         try module.verify()
     }
 
-    private struct Signature {
+    struct Signature {
         var type: LLVMTypeRef
         var indirectResult: Bool
     }
 
-    private func signature(of f: MIRFunction) -> Signature {
+    func signature(of f: MIRFunction) -> Signature {
         if f.convention == .c && f.foreign != nil { return foreignSignature(of: f) }
         var parameters: [LLVMTypeRef] = []
         var result = voidType
@@ -228,7 +251,7 @@ public final class CodeGenerator {
         return Signature(type: functionType(result, parameters), indirectResult: indirect)
     }
 
-    private func foreignSignature(of f: MIRFunction) -> Signature {
+    func foreignSignature(of f: MIRFunction) -> Signature {
         let (made, values) = foreignValues(of: f)
         var parameters: [LLVMTypeRef] = []
         var result = voidType
@@ -247,9 +270,9 @@ public final class CodeGenerator {
         return Signature(type: functionType(result, parameters, variadic: f.isVariadic), indirectResult: indirect)
     }
 
-    private var functionIndex: LLVMAttributeIndex { LLVMAttributeIndex(bitPattern: -1) }
+    var functionIndex: LLVMAttributeIndex { LLVMAttributeIndex(bitPattern: -1) }
 
-    private func attribute(_ function: LLVMValueRef, _ index: LLVMAttributeIndex, _ name: String, _ value: String? = nil) {
+    func attribute(_ function: LLVMValueRef, _ index: LLVMAttributeIndex, _ name: String, _ value: String? = nil) {
         if let value {
             let made = LLVMCreateStringAttribute(context, name, UInt32(name.utf8.count), value, UInt32(value.utf8.count))
             LLVMAddAttributeAtIndex(function, index, made)
@@ -260,16 +283,27 @@ public final class CodeGenerator {
     }
 
     /// What every function defined here carries.
-    private func decorate(_ function: LLVMValueRef) {
+    func decorate(_ function: LLVMValueRef, suspending: Bool = false) {
         attribute(function, functionIndex, "nounwind")
-        // Frames are touched in order, in steps below the guard size (§9.1).
-        let guardSize = target.osName == "macos" ? 16384 : 4096
-        attribute(function, functionIndex, "probe-stack", "inline-asm")
-        attribute(function, functionIndex, "stack-probe-size", String(guardSize / 2))
+        if suspending {
+            // One frame for each, whose size is its own; and no guard is needed,
+            // since its use is computed beforehand (§12.7).
+            attribute(function, functionIndex, "noinline")
+            attribute(function, functionIndex, "disable-tail-calls", "true")
+            attribute(function, functionIndex, "no-builtins", "")
+            attribute(function, functionIndex, "nooutline", "")
+        } else {
+            // Frames are touched in order, in steps below the guard size (§9.1),
+            // which the target fixes.
+            let guardSize = target.triple.contains("apple") ? 16384 : 4096
+            attribute(function, functionIndex, "probe-stack", "inline-asm")
+            attribute(function, functionIndex, "stack-probe-size", String(guardSize / 2))
+        }
+        if noFloat { attribute(function, functionIndex, "noimplicitfloat") }
         if !targetFeatures.isEmpty { attribute(function, functionIndex, "target-features", targetFeatures) }
     }
 
-    private func define(_ table: MIRWitnessTable) -> LLVMValueRef {
+    func define(_ table: MIRWitnessTable) -> LLVMValueRef {
         var values: [LLVMValueRef?] = table.methods.map { functions[$0] }
         let type = LLVMArrayType2(pointerType, UInt64(values.count))
         let made = LLVMAddGlobal(module.module, type, table.symbolName)!
@@ -279,7 +313,7 @@ public final class CodeGenerator {
         return made
     }
 
-    private func declare(_ f: MIRFunction) {
+    func declare(_ f: MIRFunction) {
         let made = signature(of: f)
         var name = f.symbolName
         if f.isShape {
@@ -308,16 +342,17 @@ public final class CodeGenerator {
             attribute(function, functionIndex, "target-features", features.joined(separator: ","))
         }
         if f.usesNoFloat { attribute(function, functionIndex, "noimplicitfloat") }
-        if f.inline == "always" { attribute(function, functionIndex, "alwaysinline") }
-        if f.inline == "never" { attribute(function, functionIndex, "noinline") }
-        if f.inline == "hint" { attribute(function, functionIndex, "inlinehint") }
+        let suspending = f.suspendLocal != nil
+        if f.inline == "always" && !suspending { attribute(function, functionIndex, "alwaysinline") }
+        if f.inline == "never" && !suspending { attribute(function, functionIndex, "noinline") }
+        if f.inline == "hint" && !suspending { attribute(function, functionIndex, "inlinehint") }
         if f.isInterrupt && !f.isNaked && f.parameters.isEmpty { attribute(function, functionIndex, "interrupt", "machine") }
         if f.isNaked {
             attribute(function, functionIndex, "naked")
             attribute(function, functionIndex, "noinline")
         }
         if !f.blocks.isEmpty {
-            decorate(function)
+            decorate(function, suspending: suspending)
             if !f.isExported { LLVMSetLinkage(function, LLVMInternalLinkage) }
         }
         if f.convention == .c && f.foreign != nil { markForeign(function, f, isCall: false) }
@@ -336,7 +371,7 @@ public final class CodeGenerator {
         }
     }
 
-    private func declarePanic(_ choice: PanicChoice?) {
+    func declarePanic(_ choice: PanicChoice?) {
         let type = functionType(voidType, [pointerType, wordType, intType(32)])
         let function = LLVMAddFunction(module.module, "__vestra_panic", type)!
         attribute(function, functionIndex, "noreturn")
@@ -373,7 +408,7 @@ public final class CodeGenerator {
 
     /// `memcpy` and the others that the compiler may call, linked weakly, for a
     /// program without an operating system (§13). One byte at a time.
-    private func defineRuntimeSymbols() {
+    func defineRuntimeSymbols() {
         let i32 = intType(32), word = wordType
         func define(_ name: String, _ result: LLVMTypeRef, _ parameters: [LLVMTypeRef]) -> LLVMValueRef? {
             let existing = LLVMGetNamedFunction(module.module, name)
@@ -462,7 +497,7 @@ public final class CodeGenerator {
 
     /// -1, 0 or 1 as the first text comes before, at or after the second: by
     /// their bytes, and a prefix before what is longer (§7.3).
-    private func textOrder(_ a: LLVMValueRef, _ b: LLVMValueRef, into destination: LLVMValueRef) {
+    func textOrder(_ a: LLVMValueRef, _ b: LLVMValueRef, into destination: LLVMValueRef) {
         let i32 = intType(32)
         var parameters: [LLVMTypeRef?] = [pointerType, pointerType, wordType]
         let type = LLVMFunctionType(i32, &parameters, 3, 0)!
@@ -485,7 +520,7 @@ public final class CodeGenerator {
     }
 
     /// `vestra_start` runs `main` and returns its status (§13.1).
-    private func defineStart(_ main: InstanceID) {
+    func defineStart(_ main: InstanceID) {
         let i32 = intType(32)
         let startType = functionType(i32, [])
         let start = LLVMAddFunction(module.module, "vestra_start", startType)!
@@ -503,7 +538,7 @@ public final class CodeGenerator {
     }
 
     /// A `static`: its bytes, with an address wherever it holds one (§4.3).
-    private func define(_ one: MIRStatic) -> LLVMValueRef {
+    func define(_ one: MIRStatic) -> LLVMValueRef {
         func bytes(_ slice: ArraySlice<UInt8>) -> LLVMValueRef {
             var values: [LLVMValueRef?] = slice.map { constant(byteType, UInt64($0)) }
             return LLVMConstArray2(byteType, &values, UInt64(values.count))
@@ -546,12 +581,12 @@ public final class CodeGenerator {
         return made
     }
 
-    private func setVisibility(_ value: LLVMValueRef, _ visibility: String?) {
+    func setVisibility(_ value: LLVMValueRef, _ visibility: String?) {
         if visibility == "hidden" { LLVMSetVisibility(value, LLVMHiddenVisibility) }
         if visibility == "protected" { LLVMSetVisibility(value, LLVMProtectedVisibility) }
     }
 
-    private func global(_ bytes: [UInt8]) -> LLVMValueRef {
+    func global(_ bytes: [UInt8]) -> LLVMValueRef {
         if let known = strings[bytes] { return known }
         var values: [LLVMValueRef?] = bytes.map { constant(byteType, UInt64($0)) }
         let array = LLVMConstArray2(byteType, &values, UInt64(values.count))
@@ -564,7 +599,7 @@ public final class CodeGenerator {
     }
 
     @discardableResult
-    private func intrinsic(_ name: String, _ overloads: [LLVMTypeRef], _ arguments: [LLVMValueRef]) -> LLVMValueRef {
+    func intrinsic(_ name: String, _ overloads: [LLVMTypeRef], _ arguments: [LLVMValueRef]) -> LLVMValueRef {
         let id = LLVMLookupIntrinsicID(name, name.utf8.count)
         var chosen: [LLVMTypeRef?] = overloads
         let declaration = LLVMGetIntrinsicDeclaration(module.module, id, &chosen, chosen.count)!
@@ -575,12 +610,13 @@ public final class CodeGenerator {
 
     // MARK: - Bodies
 
-    private struct Frame {
+    struct Frame {
         var function: MIRFunction
         var llvm: LLVMValueRef
         var slots: [LLVMValueRef]
         var blocks: [LLVMBasicBlockRef]
         var result: LLVMValueRef?
+        var suspending = false
     }
 
     /// Room in the frame. It is made in the first block, whatever asks: made
@@ -596,10 +632,11 @@ public final class CodeGenerator {
         defer { LLVMPositionBuilderAtEnd(builder, current) }
         let made = LLVMBuildAlloca(builder, LLVMArrayType2(byteType, UInt64(size)), "")!
         LLVMSetAlignment(made, UInt32(alignment))
+        if inSuspending { summary.alignment = max(summary.alignment, alignment) }
         return made
     }
 
-    private func gep(_ base: LLVMValueRef, _ offset: Int) -> LLVMValueRef {
+    func gep(_ base: LLVMValueRef, _ offset: Int) -> LLVMValueRef {
         if offset == 0 { return base }
         var index: [LLVMValueRef?] = [constant(wordType, UInt64(offset))]
         let made = LLVMBuildGEP2(builder, byteType, base, &index, 1, "")!
@@ -609,43 +646,47 @@ public final class CodeGenerator {
 
     /// The addresses that are aligned to less than what is there needs, as in a
     /// `@repr(packed)` struct (§6.3). No access claims more than it has (§13).
-    private var underAligned: [LLVMValueRef: Int] = [:]
+    var underAligned: [LLVMValueRef: Int] = [:]
 
-    private func aligned(_ address: LLVMValueRef, atMost alignment: Int) -> Int {
+    func aligned(_ address: LLVMValueRef, atMost alignment: Int) -> Int {
         max(1, min(alignment, underAligned[address] ?? alignment))
     }
 
     /// The largest power of two that divides an offset.
-    private func divisor(_ offset: Int) -> Int { offset == 0 ? 1 << 30 : offset & -offset }
+    func divisor(_ offset: Int) -> Int { offset == 0 ? 1 << 30 : offset & -offset }
 
     func memcpy(
         _ destination: LLVMValueRef, _ destinationAlignment: UInt32,
         _ source: LLVMValueRef, _ sourceAlignment: UInt32, _ length: LLVMValueRef
     ) {
-        LLVMBuildMemCpy(
-            builder, destination, UInt32(aligned(destination, atMost: Int(destinationAlignment))),
-            source, UInt32(aligned(source, atMost: Int(sourceAlignment))), length)
+        let to = UInt32(aligned(destination, atMost: Int(destinationAlignment)))
+        let from = UInt32(aligned(source, atMost: Int(sourceAlignment)))
+        if inSuspending {
+            suspendingCopy(destination, to, source, from, length)
+            return
+        }
+        LLVMBuildMemCpy(builder, destination, to, source, from, length)
     }
 
-    private func load(_ type: LLVMTypeRef, _ address: LLVMValueRef, _ alignment: Int) -> LLVMValueRef {
+    func load(_ type: LLVMTypeRef, _ address: LLVMValueRef, _ alignment: Int) -> LLVMValueRef {
         let value = LLVMBuildLoad2(builder, type, address, "")!
         LLVMSetAlignment(value, UInt32(aligned(address, atMost: alignment)))
         return value
     }
 
     @discardableResult
-    private func store(_ value: LLVMValueRef, _ address: LLVMValueRef, _ alignment: Int) -> LLVMValueRef {
+    func store(_ value: LLVMValueRef, _ address: LLVMValueRef, _ alignment: Int) -> LLVMValueRef {
         let made = LLVMBuildStore(builder, value, address)!
         LLVMSetAlignment(made, UInt32(aligned(address, atMost: alignment)))
         return made
     }
 
     /// The largest alignment that both allow.
-    private func aligned(_ alignment: Int, _ offset: Int) -> Int {
+    func aligned(_ alignment: Int, _ offset: Int) -> Int {
         offset == 0 ? alignment : min(alignment, offset & -offset)
     }
 
-    private func copy(_ source: LLVMValueRef, to destination: LLVMValueRef, _ type: TypeID) {
+    func copy(_ source: LLVMValueRef, to destination: LLVMValueRef, _ type: TypeID) {
         let size = properties.size(type)
         guard size > 0 else { return }
         if let single = scalar(type) {
@@ -656,7 +697,7 @@ public final class CodeGenerator {
         }
     }
 
-    private func offset(of projection: Projection, in type: TypeID) -> Int {
+    func offset(of projection: Projection, in type: TypeID) -> Int {
         switch projection {
         case .field(let i), .tupleElement(let i):
             return properties.layout.layout(of: type)!.fields.first { $0.declIndex == i }!.offset
@@ -673,7 +714,7 @@ public final class CodeGenerator {
         }
     }
 
-    private func address(of place: MIRPlace, _ frame: Frame) -> (LLVMValueRef, TypeID) {
+    func address(of place: MIRPlace, _ frame: Frame) -> (LLVMValueRef, TypeID) {
         let base: LLVMValueRef
         switch place.base {
         case .local(let l): base = frame.slots[l]
@@ -707,7 +748,7 @@ public final class CodeGenerator {
     }
 
     /// Writes a constant to `destination`.
-    private func write(_ constant: Constant, _ destination: LLVMValueRef) {
+    func write(_ constant: Constant, _ destination: LLVMValueRef) {
         switch constant {
         case .int(let value, let type):
             guard let scalar = scalar(type) else { return }
@@ -732,7 +773,7 @@ public final class CodeGenerator {
         }
     }
 
-    private func type(of operand: Operand, _ frame: Frame) -> TypeID {
+    func type(of operand: Operand, _ frame: Frame) -> TypeID {
         switch operand {
         case .copy(let p), .move(let p): return properties.type(of: p, in: frame.function)
         case .constant(.int(_, let t)), .constant(.float(_, let t)), .constant(.string(_, let t)): return t
@@ -742,7 +783,7 @@ public final class CodeGenerator {
     }
 
     /// Where the value of an operand is, a constant being put somewhere.
-    private func location(_ operand: Operand, _ frame: Frame) -> LLVMValueRef {
+    func location(_ operand: Operand, _ frame: Frame) -> LLVMValueRef {
         if let place = operand.place { return address(of: place, frame).0 }
         let type = type(of: operand, frame)
         let slot = alloca(properties.size(type), alignment(type))
@@ -750,7 +791,7 @@ public final class CodeGenerator {
         return slot
     }
 
-    private func value(_ operand: Operand, _ frame: Frame) -> LLVMValueRef {
+    func value(_ operand: Operand, _ frame: Frame) -> LLVMValueRef {
         let type = type(of: operand, frame)
         guard let scalar = scalar(type) else { fatalError("no scalar for \(types.format(type, symbols: symbols)) in \(frame.function.symbolName): \(operand)") }
         switch operand {
@@ -761,11 +802,19 @@ public final class CodeGenerator {
         }
     }
 
-    private func define(_ index: Int, _ f: MIRFunction) {
+    func define(_ index: Int, _ f: MIRFunction) {
         let function = functions[index]
         let entry = LLVMAppendBasicBlockInContext(context, function, "entry")
         LLVMPositionBuilderAtEnd(builder, entry)
         underAligned = [:]
+        inSuspending = f.suspendLocal != nil
+        summary = FiberSummary()
+        summary.span = f.span
+        summary.symbol = symbolName(of: function)
+        defer {
+            if inSuspending { summaries[index] = summary }
+            inSuspending = false
+        }
         if f.isNaked {
             // The block is the whole body: no frame, and nothing moved (§12.3).
             let none = Frame(function: f, llvm: function, slots: [], blocks: [], result: nil)
@@ -785,6 +834,11 @@ public final class CodeGenerator {
         }
         var argument: UInt32 = indirect ? 1 : 0
         let foreign = f.foreign != nil ? foreignValues(of: f).parameters : nil
+        frame.suspending = f.suspendLocal != nil
+        // What moves the other arguments may already need the worker's stack.
+        if let record = f.suspendLocal {
+            store(LLVMGetParam(function, LLVMCountParams(function) - 1), frame.slots[record], pointerBytes)
+        }
         for (position, parameter) in f.parameters.enumerated() {
             let type = f.locals[parameter.local].type.type
             let slot = frame.slots[parameter.local]
@@ -828,7 +882,11 @@ public final class CodeGenerator {
         }
     }
 
-    private func emit(_ statement: Statement, _ frame: Frame) {
+    func emit(_ statement: Statement, _ frame: Frame) {
+        if frame.suspending && needsWorker(statement, frame) {
+            onWorker(statement, frame)
+            return
+        }
         switch statement {
         case .assign(let place, let rvalue):
             // An address local is given its address.
@@ -876,12 +934,12 @@ public final class CodeGenerator {
         }
     }
 
-    private func atomicOrdering(_ position: Int) -> LLVMAtomicOrdering {
+    func atomicOrdering(_ position: Int) -> LLVMAtomicOrdering {
         [LLVMAtomicOrderingMonotonic, LLVMAtomicOrderingAcquire, LLVMAtomicOrderingRelease,
          LLVMAtomicOrderingAcquireRelease, LLVMAtomicOrderingSequentiallyConsistent][position]
     }
 
-    private func emit(_ op: AtomicOp, _ frame: Frame) {
+    func emit(_ op: AtomicOp, _ frame: Frame) {
         let (address, whole) = address(of: op.place, frame)
         guard case .nominal(_, let arguments) = types[whole], case .type(let element)? = arguments.first else {
             fatalError("an atomic access of what is not an `Atomic`")
@@ -923,7 +981,7 @@ public final class CodeGenerator {
         }
     }
 
-    private func emit(_ block: InlineAsm, _ frame: Frame) {
+    func emit(_ block: InlineAsm, _ frame: Frame) {
         var arguments: [LLVMValueRef?] = []
         var parameters: [LLVMTypeRef?] = []
         for input in block.inputs {
@@ -958,8 +1016,13 @@ public final class CodeGenerator {
         }
     }
 
-    private func emit(_ call: Call, into destination: MIRPlace?, _ frame: Frame) {
+    func emit(_ call: Call, into destination: MIRPlace?, _ frame: Frame) {
         let callee = program.functions[call.callee]
+        if let operation = callee.fiber {
+            emit(operation, call, into: destination, frame)
+            return
+        }
+        if frame.suspending && callee.suspendLocal != nil { summary.calls.append(call.callee) }
         if callee.foreign != nil {
             emitForeign(call, callee, into: destination, frame)
             return
@@ -1003,7 +1066,7 @@ public final class CodeGenerator {
         }
     }
 
-    private func emitForeign(_ call: Call, _ callee: MIRFunction, into destination: MIRPlace?, _ frame: Frame) {
+    func emitForeign(_ call: Call, _ callee: MIRFunction, into destination: MIRPlace?, _ frame: Frame) {
         let (result, values) = foreignValues(of: callee)
         var arguments: [LLVMValueRef?] = []
         var indirect: LLVMValueRef? = nil
@@ -1057,7 +1120,7 @@ public final class CodeGenerator {
         }
     }
 
-    private func emit(_ terminator: Terminator, _ span: SourceSpan, _ frame: Frame) {
+    func emit(_ terminator: Terminator, _ span: SourceSpan, _ frame: Frame) {
         switch terminator {
         case .goto(let b):
             LLVMBuildBr(builder, frame.blocks[b])
@@ -1117,7 +1180,11 @@ public final class CodeGenerator {
         }
     }
 
-    private func callPanic(_ span: SourceSpan) {
+    func callPanic(_ span: SourceSpan) {
+        if inSuspending {
+            outline([], [], noReturn: true) { _ in self.callPanic(span) }
+            return
+        }
         let location = locate(span)
         let file = Array(location.file.utf8)
         var arguments: [LLVMValueRef?] = [
@@ -1129,9 +1196,9 @@ public final class CodeGenerator {
 
     // MARK: - Rvalues
 
-    private func boolean(_ bit: LLVMValueRef) -> LLVMValueRef { LLVMBuildZExt(builder, bit, byteType, "") }
+    func boolean(_ bit: LLVMValueRef) -> LLVMValueRef { LLVMBuildZExt(builder, bit, byteType, "") }
 
-    private func overflow(_ op: BinaryOp, _ signed: Bool, _ a: LLVMValueRef, _ b: LLVMValueRef) -> LLVMValueRef {
+    func overflow(_ op: BinaryOp, _ signed: Bool, _ a: LLVMValueRef, _ b: LLVMValueRef) -> LLVMValueRef {
         let name: String
         switch op {
         case .add: name = "add"
@@ -1142,7 +1209,7 @@ public final class CodeGenerator {
         return LLVMBuildExtractValue(builder, pair, 1, "")
     }
 
-    private func emit(_ rvalue: Rvalue, into destination: LLVMValueRef, _ type: TypeID, _ frame: Frame) {
+    func emit(_ rvalue: Rvalue, into destination: LLVMValueRef, _ type: TypeID, _ frame: Frame) {
         func put(_ value: LLVMValueRef) { store(value, destination, alignment(type)) }
         switch rvalue {
         case .use(let operand):
@@ -1293,7 +1360,7 @@ public final class CodeGenerator {
         }
     }
 
-    private func binary(_ op: BinaryOp, _ lhs: Operand, _ rhs: Operand, _ mode: ArithMode, _ frame: Frame) -> LLVMValueRef {
+    func binary(_ op: BinaryOp, _ lhs: Operand, _ rhs: Operand, _ mode: ArithMode, _ frame: Frame) -> LLVMValueRef {
         let source = type(of: lhs, frame)
         let a = value(lhs, frame), b = value(rhs, frame)
         let float = types.isFloat(source), signed = isSigned(source)
@@ -1342,7 +1409,7 @@ public final class CodeGenerator {
     }
 
     /// Whether the value is in the range of the integer type `target` (§4.2).
-    private func fits(_ operand: Operand, _ target: TypeID, _ frame: Frame) -> LLVMValueRef {
+    func fits(_ operand: Operand, _ target: TypeID, _ frame: Frame) -> LLVMValueRef {
         let source = type(of: operand, frame)
         let v = value(operand, frame)
         let bits = properties.size(target) * 8, signed = isSigned(target)
@@ -1367,7 +1434,7 @@ public final class CodeGenerator {
         return LLVMBuildAnd(builder, above, below, "")
     }
 
-    private func convert(_ operand: Operand, _ target: TypeID, _ saturating: Bool, _ frame: Frame) -> LLVMValueRef {
+    func convert(_ operand: Operand, _ target: TypeID, _ saturating: Bool, _ frame: Frame) -> LLVMValueRef {
         let source = type(of: operand, frame)
         var v = value(operand, frame)
         let result = scalar(target)!

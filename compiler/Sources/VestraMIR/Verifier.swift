@@ -224,7 +224,7 @@ public struct MIRVerifier {
         return found
     }
 
-    private func isConcrete(_ type: TypeID) -> Bool {
+    func isConcrete(_ type: TypeID) -> Bool {
         switch properties.types[type] {
         case .error, .typeParam, .assocType, .someBound, .intLiteral, .floatLiteral, .metatype, .module: return false
         case .nominal(_, let args): return args.allSatisfy { if case .type(let t) = $0 { return isConcrete(t) }; return true }

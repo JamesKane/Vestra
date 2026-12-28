@@ -119,7 +119,7 @@ extension FunctionBuilder {
     }
 
     /// The code of a closure type, and whether it is what values of `target` hold.
-    private mutating func closureCode(_ type: TypeID, environment: Bool, _ span: SourceSpan) throws -> InstanceID {
+    mutating func closureCode(_ type: TypeID, environment: Bool, _ span: SourceSpan) throws -> InstanceID {
         guard let origin = lowering.closureOrigin(type) else { throw Unlowered(span: span, what: "this closure") }
         return lowering.instance(.closure(origin.file, origin.expr, origin.arguments, environment: environment), span: span)
     }
@@ -351,6 +351,12 @@ extension FunctionBuilder {
         emit(.assign(destination, .makeFunction(code, made)), span)
     }
 
+    /// The capabilities a closure holds, a row parameter being its entries.
+    private func capturedCapabilities(_ expr: ExprID) -> [TypeID] {
+        let captured = program.lowering.capturedRows[file]?[expr] ?? []
+        return lowering.substitutedRow(captured.map { CapEntry(cap: $0, isInout: false) }, arguments).map(\.cap)
+    }
+
     /// The same list is read where the closure is written and in its body.
     func closureEnvironment(_ expr: ExprID, _ span: SourceSpan) throws -> Environment {
         var out = Environment()
@@ -366,9 +372,9 @@ extension FunctionBuilder {
                 out.items.append(.init(kind: .variable(capture.root), isMoved: false, type: pointerType))
             }
         }
-        for capability in program.lowering.capturedRows[file]?[expr] ?? [] {
-            let capability = concrete(capability)
-            if !lowering.isErased(capability) {
+        for capability in capturedCapabilities(expr) {
+            // A closure that suspends is given its own fiber's word (§12.7).
+            if !lowering.isErased(capability) && !lowering.isSuspend(capability) {
                 out.items.append(.init(kind: .capability(capability), isMoved: false, type: pointerType))
             }
         }
@@ -382,7 +388,6 @@ extension FunctionBuilder {
         let span = body.span
         let signature = lowering.closureSignature(file, expr, arguments)
         guard let shape = lowering.functionShape(signature) else { throw Unlowered(span: span, what: "this closure") }
-        try lowering.requireNoSuspend(shape.row, span)
         open(span)
         if let parts = properties.result(f.result), isThrowing(signature) { throwing = parts }
         var parameters = f.parameters[...]
@@ -454,9 +459,10 @@ extension FunctionBuilder {
             items.append((.variable(capture.root), once && capture.isMoved,
                           once && capture.isMoved ? concrete(capture.type) : pointerType))
         }
-        for capability in program.lowering.capturedRows[file]?[expr] ?? [] {
-            let capability = concrete(capability)
-            if !lowering.isErased(capability) { items.append((.capability(capability), false, pointerType)) }
+        for capability in capturedCapabilities(expr) {
+            if !lowering.isErased(capability) && !lowering.isSuspend(capability) {
+                items.append((.capability(capability), false, pointerType))
+            }
         }
         guard !items.isEmpty else { return }
         let tuple = types.intern(.tuple(items.map(\.2)))
@@ -486,7 +492,6 @@ extension FunctionBuilder {
     // MARK: - Calls through values
 
     mutating func capabilityArguments(_ row: [CapEntry], _ span: SourceSpan) throws -> [Operand] {
-        try lowering.requireNoSuspend(row, span)
         return try row.map { entry in
             guard let binding = capabilities[entry.cap] else {
                 throw Unlowered(span: span, what: "the capability `\(types.format(entry.cap, symbols: symbols))` here")
@@ -824,13 +829,13 @@ extension FunctionBuilder {
             let ok = newBlock(span), bad = newBlock(span), after = newBlock(span)
             terminate(.switchInt(.copy(.local(tag)), [(0, ok)], otherwise: bad))
             current = ok
-            if properties.needsDrop(callee.result) { emit(.dissolve(.local(made)), span) }
+            if properties.needsDrop(callee.result) || properties.isLinear(callee.result) { emit(.dissolve(.local(made)), span) }
             let value: Operand = had.ok == types.unitType ? .constant(.unit)
                 : consumption(MIRPlace(.local(made), [.payload(case: 0, field: 0)]))
             emit(.assign(.local(0), .aggregate(f.result, case: 0, [value])), span)
             terminate(.goto(after))
             current = bad
-            if properties.needsDrop(callee.result) { emit(.dissolve(.local(made)), span) }
+            if properties.needsDrop(callee.result) || properties.isLinear(callee.result) { emit(.dissolve(.local(made)), span) }
             let error = newLocal(.value(had.error), .temporary, span)
             emit(.assign(.local(error), .use(consumption(MIRPlace(.local(made), [.payload(case: 1, field: 0)])))), span)
             let converted = newLocal(.value(wanted.error), .temporary, span)
@@ -846,7 +851,6 @@ extension FunctionBuilder {
     mutating func lowerAdapter(_ adapter: MIRLowering.Adapter) throws -> MIRFunction {
         let span = f.span
         guard let shape = lowering.functionShape(adapter.shape) else { throw Unlowered(span: span, what: "this adapter") }
-        try lowering.requireNoSuspend(shape.row, span)
         open(span)
         takeCapabilities(shape.row)
         let first = adapter.environment ? 1 : 0
@@ -923,7 +927,6 @@ extension FunctionBuilder {
         }
         let asked = lowering.substitutedRow(
             requirement.capabilities, lowering.requirementArguments(witness.requirement, witness.dynType))
-        try lowering.requireNoSuspend(asked, span)
         open(span)
         takeCapabilities(asked)
         let count = requirement.params.count

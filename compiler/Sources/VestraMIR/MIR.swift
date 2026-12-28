@@ -155,8 +155,6 @@ public struct Call: Sendable {
     public var code: Operand? = nil
     /// A `linear` function value that this call runs, and so ends.
     public var consumed: MIRPlace? = nil
-    /// Whether the fiber may stop here (§12.7), for the frame's account.
-    public var isSuspending = false
 }
 
 public enum Statement: Sendable {
@@ -212,6 +210,11 @@ public struct MIRParameter: Sendable {
     public let byPointer: Bool
 }
 
+/// A fiber operation of §12.7, as a call's callee (docs/10-fibers.md).
+public enum FiberOperation: Hashable, Sendable {
+    case start, resume, pause, stackAddress, stackSize
+}
+
 public struct MIRFunction: Sendable {
     public enum Convention: Sendable { case vestra, c }
     public enum ForeignConvention: Sendable { case aapcs64, sysv64, win64, riscv64 }
@@ -242,6 +245,13 @@ public struct MIRFunction: Sendable {
     public var usesNoFloat = false
     /// Only the signature of calls through values, not a function.
     public var isShape = false
+    /// Where the record of the fiber is: the word that `Suspend` is. A function
+    /// has one exactly if it may suspend.
+    public var suspendLocal: LocalID? = nil
+    /// Not a function: what code generation does for a call of it.
+    public var fiber: FiberOperation? = nil
+    /// The code a new fiber runs, whose need `start` and `stackSize` take.
+    public var fiberEntry: InstanceID? = nil
     public var span: SourceSpan
 
     public init(symbolName: String, convention: Convention, result: TypeID, span: SourceSpan) {
@@ -400,5 +410,22 @@ public enum MIRPrinter {
             }
         }
         return out + "}\n"
+    }
+}
+
+extension Rvalue {
+    /// The places it reads, whether by copy, by move or by address.
+    public var places: [MIRPlace] {
+        var found = operands.compactMap(\.place)
+        switch self {
+        case .addressOf(let p), .volatileLoad(let p), .loadUnaligned(let p), .discriminant(let p), .spanData(let p),
+             .length(let p), .makeView(let p, _), .makeDyn(let p, _), .makeFunction(_, .place(let p)):
+            found.append(p)
+        case .textOrder(let a, let b):
+            found += [a, b]
+        default:
+            break
+        }
+        return found
     }
 }

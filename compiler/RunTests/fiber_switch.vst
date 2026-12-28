@@ -1,0 +1,97 @@
+// stdout: 1
+// stdout: 2
+// stdout: 11
+// stdout: 3
+// stdout: 12
+// stdout: 4
+// stdout: 4
+// stdout: 900
+// stdout: 5
+// stdout: 6
+// stdout: 1
+module fiber_switch
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+/// A stack with room below it, to see how much of it is used.
+@noinit static MEMORY: [20000]UInt64
+
+/// Fills the memory, so that what a fiber writes shows.
+func paint() {
+    // Safety: the static is this program's alone.
+    with RawMemory {
+        let words = addr(MEMORY[0])
+        for i in 0..<20000 { words.offset(by: i).store(0x5a5a5a5a5a5a5a5a) }
+    }
+}
+
+/// Where a fiber's stack of the tests starts.
+func stack() -> MutPtr[UInt8] {
+    // Safety: room for 4 KiB below and for the fiber above.
+    with RawMemory { addr(MEMORY[512]).cast[UInt8]() }
+}
+
+/// Whether nothing was written below the stack, nor into its reserve of 512
+/// bytes (§12.7).
+func intact() -> Bool {
+    var same = true
+    // Safety: the static is this program's alone.
+    with RawMemory {
+        let words = addr(MEMORY[0])
+        for i in 0..<576 { if words.offset(by: i).load() != 0x5a5a5a5a5a5a5a5a { same = false } }
+    }
+    same
+}
+
+struct Noisy {
+    let n: Int
+    deinit { line(self.n) }
+}
+
+func keep(_ n: sink Noisy) {}
+
+func pausing(_ n: Int) using Suspend {
+    line(10 + n)
+    Fiber.pause()
+}
+
+func main() {
+    paint()
+    let noisy = Noisy(n: 900)
+    // Safety: the stack is larger than the body needs, and nothing else uses it.
+    with RawMemory {
+        line(1)
+        var next: Fiber? = Fiber.start(stack(), {
+            pausing(1)
+            pausing(2)
+            line(4)
+            keep(noisy)
+        })
+        // Nothing has run.
+        line(2)
+        var turn = 3
+        while let fiber = sink next.take() {
+            next = fiber.resume()
+            line(turn)
+            turn += 1
+        }
+    }
+    line(6)
+    line(if intact() { 1 } else { 0 })
+}

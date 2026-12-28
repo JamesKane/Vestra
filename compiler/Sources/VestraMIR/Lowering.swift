@@ -31,6 +31,8 @@ public final class MIRLowering {
         case witness(Witness)
         /// The signature of a requirement as a method table holds it.
         case requirement(SymbolID, TypeID)
+        /// A fiber operation; `body` is the closure's type where it has one.
+        case fiber(FiberOperation, body: TypeID)
     }
 
     let program: TypedProgram
@@ -151,8 +153,10 @@ public final class MIRLowering {
                 case .adapter(let adapter): try lowerAdapter(adapter, id)
                 case .witness(let witness): try lowerWitness(witness, id)
                 // A signature has no body.
-                case .shape, .requirement: break
+                case .shape, .requirement, .fiber: break
                 }
+                requireDirectSuspension(id)
+                requireConcrete(id)
             } catch let error as Unlowered {
                 diagnostics.error(.unimplemented, "code generation does not yet handle \(error.what)", at: error.span)
             } catch {
@@ -160,6 +164,34 @@ public final class MIRLowering {
             }
         }
         return out
+    }
+
+    /// The need of a suspending function reached through a value or a table is
+    /// not computed yet (§12.7).
+    private func requireDirectSuspension(_ id: InstanceID) {
+        for block in out.functions[id].blocks {
+            for (statement, span) in block.statements {
+                if case .call(let call, _) = statement, call.code != nil, out.functions[call.callee].suspendLocal != nil {
+                    diagnostics.error(
+                        .unimplemented, "code generation does not yet handle a call of a suspending function value", at: span)
+                }
+            }
+        }
+    }
+
+    /// A type that the checker's record leaves open, such as that of a `nil`
+    /// given to a generic construction, cannot be lowered.
+    private func requireConcrete(_ id: InstanceID) {
+        let verifier = MIRVerifier(properties: properties)
+        let function = out.functions[id]
+        guard !function.blocks.isEmpty,
+              let open = function.locals.first(where: { !verifier.isConcrete($0.type.type) }) else { return }
+        diagnostics.error(
+            .unimplemented,
+            "code generation does not yet handle the type `\(program.types.format(open.type.type, symbols: program.symbols))` here",
+            at: open.span)
+        // What was made of it is not MIR.
+        out.functions[id].blocks = []
     }
 
     private func span(of symbol: SymbolID) -> SourceSpan {
@@ -194,7 +226,7 @@ public final class MIRLowering {
             arguments[id] = found
         case .witness(let witness):
             arguments[id] = witness.arguments
-        case .dropGlue, .comparison, .clone, .hash, .shape, .adapter, .requirement: break
+        case .dropGlue, .comparison, .clone, .hash, .shape, .adapter, .requirement, .fiber: break
         }
         out.functions.append(header(key, span: span))
         pending.append((key, id))
@@ -421,6 +453,8 @@ public final class MIRLowering {
                              MIRLocal(type: .address(hasher, writable: true), kind: .parameter(1), span: span)]
             header.parameters = [MIRParameter(local: 1, byPointer: true), MIRParameter(local: 2, byPointer: true)]
             return header
+        case .fiber(let operation, let body):
+            return fiberHeader(operation, body, span: span)
         case .dropGlue(let type):
             var header = MIRFunction(symbolName: "_Vdrop.\(out.functions.count)", convention: .vestra, result: unit, span: span)
             header.isNoPanic = dropsWithoutPanic(type, [])
@@ -517,7 +551,6 @@ public final class MIRLowering {
         }
         // A declaration of something defined elsewhere.
         guard let (file, decl) = bodies[symbol], let body = decl.body else { return }
-        try requireNoSuspend(substitutedRow(f.capabilities, arguments), f.span)
         var builder = FunctionBuilder(lowering: self, function: out.functions[id], file: file, arguments: arguments)
         out.functions[id] = try builder.lower(body: body, symbol: f)
     }

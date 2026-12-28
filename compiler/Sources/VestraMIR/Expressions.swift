@@ -776,6 +776,8 @@ extension FunctionBuilder {
                 try lowerMapError(expr, base: base, args: args, into: destination)
                 return
             }
+            if function.isBuiltin,
+               try lowerFiber(expr, function, named: named, args: args, into: destination) { return }
             if function.isBuiltin { throw Unlowered(span: span, what: "`\(function.name)`") }
             var base: ExprID? = nil
             if case .member(let found, _) = ast.arena[named].kind { base = found }
