@@ -744,6 +744,8 @@ public final class CodeGenerator {
         var result: LLVMValueRef?
         var suspending = false
         var needs: SuspendingValues? = nil
+        /// Where the storage of its locals begins and ends, when optimized.
+        var storage: FrameStorage? = nil
         /// The slots that stand for the `@bits` fields a statement writes.
         var fieldSlots: [MIRPlace: LLVMValueRef] = [:]
     }
@@ -1027,16 +1029,39 @@ public final class CodeGenerator {
                 }
             }
         }
+        if frame.suspending && optimizing {
+            frame.storage = FrameStorage(function: f, program: program, keeps: keepsSome)
+        }
         frame.blocks = f.blocks.indices.map { LLVMAppendBasicBlockInContext(context, function, "bb\($0)") }
         LLVMBuildBr(builder, frame.blocks[0])
         for (id, block) in f.blocks.enumerated() {
             LLVMPositionBuilderAtEnd(builder, frame.blocks[id])
-            for (statement, span) in block.statements {
+            for local in frame.storage?.endsOnEntry[id] ?? [] { mark("end", local, frame) }
+            for (index, (statement, span)) in block.statements.enumerated() {
                 currentSpan = span
+                for local in frame.storage?.starts[id]?[index] ?? [] { mark("start", local, frame) }
                 emit(statement, frame)
+                for local in frame.storage?.ends[id]?[index] ?? [] { mark("end", local, frame) }
             }
             emit(block.terminator, block.span, frame)
         }
+    }
+
+    /// Says that the storage of a local begins or ends, where its slot is the
+    /// room itself: a slot that is rounded up into one, or of no size, keeps it.
+    private func mark(_ which: String, _ local: LocalID, _ frame: Frame) {
+        let slot = frame.slots[local]
+        guard LLVMIsAAllocaInst(slot) != nil, LLVMGetArrayLength2(LLVMGetAllocatedType(slot)) > 0 else { return }
+        intrinsic("llvm.lifetime.\(which)", [pointerType], [slot])
+    }
+
+    /// Whether what an assignment writes leaves some of what was there: a case
+    /// of a `@repr(union)`, or `@bits` fields, which are merged into words.
+    private func keepsSome(_ rvalue: Rvalue) -> Bool {
+        guard case .aggregate(let whole, let index, let parts) = rvalue,
+              case .nominal(let symbol, _) = types[whole], case .struct(let s) = symbols[symbol] else { return false }
+        if s.isUnion && index != nil { return true }
+        return parts.indices.contains { bitField($0, of: whole) != nil }
     }
 
     func emit(_ statement: Statement, _ frame: Frame) {

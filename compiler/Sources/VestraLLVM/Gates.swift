@@ -87,7 +87,7 @@ extension CodeGenerator {
             try instructions(of: function) { one in
                 if LLVMIsAIntrinsicInst(one) != nil, let callee = LLVMGetCalledValue(one) {
                     let called = symbolName(of: callee)
-                    if called.hasPrefix("llvm.threadlocal") || called.hasPrefix("llvm.lifetime") {
+                    if called.hasPrefix("llvm.threadlocal") {
                         throw internalError("suspending `\(name)` holds \(called)")
                     }
                 }
