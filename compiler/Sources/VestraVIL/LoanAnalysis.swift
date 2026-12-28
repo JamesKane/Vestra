@@ -145,9 +145,12 @@ struct LoanAnalysis {
             access(p, .inoutMut, cause: .moved, at: span)
         case .destructure(let p, let span), .optTake(let p, _, let span):
             access(p, .inoutMut, at: span)
-        case .assignPlace(let p, _, _, let span), .optPut(let p, _, let span), .optReplace(let p, _, _, let span):
+        case .assignPlace(let p, _, _, let span), .optReplace(let p, _, _, let span):
             // Writing an `inout` binding uses it: its storage is borrowed.
             access(p, .inoutMut, overwrite: p.projections.isEmpty && !isInoutPattern(p.root), at: span)
+        case .optPut(let p, _, let span):
+            // `put` looks at the slot, so it uses what the slot holds (§5.5).
+            access(p, .inoutMut, at: span)
         case .loanBorrow(let dest, let place, let mode, let span):
             access(place, mode, at: span)
             state.locals[dest] = LocalLoans(bound: held(place, mode))

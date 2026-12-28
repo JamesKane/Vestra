@@ -573,3 +573,12 @@ extension OwnershipAuditTests {
         #expect(!accepted(base + "func f(_ a: sink X, _ b: Span[Int]) { run(X(r: b, m: a.m), { say(a.m[0][0]) }) }"))
     }
 }
+
+extension OwnershipAuditTests {
+    @Test("`put` looks at the slot, so it uses what the slot holds (§5.5)")
+    func putUsesTheSlot() {
+        let gone = "func f() { var v: Span[Int]? = nil\n if true { var x = 1\n v.put(Span.of(x)) }\n var y = 1\n "
+        #expect(!accepted(gone + "v.put(Span.of(y)) }"))
+        #expect(accepted(gone + "v = nil\n v.put(Span.of(y)) }"))
+    }
+}
