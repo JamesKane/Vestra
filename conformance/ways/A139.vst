@@ -1,0 +1,16 @@
+// A139: return from a function inside a `comptime` block
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+const BIG: Bool = false
+
+func size() -> Int {
+    let n = comptime {
+        if BIG { 1 } else { 2 } // @ok
+        if BIG { return 1 } // @bad
+        2 // @bad
+    }
+    n
+}
+
+public func caseBody() { _ = size() }
