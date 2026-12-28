@@ -1,0 +1,19 @@
+// A123: return a view of a protocol capability's own two words
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+protocol Rng { func next() -> Int }
+struct Prng { let n: Int }
+extension Prng: Rng { func next() -> Int { self.n } }
+
+func whole() using Rng -> Span[dyn Rng] { Span.of(Rng) }
+
+func outer(_ prng: Prng) -> Int { // @ok
+func outer(_ prng: Prng) -> Span[dyn Rng] { // @bad
+    with Rng = prng {
+        whole()[0].next() // @ok
+        whole() // @bad
+    }
+}
+
+public func caseBody() {}
