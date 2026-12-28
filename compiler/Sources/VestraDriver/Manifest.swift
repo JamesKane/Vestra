@@ -31,7 +31,7 @@ struct Package {
     var targets: [String] = []
     var modules: [(name: String, files: [String])] = []
     var dependencies: [Dependency] = []
-    var targetDefinitions: [(name: String, base: String, os: String?, span: SourceSpan)] = []
+    var targetDefinitions: [(name: String, base: String, os: String?, cpu: String?, span: SourceSpan)] = []
     var images: [Image] = []
     var noFloat = false
     var span: SourceSpan
@@ -212,12 +212,12 @@ private struct ManifestReader {
 
         for (target, offset) in tables(top["target"], "target") {
             checkKeys(target, ["name", "base", "os", "cpu"], in: "[[target]]")
-            _ = string(target["cpu"], "`cpu`")
+            let cpu = string(target["cpu"], "`cpu`")
             guard let n = string(target["name"], "`name`"), let base = string(target["base"], "`base`") else {
                 error("a target has a `name` and a `base`", offset)
                 continue
             }
-            package.targetDefinitions.append((n, base, string(target["os"], "`os`"), span(offset)))
+            package.targetDefinitions.append((n, base, string(target["os"], "`os`"), cpu, span(offset)))
         }
 
         for (image, offset) in tables(top["image"], "image") {
@@ -423,6 +423,7 @@ extension PackageGraph {
             }
             var config = targets[definition.base]!
             if let os = definition.os { config.osOverride = os }
+            if let cpu = definition.cpu { config.cpu = cpu }
             targets[definition.name] = config
         }
         for definition in pendingTargets {

@@ -299,7 +299,7 @@ extension FunctionBuilder {
                 if found.isSymbol { return "${\(found.index):c}" }
                 // The register that is named has the size of the value.
                 if arch == "aarch64" {
-                    if types.isFloat(found.type) { return "${\(found.index):\(properties.size(found.type) == 4 ? "s" : "d")}" }
+                    if types.isFloat(found.type) { return "${\(found.index):\([2: "h", 4: "s"][properties.size(found.type)] ?? "d")}" }
                     if properties.size(found.type) <= 4 { return "${\(found.index):w}" }
                 }
                 return "${\(found.index)}"

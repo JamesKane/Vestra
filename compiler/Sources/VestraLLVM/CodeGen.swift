@@ -578,17 +578,42 @@ public final class CodeGenerator {
     private func gep(_ base: LLVMValueRef, _ offset: Int) -> LLVMValueRef {
         if offset == 0 { return base }
         var index: [LLVMValueRef?] = [constant(wordType, UInt64(offset))]
-        return LLVMBuildGEP2(builder, byteType, base, &index, 1, "")
+        let made = LLVMBuildGEP2(builder, byteType, base, &index, 1, "")!
+        if let known = underAligned[base] { underAligned[made] = min(known, divisor(offset)) }
+        return made
+    }
+
+    /// The addresses that are aligned to less than what is there needs, as in a
+    /// `@repr(packed)` struct (§6.3). No access claims more than it has (§13).
+    private var underAligned: [LLVMValueRef: Int] = [:]
+
+    private func aligned(_ address: LLVMValueRef, atMost alignment: Int) -> Int {
+        max(1, min(alignment, underAligned[address] ?? alignment))
+    }
+
+    /// The largest power of two that divides an offset.
+    private func divisor(_ offset: Int) -> Int { offset == 0 ? 1 << 30 : offset & -offset }
+
+    func memcpy(
+        _ destination: LLVMValueRef, _ destinationAlignment: UInt32,
+        _ source: LLVMValueRef, _ sourceAlignment: UInt32, _ length: LLVMValueRef
+    ) {
+        LLVMBuildMemCpy(
+            builder, destination, UInt32(aligned(destination, atMost: Int(destinationAlignment))),
+            source, UInt32(aligned(source, atMost: Int(sourceAlignment))), length)
     }
 
     private func load(_ type: LLVMTypeRef, _ address: LLVMValueRef, _ alignment: Int) -> LLVMValueRef {
         let value = LLVMBuildLoad2(builder, type, address, "")!
-        LLVMSetAlignment(value, UInt32(max(1, alignment)))
+        LLVMSetAlignment(value, UInt32(aligned(address, atMost: alignment)))
         return value
     }
 
-    private func store(_ value: LLVMValueRef, _ address: LLVMValueRef, _ alignment: Int) {
-        LLVMSetAlignment(LLVMBuildStore(builder, value, address), UInt32(max(1, alignment)))
+    @discardableResult
+    private func store(_ value: LLVMValueRef, _ address: LLVMValueRef, _ alignment: Int) -> LLVMValueRef {
+        let made = LLVMBuildStore(builder, value, address)!
+        LLVMSetAlignment(made, UInt32(aligned(address, atMost: alignment)))
+        return made
     }
 
     /// The largest alignment that both allow.
@@ -603,7 +628,7 @@ public final class CodeGenerator {
             store(load(single, source, alignment(type)), destination, alignment(type))
         } else {
             let align = UInt32(alignment(type))
-            LLVMBuildMemCpy(builder, destination, align, source, align, constant(wordType, UInt64(size)))
+            memcpy(destination, align, source, align, constant(wordType, UInt64(size)))
         }
     }
 
@@ -633,6 +658,8 @@ public final class CodeGenerator {
         var type = frame.function.locals[place.localID].type.type
         var offset = 0
         var address = base
+        // What the address is certain to be a multiple of, from the layout.
+        var known = alignment(type)
         for step in place.path {
             let next = properties.type(of: step, in: type)
             switch step {
@@ -642,12 +669,17 @@ public final class CodeGenerator {
                 var bytes: [LLVMValueRef?] = [LLVMBuildMul(builder, narrow, constant(wordType, UInt64(properties.stride(next))), "")]
                 address = LLVMBuildGEP2(builder, byteType, gep(address, offset), &bytes, 1, "")
                 offset = 0
+                known = min(known, divisor(properties.stride(next)))
             default:
-                offset += self.offset(of: step, in: type)
+                let here = self.offset(of: step, in: type)
+                offset += here
+                known = min(known, divisor(here))
             }
             type = next
         }
-        return (gep(address, offset), type)
+        let made = gep(address, offset)
+        if known < alignment(type) { underAligned[made] = known }
+        return (made, type)
     }
 
     /// Writes a constant to `destination`.
@@ -667,7 +699,7 @@ public final class CodeGenerator {
             // A byte string is an array of its bytes.
             if case .array = types[type] {
                 if !bytes.isEmpty {
-                    LLVMBuildMemCpy(builder, destination, 1, global(bytes), 1, self.constant(wordType, UInt64(bytes.count)))
+                    memcpy(destination, 1, global(bytes), 1, self.constant(wordType, UInt64(bytes.count)))
                 }
                 return
             }
@@ -709,6 +741,7 @@ public final class CodeGenerator {
         let function = functions[index]
         let entry = LLVMAppendBasicBlockInContext(context, function, "entry")
         LLVMPositionBuilderAtEnd(builder, entry)
+        underAligned = [:]
         if f.isNaked {
             // The block is the whole body: no frame, and nothing moved (§12.3).
             let none = Frame(function: f, llvm: function, slots: [], blocks: [], result: nil)
@@ -801,14 +834,12 @@ public final class CodeGenerator {
             LLVMBuildCall2(builder, functionTypes[glue], functions[glue], &list, 1, "")
         case .volatileStore(let place, let operand):
             let (destination, type) = address(of: place, frame)
-            let made = LLVMBuildStore(builder, value(operand, frame), destination)!
-            LLVMSetAlignment(made, UInt32(alignment(type)))
-            LLVMSetVolatile(made, 1)
+            LLVMSetVolatile(store(value(operand, frame), destination, alignment(type)), 1)
         case .storeUnaligned(let place, let operand):
             let (destination, type) = address(of: place, frame)
             let size = properties.size(type)
             if size > 0 {
-                LLVMBuildMemCpy(builder, destination, 1, location(operand, frame), UInt32(alignment(type)), constant(wordType, UInt64(size)))
+                memcpy(destination, 1, location(operand, frame), UInt32(alignment(type)), constant(wordType, UInt64(size)))
             }
         case .atomic(let op):
             emit(op, frame)
@@ -1134,8 +1165,13 @@ public final class CodeGenerator {
                 let isTuple: Bool
                 if case .tuple = types[whole] { isTuple = true } else { isTuple = false }
                 let fields = properties.fields(of: whole)
+                let room = aligned(destination, atMost: alignment(whole))
                 for (i, part) in parts.enumerated() {
-                    emit(.use(part), into: gep(destination, offset(of: isTuple ? .tupleElement(i) : .field(i), in: whole)), fields[i], frame)
+                    let here = offset(of: isTuple ? .tupleElement(i) : .field(i), in: whole)
+                    let field = gep(destination, here)
+                    let known = min(room, divisor(here))
+                    if known < alignment(fields[i]) { underAligned[field] = known }
+                    emit(.use(part), into: field, fields[i], frame)
                 }
             }
         case .addressOf(let place):
@@ -1166,7 +1202,7 @@ public final class CodeGenerator {
             let size = properties.size(type)
             guard size > 0 else { return }
             let align = UInt32(alignment(self.type(of: operand, frame)))
-            LLVMBuildMemCpy(builder, destination, UInt32(alignment(type)), location(operand, frame), align, constant(wordType, UInt64(size)))
+            memcpy(destination, UInt32(alignment(type)), location(operand, frame), align, constant(wordType, UInt64(size)))
         case .volatileLoad(let place):
             let (source, loaded) = address(of: place, frame)
             let made = load(scalar(loaded)!, source, alignment(loaded))
@@ -1176,7 +1212,7 @@ public final class CodeGenerator {
             let (source, loaded) = address(of: place, frame)
             let size = properties.size(loaded)
             if size > 0 {
-                LLVMBuildMemCpy(builder, destination, UInt32(alignment(loaded)), source, 1, constant(wordType, UInt64(size)))
+                memcpy(destination, UInt32(alignment(loaded)), source, 1, constant(wordType, UInt64(size)))
             }
         case .staticAddress(let id):
             store(statics[id], destination, pointerBytes)

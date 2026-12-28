@@ -1,0 +1,42 @@
+// stdout: 7
+// stdout: 72623859790382856
+// stdout: 24
+// stdout: 10
+module packedfields
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+@repr(packed) struct P { var a: UInt8; var b: UInt32; var c: UInt64 }
+@repr(packed) struct W { var tag: UInt8; var pair: Pair; var list: [3]UInt16 }
+struct Pair { var x: UInt64; var y: UInt64; var z: UInt64 }
+func read(_ p: P) -> UInt32 { p.b }
+func write(_ p: inout P) { p.c = 0x0102030405060708; p.b = 7 }
+func whole(_ p: P) -> UInt64 { p.c }
+func sum(_ q: Pair) -> UInt64 { q.x + q.y + q.z }
+func elem(_ w: inout W, _ i: Int) -> UInt16 { w.list[i] = 9; w.list[i] + w.list[0] }
+func main() {
+    var p = P(a: 1, b: 2, c: 3)
+    write(&p)
+    line(read(p).to[Int]())
+    line(whole(p).to[Int]())
+    var w = W(tag: 1, pair: Pair(x: 1, y: 2, z: 3), list: [1, 2, 3])
+    w.pair.y = 20
+    line(sum(w.pair).to[Int]())
+    line(elem(&w, 2).to[Int]())
+}

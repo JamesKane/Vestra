@@ -205,6 +205,10 @@ struct Build {
             fail("programs are built for the host and, as objects, without a system")
             return nil
         }
+        if let cpu = target.cpu {
+            diagnostics.error(.unimplemented, "code generation does not yet handle the `cpu` of a target (`\(cpu)`)", at: graph.root.span)
+            return nil
+        }
         let check = ManifestCheck(
             graph: graph, asts: asts, libraries: libraries, packageOfFile: packageOfFile, profile: options.build.profile)
         check.checkNames(into: diagnostics)

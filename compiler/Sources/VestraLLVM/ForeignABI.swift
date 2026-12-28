@@ -206,7 +206,7 @@ extension CodeGenerator {
 
     func copyBytes(_ source: LLVMValueRef, _ destination: LLVMValueRef, _ type: TypeID) {
         let align = UInt32(alignment(type))
-        LLVMBuildMemCpy(builder, destination, align, source, align, constant(wordType, UInt64(properties.size(type))))
+        memcpy(destination, align, source, align, constant(wordType, UInt64(properties.size(type))))
     }
 
     func typeAttribute(_ name: String, _ type: TypeID) -> LLVMAttributeRef {

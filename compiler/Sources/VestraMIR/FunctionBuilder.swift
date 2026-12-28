@@ -117,9 +117,30 @@ struct FunctionBuilder {
     }
 
     mutating func addressTemporary(_ place: MIRPlace, writable: Bool, _ span: SourceSpan) -> LocalID {
+        var place = place
+        // A field that no pointer could use is borrowed as a copy (§6.3).
+        if !writable && isMisplaced(place) {
+            let copy = scratch(properties.type(of: place, in: f), span)
+            emit(.assign(.local(copy), .use(.copy(place))), span)
+            place = .local(copy)
+        }
         let local = newLocal(.address(properties.type(of: place, in: f), writable: writable), .temporary, span)
         emit(.assign(.local(local), .addressOf(place)), span)
         return local
+    }
+
+    /// Whether `place` is under a `@repr(packed)` struct and needs more
+    /// alignment than such a place is sure to have.
+    private func isMisplaced(_ place: MIRPlace) -> Bool {
+        var type = f.locals[place.localID].type.type
+        var packed = false
+        for step in place.path {
+            if case .field = step, case .nominal(let symbol, _) = types[type], case .struct(let s) = symbols[symbol], s.isPacked {
+                packed = true
+            }
+            type = properties.type(of: step, in: type)
+        }
+        return packed && (properties.layout.layout(of: type)?.alignment ?? 1) > 1
     }
 
     /// Puts a local under the block it is declared in.

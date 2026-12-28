@@ -10,6 +10,8 @@ public struct TargetConfig: Hashable, Sendable {
     public let endianness: Endianness
     /// What `cfg.os` is where a manifest names a system of its own (§13.2).
     public var osOverride: String? = nil
+    /// The baseline processor, where a manifest names one (§13.2).
+    public var cpu: String? = nil
 
     public init(triple: String, pointerBits: Int, endianness: Endianness = .little) {
         self.triple = triple
