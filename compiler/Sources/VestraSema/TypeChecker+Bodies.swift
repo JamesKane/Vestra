@@ -30,18 +30,23 @@ extension TypeChecker {
     /// over: `self[f]` is of that type, and `Self.make` must produce it (§10).
     func checkAdoptedDefaults(in files: [SourceFileAST]) {
         var jobs: [(adoption: Int, name: String, field: TypeID, isLet: Bool)] = []
+        /// The fields that each job's copy of the body stands for.
+        var fieldsOfJob: [Int: [Int]] = [:]
         for (index, adoption) in adoptions.enumerated() {
             guard case .protocol(let proto) = symbols[adoption.protocolSym],
                   case .nominal(let target, let args) = types[adoption.target],
                   case .struct(let record) = symbols[target] else { continue }
             let subst = rules.buildSubstitution(params: record.genericParams, args: args)
             for name in proto.reflectiveDefaults.keys.sorted() {
-                var seen: Set<String> = []
-                for field in record.fields {
+                var seen: [String: Int] = [:]
+                for (position, field) in record.fields.enumerated() {
                     let type = rules.substitute(field.type, with: subst)
-                    if seen.insert("\(type.rawValue) \(!field.isMutable)").inserted {
+                    let key = "\(type.rawValue) \(!field.isMutable)"
+                    if seen[key] == nil {
+                        seen[key] = jobs.count
                         jobs.append((index, name, type, !field.isMutable))
                     }
+                    fieldsOfJob[seen[key]!, default: []].append(position)
                 }
             }
         }
@@ -50,7 +55,7 @@ extension TypeChecker {
         func rank(_ type: TypeID) -> Int {
             rules.isCopyable(type) ? 0 : rules.isDiscardable(type) ? 1 : 2
         }
-        for job in jobs.enumerated().sorted(by: { (rank($0.element.field), $0.offset) < (rank($1.element.field), $1.offset) }).map(\.element) {
+        for (number, job) in jobs.enumerated().sorted(by: { (rank($0.element.field), $0.offset) < (rank($1.element.field), $1.offset) }) {
             let adoption = adoptions[job.adoption]
             guard case .protocol(let proto) = symbols[adoption.protocolSym], let adopted = proto.reflectiveDefaults[job.name],
                   let ast = files.first(where: { $0.fileID == adopted.fileID }),
@@ -70,12 +75,18 @@ extension TypeChecker {
             let savedSelf = currentSelfType, savedBounds = typeParamBounds
             currentSelfType = nominalSelfType(symID: adoption.protocolSym, genericParams: proto.genericParams)
             typeParamBounds = adoption.bounds
+            forgetOptionalNotes(within: ast.arena[adopted.declID].span)
             let before = diagnostics.diagnostics.count
             reflectedField = job.field
             isInReflectiveDefault = true
             checkFuncBody(fn, symID: adopted.symID, ownerType: adoption.protocolSym)
             isInReflectiveDefault = false
             reflectedField = nil
+            if case .nominal(let target, _) = types[adoption.target] {
+                let key = ReflectiveDefaultKey(protocolSym: adoption.protocolSym, target: target, name: job.name)
+                let copy = keepReflectiveCopy()
+                for field in fieldsOfJob[number] ?? [] { reflectiveCopies[key, default: [:]][field] = copy }
+            }
             if diagnostics.diagnostics.count > before {
                 diagnostics.error(
                     .typeMismatch,

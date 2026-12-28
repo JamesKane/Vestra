@@ -863,6 +863,25 @@ public struct SemaRules {
         return protocolInherits(bSym, from: marker)
     }
 
+    /// Whether a value of `type` is copied where it is used (§5.2): a view of
+    /// what can be read by many, or `Trivial` and at most 64 bytes.
+    public func isImplicitlyCopyable(
+        _ type: TypeID, typeParamBounds: [SymbolID: [TypeID]] = [:], size: (TypeID) -> Int?
+    ) -> Bool {
+        switch types[type] {
+        case .typeParam:
+            return conforms(type, to: symbols.primitiveProtoSym, typeParamBounds: typeParamBounds)
+        case .error, .intLiteral, .floatLiteral, .metatype, .module:
+            return true
+        case .primitive(.str), .dynBound:
+            return true
+        case .nominal(let sym, _) where sym == symbols.spanSym:
+            return true
+        default:
+            return isTrivial(type) && (size(type) ?? 0) <= 64
+        }
+    }
+
     /// May be moved to another thread or core (SPEC §7.3).
     /// With `bounds`, an abstract type has only what they state.
     public func isSendable(_ typeID: TypeID, visited: Set<TypeID> = [], bounds: [SymbolID: [TypeID]]? = nil) -> Bool {

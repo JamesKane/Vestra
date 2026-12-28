@@ -72,6 +72,9 @@ public final class TypeChecker {
     var isInReflectiveDefault: Bool = false
     /// The field type a reflective default is being checked for (§10).
     var reflectedField: TypeID?
+    /// What each field of an adopting type reads in the default it adopts.
+    var reflectiveCopies: [ReflectiveDefaultKey: [Int: FileID]] = [:]
+    var copies: [ReflectiveCopy] = []
     /// The binding that holds the field the walk of `Self` is at: the only one
     /// `value[field]` takes. A walk within a walk has none, since one field's type
     /// stands for both.
@@ -446,6 +449,16 @@ public final class TypeChecker {
         checkWrittenBounds()
         checkInstantiationLimits()
 
+        // Each copy of a reflective default reads tables of its own, under a
+        // file that only they name. No pass walks these: `fileOrder` omits them.
+        for copy in copies {
+            astMap[copy.file] = astMap[copy.source]
+            fileModules[copy.file] = fileModules[copy.source]
+            fileImports[copy.file] = fileImports[copy.source]
+            declSymbols[copy.file] = declSymbols[copy.source]
+            install(copy)
+        }
+
         var program = TypedProgram(
             target: target,
             types: types,
@@ -481,6 +494,7 @@ public final class TypeChecker {
         )
         program.build = build
         program.lowering = tables
+        program.reflectiveCopies = reflectiveCopies
         program.predicateObligations = predicateObligations
         program.embedded = embedded
         program.boundCapabilities = boundCapabilities
