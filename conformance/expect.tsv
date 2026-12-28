@@ -159,6 +159,7 @@ A128	ways/A128.vst	reject	added	pass	type-mismatch	6.2	Added 2026-12-27.
 A129	ways/A129.vst	reject	added	pass	nopanic	6.2	Added 2026-12-27.
 A130	ways/A130.vst	reject	added	pass	type-mismatch	6.3	Added 2026-12-27.
 A131	ways/A131.vst	reject	added	pass	type-mismatch	12.7	Added 2026-12-27.
+A132	ways/A132.vst	reject	added	pass	view-escapes	5.4	Added 2026-12-27.
 X1	extra/X1.vst	reject	extra	pass	interrupt-row	8.2	
 X2	extra/X2.vst	reject	extra	pass	use-after-move	7.3	A RawCell[T] is Sendable when T is, so only the second use is an error.
 X3	extra/X3.vst	accept	extra	pass			

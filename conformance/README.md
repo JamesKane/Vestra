@@ -137,6 +137,7 @@ code), **blocked** (rests on something the spec does not define),
 | X31, A123–A129 | Written for the corrections after a third review (SPEC.md §5.4, §5.6, §6.2, §7.3, §8.2); the author's reading only. The build at `72fdb02`, from before those corrections, agrees on none of them. That a build-wide `nofp` allows generic `==` (§12.3) has no program, since it needs a manifest |
 | A130 | Written for the initializer of a `@repr(union)` struct (SPEC.md §6.3); the author's reading only. The build at `44c3983`, from before that rule, demands every field |
 | A131 | Written for which fiber operations are `@nofp` (SPEC.md §12.7); the author's reading only. The build at `808a86a` accepts the mistake |
+| A132 | Written for a generic function that gives back its argument (SPEC.md §5.4); the author's reading only. The build at `3fae131`, from before the checker's fix, accepts both forms |
 | X2 | The control is accepted, as in Rust: a type holding a `RawCell` may be moved to another core, but not shared (§7.3). It was rejected when the build above was run |
 
 ## Holes in the specification
