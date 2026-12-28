@@ -60,6 +60,9 @@ extension TypeChecker {
         }
 
         if case .shuffle(let element, let lanes) = pendingBuiltinCalls[baseExpr] {
+            if args.count == 1, case .arg(let list) = args[0].kind, let positions = evalConstExpr(list.expr) {
+                tables.shuffles[currentFile, default: [:]][exprID] = positions
+            }
             return shuffle(element, lanes: lanes, list: args, at: span)
         }
 

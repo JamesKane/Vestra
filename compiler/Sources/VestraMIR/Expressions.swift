@@ -509,6 +509,26 @@ extension FunctionBuilder {
         case .builtin(.max), .builtin(.min):
             guard types.isInteger(type), case .member(_, let which) = node.kind else { break }
             let bits = properties.size(type) * 8
+            // A `Constant` holds 64 bits: the ends of a wider type are computed.
+            if bits > 64 {
+                let signed = trapRules.isSigned(type)
+                if let destination {
+                    if signed && which == "min" {
+                        emit(.assign(destination, .binary(
+                            .shl, .constant(.int(1, type)), .constant(.int(UInt64(bits - 1), type)), mode: .wrapping)), node.span)
+                    } else if signed {
+                        let least = scratch(type, node.span)
+                        emit(.assign(.local(least), .binary(
+                            .shl, .constant(.int(1, type)), .constant(.int(UInt64(bits - 1), type)), mode: .wrapping)), node.span)
+                        emit(.assign(destination, .unary(.bitNot, .copy(.local(least)))), node.span)
+                    } else if which == "max" {
+                        emit(.assign(destination, .unary(.bitNot, .constant(.int(0, type)))), node.span)
+                    } else {
+                        emit(.assign(destination, .use(.constant(.int(0, type)))), node.span)
+                    }
+                }
+                return
+            }
             let most = UInt64.max >> (64 - bits + (trapRules.isSigned(type) ? 1 : 0))
             let value = which == "max" ? most : trapRules.isSigned(type) ? ~most : 0
             if let destination { emit(.assign(destination, .use(.constant(.int(value, type)))), node.span) }
@@ -592,9 +612,9 @@ extension FunctionBuilder {
                 emit(.assign(.local(zero), .binary(.eq, b, .constant(.int(0, type)), mode: .wrapping)), span)
                 try check(.use(.copy(.local(zero))), expected: false, .divideByZero, span)
                 if signed {
+                    // Negation overflows for the least value alone, whatever the width.
                     let least = scratch(types.boolType, span), minusOne = scratch(types.boolType, span)
-                    let minimum = UInt64(bitPattern: width == 64 ? Int64.min : -(Int64(1) << (width - 1)))
-                    emit(.assign(.local(least), .binary(.eq, a, .constant(.int(minimum, type)), mode: .wrapping)), span)
+                    emit(.assign(.local(least), .overflows(.sub, .constant(.int(0, type)), a)), span)
                     emit(.assign(.local(minusOne), .binary(.eq, b, .constant(.int(UInt64.max, type)), mode: .wrapping)), span)
                     try check(.binary(.bitAnd, .copy(.local(least)), .copy(.local(minusOne)), mode: .wrapping), expected: false, .overflow, span)
                 }
@@ -608,6 +628,16 @@ extension FunctionBuilder {
             default:
                 break
             }
+        }
+        if case .array(let lane, _) = types[type] {
+            if (op == .div || op == .rem) && types.isInteger(lane) {
+                try check(.lanes(.anyZeroDivisor, [b]), expected: false, .divideByZero, span)
+                if trapRules.isSigned(lane) {
+                    try check(.lanes(.anyDivisionOverflow, [a, b]), expected: false, .overflow, span)
+                }
+            }
+            emit(.assign(destination, .lanes(.binary(op), [a, b])), span)
+            return
         }
         emit(.assign(destination, .binary(op, a, b, mode: .wrapping)), span)
     }
@@ -660,6 +690,13 @@ extension FunctionBuilder {
             } else if let destination {
                 emit(.assign(destination, .use(.copy(.local(result)))), span)
             }
+            return
+        }
+        if case .array = types[type], !compares {
+            let a = try operand(lhs), b = try operand(rhs)
+            let result = scratch(type, span)
+            try arithmetic(op, a, b, operand: rhs, type: type, into: .local(result), span)
+            if let destination { emit(.assign(destination, .use(.copy(.local(result)))), span) }
             return
         }
         guard let kind = primitive(type), kind != .str, kind != .strConst else {
@@ -786,6 +823,10 @@ extension FunctionBuilder {
                try lowerPointerBuiltin(member, expr, named: named, args: args, into: destination) { return }
             if function.isBuiltin && (function.name == "atomicFence" || function.name == "compilerFence") {
                 try lowerFence(function.name, args: args, span)
+                return
+            }
+            if function.isBuiltin && function.name == "select" && args.count == 3 {
+                try lowerSelect(expr, args: args, into: destination)
                 return
             }
             if function.isBuiltin && function.name == "mapError", case .member(let base, _) = ast.arena[named].kind {
@@ -951,6 +992,7 @@ extension FunctionBuilder {
         if try lowerPointerBuiltin(member, expr, named: named, args: args, into: destination) { return }
         guard case .member(let base, _) = ast.arena[named].kind else { throw Unlowered(span: span, what: "`\(member.rawValue)`") }
         if try lowerViewBuiltin(member, expr, base: base, args: args, into: destination) { return }
+        if try lowerNumericBuiltin(member, expr, base: base, args: args, into: destination) { return }
         // `cell.ptr()` is where the cell itself is (§12.1).
         if member == .ptr, case .nominal(let sym, _) = types[type(of: base)], sym == symbols.rawCellSym {
             let held = try materialize(base)

@@ -275,7 +275,7 @@ private struct MIRSide {
             case .binary(_, let a, let b, _), .overflows(_, let a, let b):
                 use(a, &state)
                 use(b, &state)
-            case .aggregate(_, _, let parts):
+            case .aggregate(_, _, let parts), .lanes(_, let parts):
                 for part in parts { use(part, &state) }
             case .spanData(let view):
                 if case .local(let target) = place.base { state.viewed[target] = name(view, state) }

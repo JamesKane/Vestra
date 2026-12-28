@@ -86,7 +86,14 @@ public final class CodeGenerator {
     var wordType: LLVMTypeRef { intType(target.pointerBits) }
     var byteType: LLVMTypeRef { intType(8) }
 
-    func constant(_ type: LLVMTypeRef, _ value: UInt64) -> LLVMValueRef { LLVMConstInt(type, value, 0) }
+    /// An integer constant of `type` with the low bits of `value`; a `signed`
+    /// one of more than 64 bits keeps its sign. LLVM is given no bit above the
+    /// width: it does not clear them, and code generation then reads them.
+    func constant(_ type: LLVMTypeRef, _ value: UInt64, signed: Bool = false) -> LLVMValueRef {
+        let width = Int(LLVMGetIntTypeWidth(type))
+        if width < 64 { return LLVMConstInt(type, value & (1 << UInt64(width) - 1), 0) }
+        return LLVMConstInt(type, value, signed && width > 64 ? 1 : 0)
+    }
 
     func functionType(_ result: LLVMTypeRef, _ parameters: [LLVMTypeRef], variadic: Bool = false) -> LLVMTypeRef {
         var list: [LLVMTypeRef?] = parameters
@@ -824,7 +831,7 @@ public final class CodeGenerator {
         switch constant {
         case .int(let value, let type):
             guard let scalar = scalar(type) else { return }
-            store(LLVMConstInt(scalar, value, 0), destination, alignment(type))
+            store(self.constant(scalar, value, signed: isSigned(type)), destination, alignment(type))
         case .float(let value, let type):
             guard let scalar = scalar(type) else { return }
             store(LLVMConstReal(scalar, value), destination, alignment(type))
@@ -867,7 +874,7 @@ public final class CodeGenerator {
         let type = type(of: operand, frame)
         guard let scalar = scalar(type) else { fatalError("no scalar for \(types.format(type, symbols: symbols)) in \(frame.function.symbolName): \(operand)") }
         switch operand {
-        case .constant(.int(let v, _)): return LLVMConstInt(scalar, v, 0)
+        case .constant(.int(let v, let t)): return constant(scalar, v, signed: isSigned(t))
         case .constant(.float(let v, _)): return LLVMConstReal(scalar, v)
         case .constant(.bool(let v)): return constant(byteType, v ? 1 : 0)
         default: return load(scalar, location(operand, frame), alignment(type))
@@ -1349,6 +1356,8 @@ public final class CodeGenerator {
             }
         case .addressOf(let place):
             store(address(of: place, frame).0, destination, pointerBytes)
+        case .lanes(let op, let arguments):
+            lanes(op, arguments, into: destination, type, frame)
         case .repeatElement(let operand, let count):
             guard count > 0, let (element, _) = properties.array(type) else { return }
             emit(.use(operand), into: destination, element, frame)

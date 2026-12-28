@@ -140,7 +140,7 @@ extension Rvalue {
         switch self {
         case .use(let a), .unary(_, let a), .fits(let a, _), .convert(let a, _, _): return [a]
         case .binary(_, let a, let b, _), .overflows(_, let a, let b): return [a, b]
-        case .aggregate(_, _, let parts): return parts
+        case .aggregate(_, _, let parts), .lanes(_, let parts): return parts
         case .repeatElement(let a, _), .reinterpret(let a, _), .makeView(_, let a): return [a]
         case .addressOf, .volatileLoad, .loadUnaligned, .discriminant, .spanData, .length, .staticAddress, .functionAddress,
              .makeDyn, .textOrder:

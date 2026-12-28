@@ -96,6 +96,24 @@ public enum ArithMode: String, Hashable, Sendable {
     case saturating
 }
 
+public enum LaneOp: Hashable, Sendable {
+    /// Wrapping arithmetic, float arithmetic, division and bitwise operators.
+    case binary(BinaryOp)
+    /// `[N]Bool`.
+    case compare(BinaryOp)
+    /// By amounts of any integer type, modulo the width of a lane.
+    case shiftWrapping(left: Bool)
+    /// `mask`, `t`, `f`.
+    case select
+    case sum, min, max
+    case shuffle([Int])
+    case mulAdd
+    /// Whether any divisor lane is zero.
+    case anyZeroDivisor
+    /// Whether any lane divides the least signed value by -1.
+    case anyDivisionOverflow
+}
+
 public enum Rvalue: Sendable {
     case use(Operand)
     case unary(UnaryOp, Operand)
@@ -114,6 +132,9 @@ public enum Rvalue: Sendable {
     case loadUnaligned(MIRPlace)
     case staticAddress(Int)
     case functionAddress(InstanceID)
+    /// Lane by lane, on fixed arrays of one length (§11). The numeric
+    /// operations apply to single values too.
+    case lanes(LaneOp, [Operand])
     /// The value written `count` times, as a fixed array.
     case repeatElement(Operand, count: Int)
     /// The same bytes as a value of another type of the same layout.
@@ -387,6 +408,7 @@ public enum MIRPrinter {
             case .loadUnaligned(let p): return "unaligned \(place(p))"
             case .staticAddress(let id): return "&static\(id)"
             case .functionAddress(let id): return "&#\(id)"
+            case .lanes(let op, let a): return "lanes.\(op)(\(a.map(operand).joined(separator: ", ")))"
             case .repeatElement(let a, let n): return "[\(operand(a)); \(n)]"
             case .reinterpret(let a, let t): return "\(operand(a)) as \(types.format(t, symbols: symbols))"
             case .spanData(let p): return "data(\(place(p)))"

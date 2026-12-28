@@ -63,6 +63,7 @@ extension TypeChecker {
         kept.fieldChoices[file] = tables.fieldChoices[source]
         kept.cfgChoices[file] = tables.cfgChoices[source]
         kept.namedTypes[file] = tables.namedTypes[source]
+        kept.shuffles[file] = tables.shuffles[source]
         copies.append(ReflectiveCopy(
             source: source, file: file, exprTypes: exprTypes[source], constantNames: constantNames[source],
             constantOrderings: constantOrderings[source], staticNames: staticNames[source],
@@ -95,5 +96,6 @@ extension TypeChecker {
         tables.fieldChoices[file] = copy.tables.fieldChoices[file]
         tables.cfgChoices[file] = copy.tables.cfgChoices[file]
         tables.namedTypes[file] = copy.tables.namedTypes[file]
+        tables.shuffles[file] = copy.tables.shuffles[file]
     }
 }
