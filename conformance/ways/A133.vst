@@ -1,0 +1,16 @@
+// A133: compare at compile time with an `eq` that is not `comptime`
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+struct Id { let n: Int }
+extension Id: Eq {
+    comptime func eq(_ other: Id) -> Bool { self.n == other.n } // @ok
+    func eq(_ other: Id) -> Bool { self.n == other.n } // @bad
+}
+
+struct Holder { let id: Id }
+derive(Eq) for Holder
+
+const SAME: Bool = Holder(id: Id(n: 1)) == Holder(id: Id(n: 1))
+
+public func caseBody() { _ = SAME }
