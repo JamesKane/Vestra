@@ -42,6 +42,7 @@ class Skip(Exception): pass
 
 class Printer:
     """Prints a program, and follows the types of its variables to do so."""
+    paired = None
     def __init__(self, prog):
         self.fns, self.touched, self.helpers, self.n = {**BUILTIN, **{f.name: f for f in prog}}, {}, set(), 0
         for f in prog:                                      # names that a loop gives to elements: x[0] is x
@@ -135,6 +136,8 @@ class Printer:
         name, args = e[1], e[2]
         if name in ("whole", "mint", "split"): raise Skip(name)
         if name[:6] in ("split_", "chunks") or name[:5] == "next_":
+            # Vestra's split gives a tuple, so only a `let` can build the model's pair from it.
+            if name[:6] == "split_" and e is not self.paired: raise Skip("a split not bound by `let`")
             a = args[0]
             if a[0] != "inout" and a[1][0] == "move": raise Skip("a move into a temporary")
             it = self.p(a[1]) if a[0] == "inout" else self.e(a[1], d)
@@ -168,6 +171,7 @@ class Printer:
     def s(self, s, d=1):
         i, k = "    " * d, s[0]
         if k == "let":
+            self.paired = s[2]
             t = self.typed(s[2]); lent = s[2][0] == "span" and s[2][1] == "r" and s[2][2][-1] == "*" and t != self.at(s[2][2][:-1])
             e = self.p(s[2][2][:-1]) if lent else self.e(s[2], d); self.env[s[1]] = t
             if lent: return f"{i}var {s[1]}: {self.t(t)} = {e}\n"         # a `MutSpan` is read as a `Span`
