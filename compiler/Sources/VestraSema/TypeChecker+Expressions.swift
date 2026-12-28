@@ -70,7 +70,9 @@ extension TypeChecker {
         switch node.kind {
         case .intLiteral:
             if let exp = expected {
-                let target = unwrapOptionalIfNeeded(exp)
+                var target = unwrapOptionalIfNeeded(exp)
+                // A set is not a type to adopt: among its members the literal is an `Int` (§9).
+                if case .errorSet(let members) = types[target], members.contains(types.intType) { target = types.intType }
                 if case .primitive(let p) = types[target], p.isInteger {
                     if case .intLiteral(let raw) = node.kind {
                         checkLiteralRange(raw, negated: negatedLiteral == exprID, target, at: node.span)
@@ -88,7 +90,8 @@ extension TypeChecker {
 
         case .floatLiteral(let raw):
             if let exp = expected {
-                let target = unwrapOptionalIfNeeded(exp)
+                var target = unwrapOptionalIfNeeded(exp)
+                if case .errorSet(let members) = types[target], let own = members.first(where: { $0 == types.defaultLiteralType(types.floatLiteralType) }) { target = own }
                 if case .primitive(let p) = types[target], p.isFloat {
                     let value = Double(raw.replacingOccurrences(of: "_", with: "")) ?? 0
                     if value.isInfinite || (p == .float32 && Float(value).isInfinite) {

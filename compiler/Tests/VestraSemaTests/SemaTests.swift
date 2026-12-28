@@ -1561,3 +1561,11 @@ func auditAccepted(source: String) {
         #expect(!messages(body).isEmpty, "\(body)")
     }
 }
+
+@Test func aLiteralInASetOfErrorsIsAnInt() {
+    let base = "struct V {}\n"
+    #expect(auditErrors(base + "func f() -> Result[Int, Int | V] { .err(1) }") == [])
+    #expect(auditErrors(base + "func f() -> Result[Int, Int | V] { .err(2 + -3) }") == [])
+    #expect(auditErrors(base + "func f() -> Result[Int, Float64 | V] { .err(1.5) }") == [])
+    #expect(!auditErrors(base + "func f() -> Result[Int, UInt8 | V] { .err(1) }").isEmpty)
+}
