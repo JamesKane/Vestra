@@ -936,8 +936,11 @@ extension TypeChecker {
                     bound = found
                     wanted = isClosureLiteral(arg.expr) ? rules.substitute(found, with: inferred) : nil
                 } else if wanted == nil, needsContext(arg.expr) || isCall(arg.expr) || isClosureLiteral(arg.expr) {
-                    let known = rules.substitute(fieldTy, with: hint)
-                    if !typeContainsAnySymbol(known, in: unknown) { wanted = known }
+                    // Inside a generic type the hint for its parameter is the
+                    // parameter itself, so it is the hints that are looked for.
+                    if !typeContainsAnySymbol(fieldTy, in: unknown.filter { hint[$0] == nil }) {
+                        wanted = rules.substitute(fieldTy, with: hint)
+                    }
                 }
                 let argTy = checkExpr(arg.expr, expected: wanted)
                 if let bound { checkAssignable(from: argTy, to: rules.substitute(bound, with: inferred), at: arg.span) }

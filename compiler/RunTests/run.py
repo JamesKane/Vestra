@@ -252,6 +252,34 @@ def factored(vestrac: str, source: pathlib.Path, scratch: str, factor: int, line
     return []
 
 
+def effects(vestrac: str, here: pathlib.Path, scratch: str, driver: pathlib.Path) -> list:
+    """A program of `conformance/effects` with the `main` of `effects/`, built
+    with room for the frames of a debug build."""
+    conformance = here.parent.parent / "conformance" / "effects"
+    name = driver.stem
+    package = pathlib.Path(scratch, "effects-" + name)
+    package.mkdir()
+    program = (conformance / driver.name).read_text()
+    # The driver writes, which the program forbids itself.
+    program = "".join(one for one in program.splitlines(True) if not one.startswith("forbid "))
+    body = driver.read_text()
+    (package / "driver.vst").write_text(program + (here / "effects" / "common.vst").read_text() + body)
+    shutil.copy(conformance / "lib" / "fx.vst", package / "fx.vst")
+    (package / "Vestra.toml").write_text(
+        '[package]\nname = "probe"\n\n[modules]\n"probe.fx" = ["fx.vst"]\n"probe.driver" = ["driver.vst"]\n\n'
+        '[[image]]\nname = "probe"\nkind = "program"\ntargets = ["aarch64-macos"]\nmain = "probe.driver.main"\n'
+        'panic = "abort"\n\n[profile.debug]\nstack-factor = 4\n')
+    binary = str(package / "out")
+    built = subprocess.run([vestrac, "build", "--package", str(package), "-o", binary], capture_output=True, text=True)
+    if built.returncode != 0:
+        return [f"does not build\n{built.stderr}{built.stdout}"]
+    lines = [one.split(":", 1)[1].removeprefix(" ") for one in body.splitlines() if one.startswith("// stdout:")]
+    ran = subprocess.run([binary], capture_output=True, text=True, timeout=20)
+    if ran.returncode != 0 or ran.stdout.splitlines() != lines:
+        return [f"status {ran.returncode}, {ran.stderr!r}, output {ran.stdout.splitlines()}\n  expected {lines}"]
+    return []
+
+
 def main() -> int:
     here = pathlib.Path(__file__).resolve().parent
     vestrac = os.environ.get("VESTRAC", str(here.parent / ".build/debug/vestrac"))
@@ -320,6 +348,14 @@ def main() -> int:
             if problems:
                 failed += 1
                 print(f"{source.stem}: " + "\n  ".join(problems))
+        for driver in sorted((here / "effects").glob("F*.vst")):
+            if wanted and driver.stem not in wanted and "effects" not in wanted:
+                continue
+            total += 1
+            problems = effects(vestrac, here, scratch, driver)
+            if problems:
+                failed += 1
+                print(f"effects-{driver.stem}: " + "\n  ".join(problems))
         for target, triple in HOSTED.items():
             if wanted and "cabi" not in wanted:
                 continue

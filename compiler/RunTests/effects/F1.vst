@@ -1,0 +1,11 @@
+// stdout: 9
+// stdout: 7
+// stdout: 1
+
+func main() {
+    var bytes: [2]UInt8 = [9, 8]
+    do { line((try twice(bytes.span())).to[Int]()) } catch BadByte(_) { line(0) }
+    line(always())
+    var empty: [0]UInt8 = []
+    do { line((try twice(empty.span())).to[Int]()) } catch BadByte(_) { line(1) }
+}

@@ -739,7 +739,7 @@ extension TypeChecker {
             return types.neverType
 
         case .typeOf(let tyExpr):
-            _ = resolveType(tyExpr)
+            tables.namedTypes[currentFile, default: [:]][exprID] = resolveType(tyExpr)
             return types.intern(.nominal(symbols.typeSym, []))
 
         case .addr(let path, let indexExpr):

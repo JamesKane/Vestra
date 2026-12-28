@@ -496,6 +496,13 @@ extension FunctionBuilder {
         let type = type(of: expr)
         var symbol: SymbolID? = nil
         switch program.lowering.members[file]?[expr] {
+        // What a type takes, which the instance settles (§10).
+        case .builtin(.size), .builtin(.alignment):
+            guard case .member(let base, let name) = node.kind, let written = program.lowering.namedTypes[file]?[base],
+                  let layout = properties.layout.layout(of: concrete(written)) else { break }
+            let value = UInt64(name == "size" ? layout.size : layout.alignment)
+            if let destination { emit(.assign(destination, .use(.constant(.int(value, type)))), node.span) }
+            return
         case .enumCase(_, let index):
             if let destination { emit(.assign(destination, .aggregate(type, case: index, [])), node.span) }
             return
@@ -952,6 +959,12 @@ extension FunctionBuilder {
         }
         let source = type(of: base)
         let target = type(of: expr)
+        // And `unwrap` gives back the value it has the layout of.
+        if member == .unwrap, case .nominal(let sym, _) = types[source], sym == symbols.rawCellSym {
+            let value = try consume(base)
+            if let destination { emit(.assign(destination, .reinterpret(value, target)), span) }
+            return
+        }
         func store(_ rvalue: Rvalue, _ builder: inout FunctionBuilder) {
             if let destination { builder.emit(.assign(destination, rvalue), span) }
         }

@@ -1,0 +1,3 @@
+// stdout: 1114
+
+func main() { line(demo()) }
