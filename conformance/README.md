@@ -133,6 +133,7 @@ code), **blocked** (rests on something the spec does not define),
 | X28, A112–A114 | Written for the two kinds of `derive` and the walk over fields (SPEC.md §10); the author's reading only. The same build agrees on A114 only |
 | X29, A115–A117 | Written for the corrections after a second review (SPEC.md §5.6, §7.3, §10); the author's reading only. The build at `e65b64f` agrees on the three that are rejected, and says of X29 that it is not implemented |
 | X30, A118–A120 | Written for the declarations of `Eq`, `Ord`, `Hash` and `Clone` (SPEC.md §7.3, §10); the author's reading only. The build at `21cffbf`, from before those declarations, agrees on A118 only |
+| A121, A122 | Written for what `eq`, `compare` and `clone` promise (SPEC.md §7.3); the author's reading only. The build at `c6f36f6` agrees on both, and on every program above |
 | X2 | The control is accepted, as in Rust: a type holding a `RawCell` may be moved to another core, but not shared (§7.3). It was rejected when the build above was run |
 
 ## Holes in the specification
