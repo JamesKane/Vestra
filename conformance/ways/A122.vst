@@ -1,0 +1,11 @@
+// A122: use `==` over a bound in a `@nopanic` function
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+struct Plain { let n: Int }
+derive(Eq) for Plain
+
+@nopanic func same(_ a: Plain, _ b: Plain) -> Bool { a == b } // @ok
+@nopanic func same[T: Eq](_ a: T, _ b: T) -> Bool { a == b } // @bad
+
+public func caseBody() { _ = same(Plain(n: 1), Plain(n: 2)) }

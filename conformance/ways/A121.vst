@@ -1,0 +1,17 @@
+// A121: rely on a derived `eq` that reaches one without `@nopanic`
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+struct Plain { let n: Int }
+derive(Eq) for Plain
+
+struct Odd { let n: Int }
+extension Odd: Eq { func eq(_ other: Odd) -> Bool { self.n + 1 == other.n + 1 } }
+
+struct Holder { let part: Plain } // @ok
+struct Holder { let part: Odd } // @bad
+derive(Eq) for Holder
+
+@nopanic func same(_ a: Holder, _ b: Holder) -> Bool { a == b }
+
+public func caseBody() {}

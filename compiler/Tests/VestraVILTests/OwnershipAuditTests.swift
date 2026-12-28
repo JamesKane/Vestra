@@ -207,6 +207,28 @@ struct OwnershipAuditTests {
         #expect(!accepted("func g(_ x: Float64) { _ = x.compare(x) }"))
     }
 
+    @Test("Each `some` inside a parameter is a type of its own (§7.3)")
+    func parameterHiddenTypes() {
+        let q = "some P & Discardable & Escapable"
+        let p = "protocol P {}\nstruct A {}\nextension A: P {}\nstruct B {}\nextension B: P {}\nstruct W[T] { let v: T }\n"
+        #expect(!accepted(p + "func g(_ a: inout (\(q))?, _ b: sink (\(q))?) { a = b }"))
+        #expect(!accepted(p + "func g(_ a: inout (\(q))?) { a = A() }"))
+        #expect(!accepted(p + "func g(_ a: inout [2](\(q)), _ b: sink [2](\(q))) { a = b }"))
+        #expect(!accepted(p + "func g(_ a: inout W[\(q)], _ b: sink W[\(q)]) { a = b }"))
+        #expect(!accepted(p + "func g(_ a: inout (\(q))?) { var x: (\(q))? = A()\n a = x }"))
+        #expect(!accepted(p + "func t[T](_ x: T, _ y: T) {}\nfunc g(_ a: (\(q))?, _ b: (\(q))?) { t(a, b) }"))
+        #expect(!accepted(p + "func g(_ f: nonescaping ((\(q))?) -> Unit) {}"))
+        #expect(accepted(p + "func g(_ a: inout (\(q))?, _ b: sink (\(q))?) {}\nfunc f() { var x: A? = A()\n var y: B? = B() }"))
+        #expect(accepted(p + "func h(_ a: sink (\(q))?) {}\nfunc g(_ a: sink (\(q))?) { h(a) }\nfunc f(_ x: sink A?) { g(x) }"))
+        #expect(accepted(p + "func h(_ a: sink [2](\(q))) {}\nfunc g(_ a: sink [2](\(q))) { h(a) }\nfunc f() { g([A(), A()]) }"))
+        let id = p + "func id(_ x: sink \(q)) -> \(q) { x }\n"
+        #expect(accepted(id + "func f() { var x = id(A())\n x = id(A()) }"))
+        #expect(!accepted(id + "func f() { var x = id(A())\n x = id(B()) }"))
+        #expect(!accepted(id + "func f() { let g = id\n var x = g(A())\n x = g(B()) }"))
+        #expect(!accepted(p + "func r(_ x: sink \(q), _ n: Int) -> \(q) { if n == 0 { return x }\n return r(B(), n - 1) }"))
+        #expect(accepted(p + "func r(_ x: sink \(q), _ n: Int) -> \(q) { if n == 0 { return A() }\n return r(B(), n - 1) }"))
+    }
+
     @Test("Defaults inside closures and inside defaults count")
     func nestedDefaults() {
         let log = "struct Log {}\nfunc say() using Log -> Int { 1 }\nfunc a(_ x: Int = say()) using Log -> Int { x }\nfunc b(_ y: Int = a()) -> Int { y }\n"

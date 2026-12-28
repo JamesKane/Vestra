@@ -460,7 +460,8 @@ extension TypeChecker {
         let savedGen = pushGenericScope(fSym.genericParams)
         let savedRet = currentReturnType
         let savedOwner = opaqueOwner
-        let savedHidden = (hiddenBindings, hiddenArguments, nextHiddenSlot)
+        let savedHidden = (hiddenBindings, hiddenArguments, nextHiddenSlot, hiddenParameterTypes)
+        hiddenParameterTypes = []
         opaqueOwner = symID
         hiddenBindings = [:]
         hiddenArguments = opaqueArguments(of: fSym)
@@ -468,7 +469,7 @@ extension TypeChecker {
         nextHiddenSlot = resultSlots.count
         defer {
             opaqueOwner = savedOwner
-            (hiddenBindings, hiddenArguments, nextHiddenSlot) = savedHidden
+            (hiddenBindings, hiddenArguments, nextHiddenSlot, hiddenParameterTypes) = savedHidden
         }
         let savedThrows = currentThrowsType
         let savedStatic = isInStaticMethod
@@ -521,10 +522,10 @@ extension TypeChecker {
 
         pushScope()
         for (i, p) in fSym.params.enumerated() {
-            var type = p.type
-            if case .someBound(let bounds, nil) = types[type] {
-                type = types.intern(.someBound(bounds, of: OpaqueOrigin(function: symID, arguments: [], parameter: i)))
-            }
+            // Each `some` written in a parameter is a type of its own (§7.3).
+            var next = 0
+            let type = numberSomes(p.type, function: symID, arguments: [], parameter: i, next: &next)
+            if next > 0 { hiddenParameterTypes.append(.type(type)) }
             bindLocal(p.name, type: type, isMutable: p.mode == .inout, isOwned: p.mode == .sink, id: .parameter(i))
             if p.mode == .inout { readDynBindings.remove(p.name) }
             localFunctions[p.name] = .parameter(symID, i)
@@ -605,7 +606,9 @@ extension TypeChecker {
             for binding in hiddenBindings[slot] ?? [] {
                 guard let origin = isOwn(binding.type) else { continue }
                 let other = opaqueDefinitions[origin.key].map { rules.instantiate($0.type, of: function, at: origin.arguments) }
-                if other != found.type {
+                // Given other types for its `some` parameters, it may hide another.
+                let isAsDeclared = origin.arguments == hiddenArguments + hiddenParameterTypes || !holdsParameterSome(found.type)
+                if other != found.type || !isAsDeclared {
                     diagnostics.error(.typeMismatch, "a `some` result is one concrete type: `\(types.format(binding.type, symbols: symbols))` here is not `\(types.format(found.type, symbols: symbols))` (§7.3)", at: binding.span ?? span)
                 }
             }

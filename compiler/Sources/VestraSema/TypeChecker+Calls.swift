@@ -607,16 +607,41 @@ extension TypeChecker {
         noteFunctionCall(calleeExpr, signature, args: args, slots: slots, function: funcInfo, substitution: substitution)
         if let f = funcInfo, let callee = calleeFuncSymbol[calleeExpr] {
             for (index, arg) in args.enumerated() where index < slots.count && slots[index] < f.params.count {
-                guard case .someBound(_, nil) = types[f.params[slots[index]].type],
+                guard holdsSome(f.params[slots[index]].type),
                       let argument = exprTypes[currentFile]?[arg.expr] else { continue }
                 opaqueArguments.append(OpaqueArgument(callee: callee, argument: argument, span: arg.span))
             }
         }
         noteMethodOfGenericType(calleeExpr, at: span)
 
-        let value = rules.substitute(retTy, with: inferredSubst)
+        // §7.3: what a `some` result hides may depend on the types given to the
+        // `some` parameters, so a result at other ones is another type.
+        let given = argTypes.filter { holdsSome(fnParams[slots[$0.key]].type) }.sorted { $0.key < $1.key }
+            .map { TypeArg.type(types.defaultLiteralType($0.value)) }
+        let result = given.isEmpty ? retTy : keyed(retTy, by: given)
+        let value = rules.substitute(result, with: inferredSubst)
         guard let calleeThrows else { return value }
         return types.intern(.nominal(symbols.resultSym, [.type(value), .type(calleeThrows)]))
+    }
+
+    /// `type` with `given` added to what each `some` result in it is a result at.
+    private func keyed(_ type: TypeID, by given: [TypeArg]) -> TypeID {
+        func inner(_ part: TypeID) -> TypeID { keyed(part, by: given) }
+        switch types[type] {
+        case .someBound(let bounds, let origin?) where origin.parameter == nil:
+            var at = OpaqueOrigin(function: origin.function, arguments: origin.arguments + given)
+            at.slot = origin.slot
+            return types.intern(.someBound(bounds, of: at))
+        case .nominal(let sym, let args):
+            return types.intern(.nominal(sym, args.map {
+                if case .type(let t) = $0 { return .type(inner(t)) }
+                return $0
+            }))
+        case .array(let element, let count): return types.array(element: inner(element), count: count)
+        case .optional(let wrapped): return types.optional(inner(wrapped))
+        case .tuple(let elements): return types.intern(.tuple(elements.map(inner)))
+        default: return type
+        }
     }
 
     // MARK: - Inferring type arguments (§7.2)
