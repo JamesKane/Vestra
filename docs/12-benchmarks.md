@@ -69,9 +69,15 @@ Quick inspection of `--emit-asm` on `loops` and `fibonacci` surfaced several con
    - Vestra's `fibonacci` compiled cleanly to a 22-instruction loop (tail-call elimination on `fib(n - 2)`, zero overflow checks remaining in the hot loop).
    - Compare generated assembly against `fibonacci/c/run` (34.55 ms min vs Vestra's 40.38 ms min) — Clang likely performs additional self-inlining/unrolling or different register/frame scheduling on Apple Silicon.
    - Also check whether checked `+` vs wrapping `&+` affects LLVM's ability to self-inline or transform `fibonacci`.
-3. **`loops` variance and inner loop codegen:**
-   - LLVM successfully hoisted the division-by-zero check (`cbz`) out of the 10k × 10k loop and eliminated all bounds checks under `for inout elem in a`, unrolling the inner loop 2× with `udiv`/`msub`.
-   - Vestra's min (45.79 ms) matched C's min (45.43 ms), but Vestra showed higher run-to-run variance (6.75 ms std dev vs 0.71 ms). Compare `loops/c/run` assembly and check for thermal/P-core vs E-core scheduling noise vs loop alignment (`.p2align`).
+3. **`loops` disassembly & variance analysis (completed 2026-12-28):**
+   - Alternating 3s runs showed the original `54.08 ms` (6.75 ms std dev) vs `45.98 ms` gap was macOS P-core/E-core or DVFS scheduling noise (both C and Vestra hit the same ~45.8 ms fast floor and ~61.5 ms slow ceiling). In steady state, C and Vestra are within **0.4%–1.9%**:
+     - Run #1: C `52.25 ms` (min `45.85`, max `61.57`) vs Vestra `48.31 ms` (min `45.88`, max `61.47`)
+     - Run #2: C `47.29 ms` (min `46.62`) vs Vestra `48.19 ms` (min `47.08`)
+     - Run #3: C `47.76 ms` (min `46.96`) vs Vestra `47.96 ms` (min `47.13`)
+   - Disassembly (`objdump -d`) shows **both** compile to an identical **10-instruction, 2×-unrolled** inner loop (100M total divides, divider-throughput-bound at ~45–47 ms):
+     - LLVM hoisted Vestra's divide-by-zero trap (`cbz w19`) once above the outer loop, eliminated all array bounds checks (`for inout elem in a`), and emitted zero overflow traps (`&+`).
+     - Vestra emits inline stack-probe instructions (`sub sp, #0x2000; ldr xzr, [sp]`) for the 40 KB stack array instead of C's `___chkstk_darwin` + stack canary; both run once per call (negligible).
+     - The only inner-loop codegen difference is scheduling under `cpu = "generic"`: C places `cmp` directly before `b.ne` (enabling Apple Silicon `cmp`+`b.ne` macro-fusion), whereas Vestra places `cmp w12, w9` three instructions before `b.ne` and pairs both `udiv`s back-to-back. Because the loop is divider-bound, this costs < 1% (~0.2–0.5 ms).
 4. **`levenshtein` safe views vs raw pointer access:**
    - Vestra (`36.53 ms`) slightly outperformed C (`37.28 ms`), aided by O(1) row pointer swapping (C's reference copies the row) despite per-call `malloc`/`free`.
    - The current Vestra implementation uses `RawMemory` pointer offsets in the inner Wagner-Fischer loop; a useful follow-up experiment is benchmarking safe `MutSpan[Int32]` indexing in the inner loop to measure LLVM's bounds-check elimination on Vestra spans.
