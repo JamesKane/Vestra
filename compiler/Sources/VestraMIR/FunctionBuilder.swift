@@ -34,6 +34,9 @@ struct FunctionBuilder {
     var current: BlockID = 0
     var frames: [Frame] = []
     var loops: [Loop] = []
+    var doStack: [DoContext] = []
+    /// The two sides of the `Result` this function returns, if it throws.
+    var throwing: (ok: TypeID, error: TypeID)? = nil
     var names: [BindingID: Binding] = [:]
     var receiver: Binding? = nil
     /// What the generic parameters in scope are here.
@@ -170,6 +173,7 @@ struct FunctionBuilder {
     mutating func lower(body: Block, symbol: FuncSymbol) throws -> MIRFunction {
         let span = body.span
         open(span)
+        if symbol.throwsType != nil { throwing = properties.result(f.result) }
         var parameters = f.parameters[...]
         if lowering.receiver(of: symbol) != nil {
             let parameter = parameters.removeFirst()
@@ -197,6 +201,18 @@ struct FunctionBuilder {
     }
 
     private mutating func finish(_ body: Block, _ span: SourceSpan) throws {
+        if let throwing {
+            // The value of the body is what `.ok` holds.
+            let ok = newLocal(.value(throwing.ok), .temporary, span)
+            let wanted = throwing.ok != types.unitType && throwing.ok != types.neverType
+            try lowerBlock(body, into: wanted ? .local(ok) : nil)
+            if throwing.ok != types.neverType {
+                emit(.assign(.local(0), .aggregate(f.result, case: 0, [wanted ? consumption(.local(ok)) : .constant(.unit)])), span)
+            }
+            try leave(to: 0, span)
+            terminate(throwing.ok == types.neverType ? .unreachable : .returnNormally)
+            return
+        }
         let result = types.unitType == f.result || f.returnsNever ? nil : MIRPlace.local(0)
         try lowerBlock(body, into: result)
         if f.returnsNever {
@@ -262,13 +278,7 @@ struct FunctionBuilder {
 
         case .return(let value):
             try scoped(block: false, span) { b in
-                if let value {
-                    if b.types.unitType == b.f.result {
-                        try b.lower(value, into: nil)
-                    } else {
-                        try b.lower(value, into: .local(0))
-                    }
-                }
+                try b.lowerReturn(value, span)
                 try b.leave(to: 0, span)
                 b.cut(.returnNormally, span)
             }

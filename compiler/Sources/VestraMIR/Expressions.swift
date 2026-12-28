@@ -392,6 +392,15 @@ extension FunctionBuilder {
                 try $0.lowerMatch(expr, isSink: isSink, scrutinee: scrutinee, arms: arms, into: destination, span: span)
             }
 
+        case .throw(let value):
+            try lowerThrow(value, span)
+
+        case .try(let kind, let value):
+            try lowerTry(kind, expr, value, into: destination, span)
+
+        case .do(let body, let catches):
+            try lowerDo(body, catches, into: destination, span)
+
         case .tuple(let elements):
             let parts = try elements.map { try consume($0) }
             store(.aggregate(type(of: expr), case: nil, parts), &self)
@@ -610,7 +619,18 @@ extension FunctionBuilder {
         if case .bracketApply(let inner, _) = ast.arena[callee].kind { named = inner }
         switch info.callee {
         case .enumCase(_, let index):
-            let parts = try args.map { try consume($0.expr) }
+            var parts = try args.map { try consume($0.expr) }
+            // `.err` of a member of a set (§9).
+            if let wanted = properties.cases(of: type(of: expr))?[index], wanted.count == args.count {
+                for (i, argument) in args.enumerated() where types.errorMembers(wanted[i]).count > 1 {
+                    let given = type(of: argument.expr)
+                    guard given != wanted[i] else { continue }
+                    let source = newLocal(.value(given), .temporary, span), made = temporary(wanted[i], span)
+                    emit(.assign(.local(source), .use(parts[i])), span)
+                    convertError(source, to: wanted[i], into: .local(made), span)
+                    parts[i] = consumption(.local(made))
+                }
+            }
             if let destination { emit(.assign(destination, .aggregate(type(of: expr), case: index, parts)), span) }
         case .construction(let written):
             let built = concrete(written)
@@ -656,6 +676,15 @@ extension FunctionBuilder {
                 }
             }
             let call = Call(callee: id, arguments: operands)
+            // A call that fixes an abstract error set as empty gives the value alone (§9).
+            if let parts = properties.result(header.result), parts.error == types.neverType, type(of: expr) == parts.ok {
+                let local = temporary(header.result, span)
+                emit(.call(call, destination: .local(local)), span)
+                if let destination, parts.ok != types.unitType {
+                    emit(.assign(destination, .reinterpret(consumption(.local(local)), parts.ok)), span)
+                }
+                return
+            }
             if header.returnsNever {
                 emit(.call(call, destination: nil), span)
                 cut(.unreachable, span)

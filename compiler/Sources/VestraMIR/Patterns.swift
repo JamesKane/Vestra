@@ -134,12 +134,25 @@ extension FunctionBuilder {
             for field in fields { try test(field.pattern, place.appending(.field(try fieldIndex(field.name, type, span))), else: fail) }
         case .tuple(let elements):
             for (i, sub) in elements.enumerated() { try test(sub, place.appending(.tupleElement(i)), else: fail) }
+        case .typedMember(let path, _, let sub):
+            // `T(p)` takes an error of the member type `T` (§9).
+            if let found = member(of: type, named: path) {
+                if case .errorSet = types[type] {
+                    try testCase(found, place, else: fail, span)
+                    try test(sub, place.appending(.payload(case: found, field: 0)), else: fail)
+                } else {
+                    try test(sub, place, else: fail)
+                }
+            } else {
+                terminate(.goto(fail))
+                current = newBlock(span)
+            }
         default:
             throw Unlowered(span: span, what: "this pattern")
         }
     }
 
-    private mutating func testCase(_ index: Int, _ place: MIRPlace, else fail: BlockID, _ span: SourceSpan) throws {
+    mutating func testCase(_ index: Int, _ place: MIRPlace, else fail: BlockID, _ span: SourceSpan) throws {
         let type = properties.type(of: place, in: f)
         guard let cases = properties.cases(of: type) else { throw Unlowered(span: span, what: "this pattern") }
         if cases.count == 1 { return }
@@ -148,6 +161,17 @@ extension FunctionBuilder {
         let next = newBlock(span)
         terminate(.switchInt(.copy(.local(tag)), [(properties.tags(of: type)[index], next)], otherwise: fail))
         current = next
+    }
+
+    /// The member of an error set that a name picks out.
+    private func member(of type: TypeID, named path: DottedName) -> Int? {
+        properties.members(type).firstIndex {
+            switch types[$0] {
+            case .nominal(let sym, _): return symbols.name(of: sym) == path.parts.last
+            case .primitive(let p): return p.rawValue == path.parts.last
+            default: return false
+            }
+        }
     }
 
     private func fieldIndex(_ name: String, _ type: TypeID, _ span: SourceSpan) throws -> Int {
@@ -239,6 +263,14 @@ extension FunctionBuilder {
             }
         case .tuple(let elements):
             for (i, sub) in elements.enumerated() { try bind(sub, place.appending(.tupleElement(i)), mode, shared: &shared) }
+        case .typedMember(let path, _, let sub):
+            guard let found = member(of: type, named: path) else { return }
+            if case .errorSet = types[type] {
+                if ends { emit(.dissolve(place), span) }
+                try bind(sub, place.appending(.payload(case: found, field: 0)), mode, shared: &shared)
+            } else {
+                try bind(sub, place, mode, shared: &shared)
+            }
         case .ident, .letBinding:
             if mode == .owned { discard(place, span) }
         default:

@@ -1,0 +1,197 @@
+// stdout: 104
+// stdout: 9
+// stdout: 100
+// stdout: 7
+// stdout: 101
+// stdout: 91
+// stdout: 90
+// stdout: 777
+// stdout: 100
+// stdout: 50
+// stdout: 101
+// stdout: 90
+// stdout: 90
+// stdout: 778
+// stdout: 3
+// stdout: 3
+// stdout: 1005
+// stdout: 2000
+// stdout: 3007
+// stdout: 779
+// stdout: 6
+// stdout: 0
+// stdout: 10
+// stdout: 9
+// stdout: 8
+// stdout: 780
+// stdout: 9
+// stdout: 781
+// stdout: 11
+// stdout: 1
+// stdout: 782
+// stdout: 8
+// stdout: 6
+// stdout: 22
+// stdout: 21
+// stdout: 23
+// stdout: 20
+module errors
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+struct Noisy {
+    let n: Int
+    deinit { line(self.n) }
+}
+
+struct NotFound { let code: Int }
+struct Denied { let who: Noisy }
+
+enum DbError {
+    case timeout
+    case busy(Int)
+}
+
+func find(_ n: Int) throws(NotFound) -> Int {
+    if n == 0 { throw NotFound(code: 7) }
+    n * 2
+}
+
+func open(_ n: Int) throws(NotFound | Denied) -> Int {
+    let guard = Noisy(n: 100 + n)
+    if n == 1 { throw Denied(who: Noisy(n: 90)) }
+    let v = try find(n)
+    return v + 1
+}
+
+func query(_ n: Int) throws(DbError) -> Noisy {
+    if n == 0 { throw .timeout }
+    if n == 1 { throw .busy(5) }
+    Noisy(n: n)
+}
+
+func check(_ n: Int) throws(NotFound) {
+    _ = try find(n)
+    line(11)
+}
+
+func attempt(_ n: Int) {
+    do {
+        line(try open(n))
+    } catch NotFound(let e) {
+        line(e.code)
+    } catch Denied(let d) {
+        line(d.who.n + 1)
+    }
+}
+
+func rethrow(_ n: Int) throws(Denied) -> Int {
+    do {
+        return try open(n)
+    } catch NotFound(_) {
+        return 50
+    } catch let e {
+        throw e
+    }
+}
+
+func both(_ n: Int) throws(NotFound | DbError) -> Int {
+    if n < 5 { return (try query(n)).n }
+    try find(0)
+}
+
+func sort(_ n: Int) -> Int {
+    do {
+        return try both(n)
+    } catch DbError(.busy(let k)) {
+        return 1000 + k
+    } catch DbError(.timeout) {
+        return 2000
+    } catch let e {
+        match e {
+        case NotFound(let f): return 3000 + f.code
+        case DbError(_): return 4000
+        }
+    }
+}
+
+// The temporaries a `defer` still views when a `throw` leaves the block (§5.5).
+struct Cell {
+    let n: Int
+    deinit { line(self.n) }
+}
+
+func read(_ c: Cell) throws(NotFound) -> Int {
+    match Cell(n: c.n + 1) {
+    case let held: {
+        defer { line(held.n + 1) }
+        if c.n > 0 { throw NotFound(code: c.n) }
+        line(0)
+    }
+    }
+    c.n
+}
+
+func generic[T: Primitive, throws E](_ r: sink Result[T, E]) throws(E) -> T {
+    try r
+}
+
+func main() {
+    attempt(4)
+    attempt(0)
+    attempt(1)
+    line(777)
+    match rethrow(0) {
+    case .ok(let v): line(v)
+    case .err(_): line(1)
+    }
+    match rethrow(1) {
+    case .ok(let v): line(v)
+    case .err(let d): line(d.who.n)
+    }
+    line(778)
+    line(sort(3))
+    line(sort(1))
+    line(sort(0))
+    line(sort(9))
+    line(779)
+    let a = try? find(3)
+    line(a ?? 0)
+    let b = try? find(0)
+    line(b ?? 0)
+    line(try! find(5))
+    if let q = try? query(8) { line(q.n + 1) }
+    line(780)
+    _ = try? query(9)
+    line(781)
+    match check(1) {
+    case .ok: line(1)
+    case .err(let e): line(e.code)
+    }
+    line(782)
+    match generic(find(4)) {
+    case .ok(let v): line(v)
+    case .err(let e): line(e.code)
+    }
+    line(generic(Result[Int, Never].ok(6)))
+    match read(Cell(n: 20)) {
+    case .ok(let v): line(v)
+    case .err(let e): line(e.code + 3)
+    }
+}

@@ -251,7 +251,11 @@ public final class MIRLowering {
             guard case .func(let f) = program.symbols[symbol] else {
                 return MIRFunction(symbolName: "?", convention: .vestra, result: unit, span: span)
             }
-            let result = concrete(f.returnType, arguments)
+            var result = concrete(f.returnType, arguments)
+            if let thrown = f.throwsType {
+                let error = program.types.errorSet([concrete(thrown, arguments)]) ?? program.types.neverType
+                result = program.types.intern(.nominal(program.symbols.resultSym, [.type(result), .type(error)]))
+            }
             let external = f.attributes.first { $0.name == "extern" }
             let linkName = f.attributes.first { $0.name == "symbol" }.flatMap { string(of: $0, in: f.declFileID) }
             var header = MIRFunction(
@@ -350,7 +354,6 @@ public final class MIRLowering {
         if !program.rules.substituteRow(f.capabilities, with: arguments).allSatisfy({ isErased($0.cap) }) {
             throw Unlowered(span: f.span, what: "capabilities that are passed")
         }
-        if f.throwsType != nil { throw Unlowered(span: f.span, what: "`throws`") }
         if out.functions[id].convention == .c {
             for parameter in out.functions[id].parameters {
                 try requireScalar(out.functions[id].locals[parameter.local].type.type, f.span)

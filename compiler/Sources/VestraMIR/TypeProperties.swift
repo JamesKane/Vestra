@@ -78,10 +78,39 @@ public final class TypeProperties {
         return (found.size + align - 1) / align * align
     }
 
+    /// The members of an error set, in the order of their tags: that of their
+    /// qualified names (§9.6). `Never` has none, and any other type is one.
+    public func members(_ type: TypeID) -> [TypeID] {
+        if case .errorSet(let members) = types[type] {
+            return members.map { (qualified($0), $0) }.sorted { $0 < $1 }.map(\.1)
+        }
+        return type == types.neverType ? [] : [type]
+    }
+
+    private func qualified(_ type: TypeID) -> String {
+        var module = ""
+        if case .nominal(let sym, _) = types[type] {
+            switch symbols[sym] {
+            case .struct(let s): module = symbols[s.declModuleID].fullName
+            case .enum(let e): module = symbols[e.declModuleID].fullName
+            default: break
+            }
+        }
+        return "\(module).\(types.format(type, symbols: symbols))"
+    }
+
+    /// The two sides of a `Result`.
+    public func result(_ type: TypeID) -> (ok: TypeID, error: TypeID)? {
+        guard case .nominal(let sym, let args) = types[type], sym == symbols.resultSym, args.count == 2,
+              case .type(let ok) = args[0], case .type(let error) = args[1] else { return nil }
+        return (ok, error)
+    }
+
     /// The payload types of each case, or `nil` where the type is not an enum.
     public func cases(of type: TypeID) -> [[TypeID]]? {
         // An Optional is the two cases `nil` and some (§9).
         if case .optional(let inner) = types[type] { return [[], [inner]] }
+        if case .errorSet = types[type] { return members(type).map { [$0] } }
         guard case .nominal(let sym, let args) = types[type], case .enum(let e) = symbols[sym] else { return nil }
         let subst = program.rules.buildSubstitution(params: e.genericParams, args: args)
         return e.cases.map { c in c.payloads.map { program.rules.substitute($0.type, with: subst) } }
@@ -90,6 +119,7 @@ public final class TypeProperties {
     /// The tag of each case: its raw value, or its index (§9.6).
     public func tags(of type: TypeID) -> [UInt64] {
         if case .optional = types[type] { return [0, 1] }
+        if case .errorSet = types[type] { return members(type).indices.map { UInt64($0) } }
         guard case .nominal(let sym, _) = types[type], case .enum(let e) = symbols[sym] else { return [] }
         return e.cases.enumerated().map { index, c in
             if e.rawType != nil, case .int(let value)? = c.rawValue { return UInt64(bitPattern: Int64(value)) }

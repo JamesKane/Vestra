@@ -383,6 +383,7 @@ public final class CodeGenerator {
             return properties.layout.layout(of: type)!.fields.first { $0.declIndex == i }!.offset
         case .payload(let c, let i):
             if case .optional = types[type] { return properties.layout.enumShape(of: type)!.payloadOffset }
+            if case .errorSet = types[type] { return properties.layout.enumShape(of: type)!.payloadOffset }
             guard case .nominal(let sym, let args) = types[type] else { return 0 }
             return properties.layout.enumShape(of: type)!.payloadOffset
                 + properties.layout.enumCaseFields(enumSym: sym, typeArgs: args, caseIndex: c)[i].offset

@@ -210,6 +210,7 @@ public struct MIRVerifier {
         case .nominal(_, let args): return args.allSatisfy { if case .type(let t) = $0 { return isConcrete(t) }; return true }
         case .tuple(let elements): return elements.allSatisfy { isConcrete($0) }
         case .optional(let inner), .array(let inner, _): return isConcrete(inner)
+        case .errorSet(let members): return members.allSatisfy { isConcrete($0) }
         default: return true
         }
     }

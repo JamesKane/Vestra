@@ -1,0 +1,16 @@
+// trap: 11
+module traptry
+
+struct Bad {}
+
+func fails(_ n: Int) throws(Bad) -> Int {
+    if n > 0 { throw Bad() }
+    n
+}
+
+func force(_ n: Int) -> Int { try! fails(n) }
+
+func main() {
+    _ = force(0)
+    _ = force(1)
+}
