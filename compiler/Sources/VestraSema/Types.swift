@@ -234,9 +234,24 @@ public struct FnTraits: OptionSet, Hashable, Sendable {
 }
 
 /// The type of an escaping closure literal (SPEC §7.4): anonymous, holding its captures.
+/// One step from a captured variable towards the place a closure holds (§7.4).
+public enum CaptureStep: Hashable, Sendable {
+    case field(name: String, index: Int)
+    case element(Int)
+}
+
+/// What an escaping closure holds: the place its body names, `a.r` and not `a`.
+public struct ClosureCapture: Sendable {
+    public let name: String
+    public let path: [CaptureStep]
+    public let type: TypeID
+    /// The type of the variable the place is in.
+    public let rootType: TypeID
+}
+
 public struct ClosureInfo: Sendable {
     public let signature: TypeID
-    public let captures: [(name: String, type: TypeID)]
+    public let captures: [ClosureCapture]
     public let isLinear: Bool
     public let changesCaptures: Bool
 }

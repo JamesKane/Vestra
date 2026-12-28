@@ -2591,13 +2591,13 @@ private final class FnLowerCtx {
 
         cCtx.pushScope()
         // A `linear` closure owns what it captured, and must consume the `linear` part.
-        for cap in info?.captures ?? [] {
+        for cap in info?.captures ?? [] where cCtx.captureLocals[cap.name] == nil {
             guard let outer = lookupLocal(cap.name) else { continue }
             let isMutable = fn.locals[outer.rawValue].isMutable
             let kind: LocalKind = info?.isLinear == true
                 ? .local
-                : .closureCapture(outerName: cap.name, isMutable: isMutable, outerType: cap.type)
-            let local = cCtx.declareLocal(name: cap.name, type: cap.type, isMutable: isMutable, kind: kind, span: span)
+                : .closureCapture(outerName: cap.name, isMutable: isMutable, outerType: cap.rootType)
+            let local = cCtx.declareLocal(name: cap.name, type: cap.rootType, isMutable: isMutable, kind: kind, span: span)
             cCtx.emit(.initPlace(Place(root: local), value: .constant("capture"), isNilInit: false, span: span))
             cCtx.captureLocals[cap.name] = local
         }
@@ -2647,10 +2647,16 @@ private final class FnLowerCtx {
         // The captures of an escaping closure are copied or moved in where it is written.
         for cap in info?.captures ?? [] {
             guard let outer = lookupLocal(cap.name) else { continue }
+            let place = Place(root: outer, projections: cap.path.map { step in
+                switch step {
+                case .field(let name, let index): return .field(name: name, index: index)
+                case .element(let index): return .constIndex(index)
+                }
+            })
             if builder.isImplicitlyCopyable(cap.type, typeParamBounds: typeParamBounds) {
-                emit(.copyPlace(Place(root: outer), explicit: false, dest: nil, span: span))
+                emit(.copyPlace(place, explicit: false, dest: nil, span: span))
             } else {
-                emit(.movePlace(Place(root: outer), dest: nil, span: span))
+                emit(.movePlace(place, dest: nil, span: span))
             }
         }
 
@@ -2665,7 +2671,10 @@ private final class FnLowerCtx {
                 }
             }
         }
-        for cap in closureFn.locals where !isOnce && (info != nil || movedByBody.contains(cap.id)) {
+        for cap in info?.captures ?? [] where !isOnce && builder.isLinearType(cap.type, typeParamBounds: typeParamBounds) {
+            builder.diagnostics.error(.linearNotConsumed, "closure cannot capture `linear` value `\(cap.name)` (§5.5)", at: span)
+        }
+        for cap in closureFn.locals where !isOnce && info == nil && movedByBody.contains(cap.id) {
             if case .closureCapture(let oName, _, let oTy) = cap.kind,
                builder.isLinearType(oTy, typeParamBounds: typeParamBounds)
             {

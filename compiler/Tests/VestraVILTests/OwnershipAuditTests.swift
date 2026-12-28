@@ -582,3 +582,14 @@ extension OwnershipAuditTests {
         #expect(accepted(gone + "v = nil\n v.put(Span.of(y)) }"))
     }
 }
+
+extension OwnershipAuditTests {
+    @Test("An escaping closure captures the place its body names (§7.4)")
+    func escapingCapturedPlace() {
+        let base = "struct P { var u: U\n var w: U }\nfunc see(_ u: U) {}\nfunc keep[F: () -> Unit](_ f: sink F) { f() }\n"
+        #expect(accepted(base + "func f(_ p: sink P) { keep({ see(p.u) })\n eatU(p.w) }"))
+        #expect(!accepted(base + "func f(_ p: sink P) { keep({ see(p.u) })\n see(p.u) }"))
+        #expect(!accepted(base + "func f(_ p: P) { keep({ see(p.u) }) }"))
+        #expect(!accepted("func keep[F: () -> Unit](_ f: sink F) { f() }\nfunc see(_ u: U) {}\nfunc f(_ i: Int) { var a: [2]U = [U(n: 1), U(n: 2)]\n keep({ see(a[i]) })\n see(a[0]) }"))
+    }
+}

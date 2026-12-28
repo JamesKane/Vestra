@@ -359,6 +359,7 @@ extension TypeChecker {
             let savedBrandScope = genericScope
             for skolem in freshSkolems { genericScope[symbols.name(of: skolem)] = skolem }
             captureStack.append([:])
+            captureUses.append([:])
             mutatedCaptureStack.append([:])
             movedCaptureStack.append([])
             scopeDepthAtClosure.append(scopes.count)
@@ -495,6 +496,18 @@ extension TypeChecker {
             let captures = captureStack.popLast() ?? [:]
             let mutatedCaptures = mutatedCaptureStack.popLast() ?? [:]
             let movedCaptures = movedCaptureStack.popLast() ?? []
+            // What the closure holds: a lent one borrows, as its accesses say, and a
+            // `linear` one owns whole variables, whose other parts it must consume.
+            let uses = captureUses.popLast() ?? [:]
+            let places = captures.sorted(by: { $0.key < $1.key }).flatMap { name, info in
+                capturedPlaces(name, rootType: info.type, uses: uses[name] ?? [], isWhole: expectedTraits.contains(.linear))
+                    .map { (capture: $0, span: info.span) }
+            }
+            /// What is judged of the closure: its places if it escapes, and else
+            /// the variables it borrows.
+            let held: [(name: String, type: TypeID, span: SourceSpan)] = isEscaping
+                ? places.map { ($0.capture.name, $0.capture.type, $0.span) }
+                : captures.sorted(by: { $0.key < $1.key }).map { ($0.key, $0.value.type, $0.value.span) }
             activeSkolems = savedSkolems
             genericScope = savedBrandScope
 
@@ -516,7 +529,8 @@ extension TypeChecker {
                 // must be `Shareable`. What it moves in, or borrows `inout`, must be
                 // `Sendable`. Only a `linear` closure may change a capture (§7.3).
                 let isOnce = expectedTraits.contains(.linear)
-                for (capName, capInfo) in captures {
+                for capInfo in held {
+                    let capName = capInfo.name
                     let isBorrowedRead = isExpectedNonescaping
                         && !(isOnce && (mutatedCaptures[capName] != nil || movedCaptures.contains(capName)))
                     if isBorrowedRead && !rules.isShareable(capInfo.type, bounds: typeParamBounds) {
@@ -547,7 +561,8 @@ extension TypeChecker {
             // A `@shareable` closure is read by many at once: every capture is
             // `Shareable`, and its body changes none (§7.3).
             if isExpectedShareable {
-                for (capName, capInfo) in captures where !rules.isShareable(capInfo.type, bounds: typeParamBounds) {
+                for capInfo in held where !rules.isShareable(capInfo.type, bounds: typeParamBounds) {
+                    let capName = capInfo.name
                     diagnostics.error(
                         .notShareable,
                         "`@shareable` closure captures `\(capName)`, whose type `\(types.format(capInfo.type, symbols: symbols))` is not `Shareable`",
@@ -576,8 +591,8 @@ extension TypeChecker {
             }
 
             let isLinear = expectedTraits.contains(.linear)
-            for (name, info) in captures.sorted(by: { $0.key < $1.key }) where !rules.conforms(info.type, to: symbols.escapableProtoSym, typeParamBounds: typeParamBounds) {
-                diagnostics.error(.viewEscapes, "an escaping closure cannot capture `\(name)`, which is `nonescaping` (§7.4)", at: info.span)
+            for info in held where !rules.conforms(info.type, to: symbols.escapableProtoSym, typeParamBounds: typeParamBounds) {
+                diagnostics.error(.viewEscapes, "an escaping closure cannot capture `\(info.name)`, which is `nonescaping` (§7.4)", at: info.span)
             }
             if !isLinear {
                 for (name, mutSpan) in mutatedCaptures.sorted(by: { $0.key < $1.key }) {
@@ -597,7 +612,7 @@ extension TypeChecker {
             }
             return types.closure(ClosureInfo(
                 signature: signature,
-                captures: captures.sorted(by: { $0.key < $1.key }).map { (name: $0.key, type: $0.value.type) },
+                captures: places.map(\.capture),
                 isLinear: isLinear,
                 changesCaptures: !mutatedCaptures.isEmpty
             ))
@@ -902,6 +917,14 @@ extension TypeChecker {
         }
 
         let memberTy = lookupMember(on: baseTy, name: name, exprID: exprID, at: span)
+        if !isOptionalChain && calleeFuncSymbol[exprID] == nil {
+            if case .nominal(let sym, _) = types[baseTy], case .struct(let s) = symbols[sym],
+               let index = s.fields.firstIndex(where: { $0.name == name }) {
+                noteFieldChain(exprID, of: baseExpr, .field(name: name, index: index), type: memberTy)
+            } else if case .tuple = types[baseTy], let index = Int(name) {
+                noteFieldChain(exprID, of: baseExpr, .field(name: name, index: index), type: memberTy)
+            }
+        }
         return isOptionalChain ? types.optional(memberTy) : memberTy
     }
 

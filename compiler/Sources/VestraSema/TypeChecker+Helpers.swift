@@ -460,6 +460,36 @@ extension TypeChecker {
         }
     }
 
+    /// `expr` is the part `step` of `base`, which may be part of a named variable.
+    func noteFieldChain(_ expr: ExprID, of base: ExprID, _ step: CaptureStep, type: TypeID) {
+        let node = currentAST.arena[base]
+        var chain: (root: SourceSpan, path: [CaptureStep])
+        if case .ident = node.kind {
+            chain = (node.span, [step])
+        } else if let outer = fieldChains[currentFile]?[base] {
+            chain = (outer.root, outer.path + [step])
+        } else {
+            return
+        }
+        fieldChains[currentFile, default: [:]][expr] = chain
+        namedPlaces[chain.root] = (chain.path, type)
+    }
+
+    /// The places of `name` that an escaping closure holds: each that its body
+    /// names, unless it names one they are in (§7.4).
+    func capturedPlaces(_ name: String, rootType: TypeID, uses: Set<SourceSpan>, isWhole: Bool) -> [ClosureCapture] {
+        let whole = [ClosureCapture(name: name, path: [], type: rootType, rootType: rootType)]
+        if isWhole || uses.isEmpty { return whole }
+        var places: [ClosureCapture] = []
+        for use in uses.sorted(by: { $0.start < $1.start }) {
+            guard let named = namedPlaces[use] else { return whole }
+            if places.contains(where: { named.path.starts(with: $0.path) }) { continue }
+            places.removeAll { $0.path.starts(with: named.path) }
+            places.append(ClosureCapture(name: name, path: named.path, type: named.type, rootType: rootType))
+        }
+        return places
+    }
+
     func lookupLocal(_ name: String, at span: SourceSpan? = nil) -> (type: TypeID, isMutable: Bool, isOwned: Bool)? {
         for idx in stride(from: scopes.count - 1, through: 0, by: -1) {
             if let entry = scopes[idx][name] {
@@ -470,6 +500,7 @@ extension TypeChecker {
                     for cIdx in 0..<captureStack.count {
                         if idx < scopeDepthAtClosure[cIdx] {
                             captureStack[cIdx][name] = (entry.type, span)
+                            captureUses[cIdx][name, default: []].insert(span)
                         }
                     }
                 }

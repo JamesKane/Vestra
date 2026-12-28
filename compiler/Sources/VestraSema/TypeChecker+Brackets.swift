@@ -159,6 +159,11 @@ extension TypeChecker {
             if let n = count.asInt, args.count == 1, case .arg(let index) = args[0].kind {
                 checkConstantIndex(index.expr, of: n)
             }
+            // Only a literal names one element before the body runs (§7.4).
+            if args.count == 1, case .arg(let index) = args[0].kind,
+               case .intLiteral(let raw) = currentAST.arena[index.expr].kind, let at = Int(raw) {
+                noteFieldChain(exprID, of: baseExpr, .element(at), type: elem)
+            }
             return elem
         case .nominal(let sym, let typeArgs) where sym == symbols.spanSym || sym == symbols.mutSpanSym:
             if case .type(let elem) = typeArgs.first { return elem }

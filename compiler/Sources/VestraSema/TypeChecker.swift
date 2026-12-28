@@ -123,6 +123,12 @@ public final class TypeChecker {
     var activeSkolems: Set<SymbolID> = []
     var protocolAssocScope: [String: (protocolSym: SymbolID, selfType: TypeID)] = [:]
     var captureStack: [[String: (type: TypeID, span: SourceSpan)]] = []
+    /// Where each capture is named, for each closure being checked.
+    var captureUses: [[String: Set<SourceSpan>]] = []
+    /// The chains of fields and constant elements that start at a name.
+    var fieldChains: [FileID: [ExprID: (root: SourceSpan, path: [CaptureStep])]] = [:]
+    /// The longest such chain from the name written at each span.
+    var namedPlaces: [SourceSpan: (path: [CaptureStep], type: TypeID)] = [:]
     var mutatedCaptureStack: [[String: SourceSpan]] = []
     var scopeDepthAtClosure: [Int] = []
     /// What the `try`s of the innermost `do` propagate; `nil` outside a `do`.
