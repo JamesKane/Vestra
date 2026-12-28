@@ -91,7 +91,8 @@ Attributes on suspending functions: `noinline` (one frame per instance); `"disab
 
 **Checked mechanically**, in every build, by the compiler itself (`VestraLLVM/Gates.swift`); a failure is an internal error and nothing is written:
 - the assembly, made from a copy of the module, is read: a suspending function calls only suspending functions, `__vestra_on_worker` and `__vestra_pause`, calls through a register no more often than it calls a suspending function value, and never realigns `sp`;
-- suspending IR holds no address of thread-local storage and no lifetime marker;
+- suspending IR holds no address of thread-local storage, and nothing ends the lifetime of the pinned block (§13); its assembly holds no thread-local relocation or register;
+- every suspending frame is at least the size of its pinned block;
 - in every function, no load or store at a constant offset goes past its stack slot.
 
 ## 5. Frame sizes, needs, budgets, recursion
@@ -102,7 +103,7 @@ The `prologepilog` analysis remark, enabled once (`LLVMParseCommandLineOptions` 
 
 ### 5.2 Locals that must count
 
-§12.7 counts variables live across a suspending call even if an optimizer could remove them. The invariant that guarantees it: **no lifetime markers and no SROA/mem2reg on suspending functions**, so every alloca stays whole and uncoloured in the reported frame. A test checks it. Any later IR pipeline must keep it. The release pipeline does, by marking every suspending function `optnone` and `noinline`, and listing them in `llvm.compiler.used` so that none is dropped before its frame is read.
+§12.7 counts variables live across a suspending call even if an optimizer could remove them. A build that runs no pipeline keeps every local in a slot of its own, with no lifetime markers and no IR pass. An optimized build keeps what is live across a suspension in one block that no pass may split, promote or colour (§13); the rest is not counted, and may be removed or share room. Which is which is decided from MIR, not by the optimizer. Stack safety does not rest on either: the frame is read from the code that was generated. Suspending functions are `noinline` and are listed in `llvm.compiler.used`, so that none is dropped before its frame is read.
 
 ### 5.3 Summaries
 
@@ -215,13 +216,15 @@ SPEC.md §12.7 is the authority. Where it differs from the sections above:
 - `@interrupt` on a fiber: aarch64 and riscv64 enter on the current `sp`; a kernel arranges `SP_EL1` or an `mscratch` trampoline (§12.7 obligation 4). The compiler adds nothing.
 - Dynamic linking (need of opaque and replaceable callees, record fields for reserve and factor) is out of scope. The budget path already matches what those need.
 
-## 13. Optimizing suspending frames (proposed, not built)
+## 13. Optimizing suspending frames (built 2026-12-28)
 
-Suspending functions are not optimized (§5.2), so they are slow and their frames large (docs/09 §9.12). The proposal, in order:
+Only where an LLVM pipeline runs (`--release`, `-O1` and above, `optimize`). Frames were large mostly because of statement temporaries and a pack for every worker call; variables live across a pause are a small part.
 
-1. **Classify in MIR** which values are live across a suspension (`pause` or a suspending call). Only those must stay counted in the frame (§12.7).
-2. **A pinned frame block:** put those values in one block of the frame that no pass may split, promote or colour.
-3. **Pass packs by value:** build a thunk's `pack` so that handing it over does not take the address of the caller's locals, which would keep them all in memory.
-4. **A curated pass pipeline** on suspending functions, function passes only, in place of `optnone`. Nothing may inline an ordinary call into one, move a thread-local address across a switch, or add a call (the checks of §4 stay as the guard).
+1. **Classes, from MIR** (`VestraMIR/FrameStorage.swift`). Class A is what is live after a `pause` or a suspending call, without its destination. A local whose address is held (`&`, a view, a `dyn`, a closure's capture, an argument by pointer) is taken to live as long as the function, since MIR has no scope ends: it is class A if it may have been accessed before a suspension or by it. The rest is class B. This can count more than §12.7's liveness. It can also count less for a temporary that §12.7 keeps until the end of its statement but that is not read after the pause; in a debug build every local counts.
+2. **Markers.** A class B local whose address is not held, and that is written whole before it is read, has `llvm.lifetime.start` and `end` around the statements that need it. A `@bits` or union aggregate is not a whole write.
+3. **The pinned block.** Class A is one alloca with offsets the compiler fixes (one aligned above 16 has its own). Its address goes to empty inline assembly, so it escapes: it is never split or promoted, and without markers it is never coloured.
+4. **Packs.** A function has one pack for all its thunks, and a panic thunk has none. A class B scalar or address whose address is not held goes by value: the thunk has a slot of its own for it, and writes the result back through the pack.
+5. **Passes.** Suspending functions are `optnone` while `default<O2>` runs. Then the attribute is removed, `sroa,early-cse,instcombine,simplifycfg,gvn,dse,adce` run on each by itself, and code generation optimizes it. No inliner, interprocedural pass, loop idiom or vectorizer runs on them. `noinline`, `no-builtins`, `disable-tail-calls`, `nooutline` and `noredzone` stay.
+6. **Copies.** SROA rewrites `llvm.memcpy.inline` as `llvm.memcpy`, which may become a call. Afterwards each copy or fill of constant length in a suspending function is put back to the inline intrinsic. The assembly check of §4 is what found this.
 
-Estimate: 3 to 4 weeks, moderate risk.
+**Limits.** Aggregates passed by pointer (most temporaries of a call that takes a struct or array) still have a slot each for the whole function; scope ends in MIR would let them share. Backend tail duplication of a block with a call through a value would make the §4 count of such calls fail the build (it has not happened).

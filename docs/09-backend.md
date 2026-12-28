@@ -18,7 +18,7 @@ The cost is two lowerings that can disagree about evaluation order, temporary li
 - `VestraLLVM` depends on `VestraMIR` instead of `VestraVIL`. No LLVM type leaves it.
 - A construct that lowering does not handle yet is a diagnostic `[unimplemented]`, never wrong code.
 
-**Optimization.** A debug build runs no LLVM IR pass. A release build runs `default<O2>`; `-O0` to `-O3` and `-Oz`, or the profile's `optimize`, choose another (LLVM 23 has no `default<Oz>`: `-Oz` is `O2` with `optsize`, and `optsize` is left off without an operating system, where it can make LLVM call a C function the program may not name). A suspending function is `noinline` in every build and `optnone` in one that runs a pipeline (docs/10 §5.2). Its frame, and with it the stack a budget must cover, is **not** the same in debug and release: a debug build compiles it with the default code generator, and `optnone` selects the unoptimized one. A build for no operating system, and `@nofp` code, is `no-builtins`. `--emit-llvm`, `--emit-asm`, `--emit-bitcode` and `--emit-object` write what the backend makes.
+**Optimization.** A debug build runs no LLVM IR pass. A release build runs `default<O2>`; `-O0` to `-O3` and `-Oz`, or the profile's `optimize`, choose another (LLVM 23 has no `default<Oz>`: `-Oz` is `O2` with `optsize`, and `optsize` is left off without an operating system, where it can make LLVM call a C function the program may not name). A suspending function is `noinline` in every build. Where a pipeline runs it is `optnone` during it and then has a few passes of its own (docs/10 §13). Its frame, and with it the stack a budget must cover, is **not** the same in debug and release. A build for no operating system, and `@nofp` code, is `no-builtins`. `--emit-llvm`, `--emit-asm`, `--emit-bitcode` and `--emit-object` write what the backend makes.
 
 ## 9.2 Monomorphization (§7.2)
 
@@ -443,7 +443,7 @@ Built and covered by run tests (debug and release): steps 0 to 6 above, lane-wis
 
 What remains:
 
-- **Stack budgets in release.** Suspending functions are not optimized, so a release build needs about the stack a debug build does, or somewhat more: `conformance/effects` F2 needs 544 bytes where its budget is 512, and R5's accepted variant 448 where 256 is written. The run tests give these a `stack-factor` of 4. Optimizing suspending frames needs a design that keeps §5.2 of docs/10 true (docs/10 §13).
+- **Stack budgets in debug.** Release builds optimize suspending functions (docs/10 §13), and `conformance/effects` F1–F8 and R5's accepted variant build with the budgets as written (`stack-factor` 1). On `aarch64-macos`, `FakeDb.user` and `FakeHttp.posts` of F2 need 272 bytes each, 336 through `user`'s adapter, of 512; R5's `Disk.save` needs exactly its 256. A debug build still needs a factor: F2's need 544 and 592 bytes, R5's 448. `RunTests/effects` gives 4 to the debug profile only.
 - **Targets.** Linux programs have not been run, and linking them needs `zig`: the specification names no linker or C library for them. `riscv64-linux`, Windows, `arm` and `wasm32` are not built. `x86_64` without a system has no boot test.
 - **`c-library` images** (§13) are not built.
 - **`@interrupt` entered by the hardware** works on `riscv64` only, and is refused elsewhere, as §12.3 allows.
