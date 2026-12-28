@@ -86,6 +86,33 @@ func line(_ label: Str, _ n: Int) {
 
 struct Big { var words: [32]Int }
 
+@noinit @repr(align(16)) static STACK: [1024]UInt64
+static TURNS: Atomic[Int] = Atomic(0)
+
+/// Says which turn this is, and hands the core back between them.
+func bounce() using Suspend {
+    for turn in 1..<4 {
+        _ = TURNS.fetchAdd(turn)
+        Fiber.pause()
+    }
+}
+
+/// Runs a fiber to its end, and writes what was seen after each switch back.
+func pingPong() -> Int {
+    var seen = 0
+    let body = { bounce() }
+    if stackSize(of: body) > 8192 { return 0 }
+    // Safety: the stack is `stackSize` bytes, and this is its only use.
+    with RawMemory {
+        var next: Fiber? = Fiber.start(addr(STACK[0]).cast[UInt8](), body)
+        while let fiber = sink next.take() {
+            seen = seen * 10 + TURNS.load()
+            next = fiber.resume()
+        }
+    }
+    seen * 10 + TURNS.load()
+}
+
 static TABLE: [4]Int = [3, 5, 7, 11]
 static HITS: Atomic[Int] = Atomic(40)
 static GREETING: StrConst = "hello from Vestra"
@@ -119,6 +146,7 @@ func total(_ big: Big) -> Int {
     }
     // What C and Vestra pass each other, checked on both sides.
     line("cabi", checks.wrong())
+    line("fiber", pingPong())
     var i = 4
     line("bounds", i)
     i = TABLE[i]

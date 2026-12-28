@@ -138,7 +138,7 @@ MACHINES = {
     "aarch64": ["qemu-system-aarch64", "-machine", "virt", "-cpu", "cortex-a72"],
     "riscv64": ["qemu-system-riscv64", "-machine", "virt", "-bios", "none"],
 }
-BOOTED = ["hello from Vestra", "table 26", "atomic 82", "copy 64162", "page 4096", "cabi 0", "bounds 4", "panic boot/boot.vst"]
+BOOTED = ["hello from Vestra", "table 26", "atomic 82", "copy 64162", "page 4096", "cabi 0", "fiber 1366", "bounds 4", "panic boot/boot.vst"]
 
 
 # What C is compiled with for each target without a system.
