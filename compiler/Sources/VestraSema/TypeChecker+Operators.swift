@@ -156,6 +156,61 @@ extension TypeChecker {
         return type
     }
 
+    /// Whether `src` is `dst` as it is stored, with no conversion. A literal has
+    /// yet to take its type, so it is that of any type it can take. With
+    /// `anyCount`, a count still named by a parameter matches any other.
+    func isSameType(_ src: TypeID, _ dst: TypeID, anyCount: Bool = true) -> Bool {
+        func isSameType(_ a: TypeID, _ b: TypeID) -> Bool { self.isSameType(a, b, anyCount: anyCount) }
+        if src == dst || src == types.errorType || dst == types.errorType || src == types.neverType {
+            return true
+        }
+        if src == types.intLiteralType { return types.isInteger(dst) }
+        if src == types.floatLiteralType { return types.isFloat(dst) }
+        if src == types.strConstType { return dst == types.strType }
+        func sameErrors(_ a: [TypeID], _ b: [TypeID]) -> Bool { Set(a) == Set(b) }
+        func sameCount(_ a: ConstArgValue, _ b: ConstArgValue) -> Bool {
+            if anyCount, case .param = a { return true }
+            if anyCount, case .param = b { return true }
+            return a == b
+        }
+        switch (types[src], types[dst]) {
+        case (.optional(let a), .optional(let b)):
+            return a == types.errorType || isSameType(a, b)
+        case (.array(let a, let m), .array(let b, let n)):
+            return sameCount(m, n) && isSameType(a, b)
+        case (.tuple(let a), .tuple(let b)):
+            return a.count == b.count && zip(a, b).allSatisfy { isSameType($0, $1) }
+        case (.errorSet(let a), .errorSet(let b)):
+            return sameErrors(a, b)
+        case (.nominal(let s, let a), .nominal(let t, let b)):
+            return s == t && a.count == b.count && zip(a, b).allSatisfy { x, y in
+                switch (x, y) {
+                case (.type(let from), .type(let to)): return isSameType(from, to)
+                case (.const(let m), .const(let n)): return sameCount(m, n)
+                case (.errors(let m), .errors(let n)): return sameErrors(m, n)
+                default: return x == y
+                }
+            }
+        case (.function(let t1, let np1, let ne1, _, let p1, let row1, let th1, let r1),
+              .function(let t2, let np2, let ne2, _, let p2, let row2, let th2, let r2)):
+            return t1 == t2 && np1 == np2 && ne1 == ne2 && row1 == row2
+                && sameErrors(types.errorMembers(th1), types.errorMembers(th2))
+                && p1.count == p2.count && zip(p1, p2).allSatisfy { $0.mode == $1.mode && isSameType($0.type, $1.type) }
+                && isSameType(r1, r2)
+        default:
+            return false
+        }
+    }
+
+    /// What is lent `inout` can be written back, so it has exactly the parameter's
+    /// type. The exceptions change nothing about the place: `inout dyn P` is a view
+    /// formed over it (§7.3), and a `some` is filled by the type itself.
+    func isLendable(_ src: TypeID, asInout dst: TypeID) -> Bool {
+        if case .dynBound = types[dst] { return isAssignable(from: src, to: dst) }
+        if isOpenSome(dst) || holdsOpenSome(dst) { return isAssignable(from: src, to: dst) }
+        return isSameType(src, dst, anyCount: false)
+    }
+
     func isAssignable(from src: TypeID, to dst: TypeID) -> Bool {
         if src == dst || src == types.errorType || dst == types.errorType || src == types.neverType {
             return true
@@ -228,14 +283,18 @@ extension TypeChecker {
            s1 == symbols.mutSpanSym && s2 == symbols.spanSym,
            a1.count == 1 && a2.count == 1,
            case .type(let t1) = a1[0], case .type(let t2) = a2[0] {
-            return isAssignable(from: t1, to: t2)
+            return isSameType(t1, t2)
         }
         // Nominal with same symbol & compatible args
         if case .nominal(let s1, let a1) = types[src], case .nominal(let s2, let a2) = types[dst], s1 == s2 {
             if a1.count != a2.count { return false }
             return zip(a1, a2).allSatisfy { x, y in
                 switch (x, y) {
-                case (.type(let t1), .type(let t2)): return isAssignable(from: t1, to: t2)
+                case (.type(let t1), .type(let t2)):
+                    // A `Result` of one error is one of a set that holds it (§9).
+                    // Nothing else inside another type is converted.
+                    if case .errorSet = types[t2] { return isAssignable(from: t1, to: t2) }
+                    return isSameType(t1, t2)
                 case (.const(let c1), .const(let c2)):
                     if case .param = c1 { return true }
                     if case .param = c2 { return true }
@@ -306,8 +365,8 @@ extension TypeChecker {
                 if !t1.contains(.named) && (row1 != row2 || types.errorMembers(th1) != types.errorMembers(th2)) { return false }
             }
             return rowFits && throwsFits && (np1 || !np2)
-                && zip(p1, p2).allSatisfy { $0.mode == $1.mode && isAssignable(from: $0.type, to: $1.type) }
-                && isAssignable(from: r1, to: r2)
+                && zip(p1, p2).allSatisfy { $0.mode == $1.mode && isSameType($0.type, $1.type) }
+                && isSameType(r1, r2)
         }
         if case .function = types[src], let bound = functionBound(of: dst) {
             return isAssignable(from: src, to: bound)

@@ -196,4 +196,34 @@ struct DecisionAuditTests {
         let found = diagnose(program)
         #expect(found.count == 1 && found.allSatisfy { $0.contains(part) && !$0.contains("<error>") && !$0.contains("indirect") })
     }
+
+    @Test("An `inout` argument has exactly the parameter's type, since it can be written back (§5.1)", arguments: [
+        "func g(_ x: inout Int?) {}\nfunc f() { var a = 1\n g(&a) }",
+        "struct S { inout func m(x: inout Int?) {} }\nfunc f(s: sink S) { var t = s\n var a = 1\n t.m(x: &a) }",
+        "func g[T](_ t: T, _ x: inout T?) {}\nfunc f() { var a = 1\n g(2, &a) }",
+        "func g(_ x: inout [2]Int?) {}\nfunc f() { var a = [1, 2]\n g(&a) }",
+        "func g(_ x: inout (Int?, Int)) {}\nfunc f() { var a = (1, 2)\n g(&a) }",
+        "func g(_ x: inout Span[Int]) {}\nfunc f() { var a = [1, 2]\n var s = a.mutSpan()\n g(&s) }",
+        "func g(_ x: inout [4]Int) {}\nfunc f[const N: Int](_ y: inout [N]Int) { g(&y) }",
+        "func f(_ g: nonescaping (inout Int?) -> Unit) { var a = 1\n g(&a) }",
+        "func f() { var a = 1\n var s: MutSpan[Int?] = MutSpan.of(&a) }",
+        "func f() { var a = [1, 2]\n var s: MutSpan[Int?] = a.mutSpan() }",
+        "func g(_ x: inout Int) {}\nfunc f() { let k: fn(inout Int?) -> Unit = g }",
+        "func g(_ x: Int) {}\nfunc f() { let k: fn(Int?) -> Unit = g }",
+        "func take(_ h: nonescaping (inout Int) -> Unit) {}\nfunc f() { take({ x: inout Int? => x = nil }) }",
+    ])
+    func inoutIsExact(_ program: String) {
+        #expect(diagnose(program).count == 1)
+    }
+
+    @Test("An `inout` argument of the parameter's own type, a `dyn` view or a `some` is lent (§5.1, §7.3)", arguments: [
+        "func g(_ x: inout Int?) {}\nfunc f(x: inout Int?) { g(&x)\n var a: Int? = 1\n g(&a) }",
+        "protocol P { func p() }\nextension Int: P { func p() {} }\nfunc g(_ x: inout dyn P) { x.p() }\nfunc h(_ x: inout some P) {}\nfunc f() { var a = 1\n g(&a)\n h(&a) }",
+        "func g[T](_ t: T, _ x: inout T) {}\nfunc f() { var a: Int? = 1\n let b = 3\n g(2, &a)\n g(b, &a) }",
+        "func g[const K: Int](_ x: inout [K]Int) {}\nfunc f[const N: Int](_ y: inout [N]Int) { g(&y) }\nfunc h() { var a = [1, 2]\n f(&a) }",
+        "func take(_ h: nonescaping (inout Int) -> Unit) {}\nfunc f() { take({ x: inout Int => x = 1 }) }",
+    ])
+    func inoutLent(_ program: String) {
+        #expect(diagnose(program) == [])
+    }
 }

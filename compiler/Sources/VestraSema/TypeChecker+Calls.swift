@@ -346,7 +346,10 @@ extension TypeChecker {
         func rank(_ i: Int) -> Int {
             inferenceRank(args[i].expr)
         }
-        let order = args.indices.sorted { (rank($0), $0) < (rank($1), $1) }
+        // An `inout` argument says exactly what its parameter is, so it is inferred
+        // from before what may be converted.
+        func isLent(_ i: Int) -> Int { slots[i] < fnParams.count && fnParams[slots[i]].mode == .inout ? 0 : 1 }
+        let order = args.indices.sorted { (rank($0), isLent($0), $0) < (rank($1), isLent($1), $1) }
         for i in order {
             let arg = args[i]
             let slot = slots[i]
@@ -518,6 +521,10 @@ extension TypeChecker {
         }
         for (i, argTy) in argTypes.sorted(by: { $0.key < $1.key }) {
             let finalParamTy = rules.substitute(fnParams[slots[i]].type, with: inferredSubst)
+            if fnParams[slots[i]].mode == .inout, !isLendable(argTy, asInout: finalParamTy) {
+                diagnostics.error(.typeMismatch, "an `inout` argument has exactly the parameter's type: `\(types.format(argTy, symbols: symbols))` cannot be lent as `\(types.format(finalParamTy, symbols: symbols))`, which could be written back (§5.1)", at: args[i].span)
+                continue
+            }
             checkAssignable(from: argTy, to: finalParamTy, at: args[i].span)
             noteConversion(args[i].expr, from: argTy, to: finalParamTy)
             checkFunctionValueViewBounds(exprID: args[i].expr, targetType: finalParamTy, at: args[i].span)

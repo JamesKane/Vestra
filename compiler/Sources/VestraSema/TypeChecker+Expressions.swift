@@ -400,7 +400,12 @@ extension TypeChecker {
                 var mode: ParamMode = i < expectedModes.count ? expectedModes[i] : .read
                 if let head, i < head.paramTypes.count, let written = head.paramTypes[i] {
                     let writtenTy = resolveType(written)
-                    if i < expectedParamTypes.count {
+                    // What is written is what the callers pass, with no conversion.
+                    if i < expectedParamTypes.count && !typeContainsAnySymbol(pTy, in: savedOpenResults) {
+                        if !isSameType(pTy, writtenTy) {
+                            diagnostics.error(.typeMismatch, "closure parameter `\(pName)` is written `\(types.format(writtenTy, symbols: symbols))`, but the expected type has `\(types.format(pTy, symbols: symbols))`", at: currentAST.arena[written].span)
+                        }
+                    } else if i < expectedParamTypes.count {
                         checkAssignable(from: pTy, to: writtenTy, at: currentAST.arena[written].span)
                     }
                     pTy = writtenTy
