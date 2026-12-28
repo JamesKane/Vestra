@@ -10,6 +10,12 @@
 // stdout: 0
 // stdout: 1
 // stdout: 0
+// stdout: 1
+// stdout: 1
+// stdout: 7
+// stdout: 901
+// stdout: 2
+// stdout: 6
 module builtinmethods
 
 // Safety: the C library's `putchar` takes and returns an int.
@@ -48,6 +54,28 @@ func feed[T: Hash](_ a: T) -> UInt64 {
     h.finish()
 }
 func b(_ x: Bool) -> Int { if x { 1 } else { 0 } }
+struct Noisy { var n: Int }
+extension Noisy: Clone { func clone() -> Self { line(900 + self.n); Noisy(n: self.n + 1) } }
+func six() -> Int { 6 }
+func tuples() {
+    let t = (1, "ab")
+    let u = t.clone()
+    line(b(t.eq(u)))
+    line(b(feed(t) == feed(u)))
+    var h = Sum(total: 0)
+    (7, true).hash(into: &h)
+    var k = Sum(total: 0)
+    let seven = 7
+    seven.hash(into: &k)
+    true.hash(into: &k)
+    line(if h.finish() == k.finish() { 7 } else { 8 })
+    let v = (Noisy(n: 1), 3).clone()
+    let (noisy, _) = v
+    line(noisy.n)
+    let f: fn() -> Int = six
+    let g = f.clone()
+    line(g())
+}
 func main() {
     line(b(same(3, 3)))
     line(b(same("ab", "ac")))
@@ -64,4 +92,5 @@ func main() {
     line(b(a.eq(c)))
     let o: Int? = 4
     line(b(o.eq(nil)))
+    tuples()
 }
