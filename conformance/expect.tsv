@@ -145,6 +145,9 @@ A114	ways/A114.vst	reject	added	pass	type-mismatch	10	Added 2026-12-27.
 A115	ways/A115.vst	reject	added	pass	exclusivity	5.6	Added 2026-12-27.
 A116	ways/A116.vst	reject	added	pass	type-mismatch	10	Added 2026-12-27.
 A117	ways/A117.vst	reject	added	pass	type-mismatch	10	Added 2026-12-27.
+A118	ways/A118.vst	reject	added	pass	type-mismatch	10	Added 2026-12-27.
+A119	ways/A119.vst	reject	added	pass	type-mismatch	10	Added 2026-12-27.
+A120	ways/A120.vst	reject	added	pass	type-mismatch	7.3	Added 2026-12-27.
 X1	extra/X1.vst	reject	extra	pass	interrupt-row	8.2	
 X2	extra/X2.vst	reject	extra	pass	use-after-move	7.3	A RawCell[T] is Sendable when T is, so only the second use is an error.
 X3	extra/X3.vst	accept	extra	pass			
@@ -174,6 +177,7 @@ X26	extra/X26.vst	accept	extra	pass		7.3	Added 2026-12-27.
 X27	extra/X27.vst	accept	extra	pass		6.2	Added 2026-12-27.
 X28	extra/X28.vst	accept	extra	pass		10	Added 2026-12-27.
 X29	extra/X29.vst	accept	extra	pass		7.3	Added 2026-12-27.
+X30	extra/X30.vst	accept	extra	pass		7.3	Added 2026-12-27.
 F1	effects/F1.vst	accept	effects	pass		9	
 F2	effects/F2.vst	accept	effects	pass		12.6	
 F3	effects/F3.vst	accept	effects	pass		12.6	
