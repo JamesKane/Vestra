@@ -213,7 +213,7 @@ extension TypeChecker {
         case .comptimeBlock(let block):
             let savedComptime = isInComptimeContext
             isInComptimeContext = true
-            checkBlockInFreshScope(block, expected: types.unitType)
+            sealed("comptime") { checkBlockInFreshScope(block, expected: types.unitType) }
             isInComptimeContext = savedComptime
 
         case .const(let c):
@@ -317,7 +317,7 @@ extension TypeChecker {
                 case .comptimeRequirement(let block, _):
                     let savedComptime = isInComptimeContext
                     isInComptimeContext = true
-                    checkBlockInFreshScope(block, expected: types.unitType)
+                    sealed("comptime") { checkBlockInFreshScope(block, expected: types.unitType) }
                     isInComptimeContext = savedComptime
                 case .assocType:
                     break

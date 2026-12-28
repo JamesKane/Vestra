@@ -7,7 +7,7 @@ private final class WorkBox: @unchecked Sendable {
 
 /// The passes recurse over the syntax tree with large frames, so they run on a
 /// thread with room for deeply nested programs, whatever thread asks.
-public func onLargeStack<T>(_ body: () -> T) -> T {
+public func onLargeStack<T>(size: Int = 256 << 20, _ body: () -> T) -> T {
     var result: T?
     let box = WorkBox()
     withoutActuallyEscaping({ result = body() }) { run in
@@ -17,7 +17,7 @@ public func onLargeStack<T>(_ body: () -> T) -> T {
             box.body = nil
             box.done.signal()
         }
-        thread.stackSize = 256 << 20
+        thread.stackSize = size
         thread.start()
         box.done.wait()
     }

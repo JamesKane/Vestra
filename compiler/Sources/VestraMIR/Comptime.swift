@@ -1,0 +1,44 @@
+import VestraComptime
+import VestraCore
+import VestraSema
+import VestraSyntax
+
+extension FunctionBuilder {
+    /// `comptime { … }` and `comptime e`: the compiler works it out, and what it
+    /// gives is written here (§10).
+    mutating func lowerComptimeValue(_ expr: ExprID, into destination: MIRPlace?) throws {
+        let type = type(of: expr), span = ast.arena[expr].span
+        // A block that gives nothing has been run already, where its instance was checked.
+        if type == types.unitType || type == types.neverType, case .comptimeBlock = ast.arena[expr].kind { return }
+        guard let value = lowering.evaluator.evaluateValue(expr, in: ast.fileID, expected: type, typeSubst: arguments) else {
+            // The evaluator has said why, unless it could not.
+            if lowering.diagnostics.hasErrors { return }
+            throw Unlowered(span: span, what: "this `comptime` value")
+        }
+        if type == types.unitType { return }
+        try store(value, of: type, as: nil, into: destination, span)
+    }
+
+    /// Writes a value worked out at compile time. Each use of a `const`, which
+    /// `symbol` names, is a fresh copy of its value (§4.3).
+    mutating func store(
+        _ value: ComptimeValue, of type: TypeID, as symbol: SymbolID?, into destination: MIRPlace?, _ span: SourceSpan
+    ) throws {
+        let constant: Constant?
+        switch value {
+        case .int(let v) where types.isInteger(type) && (v.hi == 0 || v.hi == UInt64.max): constant = .int(v.lo, type)
+        case .bool(let v) where type == types.boolType: constant = .bool(v)
+        case .float32(let v) where primitive(type) == .float32: constant = .float(Double(Float(bitPattern: v)), type)
+        case .float64(let v) where primitive(type) == .float64: constant = .float(Double(bitPattern: v), type)
+        default: constant = nil
+        }
+        if let constant {
+            if let destination { emit(.assign(destination, .use(.constant(constant))), span) }
+            return
+        }
+        let id = try lowering.constantStorage(symbol, type, value, span: span)
+        let address = newLocal(.address(type, writable: false), .temporary, span)
+        emit(.assign(.local(address), .staticAddress(id)), span)
+        if let destination { emit(.assign(destination, .use(consumption(MIRPlace(.pointee(address))))), span) }
+    }
+}

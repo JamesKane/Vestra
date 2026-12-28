@@ -1,0 +1,232 @@
+// stdout: 2
+// stdout: 2
+// stdout: 607
+// stdout: 607
+// stdout: 1011303
+// stdout: 1011303
+// stdout: 221
+// stdout: 221
+// stdout: 24
+// stdout: 24
+// stdout: 8
+// stdout: 8
+// stdout: 101
+// stdout: 101
+// stdout: 60
+// stdout: 60
+// stdout: 1149
+// stdout: 1149
+// stdout: -56
+// stdout: -56
+// stdout: 38
+// stdout: 38
+// stdout: 1
+// stdout: 1
+// stdout: 5
+// stdout: 5
+// stdout: 252620
+// stdout: 252620
+// stdout: 253
+// stdout: 253
+// stdout: 14842120
+// stdout: 14842120
+// stdout: 28689077
+// stdout: 28689077
+// stdout: 17121021
+// stdout: 17121021
+// stdout: 4183419
+// stdout: 4183419
+// stdout: 34
+// stdout: 9
+// stdout: 10
+// stdout: 4
+// stdout: 2061
+// stdout: 2061
+// stdout: 2120
+// stdout: 2120
+// stdout: 111103016
+// stdout: 111103016
+// stdout: 716211
+// stdout: 716211
+// stdout: 11
+// stdout: 11
+// stdout: -15955856
+// stdout: -15955856
+// stdout: 10
+// stdout: 10
+// stdout: 25
+// stdout: 25
+// stdout: 6
+// stdout: 10
+// stdout: 9
+// stdout: 8
+
+module comptimevalues
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    if n < 0 { put(45); digits(0 - n) } else { digits(n) }
+    put(10)
+}
+
+// What `comptime` gives is what the program would have worked out (§10).
+struct OopsB { let code: Int }
+struct PtB { var x: Int; var y: Int }
+
+comptime func bumpB(_ x: inout Int) { x += 1 }
+comptime func badB(_ b: Bool) throws(OopsB) -> Int { if b { throw OopsB(code: 7) }
+    1 }
+extension PtB { comptime inout func shift(_ d: Int) { self.x += d; self.y = self.x } }
+comptime func nextB(_ i: inout Int) -> Int { i += 1; i }
+
+comptime func t1B() -> Int { var a = 1; bumpB(&a); a }
+comptime func t2B() -> Int { var p = PtB(x: 1, y: 2); p.shift(5); bumpB(&p.y); p.x * 100 + p.y }
+comptime func t3B() -> Int { var a = [1, 2, 3]; bumpB(&a[1]); var i = 0; a[nextB(&i)] += 10; a[0] * 10000 + a[1] * 100 + a[2] + i * 1000000 }
+comptime func twiceB(_ f: nonescaping () -> Unit) { f(); f() }
+comptime func appB(_ x: inout Int, _ f: nonescaping (inout Int) -> Unit) { f(&x) }
+comptime func t4B() -> Int { var n = 0; var m = 3; twiceB({ n += 1 }); appB(&m, { v => v *= 7 }); n * 100 + m }
+comptime func setB(_ a: inout [3]Int) { for i in 0..<a.count { a[i] = i * 2 } }
+comptime func t5B() -> Int { var a = [0, 0, 0]; setB(&a); a[1] * 10 + a[2] }
+comptime func t6B() -> Int { var n = 0
+    for i in 0..<9 { match i { case 2: continue
+        case 5: break
+        default: n += i } }
+    n }
+comptime func t7B() -> Int { var n = 0; if true { defer { n += 100 }; n += 1 }; n }
+comptime func t8B() -> Int { var a = [1, 2, 3]; for inout x in a { x *= 10 }; a[0] + a[1] + a[2] }
+comptime func t9B() -> Int { let o: Int? = nil; let p: Int? = 4; var r = 0
+    if let x = o { r += x } else { r += 1000 }
+    if let x = p { r += x }
+    match p { case let v?: r += v * 10
+        case nil: r += 9000 }
+    match o { case let v?: r += v
+        case nil: r += 100 }
+    r + (o ?? 5) }
+comptime func t10B() -> Int { let o: Int8? = 100; let x = o ?? 0; (x &+ 100).to[Int]() }
+comptime func t11B() -> Int { var r = 0
+    do { _ = try badB(true) } catch let e { r += e.code }
+    r += (try? badB(true)) ?? 30
+    r += try! badB(false)
+    r }
+comptime func t12B() -> Int { var p: PtB? = PtB(x: 1, y: 2); p?.x ?? 0 }
+comptime func t13B() -> Int { var i = 0; while i < 5 { match i { default: i += 1 } }; i }
+
+struct LogC { var total: UInt64 }
+extension LogC: Hasher {
+    comptime inout func write(_ bytes: Span[UInt8]) { for i in 0..<bytes.count { self.total = self.total % 1000003 * 31 + bytes[i].to[UInt64]() } }
+    comptime func finish() -> UInt64 { self.total }
+}
+struct PointC { var x: Int8; var y: UInt16 }
+derive(Eq, Hash) for PointC
+enum ShadeC: Int8 { case dark = -3; case light = 9 }
+derive(Eq, Hash) for ShadeC
+enum TreeC { case leaf(Int8); case pair(Int8, Int8); case none }
+derive(Eq, Hash) for TreeC
+struct KeyC { var k: Int8; var skip: Int8 }
+extension KeyC: Eq { comptime func eq(_ other: Self) -> Bool { self.k == other.k } }
+extension KeyC: Hash { comptime func hash[H: Hasher](into hasher: inout H) { self.k.hash(into: &hasher) } }
+struct BagC { var key: KeyC; var opt: Int8? }
+derive(Eq, Hash) for BagC
+comptime func feedC[T: Hash](_ a: T) -> Int {
+    var h = LogC(total: 0)
+    a.hash(into: &h)
+    h.finish().to[Int]()
+}
+struct PairC { var a: Int; var b: Int }
+comptime func mkPairC() -> PairC { PairC(a: 3, b: 4) }
+comptime func arrC() -> [4]Int { var a = [0; 4]; for i in 0..<4 { a[i] = i * i }; a }
+func genericC[const N: Int]() -> Int { comptime { var s = 0; for i in 0..<N { s += i }; s } }
+struct PtD { var x: Int; var y: Int }
+extension PtD { comptime inout func inc(_ by: Int = 3) { self.x += by } }
+derive(Eq) for PtD
+comptime func nextD(_ i: inout Int) -> Int { i += 1; i }
+comptime func packD(_ a: Int, _ b: Int = 10, c: Int = 100) -> Int { a + b + c }
+comptime func t1D() -> Int { var a = [PtD(x: 1, y: 2), PtD(x: 3, y: 4)]; var i = 0; a[nextD(&i)].inc(); a[0].inc(1); a[0].x * 1000 + a[1].x * 10 + i }
+comptime func t2D() -> Int { var a = [0, 0, 0]; var i = 0; a[i] = nextD(&i); a[i] += nextD(&i); a[0] * 100 + a[1] * 10 + a[2] + i * 1000 }
+comptime func t3D() -> Int { packD(1) * 1000000 + packD(1, 2) * 1000 + packD(1, c: 5) }
+comptime func t4D() -> Int { let a: PtD? = nil; let b: PtD? = PtD(x: 1, y: 2); var r = 0
+    if a == nil { r += 1 }
+    if b != nil { r += 10 }
+    match (b, 3) { case (nil, _): r += 100
+        case (let p?, 3): r += p.y * 100
+        default: r += 0 }
+    var o: Int? = 3
+    while let v = o { r += v * 1000; if v == 1 { o = nil } else { o = v - 1 } }
+    r + (b?.x ?? 7) * 10000 + (a?.x ?? 7) * 100000 }
+comptime func t5D() -> Int { let f: Float32 = 16777216.0; let g = f + 1.0; let h = f as UInt32; let z = 0.0; var r = 0
+    if g == f { r += 1 }
+    if -z == z { r += 10 }
+    r + (h & 0xFF).to[Int]() * 100 }
+comptime func t6D() -> Int { let x: Int8 = -128; let y: UInt8 = 200; let a = x >> 3; let b = y &+ 100; let c = y << 1; a.to[Int]() * 1000000 + b.to[Int]() * 1000 + c.to[Int]() }
+comptime func t7D() -> Int { var total = 0
+    outer: for i in 0..<5 { var j = 0
+        while true { j += 1; if j > i { continue outer }; if i == 4 { break outer }; total += j } }
+    total }
+comptime func applyD(_ f: nonescaping () -> Int) -> Int { f() }
+comptime func t8D() -> Int { var k = 2; let a = applyD({ k * 10 }); k = 5; a + applyD({ k }) }
+func countD[const N: Int]() -> Int { comptime { var a = [0; N]; for inout x in a { x += 2 }; var s = 0; for x in a { s += x }; s } }
+protocol P { func me() -> Span[Self]; func first(_ s: Span[Self]) -> Int }
+struct SS { var n: Int }
+extension SS: P {
+    func me() -> Span[Self] { Span.of(self) }
+    func first(_ s: Span[SS]) -> Int { s[0].n + self.n }
+}
+func useS[T: P](_ a: T) -> Int { a.first(a.me()) + a.me().count }
+func run0() {
+    line(t1B()); line(comptime t1B())
+    line(t2B()); line(comptime t2B())
+    line(t3B()); line(comptime t3B())
+    line(t4B()); line(comptime t4B())
+    line(t5B()); line(comptime t5B())
+    line(t6B()); line(comptime t6B())
+    line(t7B()); line(comptime t7B())
+    line(t8B()); line(comptime t8B())
+    line(t9B()); line(comptime t9B())
+    line(t10B()); line(comptime t10B())
+    line(t11B()); line(comptime t11B())
+    line(t12B()); line(comptime t12B())
+    line(t13B()); line(comptime t13B())
+}
+func run1() {
+    line(feedC(PointC(x: -1, y: 500))); line(comptime feedC(PointC(x: -1, y: 500)))
+    line(feedC(ShadeC.dark)); line(comptime feedC(ShadeC.dark))
+    line(feedC(TreeC.pair(1, 2))); line(comptime feedC(TreeC.pair(1, 2)))
+    line(feedC(BagC(key: KeyC(k: 5, skip: 9), opt: 3))); line(comptime feedC(BagC(key: KeyC(k: 5, skip: 9), opt: 3)))
+    line(feedC("héllo")); line(comptime feedC("héllo"))
+    line(feedC([1, 2])); line(comptime feedC([1, 2]))
+    let p = comptime mkPairC()
+    line(p.a * 10 + p.b)
+    let a = comptime { arrC() }
+    line(a[3])
+    line(genericC[5]())
+    line(comptime { let f = { return 3 }; var k = 0; while true { k += 1; if k > f() { break } }; k })
+}
+func run2() {
+    line(t1D()); line(comptime t1D())
+    line(t2D()); line(comptime t2D())
+    line(t3D()); line(comptime t3D())
+    line(t4D()); line(comptime t4D())
+    line(t5D()); line(comptime t5D())
+    line(t6D()); line(comptime t6D())
+    line(t7D()); line(comptime t7D())
+    line(t8D()); line(comptime t8D())
+    line(countD[3]()); line(countD[5]())
+}
+func run3() {
+    let s = SS(n: 4)
+    line(useS(s))
+    line(s.first(s.me()))
+}
+func main() { run0(); run1(); run2(); run3() }

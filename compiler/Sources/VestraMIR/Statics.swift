@@ -56,8 +56,8 @@ extension MIRLowering {
     }
 
     /// A read-only copy of a constant's value, for the uses that copy it.
-    func constantStorage(_ symbol: SymbolID, _ type: TypeID, _ value: ComptimeValue, span: SourceSpan) throws -> Int {
-        if let known = staticIDs[symbol] { return known }
+    func constantStorage(_ symbol: SymbolID?, _ type: TypeID, _ value: ComptimeValue, span: SourceSpan) throws -> Int {
+        if let symbol, let known = staticIDs[symbol] { return known }
         var made = MIRStatic(
             symbolName: "_Vconst.\(out.statics.count)", size: properties.size(type),
             alignment: max(1, properties.layout.layout(of: type)?.alignment ?? 1))
@@ -67,7 +67,7 @@ extension MIRLowering {
         made.bytes = image.bytes
         made.strings = image.strings
         let id = out.statics.count
-        staticIDs[symbol] = id
+        if let symbol { staticIDs[symbol] = id }
         out.statics.append(made)
         return id
     }
