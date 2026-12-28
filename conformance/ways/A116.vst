@@ -1,0 +1,20 @@
+// A116: assign a field through a walk
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+protocol Clear {
+    comptime inout func clear() {
+        for f in Type.of(Self).fields {
+            _ = self[f] // @ok
+            self[f] = 0 // @bad
+        }
+    }
+}
+
+struct Point {
+    var x: Int
+    var y: Int
+}
+derive(Clear) for Point
+
+public func caseBody() {}

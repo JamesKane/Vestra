@@ -8,11 +8,12 @@ struct Pair {
     let count: Int
 }
 
+func look(_ k: Key) -> Int { k.n }
 func eat(_ k: sink Key) {}
 
 public func caseBody() {
     let pair = Pair(key: Key(n: 1), count: 2)
-    let f = { pair.key.n + 1 }
+    let f = { look(pair.key) }
     _ = f() + pair.count
     eat(pair.key) // @bad
     eat(Key(n: 3)) // @ok

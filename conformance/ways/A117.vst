@@ -1,0 +1,23 @@
+// A117: throw while a value is built field by field
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+struct Oops { let n: Int }
+
+protocol Fill {
+    comptime static func fill(_ n: Int) throws(Oops) -> Self {
+        if n < 0 { throw Oops(n: n) }
+        Self.make({ f =>
+            if n == 0 { throw Oops(n: n) } // @bad
+            n
+        })
+    }
+}
+
+struct Point {
+    let x: Int
+    let y: Int
+}
+derive(Fill) for Point
+
+public func caseBody() {}
