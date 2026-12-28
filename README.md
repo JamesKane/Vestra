@@ -57,7 +57,7 @@ The specification draws on lessons from:
 - [ENFORCEMENT.md](ENFORCEMENT.md) — The rule in Vestra that answers each of the 18 Sky1 hazards, 11 controls, and 11 bypasses (all enforced in `conformance/`).
 - [conformance/](conformance/README.md) — Conformance cases in Vestra source and their runner.
 - [SWIFT-GAPS.md](SWIFT-GAPS.md) — Which of Embedded Swift's gaps for systems work the specification covers.
-- [docs/](docs/README.md) — Compiler design, backend & fiber architecture, roadmap, spike backlog, and core calculus coverage.
+- [docs/](docs/README.md) — Compiler design, backend & fiber architecture, roadmap, spike backlog, benchmark/profiling notes ([docs/12-benchmarks.md](docs/12-benchmarks.md)), and core calculus coverage.
 - [proofs/](proofs/README.md) — The Lean proofs, and the scripts that compare them with the executable model.
 - [experiments/](experiments/) — The executable model of the core calculus (`calculus/`) and a split-stack fiber prototype (`fibers/`).
 
