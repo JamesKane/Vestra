@@ -1,0 +1,10 @@
+// A134: return a view of a `Span` receiver itself
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+extension[T] Span[T] {
+    func again() -> Span[T] { self } // @ok
+    func again() -> Span[Span[T]] { Span.of(self) } // @bad
+}
+
+public func caseBody() {}

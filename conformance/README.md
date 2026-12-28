@@ -138,6 +138,8 @@ code), **blocked** (rests on something the spec does not define),
 | A130 | Written for the initializer of a `@repr(union)` struct (SPEC.md §6.3); the author's reading only. The build at `44c3983`, from before that rule, demands every field |
 | A131 | Written for which fiber operations are `@nofp` (SPEC.md §12.7); the author's reading only. The build at `808a86a` accepts the mistake |
 | A132 | Written for a generic function that gives back its argument (SPEC.md §5.4); the author's reading only. The build at `3fae131`, from before the checker's fix, accepts both forms |
+| X32, A133 | Written for the standard protocols at compile time (SPEC.md §10); the author's reading only. The build at `82c30fb` agrees on neither: it ignores a written `eq` there |
+| X33, A134–A138 | Written for the corrections after a fourth review (SPEC.md §4.3, §5.4, §7.3, §7.4, §8.2, §12.7); the author's reading only. The build at `dbd2df6`, from before those corrections, agrees on X33 only |
 | X2 | The control is accepted, as in Rust: a type holding a `RawCell` may be moved to another core, but not shared (§7.3). It was rejected when the build above was run |
 
 ## Holes in the specification

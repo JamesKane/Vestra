@@ -1,0 +1,11 @@
+// A135: keep a value that is not `Sendable` in a thread-local
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+struct Count { let n: Int } // @ok
+struct Count { let at: Ptr[Int]? } // @bad
+
+@thread_local static slot: Count = Count(n: 0) // @ok
+@thread_local static slot: Count = Count(at: nil) // @bad
+
+public func caseBody() {}
