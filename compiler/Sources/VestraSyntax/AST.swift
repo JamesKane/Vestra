@@ -918,31 +918,26 @@ public struct ASTArena: Sendable {
 
 /// `kind` without the members `isOut` picks, if it has any of them.
 public func withoutMembers(_ kind: DeclKind, where isOut: (DeclID) -> Bool) -> DeclKind? {
-    var removed = false
-    func gone(_ id: DeclID) -> Bool {
-        if !isOut(id) { return false }
-        removed = true
-        return true
-    }
+    func keep(_ id: DeclID) -> Bool { !isOut(id) }
     switch kind {
     case .struct(let s):
-        let members = s.members.filter { if case .decl(let id) = $0 { return !gone(id) } else { return true } }
-        return removed ? .struct(StructDecl(
+        let members = s.members.filter { if case .decl(let id) = $0 { return keep(id) } else { return true } }
+        return members.count < s.members.count ? .struct(StructDecl(
             attributes: s.attributes, visibility: s.visibility, modifiers: s.modifiers, name: s.name,
             generics: s.generics, whereClause: s.whereClause, members: members, span: s.span)) : nil
     case .enum(let e):
-        let members = e.members.filter { if case .decl(let id) = $0 { return !gone(id) } else { return true } }
-        return removed ? .enum(EnumDecl(
+        let members = e.members.filter { if case .decl(let id) = $0 { return keep(id) } else { return true } }
+        return members.count < e.members.count ? .enum(EnumDecl(
             attributes: e.attributes, visibility: e.visibility, modifiers: e.modifiers, name: e.name,
             generics: e.generics, rawType: e.rawType, whereClause: e.whereClause, members: members, span: e.span)) : nil
     case .protocol(let p):
-        let members = p.members.filter { if case .decl(let id) = $0 { return !gone(id) } else { return true } }
-        return removed ? .protocol(ProtocolDecl(
+        let members = p.members.filter { if case .decl(let id) = $0 { return keep(id) } else { return true } }
+        return members.count < p.members.count ? .protocol(ProtocolDecl(
             attributes: p.attributes, visibility: p.visibility, name: p.name, generics: p.generics,
             superProtocols: p.superProtocols, whereClause: p.whereClause, members: members, span: p.span)) : nil
     case .extension(let x):
-        let members = x.members.filter { if case .decl(let id) = $0 { return !gone(id) } else { return true } }
-        return removed ? .extension(ExtensionDecl(
+        let members = x.members.filter { if case .decl(let id) = $0 { return keep(id) } else { return true } }
+        return members.count < x.members.count ? .extension(ExtensionDecl(
             attributes: x.attributes, visibility: x.visibility, generics: x.generics, targetType: x.targetType,
             conformances: x.conformances, whereClause: x.whereClause, members: members,
             safetyComment: x.safetyComment, span: x.span)) : nil

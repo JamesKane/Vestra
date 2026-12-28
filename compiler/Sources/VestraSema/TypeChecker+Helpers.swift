@@ -55,6 +55,12 @@ extension TypeChecker {
             }
 
         case .member(let base, let name):
+            if case .capability(let cap)? = tables.names[currentFile]?[exprID], activeCapabilities[cap] != nil {
+                if activeCapabilities[cap] != true && !useInoutWhileInferring(cap) {
+                    diagnostics.error(.typeMismatch, "`\(name)` is in scope `read`: writing it needs `inout \(name)` (§8.1)", at: span)
+                }
+                return
+            }
             if let baseTy = exprTypes[currentFile]?[base],
                case .nominal(let sym, _) = types[baseTy],
                case .struct(let s) = symbols[sym],

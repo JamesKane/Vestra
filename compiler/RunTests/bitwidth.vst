@@ -1,0 +1,28 @@
+// `T.bitWidth` at run time for every integer type.
+// exit: 0
+module bitwidth
+
+@nopanic func checkWidths() -> Int32 {
+    let i8 = Int8.bitWidth
+    let u8 = UInt8.bitWidth
+    let i16 = Int16.bitWidth
+    let u16 = UInt16.bitWidth
+    let i32 = Int32.bitWidth
+    let u32 = UInt32.bitWidth
+    let i64 = Int64.bitWidth
+    let u64 = UInt64.bitWidth
+    let i128 = Int128.bitWidth
+    let u128 = UInt128.bitWidth
+    let iw = Int.bitWidth
+    let uw = UInt.bitWidth
+
+    if i8 != 8 || u8 != 8 { return 1 }
+    if i16 != 16 || u16 != 16 { return 2 }
+    if i32 != 32 || u32 != 32 { return 3 }
+    if i64 != 64 || u64 != 64 { return 4 }
+    if i128 != 128 || u128 != 128 { return 5 }
+    if iw != cfg.pointerBits || uw != cfg.pointerBits { return 6 }
+    return 0
+}
+
+func main() -> Int32 { checkWidths() }

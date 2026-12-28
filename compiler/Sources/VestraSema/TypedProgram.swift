@@ -87,6 +87,8 @@ public final class TypedProgram {
     /// number under which the tables of that field's copy are (§10).
     public var reflectiveCopies: [ReflectiveDefaultKey: [Int: FileID]] = [:]
     public var build = BuildInputs()
+    /// Spans of declarations removed by `@when` for this target.
+    public var prunedDecls: [FileID: [SourceSpan]] = [:]
     /// The files `embedBytes` and `embedSize` name, by path.
     public var embedded: [String: [UInt8]] = [:]
     public let target: TargetConfig

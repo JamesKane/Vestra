@@ -28,7 +28,7 @@ extension TypeChecker {
             diagnostics.error(.typeMismatch, "`shuffle` takes a `const` list of lane numbers (§11)", at: span)
             return types.errorType
         }
-        return types.function(returnType: types.array(element: element, count: count))
+        return types.function(isNoPanic: true, returnType: types.array(element: element, count: count))
     }
 
     func checkLane(_ position: ConstArgValue, within width: Int, at span: SourceSpan) {

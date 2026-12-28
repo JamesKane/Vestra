@@ -1,0 +1,299 @@
+// Build-and-run coverage for every compiler-known member (`BuiltinMember`).
+// Every non-trapping member is also exercised inside `@nopanic` functions.
+// exit: 0
+module members
+
+@extern("C") func localBump(_ x: Int32) -> Int32 { x &+ 1 }
+
+@repr(packed) struct Packed {
+    @bits(4) var lo: UInt8
+    @bits(4) var hi: UInt8
+}
+
+struct Pair {
+    var a: Int
+    var b: Int
+}
+
+enum Color: UInt8 {
+    case red = 1
+    case green = 2
+}
+
+enum Choice {
+    case none
+    case pair(Int, Bool)
+}
+
+struct Err { let code: Int }
+struct Err2 { let code: Int }
+
+protocol Zero {
+    comptime static func zero() -> Self {
+        Self.make({ f =>
+            comptime if f.type.kind == .primitive { 0 } else { false }
+        })
+    }
+}
+
+struct Boxed { var n: Int }
+derive(Zero) for Boxed
+
+// Comptime-only reflection, `Type.of`, `Field`, `Case`, `Self.make`, and `cfg`.
+comptime {
+    let tPair = Type.of(Pair)
+    assert(tPair.kind == .record)
+    assert(tPair.name == "Pair")
+    assert(tPair.size >= 16)
+    assert(tPair.alignment >= 8)
+    let fA = tPair.field("a")
+    assert(fA.name == "a")
+    assert(fA.type.kind == .primitive)
+    assert(fA.offset == 0)
+    assert(fA.size == tPair.size / 2)
+    assert(tPair.fields.count == 2)
+
+    let tPacked = Type.of(Packed)
+    let fHi = tPacked.field("hi")
+    assert(fHi.bitOffset == 4)
+    assert(fHi.bitSize == 4)
+
+    let tArr = Type.of([3]Int32)
+    assert(tArr.count == 3)
+    assert(tArr.element.size == 4)
+
+    let tErrSet = Type.of(Result[Int, Err | Err2]).cases[1].fields[0].type
+    assert(tErrSet.members.count == 2)
+
+    let tChoice = Type.of(Choice)
+    assert(tChoice.cases.count == 2)
+    let c1 = tChoice.cases[1]
+    assert(c1.name == "pair")
+    assert(c1.fields.count == 2)
+
+    let _ = cfg.arch
+    let _ = cfg.os
+    let _ = cfg.endian
+    assert(cfg.pointerBits == 64 || cfg.pointerBits == 32)
+    let _ = cfg.profile
+
+    let z = Boxed.zero()
+    assert(z.n == 0)
+}
+
+@nopanic func numericConvertsNoPanic() -> Int32 {
+    let a: UInt8 = 200
+    let w: UInt32 = a.to[UInt32]() // lossless widening is `@nopanic`
+    if w != 200 { return 1 }
+    if w.toWrapping[UInt8]() != 200 { return 2 }
+    if w.toChecked[UInt8]() != 200 { return 3 }
+    if UInt32(300).toChecked[UInt8]() != nil { return 4 }
+    if UInt32(300).toSaturating[UInt8]() != 255 { return 5 }
+    if UInt8.min != 0 || UInt8.max != 255 || UInt8.bitWidth != 8 { return 19 }
+    return 0
+}
+
+@nopanic func numericArithNoPanic() -> Int32 {
+    let (sum, ov1) = UInt8(250).addingChecked(10)
+    if !ov1 || sum != 4 { return 6 }
+    let (diff, ov2) = UInt8(1).subtractingChecked(2)
+    if !ov2 || diff != 255 { return 7 }
+    let (prod, ov3) = UInt8(20).multiplyingChecked(20)
+    if !ov3 || prod != 144 { return 8 }
+    if UInt8(250).addingSaturating(10) != 255 { return 9 }
+    if UInt8(1).subtractingSaturating(5) != 0 { return 10 }
+    if UInt8(20).multiplyingSaturating(20) != 255 { return 11 }
+    return 0
+}
+
+@nopanic func numericDivShiftNoPanic() -> Int32 {
+    if UInt8(10).dividingChecked(2) != 5 { return 12 }
+    if UInt8(10).dividingChecked(0) != nil { return 13 }
+    if UInt8(10).remainderChecked(3) != 1 { return 14 }
+    if UInt8(10).remainderChecked(0) != nil { return 15 }
+    if UInt8(1).shiftedWrapping(left: 3) != 8 { return 16 }
+    if UInt8(16).shiftedWrapping(right: 2) != 4 { return 17 }
+    let f: Float64 = 2.0
+    if f.mulAdd(3.0, 4.0) != 10.0 { return 18 }
+    return 0
+}
+
+@nopanic func numericNoPanic() -> Int32 {
+    let a = numericConvertsNoPanic(); if a != 0 { return a }
+    let b = numericArithNoPanic(); if b != 0 { return b }
+    numericDivShiftNoPanic()
+}
+
+@nopanic func laneNoPanic() -> Int32 {
+    let a: [2]Int32 = [3, 10]
+    let b: [2]Int32 = [3, 5]
+    let eq = a.laneEq(b)
+    let ne = a.laneNe(b)
+    let lt = a.laneLt(b)
+    let le = a.laneLe(b)
+    let gt = a.laneGt(b)
+    let ge = a.laneGe(b)
+    if !eq[0] || eq[1] { return 20 }
+    if ne[0] || !ne[1] { return 21 }
+    if lt[0] || lt[1] { return 22 }
+    if !le[0] || le[1] { return 23 }
+    if gt[0] || !gt[1] { return 24 }
+    if !ge[0] || !ge[1] { return 25 }
+
+    if a.sum() != 13 { return 26 }
+    if a.min() != 3 || a.max() != 10 { return 27 }
+    let sh = a.shuffle[[1, 0]]()
+    if sh[0] != 10 || sh[1] != 3 { return 28 }
+    let sw = a.shiftedWrapping(left: [1, 1])
+    if sw[0] != 6 || sw[1] != 20 { return 29 }
+
+    let fa: [2]Float64 = [2.0, 4.0]
+    let fb: [2]Float64 = [3.0, 5.0]
+    let fc: [2]Float64 = [1.0, 2.0]
+    let fm = fa.mulAdd(fb, fc)
+    if fm[0] != 7.0 || fm[1] != 22.0 { return 30 }
+    return 0
+}
+
+@nopanic func textAndViewsNoPanic() -> Int32 {
+    let sc: StrConst = "hi"
+    let s: Str = sc.str()
+    if sc.count != 2 || s.count != 2 { return 31 }
+    let bs = s.bytes()
+    let bsc = sc.bytes()
+    if bs.count != 2 || bsc.count != 2 { return 32 }
+    if s.baseAddress == 0 || bs.baseAddress == 0 { return 33 }
+
+    var arr: [4]UInt8 = [1, 2, 3, 4]
+    let sp = arr.span()
+    if sp.get(1) != 2 || sp.get(9) != nil { return 34 }
+    if sp.loadAs[UInt16](at: 0) != 0x0201 { return 35 }
+    if sp.withElement(at: 2, { x => x &+ 1 }) != 4 { return 36 }
+    if sp.pointer.address == 0 { return 37 }
+
+    var msp = arr.mutSpan()
+    if msp.withMutElement(at: 0, { x => x = 9; x }) != 9 { return 38 }
+    let single = Span.of(arr[0])
+    if single.count != 1 { return 39 }
+    var v: UInt8 = 5
+    let msingle = MutSpan.of(&v)
+    if msingle.count != 1 { return 40 }
+    return 0
+}
+
+@nopanic func optionalEnumCellNoPanic() -> Int32 {
+    var opt: Int? = 7
+    if opt.isNil { return 41 }
+    if opt.replace(9) != 7 { return 42 }
+    if opt.take() != 9 { return 43 }
+    if !opt.isNil { return 44 }
+
+    let c = Color.green
+    if c.rawValue != 2 { return 45 }
+    match Color.from(raw: 2) {
+        case .green?: ()
+        default: return 46
+    }
+
+    var cell = RawCell(11)
+    let cp = cell.ptr()
+    if cp.address == 0 { return 47 }
+    if cell.unwrap() != 11 { return 48 }
+    return 0
+}
+
+@nopanic func pointerNoPanic() -> Int32 {
+    var buf: [2]UInt32 = [10, 20]
+    let mp = buf.mutSpan().pointer
+    let p = buf.span().pointer
+    // Safety: `mp` and `p` point into live stack array `buf` of length 2.
+    with RawMemory, Mmio, Extern {
+        let p1 = p.offset(by: 1)
+        if p1.load() != 20 { return 49 }
+        let bp = p.cast[UInt8]().byteOffset(4).cast[UInt32]()
+        if bp.loadUnaligned() != 20 { return 50 }
+        let mp1 = mp.offset(by: 1)
+        mp1.store(30)
+        mp1.storeUnaligned(40)
+        mp1.initialize(50)
+        if mp1.take() != 50 { return 51 }
+        let rawS = Span[UInt32].raw(p, 2)
+        let rawM = MutSpan[UInt32].raw(mp, 2)
+        if rawS.count != 2 || rawM.count != 2 { return 52 }
+
+        let back = Ptr[UInt32].fromAddress(p.address)
+        if back.load() != 10 { return 53 }
+
+        volatileStore(mp, UInt32(77))
+        if volatileLoad(p) != 77 { return 54 }
+
+        let fnAddr = addr(localBump).address
+        let f = Ptr[UInt8].fromAddress(fnAddr).asFunction[@nopanic @extern("C") fn(Int32) using Extern -> Int32]()
+        if f.address == 0 { return 55 }
+        if f(41) != 42 { return 56 }
+    }
+    return 0
+}
+
+@nopanic func atomicNoPanic() -> Int32 {
+    let atom = Atomic(UInt32(10))
+    atom.store(20, order: .relaxed)
+    if atom.load(order: .relaxed) != 20 { return 57 }
+    if atom.exchange(30, order: .relaxed) != 20 { return 58 }
+    if atom.fetchAdd(5, order: .relaxed) != 30 { return 59 }
+    if atom.fetchSub(3, order: .relaxed) != 35 { return 60 }
+    if atom.fetchOr(0x100, order: .relaxed) != 32 { return 61 }
+    if atom.fetchAnd(0xFF, order: .relaxed) != 0x120 { return 62 }
+    if atom.fetchXor(0x0F, order: .relaxed) != 0x20 { return 63 }
+    let (ok1, old1) = atom.compareExchange(expected: 0x2F, desired: 0x50, success: .relaxed, failure: .relaxed)
+    if !ok1 || old1 != 0x2F { return 64 }
+    var weakDone = false
+    for _ in 0..<8 {
+        let (ok2, _) = atom.compareExchangeWeak(expected: 0x50, desired: 0x60, success: .relaxed, failure: .relaxed)
+        if ok2 { weakDone = true; break }
+    }
+    if !weakDone || atom.load(order: .relaxed) != 0x60 { return 65 }
+    return 0
+}
+
+@nopanic func pointerAndAtomicNoPanic() -> Int32 {
+    let a = pointerNoPanic(); if a != 0 { return a }
+    atomicNoPanic()
+}
+
+func makeErr() throws(Err) -> Int { throw Err(code: 3) }
+
+func main() -> Int32 {
+    let r1 = numericNoPanic(); if r1 != 0 { return r1 }
+    let r2 = laneNoPanic(); if r2 != 0 { return r2 }
+    let r3 = textAndViewsNoPanic(); if r3 != 0 { return r3 }
+    let r4 = optionalEnumCellNoPanic(); if r4 != 0 { return r4 }
+    let r5 = pointerAndAtomicNoPanic(); if r5 != 0 { return r5 }
+
+    // Trapping-capable members tested outside `@nopanic`:
+    let narrow: UInt8 = Int(42).to[UInt8]()
+    if narrow != 42 { return 66 }
+
+    var slot: Int? = nil
+    slot.put(123)
+    if slot != 123 { return 67 }
+
+    var buf: [4]Int = [1, 2, 3, 4]
+    let (left, right) = buf.mutSpan().split(at: 2)
+    if left.count != 2 || right.count != 2 { return 68 }
+
+    var ch = buf.mutSpan().chunks(2)
+    var seen = 0
+    while let piece = ch.next() {
+        seen += piece.count
+    }
+    if seen != 4 { return 69 }
+
+    let mapped = makeErr().mapError({ e => Err(code: e.code + 1) })
+    match mapped {
+        case .ok(_): return 70
+        case .err(let e):
+            if e.code != 4 { return 71 }
+    }
+    return 0
+}

@@ -2129,7 +2129,11 @@ public struct Parser {
             catches.append(CatchClause(pattern: pat, body: cBody, span: cStart.merged(with: cBody.span)))
         }
         if catches.isEmpty {
-            diagnostics.error(.syntax, "expected at least one `catch` clause after `do` block", at: current.span)
+            diagnostics.error(
+                .syntax,
+                "expected at least one `catch` clause after `do` block (`do` catches errors, not a standalone scope; use a helper function or `if true { ... }` for a nested scope)",
+                at: current.span
+            )
         }
         return arena.addExpr(ExprNode(
             kind: .do(body: body, catches: catches),

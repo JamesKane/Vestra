@@ -230,15 +230,20 @@ defer { guard.release() }
 try updateSharedState(guard)
 ```
 
-- Want to mutate an enum payload in place without moving it out? Use `match inout`, `if inout`, or `for inout`:
+- Want to mutate an enum payload or element in place without moving it out? Use `match inout`, `if inout`, or `for inout`:
 
 ```vestra
 for inout item in items {
     item += 1
 }
+
+match inout state {
+    case .active(inout count): count += 1
+    case .idle: ()
+}
 ```
 
-Names in the pattern are editable unless you write `let`: `for inout (total, let step) in pairs { total += step }`.
+In `for inout` and `if inout`, bare names in the pattern are editable unless you write `let`: `for inout (total, let step) in pairs { total += step }`. In `match inout`, write `inout` on each payload binding you want to edit (`case .active(inout count):`); a bare name in a `match` arm is a read-only binding.
 
 ---
 
@@ -354,6 +359,51 @@ func whole() -> MutSpan[UInt8] { ... }         // Compile error: `self` is only 
 Why? If the second one were legal, a caller could pass both the object and the view into one function, and that function would have no way of knowing that the two overlap.
 
 The one exception is `@disjoint`, described next.
+
+### Writing a Guard Over Its Owner
+
+Because Vestra has no `&mut T` references to store in a struct, there are two ways to expose guarded access to data inside an owner (such as a lock or a state slot):
+
+1. **Callback form (fully safe, no `RawMemory`).** Take a `nonescaping` closure and pass the inner field by `inout`:
+
+```vestra
+public inout func withLocked[R, using C, throws E](
+    _ f: nonescaping (inout T) using C throws(E) -> R
+) using C throws(E) -> R {
+    // acquire...
+    defer { /* release... */ }
+    try f(&self.value)
+}
+```
+
+The closure borrows `self.value` directly, carries the caller's capabilities and errors, and needs no unsafe code.
+
+2. **Guard value form (`linear nonescaping` struct with a `MutPtr`).** When the caller needs a guard value rather than a callback, return a `linear nonescaping struct` from an `inout` method:
+
+```vestra
+public linear nonescaping struct Guard {
+    private let data: MutPtr[UInt32]
+
+    public inout func set(_ v: UInt32) {
+        // Safety: `Guard` is `nonescaping` and borrows the owner `inout` until `unlock()`.
+        with RawMemory { self.data.store(v) }
+    }
+
+    public sink func unlock() {
+        let Guard(data: _) = self
+    }
+}
+
+extension Holder {
+    public inout func lock() -> Guard {
+        Guard(data: MutSpan.of(&self.value).pointer)
+    }
+}
+```
+
+Because `Guard` is `nonescaping` and returned from an `inout` method, the compiler locks the owner while `Guard` is live — writing, moving, or returning past a live guard is rejected — and because it is `linear`, the caller cannot forget to call `unlock()`.
+
+**What keeping `.pointer` obliges a library to do:** A raw `Ptr[T]` or `MutPtr[T]` is itself `Escapable`, so storing one in an ordinary struct is allowed by design (only dereferencing it requires `with RawMemory`). That means when a library extracts `.pointer` from a `Span` or `MutSpan` and stores it in a handle, **the library owes the `nonescaping` marker on the handle** (or another lifetime invariant backed by its `// Safety:` comment) so the pointed-to storage cannot be moved, mutated concurrently, or destroyed while the pointer can still be dereferenced.
 
 ### Two Annotations You'll See in Libraries
 

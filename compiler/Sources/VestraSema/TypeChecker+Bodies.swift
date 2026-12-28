@@ -16,6 +16,7 @@ extension TypeChecker {
         calleeFuncSymbol = [:]
         // Expression numbers are a file's own.
         typeNames = []
+        callTargets = []
         writtenElements = [:]
         pendingOwner = [:]
         comptimeHeads = []
@@ -68,6 +69,7 @@ extension TypeChecker {
             pendingGenericFunc = [:]
             calleeFuncSymbol = allCalleeFuncSymbols[ast.fileID] ?? [:]
             typeNames = []
+        callTargets = []
             writtenElements = [:]
             pendingOwner = [:]
             comptimeHeads = []
@@ -772,6 +774,15 @@ extension TypeChecker {
            case .func(let f) = symbols[sym], f.attributes.contains(where: { $0.name == "discardable" }) {
             // A `Result` or a `linear` value is never dropped this way.
             if rules.conforms(type, to: symbols.discardableProtoSym, typeParamBounds: typeParamBounds), resultParts(type) == nil { return }
+        }
+        if case .closure(let brands, let params, _) = currentAST.arena[expr].kind,
+           brands.isEmpty, params.isEmpty, currentAST.arena.closureHeads[expr] == nil {
+            diagnostics.error(
+                .typeMismatch,
+                "a bare `{ ... }` is an uncalled closure literal, not a scope block; use a helper function or `if true { ... }` for a nested scope (§7.1)",
+                at: currentAST.arena[expr].span
+            )
+            return
         }
         diagnostics.error(.typeMismatch, "a `\(types.format(type, symbols: symbols))` is dropped: write `_ = ...`, or mark the function `@discardable` (§7.1)", at: currentAST.arena[expr].span)
     }

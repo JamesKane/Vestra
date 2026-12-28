@@ -86,6 +86,10 @@ extension FunctionBuilder {
             guard let receiver else { return nil }
             return found(MIRPlace(receiver.isAddress ? .pointee(receiver.local) : .local(receiver.local)))
         case .member(let base, _):
+            if case .capability(let named)? = program.lowering.names[file]?[expr] {
+                guard let binding = capabilities[concrete(named)] else { return nil }
+                return found(MIRPlace(binding.isAddress ? .pointee(binding.local) : .local(binding.local)))
+            }
             if case .moduleMember(let symbol)? = program.lowering.members[file]?[expr], case .staticVar = symbols[symbol] {
                 return try staticPlace(symbol, node.span)
             }
@@ -524,6 +528,18 @@ extension FunctionBuilder {
         case .enumCase(_, let index):
             if let destination { emit(.assign(destination, .aggregate(type, case: index, [])), node.span) }
             return
+        case .builtin(.pointerBits):
+            let bits = UInt64(properties.layout.target.pointerBits)
+            if let destination { emit(.assign(destination, .use(.constant(.int(bits, type)))), node.span) }
+            return
+        case .builtin(.bitWidth):
+            guard case .member(let base, _) = node.kind,
+                  case .metatype(let inner) = types[self.type(of: base)] else { break }
+            let integer = concrete(inner)
+            guard types.isInteger(integer) else { break }
+            let bits = UInt64(properties.size(integer) * 8)
+            if let destination { emit(.assign(destination, .use(.constant(.int(bits, type)))), node.span) }
+            return
         case .builtin(.max), .builtin(.min):
             guard types.isInteger(type), case .member(_, let which) = node.kind else { break }
             let bits = properties.size(type) * 8
@@ -840,6 +856,11 @@ extension FunctionBuilder {
                 try lowerMapError(expr, base: base, args: args, into: destination)
                 return
             }
+            if function.isBuiltin && (function.name == "withElement" || function.name == "withMutElement"),
+               case .member(let base, _) = ast.arena[named].kind {
+                try lowerWithElement(expr, base: base, args: args, mutable: function.name == "withMutElement", into: destination)
+                return
+            }
             if let variable = program.threadLocalAccessors[symbol] {
                 try lowerThreadAccess(variable, symbol, function, info, expr, args: args, into: destination)
                 return
@@ -1028,6 +1049,39 @@ extension FunctionBuilder {
         }
         if member == .mapError {
             try lowerMapError(expr, base: base, args: args, into: destination)
+            return
+        }
+        if member == .withElement || member == .withMutElement {
+            try lowerWithElement(expr, base: base, args: args, mutable: member == .withMutElement, into: destination)
+            return
+        }
+        // `E.from(raw:)` on a raw-value enum (§6.3).
+        if member == .from, args.count == 1,
+           case .metatype(let inner) = types[source],
+           let enumType = Optional(concrete(inner)),
+           case .nominal(let sym, _) = types[enumType],
+           case .enum(let e) = symbols[sym], e.rawType != nil {
+            let input = try operand(args[0].expr)
+            let result = destination ?? .local(temporary(target, span))
+            let entry = current
+            let none = newBlock(span), after = newBlock(span)
+            let tags = properties.tags(of: enumType)
+            var cases: [(UInt64, BlockID)] = []
+            for (index, tag) in tags.enumerated() {
+                let hit = newBlock(span)
+                cases.append((tag, hit))
+                current = hit
+                let value = scratch(enumType, span)
+                emit(.assign(.local(value), .aggregate(enumType, case: index, [])), span)
+                emit(.assign(result, .aggregate(target, case: 1, [.copy(.local(value))])), span)
+                terminate(.goto(after))
+            }
+            current = none
+            emit(.assign(result, .aggregate(target, case: 0, [])), span)
+            terminate(.goto(after))
+            current = entry
+            terminate(.switchInt(input, cases, otherwise: none))
+            current = after
             return
         }
         if case .optional(let inner) = types[source], [.take, .put, .replace].contains(member) {

@@ -733,7 +733,8 @@ private final class FnLowerCtx {
         for block in body.blocks {
             for inst in block.instructions {
                 switch inst {
-                case .readPlace(let p, _), .copyPlace(let p, _, _, _): note(p, .read)
+                case .readPlace(let p, let isMut, _): note(p, isMut ? .inoutMut : .read)
+                case .copyPlace(let p, _, _, _): note(p, .read)
                 case .movePlace(let p, _, _), .destructure(let p, _), .optTake(let p, _, _),
                      .assignPlace(let p, _, _, _), .optPut(let p, _, _), .optReplace(let p, _, _, _),
                      .loanStore(let p, _, _), .loanLend(_, let p, _):
@@ -1827,7 +1828,7 @@ private final class FnLowerCtx {
 
         case .inout:
             recordOuterCaptureAccess(localID: place.root, mode: .inoutMut, isMoved: false, span: span)
-            emit(.readPlace(place, span: span))
+            emit(.readPlace(place, isMut: true, span: span))
             return LoweredValue(operand: .place(place), type: type, localID: place.projections.isEmpty ? place.root : nil, place: place)
 
         case .sink:

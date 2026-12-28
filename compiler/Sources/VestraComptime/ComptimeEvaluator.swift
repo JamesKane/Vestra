@@ -1818,6 +1818,23 @@ public final class ComptimeEvaluator {
             }
         }
 
+        // `E.from(raw:)` on a raw-value enum (§6.3).
+        if case .member(let baseExpr, "from") = frame.ast.arena[calleeExpr].kind, args.count == 1,
+           let baseTy = staticType(of: baseExpr, frame: frame),
+           case .metatype(let inner) = program.types[baseTy],
+           case .nominal(let sym, _) = program.types[inner],
+           case .enum(let e) = program.symbols[sym], let raw = e.rawType
+        {
+            let input = try evalExpr(args[0].expr, frame: frame, expectedType: raw)
+            for c in e.cases {
+                let candidate = try rawValue(of: c.name, in: e, raw)
+                if candidate == input {
+                    return .optional(innerType: inner, value: Box(.enum(typeID: inner, caseName: c.name, payloads: [])))
+                }
+            }
+            return .optional(innerType: inner, value: nil)
+        }
+
         // 4. `.to[T]()` / `.toWrapping[T]()` numeric conversions
         if case .bracketApply(let innerCallee, let bArgs) = frame.ast.arena[calleeExpr].kind,
            case .member(let recvExpr, let mName) = frame.ast.arena[innerCallee].kind,
@@ -2300,14 +2317,13 @@ public final class ComptimeEvaluator {
     private func rawValue(of name: String, in e: EnumSymbol, _ raw: TypeID) throws -> ComptimeValue {
         var next: Int64 = 0
         for c in e.cases {
-            var value = next
+            let arg: ConstArgValue
             switch c.rawValue {
-            case .int(let v): value = v
-            case .uint(let v): value = Int64(truncatingIfNeeded: v)
-            default: break
+            case .int(let v): arg = .int(v); next = v &+ 1
+            case .uint(let v): arg = .uint(v); next = Int64(truncatingIfNeeded: v &+ 1)
+            default: arg = .int(next); next = next &+ 1
             }
-            if c.name == name { return constArgToValue(.int(value), expectedType: raw) }
-            next = value &+ 1
+            if c.name == name { return constArgToValue(arg, expectedType: raw) }
         }
         return .unit
     }
@@ -2956,7 +2972,9 @@ public final class ComptimeEvaluator {
                             }
                             return .const(.unevaluated("const"))
                         case .assocBinding(_, let t): return .type(resolveTypeExpr(t, frame: frame))
-                        case .row, .errorSet, .assocRow, .assocSet: return .type(program.types.errorType)
+                        case .errorSet(let members):
+                            return .type(program.types.errorSet(members.map { resolveTypeExpr($0, frame: frame) }) ?? program.types.neverType)
+                        case .row, .assocRow, .assocSet: return .type(program.types.errorType)
                         }
                     }
                     return program.types.intern(.nominal(sym, resolvedArgs))
@@ -2990,6 +3008,8 @@ public final class ComptimeEvaluator {
                 return program.types.array(element: elem, count: .int(i64))
             }
             return program.types.array(element: elem, count: .unevaluated("count"))
+        case .errorSet(let members):
+            return program.types.errorSet(members.map { resolveTypeExpr($0, frame: frame) }) ?? program.types.neverType
         default:
             return program.types.errorType
         }

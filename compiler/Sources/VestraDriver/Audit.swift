@@ -21,6 +21,13 @@ struct Audit {
     let asts: [SourceFileAST]
     let sources: SourceManager
     let typed: TypedProgram
+    /// When auditing for an explicit `--target`, leave out declarations that `@when` removed.
+    var targetOnly: Bool = false
+
+    private func isPruned(_ span: SourceSpan) -> Bool {
+        guard targetOnly else { return false }
+        return (typed.prunedDecls[span.fileID] ?? []).contains { contains($0, span) }
+    }
 
     private static let unsafeMarkers: Set<String> = ["RawMemory", "Mmio", "Asm", "Extern"]
     /// `@inline` changes neither what a symbol is nor where it lives (§12.3).
@@ -142,7 +149,7 @@ struct Audit {
         var found: [Discharge] = []
         var seen: Set<SourceSpan> = []
         for stmt in ast.arena.stmts {
-            guard case .with(let bindings, _, let safety) = stmt.kind else { continue }
+            guard case .with(let bindings, _, let safety) = stmt.kind, !isPruned(stmt.span) else { continue }
             let markers: [String] = bindings.compactMap { binding in
                 guard binding.value == nil else { return nil }
                 // What the checker resolved, which sees through an alias.
@@ -172,7 +179,7 @@ struct Audit {
                 ]))
             }
             for decl in ast.arena.decls {
-                guard case .extension(let x) = decl.kind, x.attributes.contains(where: { $0.name == "asserted" }) else { continue }
+                guard case .extension(let x) = decl.kind, !isPruned(decl.span), x.attributes.contains(where: { $0.name == "asserted" }) else { continue }
                 if x.safetyComment == nil {
                     problems.append("\(place(x.span)): an `@asserted` conformance has no `// Safety:` comment (§7.3)")
                 }
@@ -196,7 +203,7 @@ struct Audit {
         for ast in asts {
             sites += discharges(in: ast).filter { $0.markers != ["Mmio"] }.map(\.span)
             for stmt in ast.arena.stmts {
-                if case .asm = stmt.kind { sites.append(stmt.span) }
+                if case .asm = stmt.kind, !isPruned(stmt.span) { sites.append(stmt.span) }
             }
         }
         func wraps(_ span: SourceSpan) -> Bool { sites.contains { contains(span, $0) } }
@@ -262,6 +269,7 @@ struct Audit {
         for ast in asts {
             var found: [(UInt32, String)] = []
             for decl in ast.arena.decls {
+                if isPruned(decl.span) { continue }
                 switch decl.kind {
                 case .function(let f):
                     let row = zip(f.effects.capabilities, f.effects.inoutCapabilities).map { type, isInout in
@@ -292,7 +300,7 @@ struct Audit {
             }
             var seen: Set<SourceSpan> = []
             let blocks = ast.arena.stmts.filter { stmt in
-                if case .asm = stmt.kind { return seen.insert(stmt.span).inserted }
+                if case .asm = stmt.kind, !isPruned(stmt.span) { return seen.insert(stmt.span).inserted }
                 return false
             }
             for stmt in blocks.sorted(by: { $0.span.start < $1.span.start }) {
@@ -313,6 +321,7 @@ struct Audit {
         for ast in asts {
             var declared: [SourceSpan: String] = [:]
             for decl in ast.arena.decls {
+                if isPruned(decl.span) { continue }
                 let name: String
                 switch decl.kind {
                 case .function(let f): name = functionName(f, at: decl.span, in: ast)
@@ -326,7 +335,7 @@ struct Audit {
             }
             var seen: Set<SourceSpan> = []
             for attribute in ast.allAttributes.sorted(by: { $0.span.start < $1.span.start })
-            where Self.linkageAttributes.contains(attribute.name) && seen.insert(attribute.span).inserted {
+            where Self.linkageAttributes.contains(attribute.name) && !isPruned(attribute.span) && seen.insert(attribute.span).inserted {
                 let target = declared[attribute.span].map { " on \($0)" } ?? ""
                 lines.append("\(place(attribute.span)): \(text(attribute.span))\(target)")
             }

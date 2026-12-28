@@ -490,6 +490,28 @@ extension TypeChecker {
         var consts: [String: SymbolID] = [:]
         var hasDeinit = false
 
+        // Register associated `const`s first so `Self.C` works in fields and method signatures.
+        for member in s.members {
+            if case .decl(let mDeclID) = member, case .const(let c) = currentAST.arena[mDeclID].kind {
+                let ty = c.type.map { resolveType($0) } ?? types.intType
+                let val = evalConstExpr(c.value, as: ty)
+                let cSym = symbols.addSymbol(.const(ConstSymbol(
+                    name: c.name,
+                    visibility: c.visibility,
+                    declFileID: currentFile,
+                    declModuleID: currentModule,
+                    span: c.span,
+                    type: ty,
+                    value: val
+                )))
+                consts[c.name] = cSym
+            }
+        }
+        if !consts.isEmpty {
+            sym.consts = consts
+            symbols.updateSymbol(symID) { $0 = .struct(sym) }
+        }
+
         for member in s.members {
             switch member {
             case .field(let f):
@@ -522,19 +544,8 @@ extension TypeChecker {
                     } else {
                         methods[fn.name] = mSymID
                     }
-                case .const(let c):
-                    let ty = c.type.map { resolveType($0) } ?? types.intType
-                    let val = evalConstExpr(c.value, as: ty)
-                    let cSym = symbols.addSymbol(.const(ConstSymbol(
-                        name: c.name,
-                        visibility: c.visibility,
-                        declFileID: currentFile,
-                        declModuleID: currentModule,
-                        span: c.span,
-                        type: ty,
-                        value: val
-                    )))
-                    consts[c.name] = cSym
+                case .const:
+                    break
                 default:
                     break
                 }
@@ -635,6 +646,27 @@ extension TypeChecker {
         var consts: [String: SymbolID] = [:]
         var nextRawValue: ConstArgValue? = .int(0)
 
+        // Register associated `const`s first so `Self.C` works in cases and method signatures.
+        for member in e.members {
+            if case .decl(let mDeclID) = member, case .const(let c) = currentAST.arena[mDeclID].kind {
+                let ty = c.type.map { resolveType($0) } ?? types.intType
+                let cSym = symbols.addSymbol(.const(ConstSymbol(
+                    name: c.name,
+                    visibility: c.visibility,
+                    declFileID: currentFile,
+                    declModuleID: currentModule,
+                    span: c.span,
+                    type: ty,
+                    value: evalConstExpr(c.value, as: ty)
+                )))
+                consts[c.name] = cSym
+            }
+        }
+        if !consts.isEmpty {
+            sym.consts = consts
+            symbols.updateSymbol(symID) { $0 = .enum(sym) }
+        }
+
         for member in e.members {
             switch member {
             case .case(let c):
@@ -673,18 +705,8 @@ extension TypeChecker {
                     } else {
                         methods[fn.name] = mSymID
                     }
-                case .const(let c):
-                    let ty = c.type.map { resolveType($0) } ?? types.intType
-                    let cSym = symbols.addSymbol(.const(ConstSymbol(
-                        name: c.name,
-                        visibility: c.visibility,
-                        declFileID: currentFile,
-                        declModuleID: currentModule,
-                        span: c.span,
-                        type: ty,
-                        value: evalConstExpr(c.value, as: ty)
-                    )))
-                    consts[c.name] = cSym
+                case .const:
+                    break
                 default:
                     break
                 }

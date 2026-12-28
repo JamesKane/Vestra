@@ -1,0 +1,371 @@
+import Foundation
+import Testing
+import VestraComptime
+import VestraCore
+import VestraDiagnostics
+import VestraSema
+import VestraSyntax
+import VestraVIL
+@testable import VestraDriver
+
+/// Regression tests for the VectraOS spike backlog items (docs/11-spike-backlog.md).
+@Suite("Spike backlog P0 & P1 fixes")
+struct SpikeBacklogTests {
+    private func check(_ source: String) -> (DiagnosticEngine, SourceManager) {
+        let sources = SourceManager()
+        let diagnostics = DiagnosticEngine()
+        let fileID = sources.addFile(path: "test.vst", content: source)
+        let ast = Parser.parse(file: sources.file(for: fileID), diagnostics: diagnostics)
+        guard !diagnostics.hasErrors else { return (diagnostics, sources) }
+        let typed = checkProgram(libFiles: [], sourceFiles: [ast], diagnostics: diagnostics)
+        guard !diagnostics.hasErrors else { return (diagnostics, sources) }
+        _ = ComptimeEvaluator(program: typed, diagnostics: diagnostics).runAll()
+        guard !diagnostics.hasErrors else { return (diagnostics, sources) }
+        let vilFns = VILBuilder(program: typed, diagnostics: diagnostics).buildAll()
+        VILVerifier(program: typed, diagnostics: diagnostics).verifyAll(vilFns)
+        return (diagnostics, sources)
+    }
+
+    private func makeTempPackage(manifest: String, files: [String: String]) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vestra-spike-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try manifest.write(to: dir.appendingPathComponent("Vestra.toml"), atomically: true, encoding: .utf8)
+        for (name, content) in files {
+            let fileURL = dir.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try content.write(to: fileURL, atomically: true, encoding: .utf8)
+        }
+        return dir
+    }
+
+    // MARK: - P0 #3: Module-qualified capabilities (`using mod.Cap`)
+
+    @Test("P0 #3: using mod.Cap builds and runs for read & inout, protocol & capability struct")
+    func moduleQualifiedCapabilitiesBuildAndRun() throws {
+        let dir = try makeTempPackage(
+            manifest: """
+            [package]
+            name = "captest"
+
+            [modules]
+            "captest.caps" = ["caps.vst"]
+            "captest.app" = ["app.vst"]
+
+            [[image]]
+            name = "app"
+            kind = "program"
+            main = "captest.app.main"
+            panic = "abort"
+            """,
+            files: [
+                "caps.vst": """
+                module captest.caps
+
+                public protocol Logger {
+                    func readCount() -> Int
+                    inout func log(_ x: Int)
+                }
+
+                public struct MemLog {
+                    public var count: Int
+                    public var sum: Int
+                }
+
+                extension MemLog: Logger {
+                    public func readCount() -> Int { self.count }
+                    public inout func log(_ x: Int) {
+                        self.count += 1
+                        self.sum += x
+                    }
+                }
+
+                public capability struct Counter {
+                    public var value: Int
+                    public func get() -> Int { self.value }
+                    public inout func add(_ d: Int) { self.value += d }
+                }
+                """,
+                "app.vst": """
+                module captest.app
+                import captest.caps
+
+                func peekProto() using caps.Logger -> Int { caps.Logger.readCount() }
+                func bumpProto(_ x: Int) using inout caps.Logger { caps.Logger.log(x) }
+                func peekStruct() using caps.Counter -> Int { caps.Counter.get() + caps.Counter.value }
+                func bumpStruct(_ d: Int) using inout caps.Counter {
+                    caps.Counter.add(d)
+                    caps.Counter.value += 1
+                }
+                func takeInoutCounter(_ c: inout caps.Counter) { c.value += 2 }
+                func forwardInout() using inout caps.Counter { takeInoutCounter(&caps.Counter) }
+
+                public func main() -> Int32 {
+                    var log = caps.MemLog(count: 0, sum: 0)
+                    var ctr = caps.Counter(value: 10)
+                    with caps.Logger = &log, caps.Counter = &ctr {
+                        bumpProto(5)
+                        bumpProto(7)
+                        if peekProto() != 2 { return 1 }
+                        bumpStruct(3)
+                        forwardInout()
+                        if peekStruct() != 32 { return 2 }
+                    }
+                    if log.count != 2 || log.sum != 12 { return 3 }
+                    if ctr.value != 16 { return 4 }
+                    return 0
+                }
+                """,
+            ]
+        )
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(DriverTestRunner.run(["check", "--package", dir.path]) == 0)
+        #expect(DriverTestRunner.run(["run", "--package", dir.path]) == 0)
+    }
+
+    @Test("P0 #3 negative: mutating a read-only module-qualified capability is rejected")
+    func moduleQualifiedReadCapabilityRejectsMutation() throws {
+        let dir = try makeTempPackage(
+            manifest: """
+            [package]
+            name = "capneg"
+
+            [modules]
+            "capneg.caps" = ["caps.vst"]
+            "capneg.app" = ["app.vst"]
+            """,
+            files: [
+                "caps.vst": """
+                module capneg.caps
+                public protocol Logger { inout func log(_ x: Int) }
+                public capability struct Counter { public var value: Int; public inout func bump() { self.value += 1 } }
+                """,
+                "app.vst": """
+                module capneg.app
+                import capneg.caps
+                func badProto() using caps.Logger { caps.Logger.log(1) }
+                func badStructMethod() using caps.Counter { caps.Counter.bump() }
+                func badStructField() using caps.Counter { caps.Counter.value = 2 }
+                """,
+            ]
+        )
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(DriverTestRunner.run(["check", "--package", dir.path]) != 0)
+    }
+
+    // MARK: - P0 #6: Qualified constants as const generic arguments across modules
+
+    @Test("P0 #6: W[lock.RANK_LEAF] and W[mod.T.Z] build and run across modules")
+    func qualifiedConstGenericArgsAcrossModules() throws {
+        let dir = try makeTempPackage(
+            manifest: """
+            [package]
+            name = "constpkg"
+
+            [modules]
+            "constpkg.lock" = ["lock.vst"]
+            "constpkg.app" = ["app.vst"]
+
+            [[image]]
+            name = "app"
+            kind = "program"
+            main = "constpkg.app.main"
+            panic = "abort"
+            """,
+            files: [
+                "lock.vst": """
+                module constpkg.lock
+                public const RANK_LEAF: Int = 3
+                public struct T {
+                    public const Z: Int = 5
+                }
+                public struct W[const R: Int] {
+                    public var buf: [R]Int
+                }
+                """,
+                "app.vst": """
+                module constpkg.app
+                import constpkg.lock
+
+                func useLeaf(_ w: lock.W[lock.RANK_LEAF]) -> Int { w.buf[0] + w.buf[1] + w.buf[2] }
+                func useAssoc(_ w: lock.W[lock.T.Z]) -> Int { w.buf.count }
+
+                public func main() -> Int32 {
+                    let a: lock.W[lock.RANK_LEAF] = lock.W[lock.RANK_LEAF](buf: [1, 2, 3])
+                    let b: lock.W[lock.T.Z] = lock.W[lock.T.Z](buf: [9; lock.T.Z])
+                    if useLeaf(a) != 6 { return 1 }
+                    if useAssoc(b) != 5 { return 2 }
+                    return 0
+                }
+                """,
+            ]
+        )
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(DriverTestRunner.run(["check", "--package", dir.path]) == 0)
+        #expect(DriverTestRunner.run(["run", "--package", dir.path]) == 0)
+    }
+
+    // MARK: - P0 #7 negative: method where clause rejects violated const constraint
+
+    @Test("P0 #7 negative: violated method where clause over type and method const params is rejected")
+    func methodWhereClauseRejectsInversion() {
+        let (diags, _) = check("""
+        module m
+        struct Guard[const R: Int] {
+            func acquire[const NEXT: Int]() -> Guard[NEXT] where NEXT > R { Guard[NEXT]() }
+        }
+        func bad() {
+            let g = Guard[3]()
+            let _ = g.acquire[2]()
+        }
+        """)
+        #expect(diags.hasErrors)
+    }
+
+    // MARK: - P0 #10: Uncalled methods rejected in Sema
+
+    @Test("P0 #10: t.str, instance methods, and built-in methods without a call are rejected in Sema")
+    func uncalledMethodsRejected() {
+        for snippet in [
+            "module m\nfunc f(_ t: StrConst) { let _ = t.str }",
+            "module m\nstruct S { func m() -> Int { 1 } }\nfunc f(_ s: S) { let _ = s.m }",
+            "module m\nfunc f(_ x: Int) { let _ = x.to[UInt8] }",
+            "module m\nfunc f(_ b: Span[UInt8]) { let _ = b.loadAs[UInt32] }",
+        ] {
+            let (diags, _) = check(snippet)
+            #expect(diags.hasErrors, "Expected Sema error for uncalled method:\n\(snippet)")
+        }
+
+        // Valid function values remain accepted: free function, static method, function field.
+        let (ok, sources) = check("""
+        module m
+        func six() -> Int { 6 }
+        struct S {
+            let cb: fn() -> Int
+            static func seven() -> Int { 7 }
+        }
+        func f(_ s: S) -> Int {
+            let a: fn() -> Int = six
+            let b: fn() -> Int = S.seven
+            let c: fn() -> Int = s.cb
+            a() + b() + c()
+        }
+        """)
+        #expect(!ok.hasErrors, "\(ok.renderAll(using: sources))")
+    }
+
+    // MARK: - P1 #11: Exclusivity message distinguishes `inout` call from read
+
+    @Test("P1 #11: exclusivity diagnostic says 'was changed' for an inout call while viewed")
+    func exclusivityMessageSaysChangedForInoutCall() {
+        let (diags, _) = check("""
+        module m
+        struct S {
+            var x: Int
+            inout func bump() { self.x += 1 }
+            inout func view() -> MutSpan[Int] { MutSpan.of(&self.x) }
+        }
+        func bad() {
+            var s = S(x: 1)
+            let v = s.view()
+            s.bump()
+            _ = v.count
+        }
+        """)
+        #expect(diags.hasErrors)
+        let messages = diags.diagnostics.map(\.message)
+        #expect(messages.contains { $0.contains("was changed") }, "Got: \(messages)")
+        #expect(!messages.contains { $0.contains("was read") }, "Got: \(messages)")
+    }
+
+    // MARK: - P1 #12: Better messages for bare `{ ... }` and `do` without `catch`
+
+    @Test("P1 #12: bare `{ ... }` and `do` without `catch` explain there is no standalone scope block")
+    func bareBlockAndDoWithoutCatchMessages() {
+        let (braceDiags, _) = check("""
+        module m
+        func f() {
+            {
+                let x = 1
+                _ = x
+            }
+        }
+        """)
+        #expect(braceDiags.hasErrors)
+        #expect(braceDiags.diagnostics.contains { $0.message.contains("uncalled closure literal, not a scope block") })
+
+        let (doDiags, _) = check("""
+        module m
+        func f() {
+            do {
+                let x = 1
+                _ = x
+            }
+        }
+        """)
+        #expect(doDiags.hasErrors)
+        #expect(doDiags.diagnostics.contains { $0.message.contains("not a standalone scope") })
+    }
+
+    // MARK: - P1 #14: `audit --target` leaves out `@when`-removed declarations
+
+    @Test("P1 #14: audit --target leaves out declarations pruned by @when for that target")
+    func auditTargetLeavesOutPrunedDeclarations() throws {
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vestra-audit-target-\(UUID().uuidString).vst")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let source = """
+        module a
+        @when(cfg.os == .linux)
+        @section(".text.linux")
+        func linuxOnly() {
+            // Safety: linux only.
+            with Mmio {}
+            // Safety: linux only.
+            with Asm { asm { "nop" } }
+        }
+        @when(cfg.os == .macos)
+        func macOnly() {
+            // Safety: macos only.
+            with RawMemory {}
+        }
+        """
+        try source.write(to: file, atomically: true, encoding: .utf8)
+
+        let sources = SourceManager()
+        let diagnostics = DiagnosticEngine()
+        let asts = Driver.loadAndParse(paths: [file.path], sources: sources, diagnostics: diagnostics)
+        let typed = checkProgram(libFiles: [], sourceFiles: asts, diagnostics: diagnostics, target: .macOSArm64)
+        try #require(!diagnostics.hasErrors, "\(diagnostics.renderAll(using: sources))")
+
+        let (allText, allProblems) = Audit(asts: asts, sources: sources, typed: typed, targetOnly: false)
+            .render(AuditReport.unnamed)
+        #expect(allProblems.isEmpty)
+        #expect(allText.contains("linuxOnly"))
+        #expect(allText.contains("macOnly"))
+
+        let (targetText, targetProblems) = Audit(asts: asts, sources: sources, typed: typed, targetOnly: true)
+            .render(AuditReport.unnamed)
+        #expect(targetProblems.isEmpty)
+        #expect(!targetText.contains("linuxOnly"))
+        #expect(!targetText.contains(".text.linux"))
+        #expect(!targetText.contains("with Mmio"))
+        #expect(targetText.contains("macOnly"))
+        #expect(targetText.contains("with RawMemory"))
+
+        // Also test CLI invocation `vestrac audit --package <dir> --target aarch64-macos`.
+        let pkg = try makeTempPackage(
+            manifest: """
+            [package]
+            name = "auditpkg"
+            targets = ["aarch64-macos", "x86_64-linux"]
+
+            [modules]
+            "auditpkg" = ["a.vst"]
+            """,
+            files: ["a.vst": source.replacingOccurrences(of: "module a", with: "module auditpkg")]
+        )
+        defer { try? FileManager.default.removeItem(at: pkg) }
+        #expect(DriverTestRunner.run(["audit", "--package", pkg.path, "--target", "aarch64-macos"]) == 0)
+    }
+}

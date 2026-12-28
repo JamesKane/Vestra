@@ -39,7 +39,49 @@ extension TypeChecker {
         requireKeptInPlace(ty, isCall: isCall, at: currentAST.arena[exprID].span)
         // A function's own name has its signature, which is no type of a value.
         if case .function = types[ty], !isCall {} else { requireWellFormedRows(ty, at: currentAST.arena[exprID].span) }
+        checkUncalledMethod(exprID, type: ty)
         return ty
+    }
+
+    private func checkUncalledMethod(_ exprID: ExprID, type: TypeID) {
+        guard !callTargets.contains(exprID) else { return }
+        var effective = type
+        if case .optionalMember = currentAST.arena[exprID].kind, case .optional(let inner) = types[type] {
+            effective = inner
+        }
+        guard case .function = types[effective] else { return }
+        let span = currentAST.arena[exprID].span
+        switch currentAST.arena[exprID].kind {
+        case .member(_, let name), .optionalMember(_, let name):
+            switch tables.members[currentFile]?[exprID] {
+            case .method:
+                diagnostics.error(.typeMismatch, "method `\(name)` must be called", at: span)
+            case .builtin:
+                diagnostics.error(.typeMismatch, "`\(name)` must be called", at: span)
+            case .enumCase:
+                diagnostics.error(.typeMismatch, "enum case `\(name)` takes arguments and must be called", at: span)
+            case .staticMethod(let sym), .moduleMember(let sym):
+                if case .func(let f) = symbols[sym], f.isBuiltin {
+                    diagnostics.error(.typeMismatch, "`\(name)` must be called", at: span)
+                }
+            default:
+                break
+            }
+        case .bracketApply(let base, _):
+            if pendingBuiltinCalls[exprID] != nil {
+                diagnostics.error(.typeMismatch, "this built-in operation must be called", at: span)
+            } else if case .method = tables.members[currentFile]?[base] {
+                diagnostics.error(.typeMismatch, "this method must be called", at: span)
+            } else if case .builtin = tables.members[currentFile]?[base] {
+                diagnostics.error(.typeMismatch, "this built-in operation must be called", at: span)
+            }
+        case .ident(let name):
+            if let sym = calleeFuncSymbol[exprID], case .func(let f) = symbols[sym], f.isBuiltin {
+                diagnostics.error(.typeMismatch, "`\(name)` must be called", at: span)
+            }
+        default:
+            break
+        }
     }
 
     /// `E.name` of a generic enum, with no value to infer from, takes the type
@@ -698,6 +740,9 @@ extension TypeChecker {
             // `try` and its variants are operators on a `Result` (§9).
             let hint = kind == .optional ? expected.map { unwrapOptionalIfNeeded($0) } : expected
             let opTy = checkExpr(operand, expected: hint)
+            // `hint` is for the unwrapped `ok` value, not a coercion of the `Result` itself.
+            tables.conversions[currentFile]?[operand] = nil
+            coercions[currentFile]?[operand] = nil
             guard let (value, error) = resultParts(opTy) else {
                 if opTy != types.errorType {
                     diagnostics.error(.typeMismatch, "`try` applies to a `Result`, found `\(types.format(opTy, symbols: symbols))`", at: node.span)
@@ -730,8 +775,9 @@ extension TypeChecker {
         case .throw(let inner):
             // `throw` returns the error from the function; a `do` catches only `try` (§9).
             let members = types.errorMembers(currentThrowsType)
-            let got = types.defaultLiteralType(checkExpr(inner, expected: members.count == 1 ? members[0] : nil))
-            if members.count == 1 && types.errorMembers(got).count == 1 && !shownInErrorSet.contains(got) {
+            let singleExpected: TypeID? = (inferredErrors == nil && members.count == 1) ? members[0] : nil
+            let got = types.defaultLiteralType(checkExpr(inner, expected: singleExpected))
+            if inferredErrors == nil && members.count == 1 && types.errorMembers(got).count == 1 && !shownInErrorSet.contains(got) {
                 checkAssignable(from: got, to: members[0], at: currentAST.arena[inner].span)
             } else if got != types.errorType {
                 requirePropagable(types.errorMembers(got), verb: "`throw` returns", at: node.span)

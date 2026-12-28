@@ -202,7 +202,7 @@ struct SuspendCheck {
         case .initPlace(let p, let value, _, _), .assignPlace(let p, let value, _, _):
             define(p)
             use(value, &live)
-        case .readPlace(let p, _), .destructure(let p, _), .consumingLoopBegin(let p, _), .beginBorrow(_, let p, _, _):
+        case .readPlace(let p, _, _), .destructure(let p, _), .consumingLoopBegin(let p, _), .beginBorrow(_, let p, _, _):
             live.insert(p.root)
         case .movePlace(let p, let dest, _), .copyPlace(let p, _, let dest, _), .optTake(let p, let dest, _):
             if let dest { live.remove(dest) }

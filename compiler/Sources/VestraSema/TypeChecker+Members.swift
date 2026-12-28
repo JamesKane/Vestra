@@ -58,7 +58,7 @@ extension TypeChecker {
                 }
             }
             if p == .strConst && name == "str" {
-                return types.function(returnType: types.strType)
+                return types.function(isNoPanic: true, returnType: types.strType)
             }
             if p == .str || p == .strConst {
                 if name == "count" { return types.intType }
@@ -83,6 +83,7 @@ extension TypeChecker {
             if types.isNumeric(elem) {
                 if ["laneEq", "laneNe", "laneLt", "laneLe", "laneGt", "laneGe"].contains(name) {
                     return types.function(
+                        isNoPanic: true,
                         params: [FnParamType(mode: .read, type: baseTy)],
                         returnType: types.array(element: types.boolType, count: count))
                 }
@@ -93,7 +94,7 @@ extension TypeChecker {
                         if count.asInt == 0 { diagnostics.error(.typeMismatch, "`.\(name)()` needs at least one lane (§11)", at: span) }
                         if case .param(let parameter) = count { lanesNeeded.insert(parameter) }
                     }
-                    return types.function(returnType: elem)
+                    return types.function(isNoPanic: true, returnType: elem)
                 }
                 if name == "shiftedWrapping" && types.isInteger(elem) {
                     return types.function(isNoPanic: true, params: [FnParamType(mode: .read, type: baseTy)], returnType: baseTy)
@@ -109,9 +110,9 @@ extension TypeChecker {
             switch name {
             case "count": return types.intType
             case "span":
-                return types.function(returnType: types.intern(.nominal(symbols.spanSym, [.type(elem)])))
+                return types.function(isNoPanic: true, returnType: types.intern(.nominal(symbols.spanSym, [.type(elem)])))
             case "mutSpan":
-                return types.function(returnType: types.intern(.nominal(symbols.mutSpanSym, [.type(elem)])))
+                return types.function(isNoPanic: true, returnType: types.intern(.nominal(symbols.mutSpanSym, [.type(elem)])))
             default:
                 if let standard = standardMember(name, of: baseTy, exprID: exprID, at: span) { return standard }
                 diagnostics.error(.noMember, "array type has no member `\(name)`", at: span)
@@ -128,11 +129,11 @@ extension TypeChecker {
         case .optional(let inner):
             switch name {
             case "take":
-                return types.function(returnType: types.optional(inner))
+                return types.function(isNoPanic: true, returnType: types.optional(inner))
             case "put":
                 return types.function(params: [FnParamType(mode: .sink, type: inner)], returnType: types.unitType)
             case "replace":
-                return types.function(params: [FnParamType(mode: .sink, type: inner)], returnType: types.optional(inner))
+                return types.function(isNoPanic: true, params: [FnParamType(mode: .sink, type: inner)], returnType: types.optional(inner))
             case "isNil":
                 return types.boolType
             default:
@@ -279,10 +280,10 @@ extension TypeChecker {
             }
             if sym == symbols.rawCellSym, case .type(let inner) = args.first {
                 if name == "unwrap" {
-                    return types.function(returnType: inner)
+                    return types.function(isNoPanic: true, returnType: inner)
                 }
                 if name == "ptr" {
-                    return types.function(returnType: types.intern(.nominal(symbols.mutPtrSym, [.type(inner)])))
+                    return types.function(isNoPanic: true, returnType: types.intern(.nominal(symbols.mutPtrSym, [.type(inner)])))
                 }
             }
             if sym == symbols.atomicSym, case .type(let inner) = args.first,
@@ -325,6 +326,9 @@ extension TypeChecker {
                     checkVisibility(of: mSym, name: name, at: span)
                     calleeFuncSymbol[exprID] = mSym
                     requireExtensionBounds(f, subst, name: name, at: span, method: mSym)
+                    if !f.genericParams.isEmpty {
+                        pendingGenericFunc[exprID] = (mSym, args)
+                    }
                     return funcType(of: f, subst: subst)
                 }
                 if name == "mapError", sym == symbols.resultSym, args.count == 2,

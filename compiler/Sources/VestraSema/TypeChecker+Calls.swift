@@ -57,7 +57,12 @@ extension TypeChecker {
     }
 
     private func checkPlainCall(calleeExpr: ExprID, args: [CallArg], expected: TypeID?, at span: SourceSpan) -> TypeID {
-        if case .ident = currentAST.arena[calleeExpr].kind { typeNames.insert(calleeExpr) }
+        callTargets.insert(calleeExpr)
+        if case .bracketApply(let inner, _) = currentAST.arena[calleeExpr].kind { callTargets.insert(inner) }
+        switch currentAST.arena[calleeExpr].kind {
+        case .ident, .member: typeNames.insert(calleeExpr)
+        default: break
+        }
         var calleeTy = checkExpr(calleeExpr, expected: nil)
         if calleeTy == types.errorType {
             for a in args { _ = checkExpr(a.expr, expected: nil) }
@@ -519,6 +524,7 @@ extension TypeChecker {
             let settled = rules.substitute(argTy, with: inferredSubst)
             argTypes[i] = settled
             exprTypes[currentFile]?[args[i].expr] = settled
+            tables.conversions[currentFile]?[args[i].expr] = nil
             for (v, filled) in inferredSubst where filled == .type(argTy) { inferredSubst[v] = .type(settled) }
         }
         for (i, inferredFrom) in argTypes.sorted(by: { $0.key < $1.key }) {
@@ -607,7 +613,17 @@ extension TypeChecker {
             let own = hasOwnParams ? funcInfo : nil
             if let own {
                 verifyGenericBounds(params: own.genericParams, subst: inferredSubst, at: span)
-                checkPredicates(own.wherePredicates, in: own.declFileID, params: own.genericParams, subst: inferredSubst, at: span)
+                var allParams: [GenericParamInfo] = []
+                var fullSubst = inferredSubst
+                if let ownerSym = own.ownerType {
+                    let oParams = genericParams(of: ownerSym)
+                    allParams += oParams
+                    if owner == nil {
+                        fullSubst.merge(rules.buildSubstitution(params: oParams, args: ownerArgs)) { existing, _ in existing }
+                    }
+                }
+                allParams += own.genericParams
+                checkPredicates(own.wherePredicates, in: own.declFileID, params: allParams, subst: fullSubst, at: span)
             }
             if let f = funcInfo, let fnSym = calleeFuncSymbol[calleeExpr] {
                 if hasOwnParams { checkThreadLocalAccess(fnSym, inferredSubst, at: span) }
@@ -1322,6 +1338,10 @@ extension TypeChecker {
     /// from the row.
     private func requireExclusiveCapabilities(_ args: [CallArg], row: [CapEntry]) {
         let named: [(capability: TypeID, arg: CallArg)] = args.compactMap { arg in
+            if case .capability(let capability)? = tables.names[currentFile]?[arg.expr] {
+                if activeCapabilities[capability] != nil { usedCapabilities.insert(capability) }
+                return activeCapabilities[capability] == nil ? nil : (capability, arg)
+            }
             guard case .ident(let name) = currentAST.arena[arg.expr].kind, lookupLocal(name) == nil,
                   let type = exprTypes[currentFile]?[arg.expr] else { return nil }
             var capability = type
@@ -1349,6 +1369,13 @@ extension TypeChecker {
         if case .bracketApply(let inner, _) = currentAST.arena[callee].kind { callee = inner }
         guard case .member(let recv, _) = currentAST.arena[callee].kind, isPlaceExpr(recv) else { return }
         // A capability used as a value is written in the mode of the row (§8.1).
+        if case .capability(let cap)? = tables.names[currentFile]?[recv], let isInout = activeCapabilities[cap] {
+            usedCapabilities.insert(cap)
+            if !isInout && !useInoutWhileInferring(cap) {
+                diagnostics.error(.typeMismatch, "`\(method)` is `inout`, but `\(types.format(cap, symbols: symbols))` is bound `read`", at: currentAST.arena[recv].span)
+            }
+            return
+        }
         if let recvTy = exprTypes[currentFile]?[recv], case .ident(let name) = currentAST.arena[recv].kind,
            lookupLocal(name) == nil {
             let cap: TypeID?
@@ -1365,7 +1392,13 @@ extension TypeChecker {
                 return
             }
         }
-        checkMutableLValue(recv, at: currentAST.arena[recv].span)
+        let throughView: Bool
+        if let recvTy = exprTypes[currentFile]?[recv], case .nominal(let sym, _) = types[recvTy], sym == symbols.mutSpanSym {
+            throughView = true
+        } else {
+            throughView = false
+        }
+        checkMutableLValue(recv, at: currentAST.arena[recv].span, throughView: throughView)
         requireBorrowable(recv)
     }
 

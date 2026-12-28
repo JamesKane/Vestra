@@ -44,7 +44,13 @@ extension TypeChecker {
             if case .typeAlias = symbols[symID] {
                 let arguments: [TypeArg] = gargs.compactMap { garg in
                     switch garg.kind {
-                    case .type(let t): return .type(resolveType(t))
+                    case .type(let t):
+                        if case .named(let p, let subArgs) = currentAST.arena[t].kind,
+                           subArgs.isEmpty,
+                           let cv = resolveConstPath(p, at: garg.span) {
+                            return .const(cv)
+                        }
+                        return .type(resolveType(t))
                     case .expr(let e): return evalConstExpr(e).map { .const($0) }
                     default: return nil
                     }
@@ -84,17 +90,13 @@ extension TypeChecker {
                 }
                 switch garg.kind {
                 case .type(let t):
-                    // If a generic arg is an identifier naming a const generic parameter or const decl,
-                    // represent it as `.const(...)` so `Regs[N]` in type position matches `Regs[N]` in expr position.
+                    // If a generic arg names a const generic parameter, module const, or
+                    // type associated const (`N`, `mod.C`, `T.Z`, `mod.T.Z`), represent it
+                    // as `.const(...)` so type position matches expression position.
                     if case .named(let p, let subArgs) = currentAST.arena[t].kind,
-                       p.parts.count == 1, subArgs.isEmpty {
-                        let name = p.parts[0]
-                        if let gpSym = genericScope[name], case .genericConstParam = symbols[gpSym] {
-                            return .const(.param(gpSym))
-                        }
-                        if let sym = symbols[currentModule].members[name], case .const(let c) = symbols[sym], let cv = c.value {
-                            return .const(cv)
-                        }
+                       subArgs.isEmpty,
+                       let cv = resolveConstPath(p, at: garg.span) {
+                        return .const(cv)
                     }
                     return .type(resolveType(t))
                 case .expr(let e):
@@ -436,11 +438,8 @@ extension TypeChecker {
             if case .ident("cfg") = currentAST.arena[base].kind, name == "pointerBits" {
                 return .int(Int64(target.pointerBits))
             }
-            if case .ident(let modName) = currentAST.arena[base].kind,
-               let modID = importedModule(modName, at: currentAST.arena[base].span),
-               let sym = symbols[modID].members[name],
-               case .const(let c) = symbols[sym] {
-                return c.value
+            if let path = dottedName(of: exprID), let val = resolveConstPath(path, at: currentAST.arena[exprID].span) {
+                return val
             }
             return nil
         case .call(let callee, let args):
@@ -504,6 +503,99 @@ extension TypeChecker {
     func constantArgument(_ expr: ExprID, as expected: TypeID?) -> ConstArgValue? {
         if let value = evalConstExpr(expr, as: expected) { return value }
         if let kind = constantKind(expr) ?? integerKind(expected) { checkConstantRange(expr, types.primitive(kind)) }
+        return nil
+    }
+
+    private func dottedName(of exprID: ExprID) -> DottedName? {
+        var parts: [String] = []
+        var cur = exprID
+        while true {
+            switch currentAST.arena[cur].kind {
+            case .ident(let name):
+                parts.append(name)
+                return DottedName(parts: parts.reversed(), span: currentAST.arena[exprID].span)
+            case .selfUpper:
+                parts.append("Self")
+                return DottedName(parts: parts.reversed(), span: currentAST.arena[exprID].span)
+            case .member(let base, let name):
+                parts.append(name)
+                cur = base
+            default:
+                return nil
+            }
+        }
+    }
+
+    /// Resolves a dotted name to a compile-time constant value if it names a
+    /// `const` parameter, module `const`, or associated `const` on a type
+    /// (`N`, `mod.C`, `T.Z`, `mod.T.Z`, `Self.Z`, `UInt8.bitWidth`).
+    func resolveConstPath(_ path: DottedName, at span: SourceSpan) -> ConstArgValue? {
+        func valueOfConst(_ sym: SymbolID, name: String) -> ConstArgValue? {
+            guard case .const = symbols[sym] else { return nil }
+            checkVisibility(of: sym, name: name, at: span)
+            resolvePendingConst(sym, at: span)
+            guard case .const(let c) = symbols[sym] else { return nil }
+            return c.value
+        }
+        func assocConst(of typeSym: SymbolID, name: String) -> ConstArgValue? {
+            var targetSym = typeSym
+            if case .typeAlias(let alias) = symbols[targetSym], alias.genericParams.isEmpty,
+               case .nominal(let inner, _) = types[expandAlias(targetSym, [], at: span)] {
+                targetSym = inner
+            }
+            switch symbols[targetSym] {
+            case .struct(let s):
+                return s.consts[name].flatMap { valueOfConst($0, name: name) }
+            case .enum(let e):
+                return e.consts[name].flatMap { valueOfConst($0, name: name) }
+            default:
+                return nil
+            }
+        }
+        let parts = path.parts
+        guard !parts.isEmpty else { return nil }
+        if parts.count == 1 {
+            let name = parts[0]
+            if let gpSym = genericScope[name] {
+                if case .genericConstParam = symbols[gpSym] { return constBindings[gpSym] ?? .param(gpSym) }
+                return nil
+            }
+            if let sym = symbols[currentModule].members[name] {
+                return valueOfConst(sym, name: name)
+            }
+            return nil
+        }
+        let last = parts.last!
+        if parts.count == 2, let prim = PrimitiveKind(rawValue: parts[0]), prim.isInteger, last == "bitWidth" {
+            return .int(Int64(prim.byteSize(pointerBytes: target.pointerBytes) * 8))
+        }
+        if parts.count == 2, parts[0] == "Self", let selfTy = currentSelfType,
+           case .nominal(let selfSym, _) = types[selfTy] {
+            return assocConst(of: selfSym, name: last)
+        }
+        if parts.count == 2, genericScope[parts[0]] == nil,
+           let typeSym = symbols[currentModule].members[parts[0]] ?? symbols[symbols.coreModuleID].members[parts[0]] {
+            if let val = assocConst(of: typeSym, name: last) {
+                checkVisibility(of: typeSym, name: parts[0], at: span)
+                return val
+            }
+        }
+        let modKey = parts.dropLast().joined(separator: ".")
+        if let modID = importedModule(modKey, at: span) ?? symbols.findModule(fullName: modKey),
+           let sym = symbols[modID].members[last],
+           let val = valueOfConst(sym, name: last) {
+            return val
+        }
+        if parts.count >= 3 {
+            let typeModKey = parts.dropLast(2).joined(separator: ".")
+            let typeName = parts[parts.count - 2]
+            if let modID = importedModule(typeModKey, at: span) ?? symbols.findModule(fullName: typeModKey),
+               let typeSym = symbols[modID].members[typeName],
+               let val = assocConst(of: typeSym, name: last) {
+                checkVisibility(of: typeSym, name: typeName, at: span)
+                return val
+            }
+        }
         return nil
     }
 

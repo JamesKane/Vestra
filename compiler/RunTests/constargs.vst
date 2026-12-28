@@ -1,0 +1,51 @@
+// Associated constants as `const` generic arguments (`W[T.Z]`, `W[Self.Z]`, `W[UInt8.bitWidth]`).
+// exit: 0
+module constargs
+
+struct Config {
+    const Z: Int = 4
+    const W: Int = 8
+
+    func makeSelf() -> Wrap[Self.Z] {
+        Wrap[Self.Z](data: [7; Self.Z])
+    }
+}
+
+enum Limits {
+    const MAX: Int = 3
+    case ok
+}
+
+struct Wrap[const N: Int] {
+    var data: [N]Int
+
+    func total() -> Int {
+        var s = 0
+        for i in 0..<N { s += self.data[i] }
+        s
+    }
+}
+
+typealias FixedWrap = Wrap[Config.Z]
+
+func sumConfig(_ w: Wrap[Config.Z]) -> Int { w.total() }
+func sumLimit(_ w: Wrap[Limits.MAX]) -> Int { w.total() }
+func sumBits(_ w: Wrap[UInt8.bitWidth]) -> Int { w.total() }
+
+func main() -> Int32 {
+    let a: Wrap[Config.Z] = Wrap[Config.Z](data: [1, 2, 3, 4])
+    if sumConfig(a) != 10 { return 1 }
+
+    let b: FixedWrap = Config().makeSelf()
+    if b.total() != 28 { return 2 }
+
+    let c: Wrap[Limits.MAX] = Wrap[Limits.MAX](data: [5, 6, 7])
+    if sumLimit(c) != 18 { return 3 }
+
+    let d: Wrap[UInt8.bitWidth] = Wrap[UInt8.bitWidth](data: [1; UInt8.bitWidth])
+    if sumBits(d) != 8 { return 4 }
+
+    let arr: [Config.W]Int = [2; Config.W]
+    if arr.count != 8 || arr[7] != 2 { return 5 }
+    return 0
+}

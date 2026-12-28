@@ -146,7 +146,9 @@ struct LoanAnalysis {
 
     private mutating func transfer(_ inst: VILInstruction) {
         switch inst {
-        case .readPlace(let p, let span), .copyPlace(let p, _, _, let span):
+        case .readPlace(let p, let isMut, let span):
+            access(p, isMut ? .inoutMut : .read, at: span)
+        case .copyPlace(let p, _, _, let span):
             access(p, .read, at: span)
         case .movePlace(let p, _, let span):
             access(p, .inoutMut, cause: .moved, at: span)

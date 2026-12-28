@@ -10,7 +10,7 @@ extension TypeChecker {
         let key = ElementAccessorKey(element: element, mutable: mutable, noPanic: isInNoPanicFunction)
         if let id = elementAccessors[key], case .func(let f) = symbols[id] { return (id, f) }
         let result = symbols.addSymbol(.genericTypeParam(name: "R", isBrand: false))
-        let row = symbols.addSymbol(.genericTypeParam(name: "C", isBrand: false))
+        let row = symbols.addSymbol(.capabilityRowParam(name: "C"))
         let errors = symbols.addSymbol(.genericTypeParam(name: "E", isBrand: false))
         errorSetParams.insert(errors)
         let resultTy = types.intern(.typeParam(result))
@@ -48,7 +48,7 @@ extension TypeChecker {
         let key = ElementAccessorKey(element: types.intern(.tuple([value, error])), mutable: false, noPanic: isInNoPanicFunction)
         if let id = elementAccessors[key], case .func(let f) = symbols[id] { return (id, f) }
         let mapped = symbols.addSymbol(.genericTypeParam(name: "F", isBrand: false))
-        let row = symbols.addSymbol(.genericTypeParam(name: "C", isBrand: false))
+        let row = symbols.addSymbol(.capabilityRowParam(name: "C"))
         let mappedTy = types.intern(.typeParam(mapped))
         let capabilities = [CapEntry(cap: types.intern(.typeParam(row)), isInout: false)]
         let body = types.function(

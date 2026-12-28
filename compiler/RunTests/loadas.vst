@@ -5,7 +5,7 @@ module loadas
 
 @repr(packed) struct Head { var kind: UInt8; var length: UInt16; var magic: UInt32 }
 
-func read(_ b: Span[UInt8]) -> Int32 {
+@nopanic func read(_ b: Span[UInt8]) -> Int32 {
     if let h = b.loadAs[Head](at: 1) {
         if h.kind != 2 || h.length != 0x0403 || h.magic != 0x08070605 { return 1 }
     } else {
@@ -17,7 +17,7 @@ func read(_ b: Span[UInt8]) -> Int32 {
         return 4
     }
     if b.loadAs[UInt32](at: 6) != nil { return 5 }
-    if b.loadAs[UInt32](at: -1) != nil { return 6 }
+    if b.loadAs[UInt32](at: 0 &- 1) != nil { return 6 }
     return 0
 }
 

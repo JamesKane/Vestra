@@ -264,7 +264,10 @@ public enum Driver {
         let reports = options.reports.isEmpty ? AuditReport.unnamed : options.reports
         var found = 0 as Int32
         if reports != [.stack] {
-            let (text, problems) = Audit(asts: checked.asts, sources: checked.sources, typed: checked.typed).render(reports)
+            let (text, problems) = Audit(
+                asts: checked.asts, sources: checked.sources, typed: checked.typed,
+                targetOnly: options.target != nil
+            ).render(reports)
             print(text, terminator: "")
             for problem in problems { fputs("error[audit]: \(problem)\n", stderr) }
             if !problems.isEmpty { found = 1 }
@@ -400,7 +403,19 @@ public enum Driver {
             return 1
         }
 
-        let (status, typed) = analyze(libASTs: libASTs, inputASTs: inputASTs, build: options.build, diagnostics: diagnostics)
+        let target: TargetConfig
+        if let name = options.target {
+            guard let resolved = TargetConfig.known[name] else {
+                diagnostics.error(.noMember, "`\(name)` is not a target that is known (§13.2)")
+                fputs(diagnostics.renderAll(using: sources) + "\n", stderr)
+                return 1
+            }
+            target = resolved
+        } else {
+            target = .macOSArm64
+        }
+
+        let (status, typed) = analyze(libASTs: libASTs, inputASTs: inputASTs, target: target, build: options.build, diagnostics: diagnostics)
         Attributes.reportUnknown(in: libASTs + inputASTs, to: diagnostics)
         diagnostics.flushDeferred()
 
@@ -418,8 +433,8 @@ public enum Driver {
     }
 
     /// The passes after parsing. Each runs only if the ones before it found no error.
-    private static func analyze(libASTs: [SourceFileAST], inputASTs: [SourceFileAST], build: BuildInputs, diagnostics: DiagnosticEngine) -> (Int32, TypedProgram?) {
-        let typed = checkProgram(libFiles: libASTs, sourceFiles: inputASTs, diagnostics: diagnostics, build: build)
+    private static func analyze(libASTs: [SourceFileAST], inputASTs: [SourceFileAST], target: TargetConfig = .macOSArm64, build: BuildInputs, diagnostics: DiagnosticEngine) -> (Int32, TypedProgram?) {
+        let typed = checkProgram(libFiles: libASTs, sourceFiles: inputASTs, diagnostics: diagnostics, target: target, build: build)
         if diagnostics.hasErrors { return (1, nil) }
 
         let comptime = ComptimeEvaluator(program: typed, diagnostics: diagnostics)

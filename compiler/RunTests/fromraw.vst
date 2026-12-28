@@ -1,0 +1,173 @@
+// `E.from(raw:)` at run time and in `comptime`, for exhaustive and
+// non-exhaustive enums, signed, unsigned 64-bit, and 128-bit raw types (§6.3).
+// exit: 0
+module fromraw
+
+enum Sparse: UInt32 {
+    case a = 1
+    case b = 10
+    case c = 42
+}
+
+enum Signed: Int8 {
+    case low = -128
+    case neg = -2
+    case zero = 0
+    case high = 127
+}
+
+enum Bit: UInt8 {
+    case z = 0
+    case o = 1
+}
+
+enum High64: UInt64 {
+    case lo = 1
+    case hi = 0x8000_0000_0000_0000
+    case top = 0xFFFF_FFFF_FFFF_FFFF
+}
+
+enum WideU: UInt128 {
+    case alpha = 0
+    case beta = 777
+}
+
+enum WideS: Int128 {
+    case zero = 0
+    case big = 1000000
+}
+
+const CT_SPARSE: Sparse? = Sparse.from(raw: 10)
+const CT_MISS: Sparse? = Sparse.from(raw: 9)
+const CT_SIGNED: Signed? = Signed.from(raw: -2)
+const CT_HIGH64: High64? = High64.from(raw: 0xFFFF_FFFF_FFFF_FFFF)
+const CT_WIDEU: WideU? = WideU.from(raw: 777)
+
+comptime {
+    match Sparse.from(raw: 42) {
+        case .c?: ()
+        default: assert(false)
+    }
+    match Sparse.from(raw: 99) {
+        case nil: ()
+        default: assert(false)
+    }
+    match Signed.from(raw: -128) {
+        case .low?: ()
+        default: assert(false)
+    }
+    match Signed.from(raw: -1) {
+        case nil: ()
+        default: assert(false)
+    }
+    match High64.from(raw: 0x8000_0000_0000_0000) {
+        case .hi?: ()
+        default: assert(false)
+    }
+    match WideU.from(raw: 777) {
+        case .beta?: ()
+        default: assert(false)
+    }
+    match WideS.from(raw: -1) {
+        case nil: ()
+        default: assert(false)
+    }
+}
+
+@nopanic func lookupSparse(_ v: UInt32) -> Sparse? { Sparse.from(raw: v) }
+@nopanic func lookupSigned(_ v: Int8) -> Signed? { Signed.from(raw: v) }
+@nopanic func lookupWideU(_ v: UInt128) -> WideU? { WideU.from(raw: v) }
+@nopanic func lookupWideS(_ v: Int128) -> WideS? { WideS.from(raw: v) }
+
+func checkRuntimeBasic() -> Int32 {
+    match lookupSparse(10) {
+        case .b?: ()
+        default: return 1
+    }
+    match lookupSparse(11) {
+        case nil: ()
+        default: return 2
+    }
+    match lookupSigned(-128) {
+        case .low?: ()
+        default: return 3
+    }
+    match lookupSigned(-2) {
+        case .neg?: ()
+        default: return 4
+    }
+    match lookupSigned(-1) {
+        case nil: ()
+        default: return 5
+    }
+    var hits: Int = 0
+    for i in 0..<256 {
+        if Bit.from(raw: i.to[UInt8]()) != nil { hits += 1 }
+    }
+    if hits != 2 { return 6 }
+    return 0
+}
+
+func checkRuntimeWide() -> Int32 {
+    match High64.from(raw: 0x8000_0000_0000_0000) {
+        case .hi?: ()
+        default: return 7
+    }
+    match High64.from(raw: 0xFFFF_FFFF_FFFF_FFFF) {
+        case .top?: ()
+        default: return 8
+    }
+    match High64.from(raw: 2) {
+        case nil: ()
+        default: return 9
+    }
+    match lookupWideU(777) {
+        case .beta?: ()
+        default: return 10
+    }
+    let huge: UInt128 = UInt128(1) << 100
+    match lookupWideU(huge) {
+        case nil: ()
+        default: return 11
+    }
+    match lookupWideS(1000000) {
+        case .big?: ()
+        default: return 12
+    }
+    let negWide: Int128 = Int128(0) - Int128(1)
+    match lookupWideS(negWide) {
+        case nil: ()
+        default: return 13
+    }
+    return 0
+}
+
+func checkComptimeConsts() -> Int32 {
+    match CT_SPARSE {
+        case .b?: ()
+        default: return 14
+    }
+    match CT_MISS {
+        case nil: ()
+        default: return 15
+    }
+    match CT_SIGNED {
+        case .neg?: ()
+        default: return 16
+    }
+    match CT_HIGH64 {
+        case .top?: ()
+        default: return 17
+    }
+    match CT_WIDEU {
+        case .beta?: ()
+        default: return 18
+    }
+    return 0
+}
+
+func main() -> Int32 {
+    let r1 = checkRuntimeBasic(); if r1 != 0 { return r1 }
+    let r2 = checkRuntimeWide(); if r2 != 0 { return r2 }
+    checkComptimeConsts()
+}

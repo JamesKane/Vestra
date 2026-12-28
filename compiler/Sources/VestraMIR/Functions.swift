@@ -680,6 +680,166 @@ extension FunctionBuilder {
         go(to: after)
     }
 
+    // MARK: - `withElement` and `withMutElement`
+
+    mutating func lowerWithElement(
+        _ expr: ExprID, base: ExprID, args: [CallArg], mutable: Bool, into destination: MIRPlace?
+    ) throws {
+        let span = ast.arena[expr].span
+        let from = type(of: base), to = type(of: expr)
+        let label = mutable ? "withMutElement" : "withElement"
+        guard args.count == 2, let view = properties.span(from) else {
+            throw Unlowered(span: span, what: "`\(label)` of this")
+        }
+        let place = try materialize(base)
+        let index = try indexValue(args[0].expr)
+        var function = try materialize(args[1].expr)
+        var fnType = properties.type(of: function, in: f)
+        if isNonescaping(fnType) || types.closureInfo(fnType) != nil || isValueType(fnType) {} else {
+            throw Unlowered(span: span, what: "`\(label)` of this function")
+        }
+        let thrownParts = properties.result(to)
+        let optionalType: TypeID
+        if let thrownParts {
+            guard case .optional = types[thrownParts.ok] else {
+                throw Unlowered(span: span, what: "`\(label)` result")
+            }
+            optionalType = thrownParts.ok
+        } else {
+            guard case .optional = types[to] else {
+                throw Unlowered(span: span, what: "`\(label)` result")
+            }
+            optionalType = to
+        }
+        let result = destination ?? .local(temporary(to, span))
+        let inside = scratch(types.boolType, span)
+        emit(.assign(.local(inside), .binary(.lt, .copy(.local(index)), count(of: place, span), mode: .wrapping)), span)
+        let some = newBlock(span), none = newBlock(span), after = newBlock(span)
+        terminate(.branch(.copy(.local(inside)), then: some, else: none))
+
+        // Out of bounds -> `nil` (or `.ok(nil)` when throwing).
+        current = none
+        if thrownParts != nil {
+            let empty = temporary(optionalType, span)
+            emit(.assign(.local(empty), .aggregate(optionalType, case: 0, [])), span)
+            emit(.assign(result, .aggregate(to, case: 0, [consumption(.local(empty))])), span)
+        } else {
+            emit(.assign(result, .aggregate(to, case: 0, [])), span)
+        }
+        terminate(.goto(after))
+
+        // In bounds -> invoke `f` with the element place.
+        current = some
+        try scoped(block: false, span) { b in
+            let element = b.data(of: place, element: view.element, span).appending(.element(index))
+            let (call, header) = try b.prepareApply(&function, &fnType, elementPlace: element, writable: mutable, span)
+            if thrownParts != nil {
+                let raw = b.temporary(header.result, span)
+                b.emit(.call(call, destination: .local(raw)), span)
+                let tag = b.scratch(b.types.intType, span)
+                b.emit(.assign(.local(tag), .discriminant(.local(raw))), span)
+                let okBlock = b.newBlock(span), errBlock = b.newBlock(span), merge = b.newBlock(span)
+                b.terminate(.switchInt(.copy(.local(tag)), [(0, okBlock)], otherwise: errBlock))
+                let innerParts = b.properties.result(header.result)
+                let dissolveRaw = b.properties.needsDrop(header.result) || b.properties.isLinear(header.result)
+                b.current = okBlock
+                if innerParts?.ok == b.types.neverType {
+                    b.cut(.unreachable, span)
+                } else {
+                    if dissolveRaw { b.emit(.dissolve(.local(raw)), span) }
+                    let okValue: Operand = (innerParts?.ok == b.types.unitType)
+                        ? .constant(.unit)
+                        : b.consumption(MIRPlace(.local(raw), [.payload(case: 0, field: 0)]))
+                    let wrapped = b.temporary(optionalType, span)
+                    b.emit(.assign(.local(wrapped), .aggregate(optionalType, case: 1, [okValue])), span)
+                    b.emit(.assign(result, .aggregate(to, case: 0, [b.consumption(.local(wrapped))])), span)
+                    b.terminate(.goto(merge))
+                }
+                b.current = errBlock
+                if dissolveRaw { b.emit(.dissolve(.local(raw)), span) }
+                let errValue = b.consumption(MIRPlace(.local(raw), [.payload(case: 1, field: 0)]))
+                b.emit(.assign(result, .aggregate(to, case: 1, [errValue])), span)
+                b.terminate(.goto(merge))
+                b.current = merge
+            } else if header.returnsNever {
+                b.emit(.call(call, destination: nil), span)
+                b.cut(.unreachable, span)
+                return
+            } else if header.result == b.types.unitType {
+                b.emit(.call(call, destination: nil), span)
+                b.emit(.assign(result, .aggregate(to, case: 1, [.constant(.unit)])), span)
+            } else if let innerParts = b.properties.result(header.result), innerParts.error == b.types.neverType,
+                      case .optional(let inner) = b.types[to], inner == innerParts.ok {
+                let raw = b.temporary(header.result, span)
+                b.emit(.call(call, destination: .local(raw)), span)
+                let val: Operand
+                if inner == b.types.unitType {
+                    val = .constant(.unit)
+                } else {
+                    let unpacked = b.temporary(inner, span)
+                    b.emit(.assign(.local(unpacked), .reinterpret(b.consumption(.local(raw)), inner)), span)
+                    val = b.consumption(.local(unpacked))
+                }
+                b.emit(.assign(result, .aggregate(to, case: 1, [val])), span)
+            } else {
+                let got = b.temporary(header.result, span)
+                b.emit(.call(call, destination: .local(got)), span)
+                b.emit(.assign(result, .aggregate(to, case: 1, [b.consumption(.local(got))])), span)
+            }
+        }
+        go(to: after)
+        current = after
+    }
+
+    private mutating func prepareApply(
+        _ place: inout MIRPlace, _ type: inout TypeID, elementPlace: MIRPlace, writable: Bool, _ span: SourceSpan
+    ) throws -> (Call, MIRFunction) {
+        let signature = types.closureInfo(type)?.signature ?? type
+        guard let shape = lowering.functionShape(signature), shape.parameters.count == 1 else {
+            throw Unlowered(span: span, what: "this function")
+        }
+        let id: InstanceID
+        var operands: [Operand] = []
+        var code: Operand? = nil
+        var linear = false
+        if let closure = types.closureInfo(type) {
+            id = try closureCode(type, environment: true, span)
+            let pointer = scratch(pointerType, span)
+            emit(.assign(.local(pointer), .addressOf(place)), span)
+            operands.append(.copy(.local(pointer)))
+            linear = closure.isLinear
+        } else {
+            let environment = isNonescaping(type)
+            id = lowering.instance(.shape(type, environment: environment), span: span)
+            let held = scratch(pointerType, span)
+            if environment {
+                let data = scratch(pointerType, span)
+                emit(.assign(.local(data), .use(.copy(place.appending(.word(1))))), span)
+                operands.append(.copy(.local(data)))
+                emit(.assign(.local(held), .use(.copy(place.appending(.word(0))))), span)
+            } else {
+                emit(.assign(.local(held), .reinterpret(.copy(place), pointerType)), span)
+            }
+            code = .copy(.local(held))
+            linear = isLinearSignature(type)
+        }
+        let header = lowering.out.functions[id]
+        let parameter = header.parameters[operands.count]
+        if parameter.byPointer && shape.parameters[0].mode != .sink {
+            operands.append(.copy(.local(addressTemporary(elementPlace, writable: writable, span))))
+        } else {
+            let local = scratch(shape.parameters[0].type, span)
+            emit(.assign(.local(local), .use(.copy(elementPlace))), span)
+            operands.append(.copy(.local(local)))
+        }
+        operands += try capabilityArguments(lowering.passed(shape.row), span)
+        var made = Call(callee: id, arguments: operands)
+        made.code = code
+        if code != nil && isNonescaping(type) { made.value = place }
+        if linear { made.consumed = place }
+        return (made, header)
+    }
+
     /// `function(argument)`, the argument being a local that may be given away.
     private mutating func apply(
         _ place: inout MIRPlace, _ type: inout TypeID, _ argument: LocalID, _ argumentType: TypeID,

@@ -95,26 +95,40 @@ extension TypeChecker {
         let width = name.hasSuffix("8") ? 8 : name.hasSuffix("16") ? 16 : name.hasSuffix("32") ? 32 : 64
         let isSigned = !name.hasPrefix("UInt")
         var next: Int64 = 0
-        var used: Set<Int64> = []
+        var used: Set<UInt64> = []
         for c in sym.cases {
             if !c.payloads.isEmpty {
                 diagnostics.error(.typeMismatch, "a case of an enum with a raw type carries no payload", at: c.span)
             }
             var value = next
+            var outOfRange = false
             switch c.rawValue {
-            case .int(let v): value = v
-            case .uint(let v): value = Int64(truncatingIfNeeded: v)
-            default: break
+            case .int(let v):
+                value = v
+                if isSigned {
+                    let low: Int64 = width == 64 ? .min : -(1 << (width - 1))
+                    let high: Int64 = width == 64 ? .max : (1 << (width - 1)) - 1
+                    outOfRange = v < low || v > high
+                } else {
+                    let high: Int64 = width == 64 ? .max : (1 << width) - 1
+                    outOfRange = v < 0 || v > high
+                }
+            case .uint(let u):
+                value = Int64(truncatingIfNeeded: u)
+                if isSigned {
+                    outOfRange = true
+                } else {
+                    let high: UInt64 = width == 64 ? .max : (1 << width) - 1
+                    outOfRange = u > high
+                }
+            default:
+                break
             }
-            let low: Int64 = isSigned ? (width == 64 ? .min : -(1 << (width - 1))) : 0
-            let high: Int64 = isSigned ? (width == 64 ? .max : (1 << (width - 1)) - 1) : (width == 64 ? .max : (1 << width) - 1)
-            var wrapped = false
-            if isSigned, case .uint = c.rawValue { wrapped = true }
-            if wrapped || value < low || value > high {
+            if outOfRange {
                 diagnostics.error(.typeMismatch, "the raw value of `\(c.name)` does not fit `\(name)`", at: c.span)
             }
-            if !used.insert(value).inserted {
-                diagnostics.error(.typeMismatch, "two cases of `\(e.name)` have the raw value \(value)", at: c.span)
+            if !used.insert(UInt64(bitPattern: value)).inserted {
+                diagnostics.error(.typeMismatch, "two cases of `\(e.name)` have the raw value \(isSigned ? "\(value)" : "\(UInt64(bitPattern: value))")", at: c.span)
             }
             next = value &+ 1
         }

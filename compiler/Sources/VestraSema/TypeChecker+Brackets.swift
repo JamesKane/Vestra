@@ -7,6 +7,7 @@ extension TypeChecker {
     // MARK: - Bracket Application `e[...]` Disambiguation (§3)
 
     func checkBracketApply(exprID: ExprID, baseExpr: ExprID, args: [BracketArg], at span: SourceSpan) -> TypeID {
+        callTargets.insert(baseExpr)
         let baseTy = checkExpr(baseExpr, expected: nil)
         if baseTy == types.errorType { return types.errorType }
 
@@ -24,9 +25,12 @@ extension TypeChecker {
                 }
             }
             if case .member(_, let conversion) = currentAST.arena[baseExpr].kind {
-                if conversion == "toChecked" { return types.function(returnType: types.optional(targetTy)) }
+                if conversion == "toChecked" { return types.function(isNoPanic: true, returnType: types.optional(targetTy)) }
                 if conversion == "toSaturating" && targetTy != types.errorType && !types.isInteger(targetTy) {
                     diagnostics.error(.typeMismatch, "`toSaturating` converts to an integer (§4.2)", at: span)
+                }
+                if conversion == "toWrapping" || conversion == "toSaturating" {
+                    return types.function(isNoPanic: true, returnType: targetTy)
                 }
             }
             return types.function(returnType: targetTy)
@@ -52,7 +56,7 @@ extension TypeChecker {
                 // The bytes may be anything, so the type takes the rules of an `as` target.
                 rules.checkBitCast(source: target, target: target, fromFile: currentFile, fromModule: currentModule, at: span, diagnostics: diagnostics, targetOnly: true)
             }
-            return types.function(params: [FnParamType(mode: .read, type: types.intType)], returnType: types.optional(target))
+            return types.function(isNoPanic: true, params: [FnParamType(mode: .read, type: types.intType)], returnType: types.optional(target))
         }
 
         if case .asFunction = pendingBuiltinCalls[baseExpr] {
@@ -104,13 +108,17 @@ extension TypeChecker {
                 )
             }
             var subst: [SymbolID: TypeArg] = [:]
-            if let owner = f.ownerType, case .struct(let s) = symbols[owner] {
-                subst.merge(rules.buildSubstitution(params: s.genericParams, args: ownerArgs)) { _, new in new }
+            var allParams: [GenericParamInfo] = []
+            if let owner = f.ownerType {
+                let ownerParams = genericParams(of: owner)
+                allParams += ownerParams
+                subst.merge(rules.buildSubstitution(params: ownerParams, args: ownerArgs)) { _, new in new }
             }
             let fnSubst = rules.buildSubstitution(params: f.genericParams, args: fnArgs)
             verifyGenericBounds(params: f.genericParams, subst: fnSubst, at: span)
-            checkPredicates(f.wherePredicates, in: f.declFileID, params: f.genericParams, subst: fnSubst, at: span)
             subst.merge(fnSubst) { _, new in new }
+            allParams += f.genericParams
+            checkPredicates(f.wherePredicates, in: f.declFileID, params: allParams, subst: subst, at: span)
             tables.instantiations[currentFile, default: [:]][exprID] = subst
             calleeFuncSymbol[exprID] = fnSym
             genericCalls.append(GenericCall(callee: fnSym, arguments: subst, span: span))

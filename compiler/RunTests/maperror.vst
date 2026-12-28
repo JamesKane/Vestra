@@ -1,0 +1,51 @@
+// `r.mapError({ e => e })` and wrapping closures without an explicit result type.
+// exit: 0
+module maperror
+
+struct E { let code: Int }
+struct W { let code: Int }
+capability struct Offset { var n: Int }
+
+func produce(_ ok: Bool) throws(E) -> Int {
+    if !ok { throw E(code: 7) }
+    42
+}
+
+func main() -> Int32 {
+    // Identity closure, no expected Result type annotation.
+    let r1 = produce(false)
+    let r2 = r1.mapError({ e => e })
+    match r2 {
+        case .ok(_): return 1
+        case .err(let e):
+            if e.code != 7 { return 2 }
+    }
+
+    // Wrapping closure, no expected Result type annotation.
+    let r3 = produce(false).mapError({ e => W(code: e.code + 3) })
+    match r3 {
+        case .ok(_): return 3
+        case .err(let w):
+            if w.code != 10 { return 4 }
+    }
+
+    // Ok path with identity closure.
+    let r4 = produce(true).mapError({ e => e })
+    match r4 {
+        case .ok(let v):
+            if v != 42 { return 5 }
+        case .err(_): return 6
+    }
+
+    // Closure using a capability, no expected Result type annotation.
+    var off = Offset(n: 5)
+    with Offset = &off {
+        let r5 = produce(false).mapError({ e => W(code: e.code + Offset.n) })
+        match r5 {
+            case .ok(_): return 7
+            case .err(let w):
+                if w.code != 12 { return 8 }
+        }
+    }
+    return 0
+}

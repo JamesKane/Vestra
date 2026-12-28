@@ -1,0 +1,57 @@
+// A method `where` clause sees the enclosing type's `const` parameters
+// alongside the method's own `const` parameters — in a struct, an extension, and an enum.
+// exit: 0
+module constwhere
+
+struct Guard[const R: Int] {
+    let id: Int
+
+    func acquire[const NEXT: Int]() -> Guard[NEXT] where NEXT > R {
+        Guard[NEXT](id: self.id + NEXT)
+    }
+
+    static func jump[const NEXT: Int](_ x: Int) -> Guard[NEXT] where NEXT > R {
+        Guard[NEXT](id: x + R + NEXT)
+    }
+}
+
+struct ExtGuard[const R: Int] {
+    let id: Int
+}
+
+extension[const R: Int] ExtGuard[R] {
+    func step[const NEXT: Int]() -> ExtGuard[NEXT] where NEXT > R {
+        ExtGuard[NEXT](id: self.id + R + NEXT)
+    }
+}
+
+enum State[const R: Int] {
+    case held(Int)
+
+    func escalate[const NEXT: Int]() -> State[NEXT] where NEXT > R {
+        match self {
+            case .held(let n): State[NEXT].held(n + NEXT)
+        }
+    }
+}
+
+func main() -> Int32 {
+    let g1 = Guard[1](id: 10)
+    let g2 = g1.acquire[3]()
+    if g2.id != 13 { return 1 }
+
+    let g3 = Guard[2].jump[5](100)
+    if g3.id != 107 { return 2 }
+
+    let e1 = ExtGuard[2](id: 20)
+    let e2 = e1.step[6]()
+    if e2.id != 28 { return 3 }
+
+    let s1 = State[1].held(4)
+    let s2 = s1.escalate[4]()
+    match s2 {
+        case .held(let n):
+            if n != 8 { return 4 }
+    }
+    return 0
+}

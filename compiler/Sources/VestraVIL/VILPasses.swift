@@ -513,7 +513,7 @@ public final class VILVerifier {
                 state.carryNil(from: value, to: p)
             }
 
-        case .readPlace(let p, let span):
+        case .readPlace(let p, _, let span):
             if emitDiagnostics {
                 checkPlaceInitialized(p, state: state, fn: fn, at: span)
             }

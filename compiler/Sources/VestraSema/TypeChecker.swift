@@ -103,6 +103,7 @@ public final class TypeChecker {
     var constBindings: [SymbolID: ConstArgValue] = [:]
     /// Names that are read as types: a callee, or the base of a static member.
     var typeNames: Set<ExprID> = []
+    var callTargets: Set<ExprID> = []
     /// The literal about to be negated, and the place about to be assigned.
     var negatedLiteral: ExprID?
     var panicHandler: SourceSpan?
@@ -331,6 +332,7 @@ public final class TypeChecker {
         // A declaration whose `@when` is false is not there.
         var libFiles = libFiles, sourceFiles = sourceFiles
         var gated: [FileID: [[Attribute]]] = [:]
+        var prunedDecls: [FileID: [SourceSpan]] = [:]
         func prune(_ ast: inout SourceFileAST) {
             currentFile = ast.fileID
             currentModule = symbols.coreModuleID
@@ -341,7 +343,11 @@ public final class TypeChecker {
                 if gates.isEmpty { return false }
                 gated[currentFile, default: []].append(gates)
                 for gate in gates where gate.args.count == 1 && evalGate(gate.args[0].expr) == nil { undecidedGuards.insert(gate.args[0].span) }
-                return gates.contains { $0.args.count == 1 && evalGate($0.args[0].expr) == false }
+                if gates.contains(where: { $0.args.count == 1 && evalGate($0.args[0].expr) == false }) {
+                    prunedDecls[ast.fileID, default: []].append(arena[decl].span)
+                    return true
+                }
+                return false
             }
             ast.declarations.removeAll(where: isOut)
             for decl in ast.declarations {
@@ -468,7 +474,7 @@ public final class TypeChecker {
             install(copy)
         }
 
-        var program = TypedProgram(
+        let program = TypedProgram(
             target: target,
             types: types,
             symbols: symbols,
@@ -502,6 +508,7 @@ public final class TypeChecker {
             protocolComptimeChecks: protocolComptimeChecks
         )
         program.build = build
+        program.prunedDecls = prunedDecls
         program.lowering = tables
         program.reflectiveCopies = reflectiveCopies
         program.predicateObligations = predicateObligations

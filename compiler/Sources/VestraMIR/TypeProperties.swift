@@ -132,7 +132,13 @@ public final class TypeProperties {
         if case .errorSet = types[type] { return members(type).indices.map { UInt64($0) } }
         guard case .nominal(let sym, _) = types[type], case .enum(let e) = symbols[sym] else { return [] }
         return e.cases.enumerated().map { index, c in
-            if e.rawType != nil, case .int(let value)? = c.rawValue { return UInt64(bitPattern: Int64(value)) }
+            if e.rawType != nil {
+                switch c.rawValue {
+                case .int(let value): return UInt64(bitPattern: Int64(value))
+                case .uint(let value): return value
+                default: break
+                }
+            }
             return UInt64(index)
         }
     }

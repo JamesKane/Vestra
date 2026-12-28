@@ -256,7 +256,7 @@ public enum VILInstruction: Sendable {
     case declarePlace(LocalID, span: SourceSpan)
     case initPlace(Place, value: VILOperand, isNilInit: Bool, span: SourceSpan)
     case assignPlace(Place, value: VILOperand, isNilAssign: Bool, span: SourceSpan)
-    case readPlace(Place, span: SourceSpan)
+    case readPlace(Place, isMut: Bool = false, span: SourceSpan)
     case movePlace(Place, dest: LocalID?, span: SourceSpan)
     case copyPlace(Place, explicit: Bool, dest: LocalID?, span: SourceSpan)
     case destructure(Place, span: SourceSpan)
@@ -485,7 +485,7 @@ public enum VILPrinter {
         case .initPlace(let p, let v, let isNil, _): return "init \(p) = \(v)\(isNil ? " [nil]" : "")"
         case .declarePlace(let local, _): return "declare %\(local.rawValue)"
         case .assignPlace(let p, let v, let isNil, _): return "assign \(p) = \(v)\(isNil ? " [nil]" : "")"
-        case .readPlace(let p, _): return "read \(p)"
+        case .readPlace(let p, let isMut, _): return "\(isMut ? "inout_read" : "read") \(p)"
         case .movePlace(let p, let d, _): return "move \(p)\(d.map { " -> \($0)" } ?? "")"
         case .copyPlace(let p, let exp, let d, _): return "\(exp ? "copy" : "implicit_copy") \(p)\(d.map { " -> \($0)" } ?? "")"
         case .destructure(let p, _): return "destructure \(p)"
