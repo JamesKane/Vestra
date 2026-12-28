@@ -90,7 +90,7 @@ struct Build {
                 return linked == 0 ? report(0) : 1
             }
             let output = options.output ?? (run ? scratch.appendingPathComponent(plan.name).path : plan.name)
-            let linked = try spawn("/usr/bin/cc", [object, "-o", output])
+            let linked = try spawn("/usr/bin/cc", ["-target", plan.target.triple, object] + plan.objects + ["-o", output])
             if linked != 0 { return report(1) }
             _ = report(0)
             if !run { return 0 }

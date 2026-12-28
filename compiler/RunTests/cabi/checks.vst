@@ -1,0 +1,835 @@
+module cabi.checks
+
+// The Vestra side of `cabi.c`: each function counts what arrived wrong.
+
+@repr(C) struct Bytes3 {
+    var f0: UInt8
+    var f1: Int8
+    var f2: UInt8
+}
+
+@repr(C) struct Halves {
+    var f0: Int16
+    var f1: Int16
+    var f2: Int16
+}
+
+@repr(C) struct Pair32 {
+    var f0: Int32
+    var f1: Int32
+}
+
+@repr(C) struct Pair64 {
+    var f0: Int
+    var f1: Int
+}
+
+@repr(C) struct IntByte {
+    var f0: Int
+    var f1: Int8
+}
+
+@repr(C) struct Floats2 {
+    var f0: Float32
+    var f1: Float32
+}
+
+@repr(C) struct Floats3 {
+    var f0: Float32
+    var f1: Float32
+    var f2: Float32
+}
+
+@repr(C) struct Floats4 {
+    var f0: Float32
+    var f1: Float32
+    var f2: Float32
+    var f3: Float32
+}
+
+@repr(C) struct Floats5 {
+    var f0: [5]Float32
+}
+
+@repr(C) struct Doubles1 {
+    var f0: Float64
+}
+
+@repr(C) struct Doubles2 {
+    var f0: Float64
+    var f1: Float64
+}
+
+@repr(C) struct Doubles3 {
+    var f0: Float64
+    var f1: Float64
+    var f2: Float64
+}
+
+@repr(C) struct IntFloat {
+    var f0: Int32
+    var f1: Float32
+}
+
+@repr(C) struct FloatInt {
+    var f0: Float32
+    var f1: Int32
+}
+
+@repr(C) struct DoubleInt {
+    var f0: Float64
+    var f1: Int
+}
+
+@repr(C) struct IntDouble {
+    var f0: Int
+    var f1: Float64
+}
+
+@repr(C) struct FloatsInt {
+    var f0: Float32
+    var f1: Float32
+    var f2: Int32
+}
+
+@repr(C) struct FloatDouble {
+    var f0: Float32
+    var f1: Float64
+}
+
+@repr(C) struct Array5 {
+    var f0: [5]Int32
+}
+
+@repr(C) struct Big {
+    var f0: Int
+    var f1: Int
+    var f2: Int
+    var f3: Int
+}
+
+@extern("C") func c_Bytes3_near(_ a0: Int, _ s: Bytes3, _ after: Int, _ bad: inout Int32) -> Bytes3
+
+@extern("C") func v_Bytes3_near(_ a0: Int, _ s: Bytes3, _ after: Int, _ bad: inout Int32) -> Bytes3 {
+    if a0 != 1 { bad += 1 }
+    if s.f0 != 1 { bad += 1 }
+    if s.f1 != 4 { bad += 1 }
+    if s.f2 != 7 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0 += 1
+    made.f1 += 1
+    made.f2 += 1
+    made
+}
+
+@extern("C") func c_Bytes3_late(_ a0: Int, _ a1: Int, _ a2: Int, _ a3: Int, _ a4: Int, _ a5: Float64, _ a6: Float64, _ a7: Float64, _ a8: Float64, _ a9: Float64, _ a10: Float64, _ a11: Float64, _ s: Bytes3, _ after: Int, _ bad: inout Int32) -> Bytes3
+
+@extern("C") func v_Bytes3_late(_ a0: Int, _ a1: Int, _ a2: Int, _ a3: Int, _ a4: Int, _ a5: Float64, _ a6: Float64, _ a7: Float64, _ a8: Float64, _ a9: Float64, _ a10: Float64, _ a11: Float64, _ s: Bytes3, _ after: Int, _ bad: inout Int32) -> Bytes3 {
+    if a0 != 1 { bad += 1 }
+    if a1 != 2 { bad += 1 }
+    if a2 != 3 { bad += 1 }
+    if a3 != 4 { bad += 1 }
+    if a4 != 5 { bad += 1 }
+    if a5 != 6 { bad += 1 }
+    if a6 != 7 { bad += 1 }
+    if a7 != 8 { bad += 1 }
+    if a8 != 9 { bad += 1 }
+    if a9 != 10 { bad += 1 }
+    if a10 != 11 { bad += 1 }
+    if a11 != 12 { bad += 1 }
+    if s.f0 != 1 { bad += 1 }
+    if s.f1 != 4 { bad += 1 }
+    if s.f2 != 7 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0 += 1
+    made.f1 += 1
+    made.f2 += 1
+    made
+}
+
+@extern("C") func c_Halves_near(_ a0: Int, _ s: Halves, _ after: Int, _ bad: inout Int32) -> Halves
+
+@extern("C") func v_Halves_near(_ a0: Int, _ s: Halves, _ after: Int, _ bad: inout Int32) -> Halves {
+    if a0 != 1 { bad += 1 }
+    if s.f0 != 8 { bad += 1 }
+    if s.f1 != 11 { bad += 1 }
+    if s.f2 != 14 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0 += 1
+    made.f1 += 1
+    made.f2 += 1
+    made
+}
+
+@extern("C") func c_Pair32_near(_ a0: Int, _ s: Pair32, _ after: Int, _ bad: inout Int32) -> Pair32
+
+@extern("C") func v_Pair32_near(_ a0: Int, _ s: Pair32, _ after: Int, _ bad: inout Int32) -> Pair32 {
+    if a0 != 1 { bad += 1 }
+    if s.f0 != 15 { bad += 1 }
+    if s.f1 != 18 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0 += 1
+    made.f1 += 1
+    made
+}
+
+@extern("C") func c_Pair64_near(_ a0: Int, _ s: Pair64, _ after: Int, _ bad: inout Int32) -> Pair64
+
+@extern("C") func v_Pair64_near(_ a0: Int, _ s: Pair64, _ after: Int, _ bad: inout Int32) -> Pair64 {
+    if a0 != 1 { bad += 1 }
+    if s.f0 != 22 { bad += 1 }
+    if s.f1 != 25 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0 += 1
+    made.f1 += 1
+    made
+}
+
+@extern("C") func c_Pair64_late(_ a0: Int, _ a1: Int, _ a2: Int, _ a3: Int, _ a4: Int, _ a5: Float64, _ a6: Float64, _ a7: Float64, _ a8: Float64, _ a9: Float64, _ a10: Float64, _ a11: Float64, _ s: Pair64, _ after: Int, _ bad: inout Int32) -> Pair64
+
+@extern("C") func v_Pair64_late(_ a0: Int, _ a1: Int, _ a2: Int, _ a3: Int, _ a4: Int, _ a5: Float64, _ a6: Float64, _ a7: Float64, _ a8: Float64, _ a9: Float64, _ a10: Float64, _ a11: Float64, _ s: Pair64, _ after: Int, _ bad: inout Int32) -> Pair64 {
+    if a0 != 1 { bad += 1 }
+    if a1 != 2 { bad += 1 }
+    if a2 != 3 { bad += 1 }
+    if a3 != 4 { bad += 1 }
+    if a4 != 5 { bad += 1 }
+    if a5 != 6 { bad += 1 }
+    if a6 != 7 { bad += 1 }
+    if a7 != 8 { bad += 1 }
+    if a8 != 9 { bad += 1 }
+    if a9 != 10 { bad += 1 }
+    if a10 != 11 { bad += 1 }
+    if a11 != 12 { bad += 1 }
+    if s.f0 != 22 { bad += 1 }
+    if s.f1 != 25 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0 += 1
+    made.f1 += 1
+    made
+}
+
+@extern("C") func c_IntByte_near(_ a0: Int, _ s: IntByte, _ after: Int, _ bad: inout Int32) -> IntByte
+
+@extern("C") func v_IntByte_near(_ a0: Int, _ s: IntByte, _ after: Int, _ bad: inout Int32) -> IntByte {
+    if a0 != 1 { bad += 1 }
+    if s.f0 != 29 { bad += 1 }
+    if s.f1 != 32 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0 += 1
+    made.f1 += 1
+    made
+}
+
+@extern("C") func c_Floats2_near(_ a0: Int, _ s: Floats2, _ after: Int, _ bad: inout Int32) -> Floats2
+
+@extern("C") func v_Floats2_near(_ a0: Int, _ s: Floats2, _ after: Int, _ bad: inout Int32) -> Floats2 {
+    if a0 != 1 { bad += 1 }
+    if s.f0 != 36 { bad += 1 }
+    if s.f1 != 39 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0 += 1
+    made.f1 += 1
+    made
+}
+
+@extern("C") func c_Floats2_late(_ a0: Int, _ a1: Int, _ a2: Int, _ a3: Int, _ a4: Int, _ a5: Float64, _ a6: Float64, _ a7: Float64, _ a8: Float64, _ a9: Float64, _ a10: Float64, _ a11: Float64, _ s: Floats2, _ after: Int, _ bad: inout Int32) -> Floats2
+
+@extern("C") func v_Floats2_late(_ a0: Int, _ a1: Int, _ a2: Int, _ a3: Int, _ a4: Int, _ a5: Float64, _ a6: Float64, _ a7: Float64, _ a8: Float64, _ a9: Float64, _ a10: Float64, _ a11: Float64, _ s: Floats2, _ after: Int, _ bad: inout Int32) -> Floats2 {
+    if a0 != 1 { bad += 1 }
+    if a1 != 2 { bad += 1 }
+    if a2 != 3 { bad += 1 }
+    if a3 != 4 { bad += 1 }
+    if a4 != 5 { bad += 1 }
+    if a5 != 6 { bad += 1 }
+    if a6 != 7 { bad += 1 }
+    if a7 != 8 { bad += 1 }
+    if a8 != 9 { bad += 1 }
+    if a9 != 10 { bad += 1 }
+    if a10 != 11 { bad += 1 }
+    if a11 != 12 { bad += 1 }
+    if s.f0 != 36 { bad += 1 }
+    if s.f1 != 39 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0 += 1
+    made.f1 += 1
+    made
+}
+
+@extern("C") func c_Floats3_near(_ a0: Int, _ s: Floats3, _ after: Int, _ bad: inout Int32) -> Floats3
+
+@extern("C") func v_Floats3_near(_ a0: Int, _ s: Floats3, _ after: Int, _ bad: inout Int32) -> Floats3 {
+    if a0 != 1 { bad += 1 }
+    if s.f0 != 43 { bad += 1 }
+    if s.f1 != 46 { bad += 1 }
+    if s.f2 != 49 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0 += 1
+    made.f1 += 1
+    made.f2 += 1
+    made
+}
+
+@extern("C") func c_Floats4_near(_ a0: Int, _ s: Floats4, _ after: Int, _ bad: inout Int32) -> Floats4
+
+@extern("C") func v_Floats4_near(_ a0: Int, _ s: Floats4, _ after: Int, _ bad: inout Int32) -> Floats4 {
+    if a0 != 1 { bad += 1 }
+    if s.f0 != 50 { bad += 1 }
+    if s.f1 != 3 { bad += 1 }
+    if s.f2 != 6 { bad += 1 }
+    if s.f3 != 9 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0 += 1
+    made.f1 += 1
+    made.f2 += 1
+    made.f3 += 1
+    made
+}
+
+@extern("C") func c_Floats4_late(_ a0: Int, _ a1: Int, _ a2: Int, _ a3: Int, _ a4: Int, _ a5: Float64, _ a6: Float64, _ a7: Float64, _ a8: Float64, _ a9: Float64, _ a10: Float64, _ a11: Float64, _ s: Floats4, _ after: Int, _ bad: inout Int32) -> Floats4
+
+@extern("C") func v_Floats4_late(_ a0: Int, _ a1: Int, _ a2: Int, _ a3: Int, _ a4: Int, _ a5: Float64, _ a6: Float64, _ a7: Float64, _ a8: Float64, _ a9: Float64, _ a10: Float64, _ a11: Float64, _ s: Floats4, _ after: Int, _ bad: inout Int32) -> Floats4 {
+    if a0 != 1 { bad += 1 }
+    if a1 != 2 { bad += 1 }
+    if a2 != 3 { bad += 1 }
+    if a3 != 4 { bad += 1 }
+    if a4 != 5 { bad += 1 }
+    if a5 != 6 { bad += 1 }
+    if a6 != 7 { bad += 1 }
+    if a7 != 8 { bad += 1 }
+    if a8 != 9 { bad += 1 }
+    if a9 != 10 { bad += 1 }
+    if a10 != 11 { bad += 1 }
+    if a11 != 12 { bad += 1 }
+    if s.f0 != 50 { bad += 1 }
+    if s.f1 != 3 { bad += 1 }
+    if s.f2 != 6 { bad += 1 }
+    if s.f3 != 9 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0 += 1
+    made.f1 += 1
+    made.f2 += 1
+    made.f3 += 1
+    made
+}
+
+@extern("C") func c_Floats5_near(_ a0: Int, _ s: Floats5, _ after: Int, _ bad: inout Int32) -> Floats5
+
+@extern("C") func v_Floats5_near(_ a0: Int, _ s: Floats5, _ after: Int, _ bad: inout Int32) -> Floats5 {
+    if a0 != 1 { bad += 1 }
+    if s.f0[0] != 7 { bad += 1 }
+    if s.f0[1] != 10 { bad += 1 }
+    if s.f0[2] != 13 { bad += 1 }
+    if s.f0[3] != 16 { bad += 1 }
+    if s.f0[4] != 19 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0[0] += 1
+    made.f0[1] += 1
+    made.f0[2] += 1
+    made.f0[3] += 1
+    made.f0[4] += 1
+    made
+}
+
+@extern("C") func c_Doubles1_near(_ a0: Int, _ s: Doubles1, _ after: Int, _ bad: inout Int32) -> Doubles1
+
+@extern("C") func v_Doubles1_near(_ a0: Int, _ s: Doubles1, _ after: Int, _ bad: inout Int32) -> Doubles1 {
+    if a0 != 1 { bad += 1 }
+    if s.f0 != 14 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0 += 1
+    made
+}
+
+@extern("C") func c_Doubles2_near(_ a0: Int, _ s: Doubles2, _ after: Int, _ bad: inout Int32) -> Doubles2
+
+@extern("C") func v_Doubles2_near(_ a0: Int, _ s: Doubles2, _ after: Int, _ bad: inout Int32) -> Doubles2 {
+    if a0 != 1 { bad += 1 }
+    if s.f0 != 21 { bad += 1 }
+    if s.f1 != 24 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0 += 1
+    made.f1 += 1
+    made
+}
+
+@extern("C") func c_Doubles2_late(_ a0: Int, _ a1: Int, _ a2: Int, _ a3: Int, _ a4: Int, _ a5: Float64, _ a6: Float64, _ a7: Float64, _ a8: Float64, _ a9: Float64, _ a10: Float64, _ a11: Float64, _ s: Doubles2, _ after: Int, _ bad: inout Int32) -> Doubles2
+
+@extern("C") func v_Doubles2_late(_ a0: Int, _ a1: Int, _ a2: Int, _ a3: Int, _ a4: Int, _ a5: Float64, _ a6: Float64, _ a7: Float64, _ a8: Float64, _ a9: Float64, _ a10: Float64, _ a11: Float64, _ s: Doubles2, _ after: Int, _ bad: inout Int32) -> Doubles2 {
+    if a0 != 1 { bad += 1 }
+    if a1 != 2 { bad += 1 }
+    if a2 != 3 { bad += 1 }
+    if a3 != 4 { bad += 1 }
+    if a4 != 5 { bad += 1 }
+    if a5 != 6 { bad += 1 }
+    if a6 != 7 { bad += 1 }
+    if a7 != 8 { bad += 1 }
+    if a8 != 9 { bad += 1 }
+    if a9 != 10 { bad += 1 }
+    if a10 != 11 { bad += 1 }
+    if a11 != 12 { bad += 1 }
+    if s.f0 != 21 { bad += 1 }
+    if s.f1 != 24 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0 += 1
+    made.f1 += 1
+    made
+}
+
+@extern("C") func c_Doubles3_near(_ a0: Int, _ s: Doubles3, _ after: Int, _ bad: inout Int32) -> Doubles3
+
+@extern("C") func v_Doubles3_near(_ a0: Int, _ s: Doubles3, _ after: Int, _ bad: inout Int32) -> Doubles3 {
+    if a0 != 1 { bad += 1 }
+    if s.f0 != 28 { bad += 1 }
+    if s.f1 != 31 { bad += 1 }
+    if s.f2 != 34 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0 += 1
+    made.f1 += 1
+    made.f2 += 1
+    made
+}
+
+@extern("C") func c_IntFloat_near(_ a0: Int, _ s: IntFloat, _ after: Int, _ bad: inout Int32) -> IntFloat
+
+@extern("C") func v_IntFloat_near(_ a0: Int, _ s: IntFloat, _ after: Int, _ bad: inout Int32) -> IntFloat {
+    if a0 != 1 { bad += 1 }
+    if s.f0 != 35 { bad += 1 }
+    if s.f1 != 38 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0 += 1
+    made.f1 += 1
+    made
+}
+
+@extern("C") func c_IntFloat_late(_ a0: Int, _ a1: Int, _ a2: Int, _ a3: Int, _ a4: Int, _ a5: Float64, _ a6: Float64, _ a7: Float64, _ a8: Float64, _ a9: Float64, _ a10: Float64, _ a11: Float64, _ s: IntFloat, _ after: Int, _ bad: inout Int32) -> IntFloat
+
+@extern("C") func v_IntFloat_late(_ a0: Int, _ a1: Int, _ a2: Int, _ a3: Int, _ a4: Int, _ a5: Float64, _ a6: Float64, _ a7: Float64, _ a8: Float64, _ a9: Float64, _ a10: Float64, _ a11: Float64, _ s: IntFloat, _ after: Int, _ bad: inout Int32) -> IntFloat {
+    if a0 != 1 { bad += 1 }
+    if a1 != 2 { bad += 1 }
+    if a2 != 3 { bad += 1 }
+    if a3 != 4 { bad += 1 }
+    if a4 != 5 { bad += 1 }
+    if a5 != 6 { bad += 1 }
+    if a6 != 7 { bad += 1 }
+    if a7 != 8 { bad += 1 }
+    if a8 != 9 { bad += 1 }
+    if a9 != 10 { bad += 1 }
+    if a10 != 11 { bad += 1 }
+    if a11 != 12 { bad += 1 }
+    if s.f0 != 35 { bad += 1 }
+    if s.f1 != 38 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0 += 1
+    made.f1 += 1
+    made
+}
+
+@extern("C") func c_FloatInt_near(_ a0: Int, _ s: FloatInt, _ after: Int, _ bad: inout Int32) -> FloatInt
+
+@extern("C") func v_FloatInt_near(_ a0: Int, _ s: FloatInt, _ after: Int, _ bad: inout Int32) -> FloatInt {
+    if a0 != 1 { bad += 1 }
+    if s.f0 != 42 { bad += 1 }
+    if s.f1 != 45 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0 += 1
+    made.f1 += 1
+    made
+}
+
+@extern("C") func c_DoubleInt_near(_ a0: Int, _ s: DoubleInt, _ after: Int, _ bad: inout Int32) -> DoubleInt
+
+@extern("C") func v_DoubleInt_near(_ a0: Int, _ s: DoubleInt, _ after: Int, _ bad: inout Int32) -> DoubleInt {
+    if a0 != 1 { bad += 1 }
+    if s.f0 != 49 { bad += 1 }
+    if s.f1 != 2 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0 += 1
+    made.f1 += 1
+    made
+}
+
+@extern("C") func c_DoubleInt_late(_ a0: Int, _ a1: Int, _ a2: Int, _ a3: Int, _ a4: Int, _ a5: Float64, _ a6: Float64, _ a7: Float64, _ a8: Float64, _ a9: Float64, _ a10: Float64, _ a11: Float64, _ s: DoubleInt, _ after: Int, _ bad: inout Int32) -> DoubleInt
+
+@extern("C") func v_DoubleInt_late(_ a0: Int, _ a1: Int, _ a2: Int, _ a3: Int, _ a4: Int, _ a5: Float64, _ a6: Float64, _ a7: Float64, _ a8: Float64, _ a9: Float64, _ a10: Float64, _ a11: Float64, _ s: DoubleInt, _ after: Int, _ bad: inout Int32) -> DoubleInt {
+    if a0 != 1 { bad += 1 }
+    if a1 != 2 { bad += 1 }
+    if a2 != 3 { bad += 1 }
+    if a3 != 4 { bad += 1 }
+    if a4 != 5 { bad += 1 }
+    if a5 != 6 { bad += 1 }
+    if a6 != 7 { bad += 1 }
+    if a7 != 8 { bad += 1 }
+    if a8 != 9 { bad += 1 }
+    if a9 != 10 { bad += 1 }
+    if a10 != 11 { bad += 1 }
+    if a11 != 12 { bad += 1 }
+    if s.f0 != 49 { bad += 1 }
+    if s.f1 != 2 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0 += 1
+    made.f1 += 1
+    made
+}
+
+@extern("C") func c_IntDouble_near(_ a0: Int, _ s: IntDouble, _ after: Int, _ bad: inout Int32) -> IntDouble
+
+@extern("C") func v_IntDouble_near(_ a0: Int, _ s: IntDouble, _ after: Int, _ bad: inout Int32) -> IntDouble {
+    if a0 != 1 { bad += 1 }
+    if s.f0 != 6 { bad += 1 }
+    if s.f1 != 9 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0 += 1
+    made.f1 += 1
+    made
+}
+
+@extern("C") func c_FloatsInt_near(_ a0: Int, _ s: FloatsInt, _ after: Int, _ bad: inout Int32) -> FloatsInt
+
+@extern("C") func v_FloatsInt_near(_ a0: Int, _ s: FloatsInt, _ after: Int, _ bad: inout Int32) -> FloatsInt {
+    if a0 != 1 { bad += 1 }
+    if s.f0 != 13 { bad += 1 }
+    if s.f1 != 16 { bad += 1 }
+    if s.f2 != 19 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0 += 1
+    made.f1 += 1
+    made.f2 += 1
+    made
+}
+
+@extern("C") func c_FloatDouble_near(_ a0: Int, _ s: FloatDouble, _ after: Int, _ bad: inout Int32) -> FloatDouble
+
+@extern("C") func v_FloatDouble_near(_ a0: Int, _ s: FloatDouble, _ after: Int, _ bad: inout Int32) -> FloatDouble {
+    if a0 != 1 { bad += 1 }
+    if s.f0 != 20 { bad += 1 }
+    if s.f1 != 23 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0 += 1
+    made.f1 += 1
+    made
+}
+
+@extern("C") func c_Array5_near(_ a0: Int, _ s: Array5, _ after: Int, _ bad: inout Int32) -> Array5
+
+@extern("C") func v_Array5_near(_ a0: Int, _ s: Array5, _ after: Int, _ bad: inout Int32) -> Array5 {
+    if a0 != 1 { bad += 1 }
+    if s.f0[0] != 27 { bad += 1 }
+    if s.f0[1] != 30 { bad += 1 }
+    if s.f0[2] != 33 { bad += 1 }
+    if s.f0[3] != 36 { bad += 1 }
+    if s.f0[4] != 39 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0[0] += 1
+    made.f0[1] += 1
+    made.f0[2] += 1
+    made.f0[3] += 1
+    made.f0[4] += 1
+    made
+}
+
+@extern("C") func c_Array5_late(_ a0: Int, _ a1: Int, _ a2: Int, _ a3: Int, _ a4: Int, _ a5: Float64, _ a6: Float64, _ a7: Float64, _ a8: Float64, _ a9: Float64, _ a10: Float64, _ a11: Float64, _ s: Array5, _ after: Int, _ bad: inout Int32) -> Array5
+
+@extern("C") func v_Array5_late(_ a0: Int, _ a1: Int, _ a2: Int, _ a3: Int, _ a4: Int, _ a5: Float64, _ a6: Float64, _ a7: Float64, _ a8: Float64, _ a9: Float64, _ a10: Float64, _ a11: Float64, _ s: Array5, _ after: Int, _ bad: inout Int32) -> Array5 {
+    if a0 != 1 { bad += 1 }
+    if a1 != 2 { bad += 1 }
+    if a2 != 3 { bad += 1 }
+    if a3 != 4 { bad += 1 }
+    if a4 != 5 { bad += 1 }
+    if a5 != 6 { bad += 1 }
+    if a6 != 7 { bad += 1 }
+    if a7 != 8 { bad += 1 }
+    if a8 != 9 { bad += 1 }
+    if a9 != 10 { bad += 1 }
+    if a10 != 11 { bad += 1 }
+    if a11 != 12 { bad += 1 }
+    if s.f0[0] != 27 { bad += 1 }
+    if s.f0[1] != 30 { bad += 1 }
+    if s.f0[2] != 33 { bad += 1 }
+    if s.f0[3] != 36 { bad += 1 }
+    if s.f0[4] != 39 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0[0] += 1
+    made.f0[1] += 1
+    made.f0[2] += 1
+    made.f0[3] += 1
+    made.f0[4] += 1
+    made
+}
+
+@extern("C") func c_Big_near(_ a0: Int, _ s: Big, _ after: Int, _ bad: inout Int32) -> Big
+
+@extern("C") func v_Big_near(_ a0: Int, _ s: Big, _ after: Int, _ bad: inout Int32) -> Big {
+    if a0 != 1 { bad += 1 }
+    if s.f0 != 34 { bad += 1 }
+    if s.f1 != 37 { bad += 1 }
+    if s.f2 != 40 { bad += 1 }
+    if s.f3 != 43 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0 += 1
+    made.f1 += 1
+    made.f2 += 1
+    made.f3 += 1
+    made
+}
+
+@extern("C") func c_Big_late(_ a0: Int, _ a1: Int, _ a2: Int, _ a3: Int, _ a4: Int, _ a5: Float64, _ a6: Float64, _ a7: Float64, _ a8: Float64, _ a9: Float64, _ a10: Float64, _ a11: Float64, _ s: Big, _ after: Int, _ bad: inout Int32) -> Big
+
+@extern("C") func v_Big_late(_ a0: Int, _ a1: Int, _ a2: Int, _ a3: Int, _ a4: Int, _ a5: Float64, _ a6: Float64, _ a7: Float64, _ a8: Float64, _ a9: Float64, _ a10: Float64, _ a11: Float64, _ s: Big, _ after: Int, _ bad: inout Int32) -> Big {
+    if a0 != 1 { bad += 1 }
+    if a1 != 2 { bad += 1 }
+    if a2 != 3 { bad += 1 }
+    if a3 != 4 { bad += 1 }
+    if a4 != 5 { bad += 1 }
+    if a5 != 6 { bad += 1 }
+    if a6 != 7 { bad += 1 }
+    if a7 != 8 { bad += 1 }
+    if a8 != 9 { bad += 1 }
+    if a9 != 10 { bad += 1 }
+    if a10 != 11 { bad += 1 }
+    if a11 != 12 { bad += 1 }
+    if s.f0 != 34 { bad += 1 }
+    if s.f1 != 37 { bad += 1 }
+    if s.f2 != 40 { bad += 1 }
+    if s.f3 != 43 { bad += 1 }
+    if after != 99 { bad += 1 }
+    var made = s
+    made.f0 += 1
+    made.f1 += 1
+    made.f2 += 1
+    made.f3 += 1
+    made
+}
+
+@repr(union) struct Either { var whole: Int; var real: Float64 }
+@repr(union) struct Reals { var one: Float32; var two: [2]Float32 }
+enum Colour: Int32 { case red = 3, blue = 9 }
+
+@extern("C") func c_either(_ e: Either) -> Either
+@extern("C") func c_reals(_ r: Reals) -> Reals
+@extern("C") func c_colour(_ c: Colour) -> Colour
+@extern("C") func c_maybe(_ p: MutPtr[Int32]?) -> MutPtr[Int32]?
+@extern("C") func c_bump(_ p: inout Pair32)
+@extern("C") func c_not(_ b: Bool) -> Bool
+@extern("C") func c_low(_ x: UInt8, _ y: Int8, _ z: Int16, _ w: UInt32) -> UInt8
+@extern("C") func c_sum(_ count: Int32, ...) -> Float64
+@extern("C") func c_checks() -> Int32
+
+@extern("C") func v_bump(_ p: inout Pair32) {
+    p.f0 += 1
+    p.f1 += 2
+}
+
+static WORD: Atomic[Int32] = Atomic(5)
+@noinit static CELL: Int32
+
+func rest(_ bad: inout Int32) {
+    var either = Either(whole: 0, real: 0.0)
+    // Safety: each is declared as it is defined, and what it takes and gives is
+    // valid for its type. `CELL` is written before it is read.
+    with Extern, RawMemory {
+        either.whole = 41
+        either = c_either(either)
+        if either.whole != 42 { bad += 1 }
+        var given = Reals(one: 0.0, two: [0.0, 0.0])
+        given.two = [1.5, 2.5]
+        let reals = c_reals(given)
+        if reals.two[1] != 3.5 || reals.two[0] != 1.5 { bad += 1 }
+        match c_colour(.red) {
+        case .blue: {}
+        case .red: bad += 1
+        }
+        let cell = addr(CELL)
+        cell.store(7)
+        if let back = c_maybe(cell) {
+            if back.load() != 8 { bad += 1 }
+        } else {
+            bad += 1
+        }
+        if c_maybe(nil) != nil { bad += 1 }
+        var pair = Pair32(f0: 1, f1: 2)
+        c_bump(&pair)
+        if pair.f0 != 2 || pair.f1 != 4 { bad += 1 }
+        if c_not(true) || !c_not(false) { bad += 1 }
+        if c_low(200, -1, 2, 1) != 202 { bad += 1 }
+        let p = cell
+        let a: Int32 = 1
+        let b: Int = 2
+        let c: Float64 = 0.5
+        if c_sum(3, a, b, c, p, a, b, c, p, a, b, c, p) != 34.5 { bad += 1 }
+    }
+}
+
+/// How many values arrived wrong, on either side.
+public func wrong() -> Int {
+    var bad: Int32 = 0
+    // Safety: `c_Bytes3_near` is declared as it is defined.
+    let got0 = with Extern { c_Bytes3_near(1, Bytes3(f0: 1, f1: 4, f2: 7), 99, &bad) }
+    if got0.f0 != 2 { bad += 1 }
+    if got0.f1 != 5 { bad += 1 }
+    if got0.f2 != 8 { bad += 1 }
+    // Safety: `c_Bytes3_late` is declared as it is defined.
+    let got1 = with Extern { c_Bytes3_late(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, Bytes3(f0: 1, f1: 4, f2: 7), 99, &bad) }
+    if got1.f0 != 2 { bad += 1 }
+    if got1.f1 != 5 { bad += 1 }
+    if got1.f2 != 8 { bad += 1 }
+    // Safety: `c_Halves_near` is declared as it is defined.
+    let got2 = with Extern { c_Halves_near(1, Halves(f0: 8, f1: 11, f2: 14), 99, &bad) }
+    if got2.f0 != 9 { bad += 1 }
+    if got2.f1 != 12 { bad += 1 }
+    if got2.f2 != 15 { bad += 1 }
+    // Safety: `c_Pair32_near` is declared as it is defined.
+    let got3 = with Extern { c_Pair32_near(1, Pair32(f0: 15, f1: 18), 99, &bad) }
+    if got3.f0 != 16 { bad += 1 }
+    if got3.f1 != 19 { bad += 1 }
+    // Safety: `c_Pair64_near` is declared as it is defined.
+    let got4 = with Extern { c_Pair64_near(1, Pair64(f0: 22, f1: 25), 99, &bad) }
+    if got4.f0 != 23 { bad += 1 }
+    if got4.f1 != 26 { bad += 1 }
+    // Safety: `c_Pair64_late` is declared as it is defined.
+    let got5 = with Extern { c_Pair64_late(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, Pair64(f0: 22, f1: 25), 99, &bad) }
+    if got5.f0 != 23 { bad += 1 }
+    if got5.f1 != 26 { bad += 1 }
+    // Safety: `c_IntByte_near` is declared as it is defined.
+    let got6 = with Extern { c_IntByte_near(1, IntByte(f0: 29, f1: 32), 99, &bad) }
+    if got6.f0 != 30 { bad += 1 }
+    if got6.f1 != 33 { bad += 1 }
+    // Safety: `c_Floats2_near` is declared as it is defined.
+    let got7 = with Extern { c_Floats2_near(1, Floats2(f0: 36, f1: 39), 99, &bad) }
+    if got7.f0 != 37 { bad += 1 }
+    if got7.f1 != 40 { bad += 1 }
+    // Safety: `c_Floats2_late` is declared as it is defined.
+    let got8 = with Extern { c_Floats2_late(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, Floats2(f0: 36, f1: 39), 99, &bad) }
+    if got8.f0 != 37 { bad += 1 }
+    if got8.f1 != 40 { bad += 1 }
+    // Safety: `c_Floats3_near` is declared as it is defined.
+    let got9 = with Extern { c_Floats3_near(1, Floats3(f0: 43, f1: 46, f2: 49), 99, &bad) }
+    if got9.f0 != 44 { bad += 1 }
+    if got9.f1 != 47 { bad += 1 }
+    if got9.f2 != 50 { bad += 1 }
+    // Safety: `c_Floats4_near` is declared as it is defined.
+    let got10 = with Extern { c_Floats4_near(1, Floats4(f0: 50, f1: 3, f2: 6, f3: 9), 99, &bad) }
+    if got10.f0 != 51 { bad += 1 }
+    if got10.f1 != 4 { bad += 1 }
+    if got10.f2 != 7 { bad += 1 }
+    if got10.f3 != 10 { bad += 1 }
+    // Safety: `c_Floats4_late` is declared as it is defined.
+    let got11 = with Extern { c_Floats4_late(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, Floats4(f0: 50, f1: 3, f2: 6, f3: 9), 99, &bad) }
+    if got11.f0 != 51 { bad += 1 }
+    if got11.f1 != 4 { bad += 1 }
+    if got11.f2 != 7 { bad += 1 }
+    if got11.f3 != 10 { bad += 1 }
+    // Safety: `c_Floats5_near` is declared as it is defined.
+    let got12 = with Extern { c_Floats5_near(1, Floats5(f0: [7, 10, 13, 16, 19]), 99, &bad) }
+    if got12.f0[0] != 8 { bad += 1 }
+    if got12.f0[1] != 11 { bad += 1 }
+    if got12.f0[2] != 14 { bad += 1 }
+    if got12.f0[3] != 17 { bad += 1 }
+    if got12.f0[4] != 20 { bad += 1 }
+    // Safety: `c_Doubles1_near` is declared as it is defined.
+    let got13 = with Extern { c_Doubles1_near(1, Doubles1(f0: 14), 99, &bad) }
+    if got13.f0 != 15 { bad += 1 }
+    // Safety: `c_Doubles2_near` is declared as it is defined.
+    let got14 = with Extern { c_Doubles2_near(1, Doubles2(f0: 21, f1: 24), 99, &bad) }
+    if got14.f0 != 22 { bad += 1 }
+    if got14.f1 != 25 { bad += 1 }
+    // Safety: `c_Doubles2_late` is declared as it is defined.
+    let got15 = with Extern { c_Doubles2_late(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, Doubles2(f0: 21, f1: 24), 99, &bad) }
+    if got15.f0 != 22 { bad += 1 }
+    if got15.f1 != 25 { bad += 1 }
+    // Safety: `c_Doubles3_near` is declared as it is defined.
+    let got16 = with Extern { c_Doubles3_near(1, Doubles3(f0: 28, f1: 31, f2: 34), 99, &bad) }
+    if got16.f0 != 29 { bad += 1 }
+    if got16.f1 != 32 { bad += 1 }
+    if got16.f2 != 35 { bad += 1 }
+    // Safety: `c_IntFloat_near` is declared as it is defined.
+    let got17 = with Extern { c_IntFloat_near(1, IntFloat(f0: 35, f1: 38), 99, &bad) }
+    if got17.f0 != 36 { bad += 1 }
+    if got17.f1 != 39 { bad += 1 }
+    // Safety: `c_IntFloat_late` is declared as it is defined.
+    let got18 = with Extern { c_IntFloat_late(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, IntFloat(f0: 35, f1: 38), 99, &bad) }
+    if got18.f0 != 36 { bad += 1 }
+    if got18.f1 != 39 { bad += 1 }
+    // Safety: `c_FloatInt_near` is declared as it is defined.
+    let got19 = with Extern { c_FloatInt_near(1, FloatInt(f0: 42, f1: 45), 99, &bad) }
+    if got19.f0 != 43 { bad += 1 }
+    if got19.f1 != 46 { bad += 1 }
+    // Safety: `c_DoubleInt_near` is declared as it is defined.
+    let got20 = with Extern { c_DoubleInt_near(1, DoubleInt(f0: 49, f1: 2), 99, &bad) }
+    if got20.f0 != 50 { bad += 1 }
+    if got20.f1 != 3 { bad += 1 }
+    // Safety: `c_DoubleInt_late` is declared as it is defined.
+    let got21 = with Extern { c_DoubleInt_late(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, DoubleInt(f0: 49, f1: 2), 99, &bad) }
+    if got21.f0 != 50 { bad += 1 }
+    if got21.f1 != 3 { bad += 1 }
+    // Safety: `c_IntDouble_near` is declared as it is defined.
+    let got22 = with Extern { c_IntDouble_near(1, IntDouble(f0: 6, f1: 9), 99, &bad) }
+    if got22.f0 != 7 { bad += 1 }
+    if got22.f1 != 10 { bad += 1 }
+    // Safety: `c_FloatsInt_near` is declared as it is defined.
+    let got23 = with Extern { c_FloatsInt_near(1, FloatsInt(f0: 13, f1: 16, f2: 19), 99, &bad) }
+    if got23.f0 != 14 { bad += 1 }
+    if got23.f1 != 17 { bad += 1 }
+    if got23.f2 != 20 { bad += 1 }
+    // Safety: `c_FloatDouble_near` is declared as it is defined.
+    let got24 = with Extern { c_FloatDouble_near(1, FloatDouble(f0: 20, f1: 23), 99, &bad) }
+    if got24.f0 != 21 { bad += 1 }
+    if got24.f1 != 24 { bad += 1 }
+    // Safety: `c_Array5_near` is declared as it is defined.
+    let got25 = with Extern { c_Array5_near(1, Array5(f0: [27, 30, 33, 36, 39]), 99, &bad) }
+    if got25.f0[0] != 28 { bad += 1 }
+    if got25.f0[1] != 31 { bad += 1 }
+    if got25.f0[2] != 34 { bad += 1 }
+    if got25.f0[3] != 37 { bad += 1 }
+    if got25.f0[4] != 40 { bad += 1 }
+    // Safety: `c_Array5_late` is declared as it is defined.
+    let got26 = with Extern { c_Array5_late(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, Array5(f0: [27, 30, 33, 36, 39]), 99, &bad) }
+    if got26.f0[0] != 28 { bad += 1 }
+    if got26.f0[1] != 31 { bad += 1 }
+    if got26.f0[2] != 34 { bad += 1 }
+    if got26.f0[3] != 37 { bad += 1 }
+    if got26.f0[4] != 40 { bad += 1 }
+    // Safety: `c_Big_near` is declared as it is defined.
+    let got27 = with Extern { c_Big_near(1, Big(f0: 34, f1: 37, f2: 40, f3: 43), 99, &bad) }
+    if got27.f0 != 35 { bad += 1 }
+    if got27.f1 != 38 { bad += 1 }
+    if got27.f2 != 41 { bad += 1 }
+    if got27.f3 != 44 { bad += 1 }
+    // Safety: `c_Big_late` is declared as it is defined.
+    let got28 = with Extern { c_Big_late(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, Big(f0: 34, f1: 37, f2: 40, f3: 43), 99, &bad) }
+    if got28.f0 != 35 { bad += 1 }
+    if got28.f1 != 38 { bad += 1 }
+    if got28.f2 != 41 { bad += 1 }
+    if got28.f3 != 44 { bad += 1 }
+    rest(&bad)
+    // Safety: `c_checks` takes nothing.
+    with Extern { bad += c_checks() }
+    bad.to[Int]()
+}

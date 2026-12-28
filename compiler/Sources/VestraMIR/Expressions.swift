@@ -722,7 +722,6 @@ extension FunctionBuilder {
                 return
             }
             if function.isBuiltin { throw Unlowered(span: span, what: "`\(function.name)`") }
-            if info.variadic.count > 0 { throw Unlowered(span: span, what: "variadic arguments") }
             var base: ExprID? = nil
             if case .member(let found, _) = ast.arena[named].kind { base = found }
             let target = try resolve(symbol, function, info, base: base, span)
@@ -748,6 +747,8 @@ extension FunctionBuilder {
                     break
                 }
             }
+            // The arguments of a `...` follow, as C takes them (§12.3).
+            for position in info.variadic { operands.append(try operand(args[position].expr)) }
             let call = Call(callee: id, arguments: operands)
             // A call that fixes an abstract error set as empty gives the value alone (§9).
             if let parts = properties.result(header.result), parts.error == types.neverType, type(of: expr) == parts.ok {

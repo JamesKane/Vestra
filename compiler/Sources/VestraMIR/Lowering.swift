@@ -293,13 +293,27 @@ public final class MIRLowering {
             header.isExported = external != nil || linkName != nil
             header.isPanicHandler = f.attributes.contains { $0.name == "panic_handler" }
             apply(f.attributes, of: f.declFileID, to: &header, span: f.span)
+            if let external {
+                let written = string(of: external, in: f.declFileID) ?? "C"
+                header.isNamedConvention = written != "C" && written != "efiapi"
+                header.isVariadic = f.isVariadic
+                switch (written, architecture) {
+                case ("sysv64", _): header.foreign = .sysv64
+                case ("win64", _), ("efiapi", "x86_64"): header.foreign = .win64
+                case ("aapcs64", _), (_, "aarch64"): header.foreign = .aapcs64
+                case (_, "x86_64"): header.foreign = program.target.osName == "windows" ? .win64 : .sysv64
+                case (_, "riscv64"): header.foreign = .riscv64
+                default: header.foreign = nil
+                }
+            }
             var types: [(ParamMode, TypeID, String)] = []
             if let receiver = receiver(of: f) { types.append((receiver.mode, receiver.type, "self")) }
             types += f.params.map { ($0.mode, $0.type, $0.name) }
             header.locals.append(MIRLocal(type: .value(result), kind: .result, span: f.span))
             for (index, (mode, declared, _)) in types.enumerated() {
                 let type = concrete(declared, arguments)
-                let pointer = external == nil && byPointer(mode, declared: declared, actual: type, result: result)
+                // C takes an `inout` as a pointer and all else by value (§12.3).
+                let pointer = external == nil ? byPointer(mode, declared: declared, actual: type, result: result) : mode == .inout
                 header.parameters.append(MIRParameter(local: index + 1, byPointer: pointer))
                 // A `sink` parameter is the callee's own, however it arrives.
                 let local: MIRType = pointer && mode != .sink ? .address(type, writable: mode == .inout) : .value(type)
@@ -409,26 +423,16 @@ public final class MIRLowering {
     private func lowerFunction(_ symbol: SymbolID, _ id: InstanceID, _ arguments: Arguments) throws {
         guard case .func(let f) = program.symbols[symbol] else { return }
         if f.isBuiltin { throw Unlowered(span: out.functions[id].span, what: "`\(f.name)`") }
+        if out.functions[id].convention == .c && out.functions[id].foreign == nil {
+            throw Unlowered(span: f.span, what: "this calling convention")
+        }
         // A declaration of something defined elsewhere.
         guard let (file, decl) = bodies[symbol], let body = decl.body else { return }
         if !program.rules.substituteRow(f.capabilities, with: arguments).allSatisfy({ isErased($0.cap) }) {
             throw Unlowered(span: f.span, what: "capabilities that are passed")
         }
-        if out.functions[id].convention == .c {
-            for parameter in out.functions[id].parameters {
-                try requireScalar(out.functions[id].locals[parameter.local].type.type, f.span)
-            }
-        }
         var builder = FunctionBuilder(lowering: self, function: out.functions[id], file: file, arguments: arguments)
         out.functions[id] = try builder.lower(body: body, symbol: f)
-    }
-
-    func requireScalar(_ type: TypeID, _ span: SourceSpan) throws {
-        switch program.types[type] {
-        case .primitive(let p) where p != .str && p != .strConst: return
-        case .nominal(let sym, _) where sym == program.symbols.ptrSym || sym == program.symbols.mutPtrSym: return
-        default: throw Unlowered(span: span, what: "aggregates in a foreign signature")
-        }
     }
 
     private func lowerDeinit(_ owner: SymbolID, _ id: InstanceID, _ arguments: Arguments) throws {

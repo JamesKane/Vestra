@@ -4,6 +4,7 @@ targets = ["aarch64-freestanding", "riscv64-freestanding"]
 
 [modules]
 "boot" = ["boot.vst"]
+"boot.checks" = ["checks.vst"]
 
 [[image]]
 name = "boot-aarch64"
@@ -11,6 +12,7 @@ kind = "program"
 targets = ["aarch64-freestanding"]
 entry = "_start"
 linker-script = "aarch64.ld"
+objects = ["checks-aarch64.o"]
 
 [[image]]
 name = "boot-riscv64"
@@ -18,3 +20,4 @@ kind = "program"
 targets = ["riscv64-freestanding"]
 entry = "_start"
 linker-script = "riscv64.ld"
+objects = ["checks-riscv64.o"]

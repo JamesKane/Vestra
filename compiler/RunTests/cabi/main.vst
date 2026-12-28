@@ -1,0 +1,20 @@
+module cabi
+
+import cabi.checks
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func digits(_ n: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern {
+        if n >= 10 { digits(n / 10) }
+        _ = putchar((48 + n % 10).to[Int32]())
+    }
+}
+
+func main() {
+    digits(checks.wrong())
+    // Safety: as above.
+    with Extern { _ = putchar(10) }
+}

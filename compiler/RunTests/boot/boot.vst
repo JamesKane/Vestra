@@ -1,5 +1,7 @@
 module boot
 
+import boot.checks
+
 // Boots on QEMU's `virt` machine, writes to its serial port and powers off.
 
 @when(cfg.arch == .aarch64) const UART: UInt = 0x0900_0000
@@ -115,6 +117,8 @@ func total(_ big: Big) -> Int {
         for i in 0..<4096 { count += page[i].to[Int]() }
         line("page", count)
     }
+    // What C and Vestra pass each other, checked on both sides.
+    line("cabi", checks.wrong())
     var i = 4
     line("bounds", i)
     i = TABLE[i]

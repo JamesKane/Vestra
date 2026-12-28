@@ -23,12 +23,12 @@ public final class CodeGenerator {
     }
 
     private let program: MIRProgram
-    private let properties: TypeProperties
-    private let target: TargetConfig
+    let properties: TypeProperties
+    let target: TargetConfig
     private let module: LLVMModuleContext
     private let locate: (SourceSpan) -> Location
-    private var context: LLVMContextRef { module.context }
-    private var builder: LLVMBuilderRef { module.builder }
+    var context: LLVMContextRef { module.context }
+    var builder: LLVMBuilderRef { module.builder }
 
     private var functions: [LLVMValueRef] = []
     private var functionTypes: [LLVMTypeRef] = []
@@ -36,8 +36,8 @@ public final class CodeGenerator {
     private var statics: [LLVMValueRef] = []
     private var panic: (value: LLVMValueRef, type: LLVMTypeRef)!
 
-    private var types: TypeTable { properties.types }
-    private var symbols: SymbolTable { properties.symbols }
+    var types: TypeTable { properties.types }
+    var symbols: SymbolTable { properties.symbols }
     private var pointerBytes: Int { target.pointerBytes }
 
     public init(
@@ -54,12 +54,12 @@ public final class CodeGenerator {
     // MARK: - LLVM types
 
     private var voidType: LLVMTypeRef { LLVMVoidTypeInContext(context) }
-    private var pointerType: LLVMTypeRef { LLVMPointerTypeInContext(context, 0) }
-    private func intType(_ bits: Int) -> LLVMTypeRef { LLVMIntTypeInContext(context, UInt32(bits)) }
-    private var wordType: LLVMTypeRef { intType(target.pointerBits) }
-    private var byteType: LLVMTypeRef { intType(8) }
+    var pointerType: LLVMTypeRef { LLVMPointerTypeInContext(context, 0) }
+    func intType(_ bits: Int) -> LLVMTypeRef { LLVMIntTypeInContext(context, UInt32(bits)) }
+    var wordType: LLVMTypeRef { intType(target.pointerBits) }
+    var byteType: LLVMTypeRef { intType(8) }
 
-    private func constant(_ type: LLVMTypeRef, _ value: UInt64) -> LLVMValueRef { LLVMConstInt(type, value, 0) }
+    func constant(_ type: LLVMTypeRef, _ value: UInt64) -> LLVMValueRef { LLVMConstInt(type, value, 0) }
 
     private func functionType(_ result: LLVMTypeRef, _ parameters: [LLVMTypeRef], variadic: Bool = false) -> LLVMTypeRef {
         var list: [LLVMTypeRef?] = parameters
@@ -67,7 +67,7 @@ public final class CodeGenerator {
     }
 
     /// The type of a value held in one register, or `nil` for an aggregate.
-    private func scalar(_ type: TypeID) -> LLVMTypeRef? {
+    func scalar(_ type: TypeID) -> LLVMTypeRef? {
         switch types[type] {
         case .primitive(let p):
             switch p {
@@ -151,7 +151,7 @@ public final class CodeGenerator {
         }
     }
 
-    private func alignment(_ type: TypeID) -> Int { max(1, properties.layout.layout(of: type)?.alignment ?? 1) }
+    func alignment(_ type: TypeID) -> Int { max(1, properties.layout.layout(of: type)?.alignment ?? 1) }
 
     // MARK: - Module
 
@@ -189,14 +189,13 @@ public final class CodeGenerator {
     }
 
     private func signature(of f: MIRFunction) -> Signature {
+        if f.convention == .c && f.foreign != nil { return foreignSignature(of: f) }
         var parameters: [LLVMTypeRef] = []
         var result = voidType
         var indirect = false
         let size = properties.size(f.result)
         if !f.returnsNever && size > 0 {
-            if f.convention == .c {
-                result = scalar(f.result) ?? voidType
-            } else if size <= 2 * pointerBytes {
+            if size <= 2 * pointerBytes {
                 let parts = words(f.result)
                 if parts.count == 1 {
                     result = parts[0].type
@@ -217,6 +216,25 @@ public final class CodeGenerator {
             }
         }
         return Signature(type: functionType(result, parameters), indirectResult: indirect)
+    }
+
+    private func foreignSignature(of f: MIRFunction) -> Signature {
+        let (made, values) = foreignValues(of: f)
+        var parameters: [LLVMTypeRef] = []
+        var result = voidType
+        let indirect = made?.indirect == true
+        if indirect {
+            parameters.append(pointerType)
+        } else if let made {
+            if made.parts.count == 1 {
+                result = made.parts[0].type
+            } else {
+                var list: [LLVMTypeRef?] = made.parts.map(\.type)
+                result = LLVMStructTypeInContext(context, &list, UInt32(list.count), 0)
+            }
+        }
+        for value in values { parameters += value.indirect ? [pointerType] : value.parts.map(\.type) }
+        return Signature(type: functionType(result, parameters, variadic: f.isVariadic), indirectResult: indirect)
     }
 
     private var functionIndex: LLVMAttributeIndex { LLVMAttributeIndex(bitPattern: -1) }
@@ -275,17 +293,18 @@ public final class CodeGenerator {
             decorate(function)
             if !f.isExported { LLVMSetLinkage(function, LLVMInternalLinkage) }
         }
-        if f.convention == .c {
+        if f.convention == .c && f.foreign != nil { markForeign(function, f, isCall: false) }
+        if let abi = f.foreign, f.convention == .c {
             // Narrow integers are widened by whoever passes them.
-            func extensionName(_ type: TypeID) -> String? {
-                guard properties.size(type) < 4, scalar(type) != nil else { return nil }
-                return isSigned(type) ? "signext" : "zeroext"
-            }
-            if let name = extensionName(f.result) { attribute(function, 0, name) }
-            for (position, parameter) in f.parameters.enumerated() {
-                if let name = extensionName(f.locals[parameter.local].type.type) {
-                    attribute(function, LLVMAttributeIndex(position + 1), name)
+            if let name = extensionName(f.result, abi) { attribute(function, 0, name) }
+            var position = 1
+            let (result, values) = foreignValues(of: f)
+            if result?.indirect == true { position += 1 }
+            for (parameter, value) in zip(f.parameters, values) {
+                if !parameter.byPointer, let name = extensionName(f.locals[parameter.local].type.type, abi) {
+                    attribute(function, LLVMAttributeIndex(position), name)
                 }
+                position += value.indirect ? 1 : value.parts.count
             }
         }
     }
@@ -513,7 +532,17 @@ public final class CodeGenerator {
         var result: LLVMValueRef?
     }
 
-    private func alloca(_ size: Int, _ alignment: Int) -> LLVMValueRef {
+    /// Room in the frame. It is made in the first block, whatever asks: made
+    /// where it is used, it would be taken again at every use in a loop.
+    func alloca(_ size: Int, _ alignment: Int) -> LLVMValueRef {
+        let current = LLVMGetInsertBlock(builder)!
+        let entry = LLVMGetEntryBasicBlock(LLVMGetBasicBlockParent(current))!
+        if let first = LLVMGetFirstInstruction(entry) {
+            LLVMPositionBuilderBefore(builder, first)
+        } else {
+            LLVMPositionBuilderAtEnd(builder, entry)
+        }
+        defer { LLVMPositionBuilderAtEnd(builder, current) }
         let made = LLVMBuildAlloca(builder, LLVMArrayType2(byteType, UInt64(size)), "")!
         LLVMSetAlignment(made, UInt32(alignment))
         return made
@@ -669,10 +698,27 @@ public final class CodeGenerator {
             }
         }
         var argument: UInt32 = indirect ? 1 : 0
-        for parameter in f.parameters {
+        let foreign = f.foreign != nil ? foreignValues(of: f).parameters : nil
+        for (position, parameter) in f.parameters.enumerated() {
             let type = f.locals[parameter.local].type.type
             let slot = frame.slots[parameter.local]
-            if parameter.byPointer {
+            if let foreign, !parameter.byPointer {
+                let value = foreign[position]
+                if value.indirect {
+                    copyBytes(LLVMGetParam(function, argument), slot, type)
+                    argument += 1
+                } else if foreignScalar(type) != nil {
+                    store(LLVMGetParam(function, argument), slot, alignment(type))
+                    argument += 1
+                } else {
+                    let room = padded(type)
+                    for part in value.parts {
+                        store(LLVMGetParam(function, argument), gep(room, part.offset), aligned(16, part.offset))
+                        argument += 1
+                    }
+                    copyBytes(room, slot, type)
+                }
+            } else if parameter.byPointer {
                 let incoming = LLVMGetParam(function, argument)!
                 argument += 1
                 if case .address = f.locals[parameter.local].type {
@@ -827,6 +873,10 @@ public final class CodeGenerator {
 
     private func emit(_ call: Call, into destination: MIRPlace?, _ frame: Frame) {
         let callee = program.functions[call.callee]
+        if callee.foreign != nil {
+            emitForeign(call, callee, into: destination, frame)
+            return
+        }
         let made = signature(of: callee)
         var arguments: [LLVMValueRef?] = []
         var indirect: LLVMValueRef? = nil
@@ -858,10 +908,64 @@ public final class CodeGenerator {
         let result = LLVMBuildCall2(builder, functionTypes[call.callee], functions[call.callee], &arguments, UInt32(arguments.count), "")!
         guard !made.indirectResult, !callee.returnsNever, properties.size(callee.result) > 0, let destination else { return }
         let target = address(of: destination, frame).0
-        let parts = callee.convention == .c ? [(offset: 0, type: scalar(callee.result)!)] : words(callee.result)
+        let parts = words(callee.result)
         for (i, word) in parts.enumerated() {
             let part = parts.count == 1 ? result : LLVMBuildExtractValue(builder, result, UInt32(i), "")!
             store(part, gep(target, word.offset), aligned(alignment(callee.result), word.offset))
+        }
+    }
+
+    private func emitForeign(_ call: Call, _ callee: MIRFunction, into destination: MIRPlace?, _ frame: Frame) {
+        let (result, values) = foreignValues(of: callee)
+        var arguments: [LLVMValueRef?] = []
+        var indirect: LLVMValueRef? = nil
+        if result?.indirect == true {
+            indirect = padded(callee.result)
+            arguments.append(indirect)
+        }
+        for (position, operand) in call.arguments.enumerated() {
+            // The arguments of a `...` are integers, floats and pointers.
+            guard position < callee.parameters.count else { arguments.append(value(operand, frame)); continue }
+            let parameter = callee.parameters[position]
+            let type = callee.locals[parameter.local].type.type
+            if parameter.byPointer {
+                if let place = operand.place, place.path.isEmpty, case .local = place.base,
+                   case .address = frame.function.locals[place.localID].type {
+                    arguments.append(load(pointerType, frame.slots[place.localID], pointerBytes))
+                } else {
+                    arguments.append(location(operand, frame))
+                }
+                continue
+            }
+            if let single = foreignScalar(type) {
+                arguments.append(load(single, location(operand, frame), alignment(type)))
+                continue
+            }
+            // A copy, which the callee may write.
+            let room = padded(type)
+            copyBytes(location(operand, frame), room, type)
+            if values[position].indirect {
+                arguments.append(room)
+            } else {
+                for part in values[position].parts { arguments.append(load(part.type, gep(room, part.offset), aligned(16, part.offset))) }
+            }
+        }
+        let made = LLVMBuildCall2(
+            builder, functionTypes[call.callee], functions[call.callee], &arguments, UInt32(arguments.count), "")!
+        markForeign(made, callee, isCall: true)
+        guard let result, !callee.returnsNever, let destination else { return }
+        let target = address(of: destination, frame).0
+        if let indirect {
+            copyBytes(indirect, target, callee.result)
+        } else if foreignScalar(callee.result) != nil {
+            store(made, target, alignment(callee.result))
+        } else {
+            let room = padded(callee.result)
+            for (i, part) in result.parts.enumerated() {
+                let one = result.parts.count == 1 ? made : LLVMBuildExtractValue(builder, made, UInt32(i), "")!
+                store(one, gep(room, part.offset), aligned(16, part.offset))
+            }
+            copyBytes(room, target, callee.result)
         }
     }
 
@@ -899,8 +1003,20 @@ public final class CodeGenerator {
             } else if size == 0 {
                 LLVMBuildRetVoid(builder)
             } else {
-                let parts = f.convention == .c ? [(offset: 0, type: scalar(f.result)!)] : words(f.result)
-                let values = parts.map { load($0.type, gep(frame.slots[0], $0.offset), aligned(alignment(f.result), $0.offset)) }
+                var parts: [(offset: Int, type: LLVMTypeRef)]
+                var source = frame.slots[0]
+                var sourceAlignment = alignment(f.result)
+                if f.foreign != nil {
+                    parts = foreignValues(of: f).result!.parts
+                    if foreignScalar(f.result) == nil {
+                        source = padded(f.result)
+                        sourceAlignment = 16
+                        copyBytes(frame.slots[0], source, f.result)
+                    }
+                } else {
+                    parts = words(f.result)
+                }
+                let values = parts.map { load($0.type, gep(source, $0.offset), aligned(sourceAlignment, $0.offset)) }
                 if values.count == 1 {
                     LLVMBuildRet(builder, values[0])
                 } else {

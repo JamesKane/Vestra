@@ -187,6 +187,7 @@ public struct MIRParameter: Sendable {
 
 public struct MIRFunction: Sendable {
     public enum Convention: Sendable { case vestra, c }
+    public enum ForeignConvention: Sendable { case aapcs64, sysv64, win64, riscv64 }
     public var symbolName: String
     public var convention: Convention
     public var parameters: [MIRParameter] = []
@@ -198,6 +199,11 @@ public struct MIRFunction: Sendable {
     public var isNoPanic = false
     public var isExported = false
     public var isPanicHandler = false
+    /// The C ABI that `convention` `.c` follows.
+    public var foreign: ForeignConvention? = nil
+    /// Written by name, such as `@extern("sysv64")`, rather than the platform's.
+    public var isNamedConvention = false
+    public var isVariadic = false
     public var section: String? = nil
     public var visibility: String? = nil
     public var isWeak = false

@@ -1,0 +1,14 @@
+[package]
+name = "cabi"
+targets = ["aarch64-macos", "x86_64-macos"]
+
+[modules]
+"cabi" = ["main.vst"]
+"cabi.checks" = ["checks.vst"]
+
+[[image]]
+name = "cabi"
+kind = "program"
+main = "cabi.main"
+panic = "abort"
+objects = ["checks.o"]
