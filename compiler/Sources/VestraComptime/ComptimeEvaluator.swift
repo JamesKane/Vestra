@@ -526,6 +526,30 @@ public final class ComptimeEvaluator {
         }
     }
 
+    /// Which way the `if` or `match` after a `comptime` goes in one instantiation:
+    /// 0 for `then`, 1 for `else`, or the arm. `nil` if it cannot be told.
+    public func evaluateChoice(of expr: ExprID, in fileID: FileID, typeSubst: [SymbolID: TypeArg]) -> Int? {
+        guard let ast = program.asts[fileID], let module = program.fileModules[fileID] else { return nil }
+        startSteps(in: fileID)
+        let frame = EvalFrame(fileID: fileID, ast: ast, moduleID: module, typeSubst: typeSubst)
+        switch ast.arena[expr].kind {
+        case .if(.expr(let condition), _, _):
+            guard case .bool(let value)? = try? evalExpr(condition, frame: frame, expectedType: program.types.boolType) else { return nil }
+            return value ? 0 : 1
+        case .match(_, let scrutinee, let arms):
+            guard let value = try? evalExpr(scrutinee, frame: frame, expectedType: nil) else { return nil }
+            for (index, arm) in arms.enumerated() {
+                if arm.guardExpr != nil { return nil }
+                if arm.isDefault || arm.patterns.contains(where: { matchPattern($0, against: value, frame: frame, bindVariables: false) }) {
+                    return index
+                }
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
     /// The value of an integer expression written in a file, such as an array length.
     public func evaluateInteger(_ expr: ExprID, in fileID: FileID) -> Int64? {
         guard let ast = program.asts[fileID], let module = program.fileModules[fileID] else { return nil }

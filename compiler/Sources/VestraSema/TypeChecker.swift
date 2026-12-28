@@ -215,7 +215,9 @@ public final class TypeChecker {
     var whereRequirements: [SymbolID: [WhereRequirement]] = [:]
     var elementAccessors: [ElementAccessorKey: SymbolID] = [:]
     /// Inside a `defer` block: how many loops enclose it (§5.5).
-    var deferLoopBase: Int? = nil
+    var sealedLoopBase: Int? = nil
+    /// What kind of block that is the base of.
+    var sealedBlock = ""
     /// Types an enclosing `catch` arm has shown an error-set parameter to contain (§9).
     var shownInErrorSet: [TypeID] = []
     /// Type parameters of a call that its closure arguments may still determine.

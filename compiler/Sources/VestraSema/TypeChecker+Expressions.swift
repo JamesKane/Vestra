@@ -464,9 +464,9 @@ extension TypeChecker {
             }
             // Errors likewise stop at the closure.
             let savedThrows = currentThrowsType, savedDo = doErrors
-            let savedShown = shownInErrorSet, savedDeferBase = deferLoopBase
+            let savedShown = shownInErrorSet, savedSealedBase = sealedLoopBase
             shownInErrorSet = []
-            deferLoopBase = nil
+            sealedLoopBase = nil
             currentThrowsType = expectedThrows
             doErrors = nil
             // Passed to a `nonescaping` parameter it borrows its captures and takes that
@@ -521,7 +521,7 @@ extension TypeChecker {
             currentThrowsType = savedThrows
             doErrors = savedDo
             shownInErrorSet = savedShown
-            deferLoopBase = savedDeferBase
+            sealedLoopBase = savedSealedBase
             activeCapabilities = savedCaps
             currentNode = savedNode
             localFunctions = savedFunctions
@@ -660,13 +660,7 @@ extension TypeChecker {
             ))
 
         case .comptimeBlock(let b):
-            let savedComptime = isInComptimeContext, savedFloor = comptimeFloor
-            if !savedComptime { comptimeFloor = scopes.count }
-            defer { comptimeFloor = savedFloor }
-            isInComptimeContext = true
-            let ty = checkBlock(b, expected: expected)
-            isInComptimeContext = savedComptime
-            return ty
+            return checkComptime { checkBlock(b, expected: expected) }
 
         case .comptimeExpr(let e):
             // `comptime if` and `comptime match` choose by a comptime condition; what
@@ -679,25 +673,21 @@ extension TypeChecker {
                     comptimeHeads.insert(condition)
                     decidedIfs[current] = decidedByField(condition)
                     tables.fieldChoices[currentFile, default: [:]][current] = decidedIfs[current].map { $0 ? 0 : 1 }
+                    tables.cfgChoices[currentFile, default: [:]][current] = activeBranch(of: condition).map { $0 ? 0 : 1 }
                     isBranch = true
                     if case .expr(let chained) = otherwise { head = chained }
                 case .match(_, let scrutinee, let arms):
                     comptimeHeads.insert(scrutinee)
                     decidedArms[current] = armDecidedByField(scrutinee, arms)
                     tables.fieldChoices[currentFile, default: [:]][current] = decidedArms[current]
+                    tables.cfgChoices[currentFile, default: [:]][current] = activeArm(of: scrutinee, arms)
                     isBranch = true
                 default:
                     break
                 }
             }
             if isBranch { return checkExpr(e, expected: expected) }
-            let savedComptime = isInComptimeContext, savedFloor = comptimeFloor
-            if !savedComptime { comptimeFloor = scopes.count }
-            defer { comptimeFloor = savedFloor }
-            isInComptimeContext = true
-            let ty = checkExpr(e, expected: expected)
-            isInComptimeContext = savedComptime
-            return ty
+            return checkComptime { checkExpr(e, expected: expected) }
 
         case .try(let kind, let operand):
             // `try` and its variants are operators on a `Result` (§9).

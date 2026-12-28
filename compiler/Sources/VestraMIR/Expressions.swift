@@ -391,7 +391,7 @@ extension FunctionBuilder {
             break
 
         case .comptimeExpr(let inner):
-            guard try lowerFieldChoice(inner, into: destination) else { throw Unlowered(span: span, what: "this expression") }
+            guard try lowerComptimeChoice(inner, into: destination) else { throw Unlowered(span: span, what: "this expression") }
 
         case .copy(let inner):
             if let place = try place(of: inner) {

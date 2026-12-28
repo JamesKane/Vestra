@@ -104,6 +104,25 @@ extension TypeChecker {
         }
     }
 
+    /// The arm of a `comptime match` over `cfg` that the configuration takes, if
+    /// the patterns up to it are all of the kinds that are compared here.
+    func activeArm(of scrutinee: ExprID, _ arms: [MatchArm]) -> Int? {
+        guard let value = configurationValue(scrutinee) else { return nil }
+        for (index, arm) in arms.enumerated() {
+            if arm.guardExpr != nil { return nil }
+            if arm.isDefault { return index }
+            for pattern in arm.patterns {
+                switch currentAST.arena[pattern].kind {
+                case .enumCase(_, let parts) where !parts.isEmpty: return nil
+                case .wildcard, .enumCase, .stringLiteral, .intLiteral, .boolLiteral, .nilLiteral:
+                    if matches(pattern, value) { return index }
+                default: return nil
+                }
+            }
+        }
+        return nil
+    }
+
     /// The scrutinee of a `comptime match` over `cfg`: a case's name, a string, or `nil`.
     private func configurationValue(_ expr: ExprID) -> String?? {
         if case .call(let callee, let args) = currentAST.arena[expr].kind, args.count == 1,

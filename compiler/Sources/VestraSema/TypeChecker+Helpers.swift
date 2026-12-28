@@ -289,6 +289,46 @@ extension TypeChecker {
         }
     }
 
+    /// Checks what the compiler runs. It reads no local of the code around it,
+    /// and, not being run with that code, cannot leave it.
+    func checkComptime(_ check: () -> TypeID) -> TypeID {
+        if isInComptimeContext { return check() }
+        let savedFloor = comptimeFloor
+        comptimeFloor = scopes.count
+        isInComptimeContext = true
+        defer {
+            comptimeFloor = savedFloor
+            isInComptimeContext = false
+        }
+        return sealed("comptime", check)
+    }
+
+    /// Checks what neither `return`, `break`, `continue`, `throw` nor `try` may leave.
+    func sealed<T>(_ block: String, _ check: () -> T) -> T {
+        let saved = (sealedBlock, sealedLoopBase, doErrors, currentThrowsType)
+        sealedBlock = block
+        sealedLoopBase = loopStack.count
+        doErrors = nil
+        currentThrowsType = nil
+        defer { (sealedBlock, sealedLoopBase, doErrors, currentThrowsType) = saved }
+        return check()
+    }
+
+    /// Which way a condition goes that the configuration and the constants decide.
+    /// One that names a local or a generic parameter is not decided here.
+    func activeBranch(of condition: ExprID) -> Bool? {
+        namesLocal(condition) ? nil : evalGate(condition)
+    }
+
+    private func namesLocal(_ expr: ExprID) -> Bool {
+        let within = currentAST.arena[expr].span
+        return currentAST.arena.exprs.contains { node in
+            guard case .ident(let name) = node.kind, node.span.fileID == within.fileID,
+                  within.start <= node.span.start, node.span.end <= within.end else { return false }
+            return lookupLocal(name) != nil || genericScope[name] != nil
+        }
+    }
+
     /// What a `comptime if` on the kind of the walk's field comes to (§10).
     func decidedByField(_ condition: ExprID) -> Bool? {
         switch currentAST.arena[condition].kind {

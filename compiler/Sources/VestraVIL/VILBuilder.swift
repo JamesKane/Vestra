@@ -491,6 +491,7 @@ private final class FnLowerCtx {
     func isTemporary(_ expr: ExprID) -> Bool {
         switch ast.arena[expr].kind {
         case .call, .try, .tuple, .arrayLiteral, .if, .match, .do: return true
+        case .comptimeExpr(let inner): return isTemporary(inner)
         case .forceUnwrap(let inner): return isTemporary(inner)
         case .binary(let op, _, _): return op == .nilCoalesce
         default: return false
@@ -515,6 +516,8 @@ private final class FnLowerCtx {
     var nextBorrowID: Int = 0
     var nextLoopID: Int = 0
     var activeWithDepth: Int? = nil
+    /// The `if`s and `match`es written after `comptime`.
+    private var comptimeBranches: Set<ExprID> = []
 
     /// Tracks outer names already bound as closure captures in this closure.
     var captureLocals: [String: LocalID] = [:]
@@ -1583,9 +1586,23 @@ private final class FnLowerCtx {
             return lowerCall(calleeExpr: calleeExpr, args: args, resultType: ty, span: node.span)
 
         case .if(let cond, let thenBlock, let elseBranch):
-            return lowerIf(condition: cond, thenBlock: thenBlock, elseBranch: elseBranch, resultType: ty, span: node.span)
+            if let choice = activeChoice(exprID) {
+                // The other branch is inactive, and nothing here follows it (§10).
+                let taken: ElseBranch? = choice == 0 ? .block(thenBlock) : elseBranch
+                return lowerChosen(taken, resultType: ty, span: node.span)
+            }
+            return lowerIf(
+                condition: cond, thenBlock: thenBlock, elseBranch: elseBranch, resultType: ty, span: node.span,
+                isComptime: comptimeBranches.contains(exprID))
 
         case .match(let isSink, let scrutExpr, let arms):
+            if let choice = activeChoice(exprID) {
+                switch arms[choice].body {
+                case .block(let block): return lowerChosen(.block(block), resultType: ty, span: node.span)
+                case .stmt(let stmt):
+                    return lowerChosen(.block(Block(statements: [stmt], span: arms[choice].span)), resultType: ty, span: node.span)
+                }
+            }
             return lowerMatch(isSink: isSink, isInout: ast.arena.inoutMatches.contains(exprID), scrutinee: scrutExpr, arms: arms, resultType: ty, span: node.span)
 
         case .do(let body, let catches):
@@ -1594,8 +1611,27 @@ private final class FnLowerCtx {
         case .closure(_, let params, let body):
             return lowerClosure(params: params, body: body, closureType: ty, span: node.span)
 
-        case .comptimeBlock, .comptimeExpr:
+        // Run by the compiler: it reads no local, and nothing leaves it.
+        case .comptimeBlock:
             return LoweredValue(operand: .constant("comptime"), type: ty)
+
+        // What `comptime if` and `comptime match` choose is ordinary code (§10).
+        case .comptimeExpr(let inner):
+            var head: ExprID? = inner
+            while let current = head {
+                head = nil
+                switch ast.arena[current].kind {
+                case .if(.expr, _, let otherwise):
+                    comptimeBranches.insert(current)
+                    if case .expr(let chained) = otherwise { head = chained }
+                case .match:
+                    comptimeBranches.insert(current)
+                default:
+                    break
+                }
+            }
+            guard comptimeBranches.contains(inner) else { return LoweredValue(operand: .constant("comptime"), type: ty) }
+            return lowerExpr(inner, mode: mode)
         }
     }
 
@@ -2335,7 +2371,8 @@ private final class FnLowerCtx {
         thenBlock: Block,
         elseBranch: ElseBranch?,
         resultType: TypeID,
-        span: SourceSpan
+        span: SourceSpan,
+        isComptime: Bool
     ) -> LoweredValue {
         let thenBB = fn.addBlock(label: "if.then")
         let elseBB = fn.addBlock(label: "if.else")
@@ -2347,8 +2384,12 @@ private final class FnLowerCtx {
 
         switch condition {
         case .expr(let condExpr):
-            nilCheckPlace = detectNilComparison(condExpr)
-            lowerCondition(condExpr)
+            // A `comptime` condition is not run. Where the generic arguments decide
+            // it, either branch may be taken.
+            if !isComptime {
+                nilCheckPlace = detectNilComparison(condExpr)
+                lowerCondition(condExpr)
+            }
             terminate(.condBr(thenBlock: thenBB, elseBlock: elseBB))
 
         case .let(let patID, let isSink, let scrutExpr):
@@ -2428,6 +2469,26 @@ private final class FnLowerCtx {
         }
         if !currentBlockTerminated { terminate(.br(mergeBB)) }
         switchToBlock(mergeBB)
+        return LoweredValue(operand: dst.map { .local($0) } ?? .unit, type: resultType, localID: dst)
+    }
+
+    private func activeChoice(_ expr: ExprID) -> Int? {
+        comptimeBranches.contains(expr) ? builder.program.lowering.cfgChoices[fileID]?[expr] : nil
+    }
+
+    /// The active branch of a `comptime if` or `match`, as part of the function.
+    private func lowerChosen(_ branch: ElseBranch?, resultType: TypeID, span: SourceSpan) -> LoweredValue {
+        let wantRes = resultType != builder.program.types.unitType
+        let dst = wantRes ? makeTemp(type: resultType, span: span) : nil
+        switch branch {
+        case .block(let block):
+            if let value = lowerBlock(block, expectedResult: wantRes) { forward([value]); derive(dst, from: [value], span: span) }
+        case .expr(let chained):
+            let value = lowerExpr(chained, mode: wantRes ? .sink : .read)
+            forward([value]); derive(dst, from: [value], span: span)
+        case nil:
+            break
+        }
         return LoweredValue(operand: dst.map { .local($0) } ?? .unit, type: resultType, localID: dst)
     }
 
