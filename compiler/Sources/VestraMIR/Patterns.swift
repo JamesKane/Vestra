@@ -65,9 +65,12 @@ extension FunctionBuilder {
                 }
             }
             try leave(to: depth, arm.span)
+            let made = frames[depth].locals
             frames.removeLast(frames.count - depth)
             terminate(.goto(after))
             current = next
+            // What was made while the arm was tried ends where it is passed over.
+            if !made.isEmpty { emit(.scopeEnd(made), arm.span) }
         }
         terminate(.unreachable)
         current = after
@@ -223,8 +226,9 @@ extension FunctionBuilder {
         guard properties.needsDrop(type) else { return }
         let local = newLocal(.value(type), .temporary, span)
         // The statement's frame; in a match arm, which is a block, the match's.
-        let statement = frames.lastIndex { !$0.isBlock }
-        frames[statement ?? frames.count - 1].items.append(.local(local))
+        let statement = frames.lastIndex { !$0.isBlock } ?? frames.count - 1
+        keep(local, in: statement)
+        frames[statement].items.append(.local(local))
         emit(.assign(.local(local), .use(.move(place))), span)
     }
 
@@ -250,6 +254,7 @@ extension FunctionBuilder {
             } else {
                 let writable = binding.isMutable || binding.inInoutPattern
                 let local = shared[name] ?? newLocal(.address(concrete(binding.type), writable: writable), .binding(name), span)
+                if shared[name] == nil { declare(local) }
                 shared[name] = local
                 emit(.assign(.local(local), .addressOf(place)), span)
                 names[.pattern(pattern)] = Binding(local: local, isAddress: true)

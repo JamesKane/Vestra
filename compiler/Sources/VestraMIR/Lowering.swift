@@ -436,10 +436,12 @@ public final class MIRLowering {
             var header = functionHeader(
                 "_Vadapt.\(out.functions.count)", adapter.shape, environment: adapter.environment, span: span)
             header.isNoPanic = isNoPanicAdapter(adapter)
+            header.isSynthesized = true
             return header
         case .witness(let witness):
             var header = requirementHeader(witness.requirement, witness.dynType, name: "_Vmethod.\(out.functions.count)", span: span)
             header.isNoPanic = isNoPanicMethod(witness.symbol)
+            header.isSynthesized = true
             return header
         case .requirement(let symbol, let dynType):
             var header = requirementHeader(symbol, dynType, name: "_Vrequirement.\(out.functions.count)", span: span)

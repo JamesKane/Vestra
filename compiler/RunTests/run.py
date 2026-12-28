@@ -8,6 +8,8 @@
     // error: text          does not build, and says this; several, several headers
     // factor: 4            built as a package whose profile has this `stack-factor`
     // debug-only           what it prints depends on `cfg.profile`
+    // floor                what §12.7 counts decides it: run at `-O1` too, and
+    //                      where it does not build, not in `release` either
     // no-x86_64: why        is not built for `x86_64`
 
 Each program is built and run in both profiles; a `release` build goes through
@@ -275,10 +277,15 @@ def probed(binary: str, name: str) -> list:
 
 
 def rejected(vestrac: str, source: pathlib.Path, binary: str, expected: list) -> list:
-    built = subprocess.run([vestrac, "build", "-o", binary, str(source)], capture_output=True, text=True)
-    if built.returncode != 1:
-        return [f"status {built.returncode}, expected it not to build\n{built.stderr}"]
-    return [f"does not say {one!r}\n{built.stderr}" for one in expected if one not in built.stderr]
+    profiles = [(), ("--release",)] if "// floor\n" in source.read_text() else [()]
+    found = []
+    for flags in profiles:
+        built = subprocess.run([vestrac, "build", "-o", binary, str(source), *flags], capture_output=True, text=True)
+        if built.returncode != 1:
+            found.append(f"{' '.join(flags)} status {built.returncode}, expected it not to build\n{built.stderr}")
+            continue
+        found += [f"{' '.join(flags)} does not say {one!r}\n{built.stderr}" for one in expected if one not in built.stderr]
+    return found
 
 
 def factored(vestrac: str, source: pathlib.Path, scratch: str, factor: int, lines: list) -> list:
@@ -441,6 +448,8 @@ def main() -> int:
             problems = []
             text = source.read_text()
             profiles = [()] if "// debug-only" in text else [(), ("--release",)]
+            if "// floor\n" in text:
+                profiles.append(("-O1",))
             for flags in profiles:
                 built = subprocess.run(
                     [vestrac, "build", "-o", binary, str(source), *flags], capture_output=True, text=True)
@@ -461,6 +470,9 @@ def main() -> int:
                 if not flags:
                     for name in probes:
                         found += probed(binary, name)
+                if flags == ("-O1",):
+                    problems += [f"-O1 {one}" for one in found]
+                    continue
                 found += freestanding(vestrac, source, scratch, flags=flags)
                 if "func nf_" in text:
                     # `--macho` names what a stub leads to.

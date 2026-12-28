@@ -293,7 +293,9 @@ struct Build {
             let symbol = generator.symbol(of: id)
             guard let frame = frames.sizes[symbol] else { continue }
             if let need = needs[id] {
-                var line = "\(readable(symbol)): frame \(frame), needs \(need.own)"
+                var line = "\(readable(symbol)): frame \(frame)"
+                if let counted = generator.summaries[id]?.floor, counted > frame { line += ", counted \(counted) (§12.7)" }
+                line += ", needs \(need.own)"
                 for (source, value) in need.sources.sorted(by: { $0.key < $1.key }) {
                     line += ", or \(value) plus the need of suspending value \(source + 1)"
                 }
@@ -351,7 +353,7 @@ struct Build {
         }
         var out = written.joined(separator: " → ")
         if let largest {
-            let locals = largestLocals(program.functions[largest.instance], generator)
+            let locals = largestLocals(largest.instance, program, generator)
             if !locals.isEmpty { out += "; its largest locals are \(locals)" }
         }
         return out
@@ -362,16 +364,19 @@ struct Build {
         symbol.hasPrefix("_V") ? String(symbol.dropFirst(2)) : symbol
     }
 
-    /// The largest named locals of a function, with their sizes.
-    private func largestLocals(_ function: MIRFunction, _ generator: CodeGenerator) -> String {
+    /// The largest of what a suspending function counts, with their sizes.
+    private func largestLocals(_ id: InstanceID, _ program: MIRProgram, _ generator: CodeGenerator) -> String {
         var found: [(name: String, size: Int)] = []
-        for local in function.locals {
-            guard case .binding(let name) = local.kind, case .value(let type) = local.type else { continue }
-            let size = generator.size(type)
-            if size > 2 * 8 { found.append((name, size)) }
+        for local in generator.summaries[id]?.counted ?? [] {
+            let info = program.functions[id].locals[local]
+            let size = generator.size(info.type.type)
+            guard size > 2 * 8 else { continue }
+            var name = "a temporary"
+            if case .binding(let written) = info.kind, !written.isEmpty { name = "`\(written)`" }
+            found.append((name, size))
         }
         return found.sorted { ($1.size, $0.name) < ($0.size, $1.name) }.prefix(3)
-            .map { "`\($0.name)` (\($0.size) bytes)" }.joined(separator: ", ")
+            .map { "\($0.name) (\($0.size) bytes)" }.joined(separator: ", ")
     }
 
     /// The program's own status, or 128 plus the signal that ended it.

@@ -141,6 +141,8 @@ extension FunctionBuilder {
                 let taken = newLocal(.value(parts.error), .temporary, span)
                 emit(.assign(.local(taken), .use(consumption(error))), span)
                 if let context = doStack.last {
+                    // The error outlives what is left on the way to the `catch`.
+                    keep(taken, in: context.depth - 1)
                     try leave(to: context.depth, span)
                     let landing = newBlock(span)
                     terminate(.goto(landing))
@@ -248,8 +250,10 @@ extension FunctionBuilder {
             } else {
                 terminate(.goto(next))
             }
+            let made = frames[depth].locals
             frames.removeLast(frames.count - depth)
             current = next
+            if !made.isEmpty { emit(.scopeEnd(made), clause.span) }
         }
         terminate(.unreachable)
     }

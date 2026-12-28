@@ -295,6 +295,7 @@ extension FunctionBuilder {
         current = ended
         // `nil` ends without running anything.
         emit(.dissolve(.local(found)), span)
+        try leave(to: header + 1, span)
         terminate(.goto(after))
         current = inside
         let taken = temporary(item, span)

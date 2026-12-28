@@ -16,6 +16,12 @@ public struct FiberSummary: Sendable {
     public var usesWorker = false
     /// The bytes of what is live across a suspension, which its frame holds.
     public var pinned = 0
+    /// What §12.7 counts of the frame whatever a build does, and the locals
+    /// that make it up.
+    public var floor = 0
+    public var counted: [LocalID] = []
+    /// Built without a pipeline, so that each local has a slot of its own.
+    public var keepsAll = false
     public var pauses = false
     /// How many of its suspending calls are through a value: the only calls
     /// through a register that its code may have.

@@ -984,6 +984,11 @@ public final class CodeGenerator {
             function: f, llvm: function, slots: Array(repeating: LLVMConstNull(pointerType), count: f.locals.count),
             blocks: [], result: indirect ? LLVMGetParam(function, 0) : nil)
         var argument: UInt32 = indirect ? 1 : 0
+        if f.suspendLocal != nil {
+            summary.counted = FrameFloor.locals(of: f, program: program, keeps: keepsSome)
+            summary.floor = summary.counted.reduce(0) { $0 + properties.size(f.locals[$1].type.type) }
+            summary.keepsAll = !optimizing
+        }
         if f.suspendLocal != nil && optimizing {
             frame.storage = FrameStorage(function: f, program: program, keeps: keepsSome)
         }

@@ -18,7 +18,7 @@ public struct FrameStorage: Sendable {
     /// Those whose storage has ended when a block is entered.
     public private(set) var endsOnEntry: [BlockID: [LocalID]] = [:]
 
-    private struct Access {
+    struct Access {
         /// What is read, or written in part.
         var uses: Set<LocalID> = []
         /// What is written whole, whatever it held.
@@ -32,36 +32,12 @@ public struct FrameStorage: Sendable {
         let accesses = f.blocks.map { block in
             block.statements.map { Self.access($0.0, keeps: keeps) }
         }
-        let exits = f.blocks.map { block -> Set<LocalID> in
-            var used = Set(block.terminator.operands.compactMap(\.place).flatMap(Self.locals))
-            if case .returnNormally = block.terminator { used.insert(0) }
-            return used
-        }
-        for block in f.blocks {
-            for (statement, _) in block.statements { noteAddresses(statement, f, program) }
-        }
+        addressTaken = Self.addresses(f, program)
 
-        // Liveness, backwards.
-        var liveIn = [Set<LocalID>](repeating: [], count: f.blocks.count)
-        func liveOut(_ id: BlockID) -> Set<LocalID> {
-            f.blocks[id].terminator.successors.reduce(into: exits[id]) { $0.formUnion(liveIn[$1]) }
-        }
-        func before(_ access: Access, _ after: Set<LocalID>) -> Set<LocalID> {
-            var live = after
-            if let defined = access.defines { live.remove(defined) }
-            return live.union(access.uses)
-        }
-        var changed = true
-        while changed {
-            changed = false
-            for id in f.blocks.indices.reversed() {
-                let made = accesses[id].reversed().reduce(liveOut(id)) { before($1, $0) }
-                if made != liveIn[id] {
-                    liveIn[id] = made
-                    changed = true
-                }
-            }
-        }
+        let live = Liveness(f, accesses)
+        let liveIn = live.liveIn
+        func liveOut(_ id: BlockID) -> Set<LocalID> { live.out(id) }
+        func before(_ access: Access, _ after: Set<LocalID>) -> Set<LocalID> { Liveness.before(access, after) }
 
         // What may have been accessed, forwards.
         var touched = [Set<LocalID>?](repeating: nil, count: f.blocks.count)
@@ -128,7 +104,7 @@ public struct FrameStorage: Sendable {
         }
     }
 
-    private static func locals(_ place: MIRPlace) -> [LocalID] {
+    static func locals(_ place: MIRPlace) -> [LocalID] {
         [place.localID] + place.path.compactMap {
             switch $0 {
             case .index(let l), .element(let l): return l
@@ -137,14 +113,14 @@ public struct FrameStorage: Sendable {
         }
     }
 
-    private static func suspends(_ statement: Statement, _ program: MIRProgram) -> Bool {
+    static func suspends(_ statement: Statement, _ program: MIRProgram) -> Bool {
         guard case .call(let call, _) = statement else { return false }
         let callee = program.functions[call.callee]
         if let operation = callee.fiber { return operation == .pause }
         return callee.suspendLocal != nil
     }
 
-    private static func access(_ statement: Statement, keeps: (Rvalue) -> Bool) -> Access {
+    static func access(_ statement: Statement, keeps: (Rvalue) -> Bool) -> Access {
         var access = Access()
         func use(_ place: MIRPlace) { access.uses.formUnion(locals(place)) }
         for operand in statement.operands { if let place = operand.place { use(place) } }
@@ -173,15 +149,24 @@ public struct FrameStorage: Sendable {
             if let destination = op.destination { use(destination) }
         case .asm(let body):
             body.outputs.forEach(use)
-        case .scopeEnd(let locals):
-            access.uses.formUnion(locals)
-        case .fence:
+        case .scopeEnd, .fence:
             break
         }
         return access
     }
 
-    private mutating func noteAddresses(_ statement: Statement, _ f: MIRFunction, _ program: MIRProgram) {
+    /// What has had its address taken anywhere in the function.
+    static func addresses(_ f: MIRFunction, _ program: MIRProgram) -> Set<LocalID> {
+        var found: Set<LocalID> = []
+        for block in f.blocks {
+            for (statement, _) in block.statements { noteAddresses(statement, f, program, into: &found) }
+        }
+        return found
+    }
+
+    private static func noteAddresses(
+        _ statement: Statement, _ f: MIRFunction, _ program: MIRProgram, into addressTaken: inout Set<LocalID>
+    ) {
         func take(_ place: MIRPlace) {
             if case .local(let l) = place.base { addressTaken.insert(l) }
         }
@@ -209,5 +194,43 @@ public struct FrameStorage: Sendable {
         default:
             break
         }
+    }
+}
+
+/// Which locals may still be read, block by block.
+struct Liveness {
+    private let f: MIRFunction
+    private let exits: [Set<LocalID>]
+    private(set) var liveIn: [Set<LocalID>]
+
+    static func before(_ access: FrameStorage.Access, _ after: Set<LocalID>) -> Set<LocalID> {
+        var live = after
+        if let defined = access.defines { live.remove(defined) }
+        return live.union(access.uses)
+    }
+
+    init(_ f: MIRFunction, _ accesses: [[FrameStorage.Access]]) {
+        self.f = f
+        exits = f.blocks.map { block -> Set<LocalID> in
+            var used = Set(block.terminator.operands.compactMap(\.place).flatMap(FrameStorage.locals))
+            if case .returnNormally = block.terminator { used.insert(0) }
+            return used
+        }
+        liveIn = Array(repeating: [], count: f.blocks.count)
+        var changed = true
+        while changed {
+            changed = false
+            for id in f.blocks.indices.reversed() {
+                let made = accesses[id].reversed().reduce(out(id)) { Self.before($1, $0) }
+                if made != liveIn[id] {
+                    liveIn[id] = made
+                    changed = true
+                }
+            }
+        }
+    }
+
+    func out(_ id: BlockID) -> Set<LocalID> {
+        f.blocks[id].terminator.successors.reduce(into: exits[id]) { $0.formUnion(liveIn[$1]) }
     }
 }

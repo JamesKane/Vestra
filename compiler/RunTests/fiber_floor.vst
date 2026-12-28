@@ -1,0 +1,42 @@
+// floor
+// stdout: 2
+// stdout: 8
+module fiber_floor
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func line(_ n: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar((48 + n).to[Int32]()); _ = putchar(10) }
+}
+
+func pause(_ n: Int) using Suspend -> Int {
+    Fiber.pause()
+    n
+}
+
+/// Each temporary is read before the pause and dead after it, which an
+/// optimized build sees; §12.7 counts both at full size in every build.
+func twice(_ n: Int) using Suspend -> Int {
+    let x = [n; 512][3] + pause(n)
+    let y = [n; 512][3] + pause(n)
+    x + y
+}
+
+@noinit @repr(align(16)) static MEMORY: [4096]UInt64
+
+func run(_ body: sink nonescaping linear () using Suspend -> Unit) {
+    // Two temporaries of 4096 bytes: the same in every build.
+    line(stackSize(of: body) / 4096)
+    // Safety: the static is this program's alone, holds more than the body
+    // needs, and the fiber ends here.
+    with RawMemory {
+        var next: Fiber? = Fiber.startBorrowed(addr(MEMORY[0]).cast[UInt8](), body)
+        while let fiber = sink next.take() { next = fiber.resume() }
+    }
+}
+
+func main() {
+    run({ line(twice(2)) })
+}

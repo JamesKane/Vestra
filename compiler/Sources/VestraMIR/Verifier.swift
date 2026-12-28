@@ -145,6 +145,9 @@ public struct MIRVerifier {
             }
         }
 
+        // 10. Nothing is read once its storage has ended.
+        for local in readAfterEnd(f) { fail(10, "_\(local) is read after its storage has ended") }
+
         // 4, 5, 6: initialization.
         let tree = MoveTree(function: f, properties: properties)
         let flow = InitFlow(function: f, tree: tree)
@@ -237,6 +240,50 @@ public struct MIRVerifier {
             }
         }
         return found
+    }
+
+    /// The locals that may be read after `scopeEnd` and before a whole write.
+    private func readAfterEnd(_ f: MIRFunction) -> [LocalID] {
+        var bad: Set<LocalID> = []
+        var entry = [Set<LocalID>?](repeating: nil, count: f.blocks.count)
+        entry[0] = []
+        var work: [BlockID] = [0]
+        while let id = work.popLast() {
+            var ended = entry[id]!
+            func read(_ places: [MIRPlace]) {
+                for place in places { bad.formUnion(ended.intersection(FrameStorage.locals(place))) }
+            }
+            /// A write of all of a local's own storage gives it back.
+            func write(_ place: MIRPlace) {
+                if place.isLocal { ended.remove(place.localID) } else { read([place]) }
+            }
+            for (statement, _) in f.blocks[id].statements {
+                read(statement.operands.compactMap(\.place))
+                switch statement {
+                case .assign(let p, let r): read(r.places); write(p)
+                case .call(let call, let destination):
+                    read([call.value].compactMap { $0 })
+                    if let destination { write(destination) }
+                case .drop(let p), .dissolve(let p), .forget(let p): read([p])
+                case .volatileStore(let p, _), .storeUnaligned(let p, _): write(p)
+                case .atomic(let a):
+                    read([a.place])
+                    if let p = a.destination { write(p) }
+                case .asm(let a): a.outputs.forEach(write)
+                case .scopeEnd(let locals): ended.formUnion(locals)
+                case .fence: break
+                }
+            }
+            read(f.blocks[id].terminator.operands.compactMap(\.place))
+            for next in f.blocks[id].terminator.successors {
+                let merged = entry[next]?.union(ended) ?? ended
+                if merged != entry[next] {
+                    entry[next] = merged
+                    work.append(next)
+                }
+            }
+        }
+        return bad.sorted()
     }
 
     func isConcrete(_ type: TypeID) -> Bool {

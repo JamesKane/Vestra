@@ -165,13 +165,21 @@ public struct StackNeeds {
         return out
     }
 
-    /// The frame of a function, as it counts.
-    public func frame(_ id: InstanceID) throws -> Int {
+    /// The frame of a function as it was generated.
+    public func generatedFrame(_ id: InstanceID) throws -> Int {
         guard let summary = summaries[id] else { throw Failure.noFrame("\(id)") }
         guard let frame = frames[summary.symbol] else { throw Failure.noFrame(summary.symbol) }
         // What is live across a suspension is all there.
-        guard frame >= summary.pinned else { throw Failure.noFrame(summary.symbol) }
+        guard frame >= summary.pinned, !summary.keepsAll || frame >= summary.floor else {
+            throw Failure.noFrame(summary.symbol)
+        }
         return frame
+    }
+
+    /// The frame of a function, as it counts: no less than what §12.7 counts
+    /// even if the code that was generated holds less.
+    public func frame(_ id: InstanceID) throws -> Int {
+        max(try generatedFrame(id), summaries[id]!.floor)
     }
 
     private mutating func need(_ id: InstanceID) throws -> Need {

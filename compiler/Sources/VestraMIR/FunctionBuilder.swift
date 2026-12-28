@@ -15,6 +15,8 @@ struct FunctionBuilder {
         /// A block's locals outlive the statements in it; the rest end with one.
         let isBlock: Bool
         var items: [Item] = []
+        /// What was made here, whose storage ends when it is left (§12.7).
+        var locals: [LocalID] = []
     }
     struct Loop {
         let label: String?
@@ -104,7 +106,15 @@ struct FunctionBuilder {
 
     mutating func newLocal(_ type: MIRType, _ kind: MIRLocal.Kind, _ span: SourceSpan) -> LocalID {
         f.locals.append(MIRLocal(type: type, kind: kind, span: span))
-        return f.locals.count - 1
+        let local = f.locals.count - 1
+        if !frames.isEmpty { frames[frames.count - 1].locals.append(local) }
+        return local
+    }
+
+    /// Makes a local last as long as the frame at `index`.
+    mutating func keep(_ local: LocalID, in index: Int) {
+        for i in frames.indices { frames[i].locals.removeAll { $0 == local } }
+        frames[index].locals.append(local)
     }
 
     /// A temporary of the innermost frame, which destroys it if nothing takes it.
@@ -149,6 +159,7 @@ struct FunctionBuilder {
     /// Puts a local under the block it is declared in.
     mutating func declare(_ local: LocalID) {
         let index = frames.lastIndex { $0.isBlock }!
+        keep(local, in: index)
         frames[index].items.append(.local(local))
     }
 
@@ -208,6 +219,7 @@ struct FunctionBuilder {
                     frames = saved
                 }
             }
+            if !frames[index].locals.isEmpty { emit(.scopeEnd(frames[index].locals), span) }
             index -= 1
         }
     }

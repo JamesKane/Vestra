@@ -297,6 +297,9 @@ public struct MIRFunction: Sendable {
     /// Where the record of the fiber is: the word that `Suspend` is. A function
     /// has one exactly if it may suspend.
     public var suspendLocal: LocalID? = nil
+    /// Made by the compiler around what is written, so that nothing in it is
+    /// counted beyond its frame (§12.7).
+    public var isSynthesized = false
     /// The locals of a closure's body or an adapter that hold, or are where,
     /// the suspending function values its captures reach.
     public var capturedNeeds: [LocalID] = []

@@ -37,6 +37,18 @@ struct StackNeedTests {
         #expect(found[0]?.own == 100 + 190)
     }
 
+    @Test("What is counted stands where the generated frame is smaller")
+    func floor() throws {
+        var counted = summary("a")
+        counted.floor = 64
+        var needs = StackNeeds(summaries: [0: counted], frames: ["a": 16], savedSize: 0)
+        #expect(try needs.solve()[0]?.own == 64)
+        // Where every local has a slot of its own, it cannot be smaller.
+        counted.keepsAll = true
+        var unoptimized = StackNeeds(summaries: [0: counted], frames: ["a": 16], savedSize: 0)
+        #expect(throws: StackNeeds.Failure.self) { try unoptimized.solve() }
+    }
+
     @Test("A constant, or a constant plus the need of a source")
     func sourceTerms() throws {
         // `apply` calls what it is given, `keep` does not, `pass` passes its own
