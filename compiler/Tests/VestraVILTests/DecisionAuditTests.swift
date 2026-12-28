@@ -265,4 +265,14 @@ struct DecisionAuditTests {
     func countsDiffer(_ program: String) {
         #expect(diagnose(program).count == 1)
     }
+
+    @Test("What is a named function takes only a named function (§7.3)", arguments: [
+        "func f() { var k = h\n k = { y => } }",
+        "func f() { let g: fn(Int) -> Unit = h\n var k = h\n k = g }",
+        "func f() { let a = [h, { y: Int => }] }",
+        "func f(_ b: Bool) { let k = if b { h } else { { y: Int => } } }",
+    ])
+    func namedOnly(_ program: String) {
+        #expect(diagnose("func h(_ x: Int) {}\n" + program).count == 1)
+    }
 }

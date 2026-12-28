@@ -616,6 +616,9 @@ extension TypeChecker {
             if expectedTraits.contains(.pointer) && !captures.isEmpty {
                 diagnostics.error(.typeMismatch, "a closure that captures is not an `fn` (§7.3)", at: node.span)
             }
+            if expectedTraits.contains(.named) {
+                diagnostics.error(.typeMismatch, "a closure is not a named function: give the place it goes to a `fn` or closure type (§7.3)", at: node.span)
+            }
             var expected = expected
             if isResultOpen || isThrowsOpen, let exp = expected,
                case .function(let t, let noPanic, let nonescaping, let brands, let ps, let row, let thrown, let result) = types[exp] {

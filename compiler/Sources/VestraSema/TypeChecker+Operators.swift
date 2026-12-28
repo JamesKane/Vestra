@@ -328,6 +328,9 @@ extension TypeChecker {
            p1.count == p2.count {
             if t1.contains(.linear) && !t2.contains(.linear) { return false }
             if t2.contains(.nofp) && !t1.contains(.nofp) { return false }
+            // What is declared to be a named function takes no other value: it can
+            // convert to what a closure or an `fn` value cannot (§8.2, §12.3).
+            if t2.contains(.named) && !t1.contains(.named) { return false }
             // A marked function fits where an unmarked one is expected, never the reverse (§8.5).
             if !types.without(of: t2).isSubset(of: types.without(of: t1)) { return false }
             // The convention is part of an `fn` type, and two different ones never match
