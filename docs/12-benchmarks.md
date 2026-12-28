@@ -41,7 +41,42 @@ To inspect generated MIR, LLVM IR, or assembly for a single benchmark:
   --release -O3 --emit-object --emit-asm -o /tmp/loops
 ```
 
-## Baseline Results (2026-12-28)
+## Five-Language Comparison (2026-12-28, Post-`CodeGenOptLevel` Fix)
+
+Measured on **Apple M4 Max** (`arm64`, `darwin26`, 128 GB RAM) with `5000 ms` measured / `1000 ms` warmup (`./run.sh -t 5000 -w 1000 -l 'C,Rust,Swift,Vestra'`). `hello-world` was timed out-of-process (25 runs, 5 warmup).
+
+Notes on baselines:
+- **Swift `levenshtein` (`Int64` vs `Int32`):** Upstream `levenshtein/swift/levenshtein.swift` uses Swift `Int` (64-bit on `arm64`), whereas C, Rust, Zig, and Vestra all use 32-bit integers. Both upstream (`Int64`) and an `Int32`-fixed build are shown below; switching Swift to `Int32` cuts mean runtime by 43% (`58.66 ms` → `33.35 ms`).
+- **Zig (`0.17.1`):** Upstream `zig/build.zig` and `lib/zig/benchmark.zig` target Zig 0.13/0.14 and do not compile on Zig 0.17.1; Zig numbers below come from running the same Zig benchmark algorithms (`-OReleaseFast`) under a minimal Zig 0.17.1 harness.
+- **macOS DVFS / P-core vs E-core variance:** Some runs experience a temporary clock shift (noticeable in higher std dev on individual runs); **Min (ms)** reflects peak P-core throughput.
+
+| Benchmark | Language | Mean (ms) | Std Dev (ms) | Min (ms) | Runs |
+|---|---:|---:|---:|---:|---:|
+| **`loops` (`40`)** | **Vestra (`-O3`)** | **46.31** | 0.66 | 45.78 | **108** |
+| | Rust (`--release`) | 47.27 | 0.89 | **45.68** | 106 |
+| | Swift (`-O`) | 47.37 | 0.72 | 45.87 | 106 |
+| | Zig (`0.17.1 -OReleaseFast`) | 49.35 | 4.07 | 46.16 | 102 |
+| | C (`clang -O3`) | 54.39 | 5.92 | 45.96 | 92 |
+| **`fibonacci` (`37`)** | Zig (`0.17.1 -OReleaseFast`) | **38.03** | 2.42 | 35.39 | **132** |
+| | **Vestra (`-O3`)** | **38.23** | 3.46 | 34.74 | **131** |
+| | C (`clang -O3`) | 38.77 | 5.17 | **34.64** | 130 |
+| | Rust (`--release`) | 44.25 | 4.81 | 36.88 | 113 |
+| | Swift (`-O`) | 55.53 | 6.68 | 46.40 | 91 |
+| **`levenshtein`** | Swift (`-O`, `Int32` fix) | **33.35** | 1.14 | **32.77** | **151** |
+| | **Vestra (`-O3`, `Int32`)** | **36.45** | 1.87 | 35.06 | 138 |
+| | Rust (`--release`, `u32`) | 36.83 | 2.40 | 34.94 | 136 |
+| | Zig (`0.17.1 -OReleaseFast`, `u32`) | 42.16 | 3.99 | 34.68 | 119 |
+| | C (`clang -O3`, `int32_t`) | 43.66 | 4.35 | 36.26 | 115 |
+| | Swift (`-O`, upstream `Int64`) | 58.66 | 5.20 | 48.18 | 86 |
+| **`hello-world`** *(25 runs)* | Zig (`0.17.1 -OReleaseFast`) | **2.01** | 0.09 | **1.83** | 25 |
+| | C (`clang -O3`) | 2.24 | 0.14 | 1.87 | 25 |
+| | **Vestra (`-O3`)** | **2.25** | 0.13 | 1.98 | 25 |
+| | Rust (`--release`) | 2.43 | 0.11 | 2.06 | 25 |
+| | Swift (`-O`) | 3.34 | 0.18 | 2.89 | 25 |
+
+Raw CSV (`C,Rust,Swift,Vestra`): `/tmp/languages-benchmark/2026-12-28T19-51-13Z_JDoe_5000_48fce55_C-Rust-Swift-Vestra.csv`.
+
+## Initial Baseline Results (2026-12-28, Pre-Fix)
 
 Measured on **Apple M4 Max** (`arm64`, `darwin26`, 128 GB RAM) against Apple Clang 21.0.0 (`-O3`), using `./run.sh -l 'C,Vestra'` (10s measured, 2s warmup). `hello-world` was timed out-of-process with 5 warmup + 25 measured runs (matching `run.sh`'s `hyperfine` settings; `hyperfine` was not installed).
 
