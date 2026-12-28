@@ -18,8 +18,8 @@ This roadmap sequences `vestrac` into **8 incremental phases**. A core goal is t
 | **`c-library` images** (§13) | Not built. |
 | **`@interrupt` entered by the hardware** | On `riscv64` only; refused elsewhere, as §12.3 allows. |
 | **Floats at compile time** | Computed with the host's arithmetic, not in software as §10 asks. |
-| **Enum raw values** | `enum: UInt64` refuses values above `Int64.max`, and 128-bit raw types take only values from 0 to 2^63 - 1. |
-| **Language not yet supported**, reported as such | At compile time: `match inout`, `if`/`while inout`, `Result` values, values with a `deinit`, method calls through `?.`, nested optionals. Elsewhere: a closure value that captures a suspending function value, an escaping closure that captures `self`, repeat literals of more than 1024 values that are not copied, and a `static` `Atomic` made by a `comptime func`. |
+| **Enum raw values** | 128-bit raw types take only values from 0 to 2^63 - 1. |
+| **Language not yet supported**, reported as such | At compile time: `match inout`, `if`/`while inout`, `Result` values, values with a `deinit`, method calls through `?.`, nested optionals. Elsewhere: a closure value that captures a suspending function value, an escaping closure that captures `self`, repeat literals of more than 1024 values that are not copied. |
 | **Dynamic linking** (§13.1, §13.3–§13.5) | Specified, not started. **It waits for the owner's go-ahead.** |
 
 ### What is open in the specification

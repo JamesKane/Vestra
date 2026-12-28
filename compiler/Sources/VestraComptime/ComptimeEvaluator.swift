@@ -1867,7 +1867,7 @@ public final class ComptimeEvaluator {
         }
 
         // `Atomic(v)` and `RawCell(v)` hold `v` and nothing else (§12.1).
-        if case .ident(let name) = frame.ast.arena[calleeExpr].kind, name == "Atomic" || name == "RawCell",
+        if case .ident(let name) = frame.ast.arena[unbracketed(calleeExpr, frame)].kind, name == "Atomic" || name == "RawCell",
            lookupSymbol(name: name, in: frame) != nil, args.count == 1 {
             var inner: TypeID? = nil
             if let expectedType, case .nominal(_, let typeArgs) = program.types[expectedType], case .type(let t)? = typeArgs.first {
@@ -1897,11 +1897,21 @@ public final class ComptimeEvaluator {
         if let constructedStructSym = resolveStructConstructor(calleeExpr: calleeExpr, frame: frame),
            case .struct(let sSym) = program.symbols[constructedStructSym]
         {
+            // The type the checker found has the type's own arguments, which
+            // its fields are read with, written in the call or inferred.
+            var expected = expectedType
+            if let t = expected, case .optional(let inner) = program.types[t] { expected = inner }
+            var structTy = program.types.intern(.nominal(constructedStructSym, []))
+            var typeArgs: [TypeArg] = []
+            if let expected, case .nominal(constructedStructSym, let found) = program.types[expected] {
+                (structTy, typeArgs) = (expected, found)
+            }
+            let subst = program.rules.buildSubstitution(params: sSym.genericParams, args: typeArgs)
             var fieldMap: [String: ComptimeValue] = [:]
             for (i, arg) in args.enumerated() {
                 let field = arg.label.flatMap { lbl in sSym.fields.first { $0.name == lbl } } ?? (i < sSym.fields.count ? sSym.fields[i] : nil)
                 if let field {
-                    let fTy = substitute(field.type, frame: frame)
+                    let fTy = substitute(program.rules.substitute(field.type, with: subst), frame: frame)
                     let value = try evalExpr(arg.expr, frame: frame, expectedType: fTy)
                     try checkBits(value, field, at: frame.ast.arena[arg.expr].span)
                     fieldMap[field.name] = value
@@ -1910,9 +1920,6 @@ public final class ComptimeEvaluator {
             guard fieldMap.count == (sSym.isUnion ? 1 : sSym.fields.count) else {
                 throw unsupported("this initializer", at: span)
             }
-            // Where a type parameter is expected, the value says what it is itself.
-            let structTy = expectedType.flatMap { nominal($0)?.symbol == constructedStructSym ? $0 : nil }
-                ?? program.types.intern(.nominal(constructedStructSym, []))
             return made(.struct(typeID: structTy, fields: fieldMap), of: structTy)
         }
 
@@ -2889,7 +2896,14 @@ public final class ComptimeEvaluator {
         return nil
     }
 
+    /// The callee without the type arguments written in brackets.
+    private func unbracketed(_ callee: ExprID, _ frame: EvalFrame) -> ExprID {
+        if case .bracketApply(let inner, _) = frame.ast.arena[callee].kind { return inner }
+        return callee
+    }
+
     private func resolveStructConstructor(calleeExpr: ExprID, frame: EvalFrame) -> SymbolID? {
+        let calleeExpr = unbracketed(calleeExpr, frame)
         switch frame.ast.arena[calleeExpr].kind {
         case .ident(let name):
             if let sym = lookupSymbol(name: name, in: frame), case .struct = program.symbols[sym] {

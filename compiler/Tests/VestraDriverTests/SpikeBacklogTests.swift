@@ -382,6 +382,21 @@ struct SpikeBacklogTests {
         #expect(diags.diagnostics.contains(where: { $0.tag == .unusedCapability }) == warns)
     }
 
+    // MARK: - Generic construction at compile time
+
+    @Test("a written type argument gives a field its width in `comptime`")
+    func comptimeGenericFieldWidth() {
+        let (diags, _) = check("""
+        module m
+        struct Box[T] { let a: T }
+        comptime {
+            let small = Box[UInt8](a: 200)
+            let _ = small.a + 100
+        }
+        """)
+        #expect(diags.diagnostics.contains(where: { $0.message.contains("overflow") }))
+    }
+
     // MARK: - P1 #11: Exclusivity message distinguishes `inout` call from read
 
     @Test("P1 #11: exclusivity diagnostic says 'was changed' for an inout call while viewed")
