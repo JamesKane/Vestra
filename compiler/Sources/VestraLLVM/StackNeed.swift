@@ -6,9 +6,12 @@ import VestraMIR
 // which LLVM reports once the object is written, plus the largest need among
 // what it calls.
 
-/// The frame sizes that writing an object reports.
+/// What LLVM reports while an object is written: the sizes of frames, where
+/// they are asked for, and its errors.
 public final class FrameSizes {
     public private(set) var sizes: [String: Int] = [:]
+    /// LLVM goes on past these, so whoever writes a file has to look.
+    private(set) var errors: [String] = []
 
     public init() {}
 
@@ -35,8 +38,8 @@ public final class FrameSizes {
     }()
 
     /// Records what is reported in `context` from now on.
-    func listen(to context: LLVMContextRef) {
-        _ = Self.enabled
+    func listen(to context: LLVMContextRef, measuring: Bool) {
+        if measuring { _ = Self.enabled }
         LLVMContextSetDiagnosticHandler(context, { info, opaque in
             let text = LLVMGetDiagInfoDescription(info)!
             let message = String(cString: text)
@@ -44,6 +47,8 @@ public final class FrameSizes {
             let sizes = Unmanaged<FrameSizes>.fromOpaque(opaque!).takeUnretainedValue()
             if LLVMGetDiagInfoSeverity(info) == LLVMDSRemark {
                 if let found = FrameSizes.parse(message) { sizes.sizes[found.function] = found.size }
+            } else if LLVMGetDiagInfoSeverity(info) == LLVMDSError {
+                sizes.errors.append(message)
             } else if LLVMGetDiagInfoSeverity(info) != LLVMDSNote {
                 fputs("llvm: \(message)\n", stderr)
             }

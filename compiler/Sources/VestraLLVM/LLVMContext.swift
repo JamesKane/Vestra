@@ -8,6 +8,8 @@ public enum LLVMBackendError: Error, CustomStringConvertible {
     case targetLookupFailed(String)
     case targetMachineCreationFailed(String)
     case emissionFailed(String)
+    /// What LLVM refused, such as an instruction of an `asm` template.
+    case rejected([String])
 
     public var description: String {
         switch self {
@@ -15,6 +17,7 @@ public enum LLVMBackendError: Error, CustomStringConvertible {
         case .targetLookupFailed(let msg): return "LLVM target lookup failed: \(msg)"
         case .targetMachineCreationFailed(let msg): return "LLVM target machine creation failed: \(msg)"
         case .emissionFailed(let msg): return "LLVM emission failed: \(msg)"
+        case .rejected(let errors): return errors.joined(separator: "\n")
         }
     }
 }
@@ -156,7 +159,15 @@ public final class LLVMModuleContext {
         assembly: String? = nil,
         bitcode: String? = nil
     ) throws {
-        frames?.listen(to: context)
+        let heard = frames ?? FrameSizes()
+        heard.listen(to: context, measuring: frames != nil)
+        defer {
+            LLVMContextSetDiagnosticHandler(context, nil, nil)
+            withExtendedLifetime(heard) {}
+        }
+        func refused() throws {
+            if !heard.errors.isEmpty { throw LLVMBackendError.rejected(heard.errors) }
+        }
         LLVMTargets.initializeAll()
         let triple = targetTriple ?? LLVMTargets.defaultTriple
         LLVMSetTarget(module, triple)
@@ -234,6 +245,8 @@ public final class LLVMModuleContext {
             }
             let message = failure.map { String(cString: $0) } ?? "failed to emit \(assembly)"
             if let failure { LLVMDisposeMessage(failure) }
+            if !heard.errors.isEmpty { unlink(assembly) }
+            try refused()
             if failed != 0 { throw LLVMBackendError.emissionFailed(message) }
         }
 
@@ -248,6 +261,7 @@ public final class LLVMModuleContext {
                 throw LLVMBackendError.emissionFailed(message)
             }
             defer { LLVMDisposeMemoryBuffer(buffer) }
+            try refused()
             let bytes = UnsafeRawBufferPointer(start: LLVMGetBufferStart(buffer), count: LLVMGetBufferSize(buffer))
             try inspect(String(decoding: bytes, as: UTF8.self))
         }
@@ -268,6 +282,7 @@ public final class LLVMModuleContext {
             throw LLVMBackendError.emissionFailed(msg)
         }
         if let emitError { LLVMDisposeMessage(emitError) }
+        try refused()
         // On `x86_64` a call pushes where to go back to, which the report of
         // a frame leaves out and is part of the stack it takes.
         if triple.hasPrefix("x86_64") { frames?.addToEach(8) }

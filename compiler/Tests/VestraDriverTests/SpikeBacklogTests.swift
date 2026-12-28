@@ -153,6 +153,43 @@ struct SpikeBacklogTests {
         #expect(DriverTestRunner.run(["check", "--package", dir.path]) != 0)
     }
 
+    // MARK: - Assembler errors
+
+    @Test("an instruction that the assembler refuses fails the build", arguments: [
+        "this_is_not_an_instruction",
+        "mov x0, #0x12345678",
+        // Found only when the code is laid out.
+        "tbz x0, #0, 1f\\n.space 0x10000\\n1:",
+    ])
+    func assemblerErrorsFail(_ template: String) throws {
+        let dir = try makeTempPackage(
+            manifest: """
+            [package]
+            name = "badasm"
+
+            [modules]
+            "badasm" = ["main.vst"]
+
+            [[image]]
+            name = "app"
+            kind = "program"
+            main = "badasm.main"
+            panic = "abort"
+            """,
+            files: ["main.vst": """
+            module badasm
+            public func main() {
+                // Safety: never assembles.
+                with Asm { asm { "\(template)" } }
+            }
+            """]
+        )
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let out = dir.appendingPathComponent("app.o")
+        #expect(DriverTestRunner.run(["build", "--package", dir.path, "--emit-object", "-o", out.path]) != 0)
+        #expect(!FileManager.default.fileExists(atPath: out.path))
+    }
+
     // MARK: - Reproducible builds
 
     @Test("the same source gives the same object file")
