@@ -1,0 +1,15 @@
+// A113: read a field reflectively without a walk
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+protocol Tally {
+    comptime func read() {
+        for f in Type.of(Self).fields { _ = self[f] } // @ok
+        _ = self[Type.of(Self).fields[0]] // @bad
+    }
+}
+
+struct Point { let x: Int }
+derive(Tally) for Point
+
+public func caseBody() { Point(x: 1).read() }

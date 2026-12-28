@@ -128,7 +128,9 @@ code), **blocked** (rests on something the spec does not define),
 | X22, A86–A94 | Written for the answers to an audit of the checker; the author's reading only. The compiler session reports that its build agrees, after the diagnostic of A90 was corrected here |
 | X23, A95, A96 | Written for the rule about repeated names (SPEC.md §4.3); the author's reading only. The compiler session reports that its build agrees |
 | X24–X26, A97–A103 | Written for the answers to questions from code generation (SPEC.md §6.2, §7.2, §7.3, §7.5); the author's reading only. A build from before those rules (`f63d459`) agrees on X26 and A102 only |
-| X27, A104–A109 | Written for the corrections to those answers (SPEC.md §4.2, §5.4, §5.6, §6.2, §7.2, §7.3); the author's reading only. The build at `906bfe9`, from before them, agrees on A105 and A108 only. A104 is a use after free that it accepts |
+| X27, A104–A109 | Written for the corrections to those answers (SPEC.md §4.2, §5.4, §5.6, §6.2, §7.2, §7.3); the author's reading only. The build at `906bfe9`, from before them, agrees on A105 and A108 only. A104 is a use after free that it accepts. The compiler session reports that a later build agrees on all of them |
+| A110, A111 | Written for `put` and for what an escaping closure captures (SPEC.md §5.5, §7.4); the author's reading only. The build at `a57d860`, from before those rules, agrees on neither |
+| X28, A112–A114 | Written for the two kinds of `derive` and the walk over fields (SPEC.md §10); the author's reading only. The same build agrees on A114 only |
 | X2 | The control is accepted, as in Rust: a type holding a `RawCell` may be moved to another core, but not shared (§7.3). It was rejected when the build above was run |
 
 ## Holes in the specification
