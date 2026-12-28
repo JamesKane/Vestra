@@ -14,6 +14,7 @@ This directory contains the architecture, high-level component design, and imple
 | [06-model-coverage.md](06-model-coverage.md) | For reviewers: each rule of SPEC §5.3-§5.5, §5.7 and `nonescaping` closures (§7.4), whether `core.py` and the Lean checker have it, and where they differ from the text. |
 | [07-dynamic-linking.md](07-dynamic-linking.md) | A design draft for dynamic libraries (SPEC §16): C and Vestra interfaces, loading, hot reload, and the four decisions made on 2026-12-27. |
 | [08-package-manifest.md](08-package-manifest.md) | A design draft for the package manifest `Vestra.toml` (SPEC §13), with examples and the four decisions made on 2026-12-27. |
+| [09-backend.md](09-backend.md) | The design of code generation (Phases 6 and 7): the executable IR (MIR), destruction, traps, the Tier V ABI, what Sema must export, and the steps with their exit criteria. |
 
 ## Reference Specifications
 
