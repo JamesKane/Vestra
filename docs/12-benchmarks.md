@@ -117,9 +117,12 @@ Quick inspection of `--emit-asm` on `loops` and `fibonacci` surfaced several con
      - LLVM hoisted Vestra's divide-by-zero trap (`cbz w19`) once above the outer loop, eliminated all array bounds checks (`for inout elem in a`), and emitted zero overflow traps (`&+`).
      - Vestra emits inline stack-probe instructions (`sub sp, #0x2000; ldr xzr, [sp]`) for the 40 KB stack array instead of C's `___chkstk_darwin` + stack canary; both run once per call (negligible).
      - The only inner-loop codegen difference is scheduling under `cpu = "generic"`: C places `cmp` directly before `b.ne` (enabling Apple Silicon `cmp`+`b.ne` macro-fusion), whereas Vestra places `cmp w12, w9` three instructions before `b.ne` and pairs both `udiv`s back-to-back. Because the loop is divider-bound, this costs < 1% (~0.2–0.5 ms).
-4. **`levenshtein` safe views vs raw pointer access:**
-   - Vestra (`36.53 ms`) slightly outperformed C (`37.28 ms`), aided by O(1) row pointer swapping (C's reference copies the row) despite per-call `malloc`/`free`.
-   - The current Vestra implementation uses `RawMemory` pointer offsets in the inner Wagner-Fischer loop; a useful follow-up experiment is benchmarking safe `MutSpan[Int32]` indexing in the inner loop to measure LLVM's bounds-check elimination on Vestra spans.
+4. **`levenshtein` safe views (`Span`/`MutSpan`) vs `RawMemory` & critical-path reduction (completed 2026-12-28):**
+   - Moving the Wagner-Fischer loops out of `RawMemory` pointer offsets into a pure safe-view helper `levenshteinRows(_ str1: Span[UInt8], _ str2: Span[UInt8], _ prevRow: sink MutSpan[Int32], _ currRow: sink MutSpan[Int32])`:
+     - **100% bounds-check elimination:** LLVM eliminated all 6 bounds checks (`str1[j]`, `str2[i]`, `prev[j]`, `prev[j + 1]`, `curr[j]`, `curr[j + 1]`) from the inner loop, producing a single 17-instruction branchless loop (`ldp` for `prev[j..j+1]`, `cinc`/`csinc`/`csel`, register-carried `curr[j]` with no reload, vectorized row init).
+     - **Safe views beat raw pointers:** `RawMemory` pointers emitted a runtime alias check + two loop versions (39.19 ms mean / 35.11 ms min), whereas safe `MutSpan[Int32]` views emitted a single cleaner loop (**35.19 ms mean / 34.79 ms min** with `min3(del, ins, sub)`).
+     - **Recurrence critical-path fix (`min3(del, ins, sub)` → `min3(del, sub, ins)`):** computing `min(del, sub)` off the loop-carried `curr[j]` recurrence chain cut the critical path from 5 cycles to 3 cycles per iteration, dropping Vestra `levenshtein` to **27.82 ms mean (27.23 ms min, std 0.37 ms, 180 runs)** — faster than C, Rust, Zig, and `Int32`-fixed Swift (`32.05 ms` min).
+   - The safe-view implementation is now the active version in `../languages/levenshtein/vestra/levenshtein.vst`.
 5. **Additional baselines to capture:**
    - Compare against **Swift**, **Rust**, and **Zig** in the same suite (`./compile.sh -l 'C,Rust,Swift,Vestra,Zig'` and `./run.sh -l 'C,Rust,Swift,Vestra,Zig'`), and install `hyperfine` if full `hello-world` CSV integration is wanted.
    - Measure `vestrac` compile times with a release-built compiler (`swift build -c release`) vs debug.
