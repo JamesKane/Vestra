@@ -132,6 +132,7 @@ code), **blocked** (rests on something the spec does not define),
 | A110, A111 | Written for `put` and for what an escaping closure captures (SPEC.md §5.5, §7.4); the author's reading only. The build at `a57d860`, from before those rules, agrees on neither |
 | X28, A112–A114 | Written for the two kinds of `derive` and the walk over fields (SPEC.md §10); the author's reading only. The same build agrees on A114 only |
 | X29, A115–A117 | Written for the corrections after a second review (SPEC.md §5.6, §7.3, §10); the author's reading only. The build at `e65b64f` agrees on the three that are rejected, and says of X29 that it is not implemented |
+| X30, A118–A120 | Written for the declarations of `Eq`, `Ord`, `Hash` and `Clone` (SPEC.md §7.3, §10); the author's reading only. The build at `21cffbf`, from before those declarations, agrees on A118 only |
 | X2 | The control is accepted, as in Rust: a type holding a `RawCell` may be moved to another core, but not shared (§7.3). It was rejected when the build above was run |
 
 ## Holes in the specification

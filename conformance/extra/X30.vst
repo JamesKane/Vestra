@@ -1,0 +1,51 @@
+// X30: write and call the four standard protocols
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+struct Id {
+    let n: UInt32
+    let note: UInt32
+}
+extension Id: Eq { func eq(_ other: Id) -> Bool { self.n == other.n } }
+extension Id: Ord { func compare(_ other: Id) -> Ordering { self.n.compare(other.n) } }
+extension Id: Hash { func hash[H: Hasher](into hasher: inout H) { self.n.hash(into: &hasher) } }
+extension Id: Clone { func clone() -> Id { Id(n: self.n, note: 0) } }
+
+unique struct Token { let id: Id }
+extension Token: Clone { func clone() -> Token { Token(id: self.id.clone()) } }
+
+struct Pair {
+    let id: Id
+    let on: Bool
+}
+derive(Eq, Ord, Hash, Clone) for Pair
+
+struct Sum { var total: UInt64 }
+extension Sum: Hasher {
+    inout func write(_ bytes: Span[UInt8]) {
+        for b in bytes { self.total = self.total &* 31 &+ b.to[UInt64]() }
+    }
+    func finish() -> UInt64 { self.total }
+}
+
+func hashOf[T: Hash](_ x: T) -> UInt64 {
+    var h = Sum(total: 0)
+    x.hash(into: &h)
+    h.finish()
+}
+
+func top[T: Ord & Clone & Escapable](_ a: T, _ b: T) -> T {
+    if a < b { b.clone() } else { a.clone() }
+}
+
+public func caseBody() {
+    let a = Pair(id: Id(n: 1, note: 2), on: true)
+    let b = Pair(id: Id(n: 1, note: 3), on: true)
+    _ = a == b
+    _ = a.compare(b) == Ordering.equal
+    _ = hashOf(a) == hashOf(b)
+    _ = hashOf((1, "ab"))
+    _ = top(a, b)
+    _ = 1.5 < 2.5
+    _ = Token(id: Id(n: 1, note: 2)).clone()
+}

@@ -51,6 +51,7 @@ Priorities, in order: **safety, performance, security — weighted by comprehens
 - **Suspension:** the capability `Suspend` and the type `Fiber` (§12.7).
 - **Compile-time reflection:** `Type`, `Field`, `cfg`.
 - **Marker protocols:** `Primitive`, `Trivial`, `Copyable`, `Discardable`, `Escapable`, `Sendable`, `Shareable` (§7.3).
+- **Standard protocols:** `Eq`, `Ord`, `Hash`, `Clone`, with `Ordering` and `Hasher` (§7.3).
 
 Everything else — `Box`, `Vec`/`Buffer`, `Arc`, `String`, `HashMap`, `Mutex`, `Channel`, `MmioView`, `Sysreg`, `PerCpu`, `Matrix`, `Arena` — is **ordinary library code** with no special compiler status.
 
@@ -478,7 +479,32 @@ Vestra keeps all three protocol uses, each with one clear cost model:
   3. every callable requirement whose row contains `Suspend` declares a stack budget, `@stack(max: N)` (§12.7).
 
   `static` methods and `sink` methods on `P` do not prevent `dyn`-compatibility; they simply cannot be called through `dyn P`.
-- **Operator protocols:** Standard `Eq` drives `==` and `!=`; `Ord` drives `<`, `<=`, `>`, `>=` (built-in primitives implement them natively). An `enum`, with a raw type or not, has them only through a conformance, such as `derive(Eq)`; a `case` pattern needs none.
+- **Standard protocols.** Four protocols and the two types they use are always in scope. A module may declare something else under one of these names, which then has that meaning there; the operators and the built-in conformances keep to the standard ones.
+
+  ```vestra
+  enum Ordering: Int8 {
+      case less = -1
+      case equal = 0
+      case greater = 1
+  }
+  derive(Eq) for Ordering
+
+  protocol Eq { func eq(_ other: Self) -> Bool }
+  protocol Ord: Eq { func compare(_ other: Self) -> Ordering }
+  protocol Hash: Eq { func hash[H: Hasher](into hasher: inout H) }
+  protocol Clone { func clone() -> Self }
+
+  protocol Hasher {
+      inout func write(_ bytes: Span[UInt8])
+      func finish() -> UInt64
+  }
+  ```
+
+  - **Operators.** `a == b` is `a.eq(b)` and `a != b` its opposite; `<`, `<=`, `>` and `>=` follow from `a.compare(b)`: `a < b` when it is `.less`, `a <= b` when it is not `.greater`, and so on. On a type that is not built in, an operator counts as a call of that method, for `@nopanic` too (§9.1). An `enum`, with a raw type or not, has them only through a conformance, such as `derive(Eq)`; a `case` pattern needs none.
+  - **Conforming.** Each may be derived (§10) or written by hand. A `unique` type cannot derive `Clone` but may write it. The methods have an empty row, so a `clone` that needs an allocator cannot be this one.
+  - **What an author owes.** `eq` is an equivalence, except on floats; `compare` is a total order, and gives `.equal` exactly when `eq` is `true`; equal values feed a hasher the same bytes. The compiler does not check this. Code that relies on it may give a wrong answer if it is broken, but safe code stays memory safe.
+  - **Built-in types.** Integers, `Bool`, `Unit`, `Str` and `StrConst` conform to all four: `false` is less than `true`, and text is ordered by its bytes. Floats conform to `Eq` and `Clone` only, since `NaN` has no place in an order and `0.0 == -0.0`. Their operators, `<` included, are the native ones, but a float does not meet `[T: Ord]`. `Ptr` and `MutPtr` conform to all but `Ord`, by address. Arrays, tuples and optionals are described in §10.
+  - **What is hashed.** An integer or an address feeds all its bytes, the lowest first on every target. A `Bool` feeds one byte, 0 or 1; `Unit` feeds nothing; text feeds its bytes and then its `count`, as an `Int`.
 
 Protocols may declare associated types (`type Element`), pinned by name in brackets (`some Iterator[Element = UInt8]`, `dyn Iterator[Element = UInt8]`), and conformances bind them (`extension MyIter: Iterator { type Element = UInt8; ... }`).
 
@@ -772,9 +798,9 @@ Vestra has **no macro system**. Compile-time programming has two layers:
    - A `comptime func` has an empty capability row and may call only other `comptime func`s. (A reflective default, below, is written the same way and is not bound by this.) Anything that cannot be evaluated is a compile error, never a warning. Unless its signature involves `Type` or `Field`, ordinary code may also call it at run time.
    - **An assertion always runs.** A `comptime { assert(...) }` at module scope runs once. One in a generic body, or over a `const` generic, runs for **every instantiation**, whether or not its value is used and at every optimization level.
 2. **Read-only reflection and `derive`:** At compile time, `Type.of(T)` yields a `Type` value (shape below). `derive(P) for T` makes `T` conform to `P` (or conditionally for generic types: `derive[T: Eq](Eq) for Pair[T]`). There are two kinds:
-   - **`Eq`, `Hash`, `Clone` and `Ord`** are provided by the compiler, for structs and enums whose field and payload types all conform to the same protocol. Fields and payloads are taken in the order declared. `==` stops at the first difference, and two enum values are equal if their cases and payloads are. `<` and its relatives are decided by the first part of which one side is less than the other; cases rank by raw value if they have one and else in the order declared, and a payload counts only between equal cases. `Hash` takes the case first, as its raw value or else its position from 0, and `Clone` clones each part.
+   - **`Eq`, `Hash`, `Clone` and `Ord`** are provided by the compiler, for structs and enums whose field and payload types all conform to the same protocol (§7.3). Since `Ord` and `Hash` refine `Eq`, a type that derives one of them needs `Eq` too, derived or written. Fields and payloads are taken in the order declared. `==` stops at the first difference, and two enum values are equal if their cases and payloads are. `<` and its relatives are decided by the first part of which one side is less than the other; cases rank by raw value if they have one and else in the order declared, and a payload counts only between equal cases. `Hash` takes the case first, as its raw value or else its position from 0 as an `Int`, and `Clone` clones each part.
    - **Any other protocol** is derived through the reflective defaults it provides, each a `comptime func` with a body (below), and only for a struct. Its field types need not conform to it, but the body must type-check for each of them.
-   - Fixed arrays `[N]T` and tuples are `Eq`, `Hash` and `Clone` whenever their elements are, without a `derive`; writing one for them is an error. So array-backed kernel state can be cloned and hashed in host state-space checkers. A table over `MutSpan` fields is move-only and cannot be cloned; a table meant for both homes is written over a `Store[T]` protocol parameter (§7.2), instantiated with spans in the kernel and arrays on the host.
+   - Fixed arrays `[N]T`, tuples and optionals are `Eq`, `Hash` and `Clone` whenever their elements are, without a `derive`; writing one for them is an error. They are never `Ord`. An array or tuple is hashed element by element, and an optional as an enum whose empty case is at position 0. So array-backed kernel state can be cloned and hashed in host state-space checkers. A table over `MutSpan` fields is move-only and cannot be cloned; a table meant for both homes is written over a `Store[T]` protocol parameter (§7.2), instantiated with spans in the kernel and arrays on the host.
    - A derived conformance is visible wherever the type and protocol are, across modules.
    - **`derive` gets no access its author lacks.** `derive(P) for T` is never legal for a `@repr(union)` type, whose fields cannot be read without `RawMemory`. It is otherwise legal only where every field of `T` is visible at the `derive` declaration. So a type with a `private` field can be derived only in its defining file, and a driver cannot derive `Clone` for a model's handle. `derive(Clone)` for a `unique` or `linear` type is rejected everywhere.
    - A `comptime` field walk over `T` (or the standard `PureData` / `WireSafe` protocol, whose check is a `comptime` requirement, §7.3) statically rejects pointers or views at any nesting depth in cross-domain messages (catching E14).
@@ -1696,7 +1722,6 @@ For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm
 - **† Heap containers of views.** `Vec[Str]` and `HashMap[Str, V]` are rejected, since no view may be written through a pointer. Offsets into the source are the present answer.
 - **† Forked fibers that borrow.** A closure given to `scope.fork` must own what it uses, because an ordinary borrow ends with the call. The candidate is a parameter tied to a scope's brand, whose closure may borrow places and capabilities declared outside the scope until the scope ends.
 - **Destroying a value of abstract type** in `@nopanic` and `@without` code (§8.5, §9.1). Only a type known `Trivial` qualifies, so generic code of that kind cannot drop a `unique` handle that has no `deinit`, or an `Atomic`. The candidates are a derived marker for "destroying it runs no code", or judging it at each instantiation, as `@threadbound` is. Related: a combinator needs one version for each promise.
-- **The four standard protocols.** `Eq`, `Ord`, `Hash` and `Clone` (§7.3, §10) have no declaration here, so the signatures of their methods are not fixed.
 - **Dynamic linking.** All of it is specified (§13 to §13.5) and none of it has been built. The reasons are in `docs/07-dynamic-linking.md`.
 - **Defining C variadic functions,** and checking a layout against C headers.
 - **Front-end definitions:** the rest of name qualification, and inference of constant arguments.
@@ -1737,6 +1762,7 @@ For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm
   - What covers a `Bool`, and repeated alternatives (§6.2); type arguments from literals, a limit on instantiation, and `some P` as a parameter (§7.2, §7.3); how a reflective default is checked, and what it may call (§10).
 - *Accepted (2026-12-27), from designing the backend, not yet independently reviewed:* `put` uses the old value of its slot (§5.5); an escaping closure captures only the place it names (§7.4); the file name a panic reports (§9); where a field's offset is measured from (§10); how `inout dyn P` is passed (§13); and building one file without a manifest (§13.2).
 - *Accepted (2026-12-27), from an open point of that design, not yet independently reviewed:* the two kinds of `derive`, what the four provided protocols do, and the two forms of a walk (§10). A second review found this and the two entries around it wanting in detail, and unsafe twice: a view could outlive the two words of an `inout dyn P` (§13), and an early exit destroyed the temporaries around a block before its `defer`s ran (§5.5). Both are corrected. Before that, the text asked every field to conform to a protocol whose default never needs it, and denied enums the defaults that they have.
+- *Accepted (2026-12-27), a gap left by the entry above, not yet independently reviewed:* declarations for `Eq`, `Ord`, `Hash` and `Clone`, with `Ordering` and `Hasher`; which built-in types conform; and what a hasher is fed (§7.3, §10). `hash` is generic over the hasher, so that it costs no indirect calls.
 - *Accepted (2026-12-27), from implementing the compiler:* an unknown attribute is a compile error (§3); the order in which type arguments are inferred (§7.2); a variable live across a suspension counts toward the stack need as written (§12.7); and how long a `@threadbound` value is live (§12.7).
 - *Accepted (2026-12-26), from comparing the text with the models rule by rule (`docs/06-model-coverage.md`), not yet reviewed by a person:* three bounds in §5.4 that were too small. A view made through a `Span` has the bound of that `Span`; a temporary `MutSpan` is a source where the result may view it; and a function value is bounded by what it captures, so a callee may keep it in what it returns and its borrows then last as long (§7.4).
 - *Accepted (2026-12-26), from adding closures to the core calculus, not yet independently reviewed:* a `nonescaping` function value that is not `@shareable` cannot be copied (§5.2) or used through a `read` borrow of what holds it (§7.4), and a closure that may run again knows nothing of its captured slots (§5.7). The first two let a closure run inside itself; the third lost a `linear` value.

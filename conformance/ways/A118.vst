@@ -1,0 +1,9 @@
+// A118: derive `Hash` for a struct with a float
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+struct Point { let x: Float64 }
+derive(Eq, Clone) for Point // @ok
+derive(Eq, Hash) for Point // @bad
+
+public func caseBody() {}

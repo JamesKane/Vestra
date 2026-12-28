@@ -500,7 +500,7 @@ While `using Alloc` tells you a function asks its caller for an allocator, a fun
 
 ### Protocols: Three Ways to Use Them, Three Clear Costs
 
-Define an interface with `protocol` and implement it with `extension`:
+Define an interface with `protocol` and implement it with `extension`. (`Hasher` is a standard one that is always in scope; it is written out here to show the form.)
 
 ```vestra
 protocol Hasher {
@@ -639,7 +639,7 @@ const PAGE_ALIGNED: Int = alignUp(5000, to: 4096)
 ```
 
 - **Compile-time checks that always run:** `comptime { assert(Type.of(Regs).field("ctrl").offset == 0x10, "bad layout") }` checks struct layouts, constant ranges, or even walks a message type's fields with `Type.of(T)` to prove it contains no pointers before sending it across address spaces.
-- **`derive`:** `derive(Eq, Hash, Clone) for Config` generates standard implementations without macros — and respects `private` fields, so outsiders cannot derive `Clone` on your handle type.
+- **`derive`:** `derive(Eq, Hash, Clone) for Config` generates standard implementations without macros — and respects `private` fields, so outsiders cannot derive `Clone` on your handle type. You can also write them by hand: `Eq` asks for `eq`, `Ord` for `compare`, `Hash` for `hash(into:)` and `Clone` for `clone()`. `==` and `<` then use what you wrote. Floats have `==` and `<` but are neither `Ord` nor `Hash`, because of `NaN`.
 - **Conditional compilation that doesn't rot:**
   ```vestra
   comptime if cfg.arch == .aarch64 {
