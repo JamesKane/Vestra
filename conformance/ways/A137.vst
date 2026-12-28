@@ -1,0 +1,15 @@
+// A137: fill in `Suspend` where a function pointer has no budget
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+func apply[using C](_ f: fn() using C -> Unit) using C { f() }
+
+func plain() {}
+func waits() using Suspend { Fiber.pause() }
+
+func outer() using Suspend {
+    apply(plain) // @ok
+    apply(waits) // @bad
+}
+
+public func caseBody() {}

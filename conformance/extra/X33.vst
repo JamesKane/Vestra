@@ -1,0 +1,13 @@
+// X33: take a capability's `dyn` value out of its block
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+protocol Rng { func next() -> Int }
+struct Prng { let n: Int }
+extension Prng: Rng { func next() -> Int { self.n } }
+
+func pick(_ prng: Prng) -> dyn Rng {
+    with Rng = prng { Rng }
+}
+
+public func caseBody() { _ = pick(Prng(n: 1)).next() }
