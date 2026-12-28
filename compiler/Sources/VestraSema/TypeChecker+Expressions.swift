@@ -829,12 +829,45 @@ extension TypeChecker {
             parts.forEach(requireEvaluable)
         case .addr:
             refuse("an address is not known until then")
-        case .if, .match, .closure, .do, .throw, .statement:
-            diagnostics.error(
-                .unimplemented,
-                "this compiler does not tell whether this can be evaluated at compile time, so write it as `comptime { ... }` (§11)",
-                at: node.span)
+        // An `if` or `match` is, where all its parts are.
+        case .if(.expr(let condition), let then, let otherwise):
+            requireEvaluable(condition)
+            requireEvaluable(then)
+            switch otherwise {
+            case .block(let block): requireEvaluable(block)
+            case .expr(let chained): requireEvaluable(chained)
+            case nil: break
+            }
+        case .match(_, let scrutinee, let arms):
+            requireEvaluable(scrutinee)
+            for arm in arms {
+                if let condition = arm.guardExpr { requireEvaluable(condition) }
+                switch arm.body {
+                case .block(let block): requireEvaluable(block)
+                case .stmt(let statement): requireEvaluable(statement)
+                }
+            }
+        case .if, .closure, .do, .throw, .statement:
+            unknownWhetherEvaluable(node.span)
         }
+    }
+
+    private func requireEvaluable(_ block: Block) {
+        block.statements.forEach { requireEvaluable($0) }
+    }
+
+    private func requireEvaluable(_ statement: StmtID) {
+        switch currentAST.arena[statement].kind {
+        case .expr(let value), .binding(_, _, _, let value): requireEvaluable(value)
+        default: unknownWhetherEvaluable(currentAST.arena[statement].span)
+        }
+    }
+
+    private func unknownWhetherEvaluable(_ span: SourceSpan) {
+        diagnostics.error(
+            .unimplemented,
+            "this compiler does not tell whether this can be evaluated at compile time, so write it as `comptime { ... }` (§11)",
+            at: span)
     }
 
     /// The type a value of `type` is wrapped from (§9).
