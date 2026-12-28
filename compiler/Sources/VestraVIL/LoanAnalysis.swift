@@ -244,14 +244,12 @@ struct LoanAnalysis {
         return bound
     }
 
-    /// Whether the first view on the way to `p` is a `Span`, which is copied and
-    /// not borrowed (§5.4).
+    /// Whether a `Span` is on the way to `p`, which is copied and not borrowed
+    /// (§5.4), whatever was crossed to reach it.
     private func reachesThroughSpan(_ p: Place) -> Bool {
         var prefix = Place(root: p.root)
         for projection in p.projections {
-            let type = typeOfPlace(prefix)
-            if isSpan(type) { return true }
-            if isMutSpan(type) { return false }
+            if isSpan(typeOfPlace(prefix)) { return true }
             prefix = prefix.appending(projection)
         }
         return false

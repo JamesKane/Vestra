@@ -550,3 +550,15 @@ extension OwnershipAuditTests {
         }
     }
 }
+
+extension OwnershipAuditTests {
+    @Test("A view made through a Span has that Span's bound, whatever holds the Span (§5.4)")
+    func viewThroughASpanBehindAMutSpan() {
+        let base = "func say(_ x: Int) {}\n"
+        #expect(accepted(base + "func f(_ a: inout [3]MutSpan[Span[Int]]) { var v = a[0][0]\n for e in a { v = Span.of(e[0][0]) }\n say(v[0]) }"))
+        #expect(!accepted(base + "func f(_ a: inout [3]MutSpan[Span[Int]]) { var x: [1]Int = [1]\n var v = a[0][0]\n for e in a { e[0] = Span.of(x[0])\n v = Span.of(e[0][0]) }\n say(v[0]) }"))
+        let through = "var s: [1]Span[Int] = [Span.of(x[0])]\n var m = MutSpan.of(&s)\n "
+        #expect(!accepted(base + "func f() { var x: [1]Int = [1]\n " + through + "let v = Span.of(m[0][0][0])\n x[0] = 3\n say(v[0]) }"))
+        #expect(!accepted(base + "func f() { var z: [1]Int = [0]\n var w = Span.of(z[0])\n if true { var x: [1]Int = [1]\n " + through + "w = Span.of(m[0][0][0]) }\n say(w[0]) }"))
+    }
+}
