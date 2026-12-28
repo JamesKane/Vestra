@@ -4,6 +4,47 @@ This roadmap sequences `vestrac` into **8 incremental phases**. A core goal is t
 
 ---
 
+## 3.0 Status and handoff (2026-12-28)
+
+**All eight phases have reached their exit criteria**, on branch `compiler-effects` at `ec75b3f`. The phase descriptions below are the original plan, kept as a record. On a fresh build of that commit, the 242 conformance programs that existed then and all 243 run tests pass. Three programs added since, `A140` to `A142`, wait for the rules of 2026-12-28, below. That commit includes the fixes from a late review of release optimization, `x86_64` fibers, the runtime helpers, compile-time evaluation and SIMD, which found real bugs. What is built, and how, is in [09-backend.md](09-backend.md) (its §9.12 is the list to trust) and `10-fibers.md`, on that branch.
+
+### What is left in the compiler
+
+| Item | State |
+|---|---|
+| **Stack need in debug builds** | A budget written for release needs a `stack-factor` in debug, as SPEC §12.7 intends. In release, F1 to F8 of `conformance/effects` build and run without one. R5's accepted variant needs exactly the 256 bytes that it declares, so a small change in frames could break it. |
+| **Rules of 2026-12-28** | An enum with a raw type must give every case a value (§6.2, A140); `.min()` and `.max()` of an array that may be empty are an error (A141), and `select` takes only numbers and `Bool` (A142) (§11). |
+| **Linux** | `x86_64` and `aarch64` programs link, through `zig cc` against glibc. **None has ever been run.** |
+| **Other targets** | `x86_64` freestanding has not been booted. `riscv64-linux`, Windows, `arm` and `wasm32` are not built. |
+| **`c-library` images** (§13) | Not built. |
+| **`@interrupt` entered by the hardware** | On `riscv64` only; refused elsewhere, as §12.3 allows. |
+| **Floats at compile time** | Computed with the host's arithmetic, not in software as §10 asks. |
+| **Enum raw values** | `enum: UInt64` refuses values above `Int64.max`, and 128-bit raw types take only values from 0 to 2^63 - 1. |
+| **Language not yet supported**, reported as such | At compile time: `match inout`, `if`/`while inout`, `Result` values, values with a `deinit`, method calls through `?.`, nested optionals. Elsewhere: a closure value that captures a suspending function value, an escaping closure that captures `self`, repeat literals of more than 1024 values that are not copied, and a `static` `Atomic` made by a `comptime func`. |
+| **Dynamic linking** (§13.1, §13.3–§13.5) | Specified, not started. **It waits for the owner's go-ahead.** |
+
+### What is open in the specification
+
+- **Listed in SPEC §16:** which built-in names are reserved, and the operands of `asm`, are the newest there.
+- **Not reviewed independently:** the corrections after the fourth review (`5d49c9d`), the standard protocols at compile time and the audit list (`a963fbe`), what may leave a `comptime` block (`5986e7f`), and the rules of 2026-12-28 on enums and lanes (§6.2, §11). Each of the last three reviews found a hole in memory safety, so these deserve one too. §12.7 was reviewed as a whole once, before fibers could run.
+- **Feature freeze** since 2026-12-26: only corrections and removals, unless the owner agrees (SPEC §16).
+
+### Where to start
+
+1. Merge `compiler-effects` and `main`.
+2. Review the wording named above, now that fibers can be run to test it.
+3. Run Linux programs.
+4. Ask the owner about dynamic linking.
+
+### How to check the compiler
+
+- `VESTRAC=<path> python3 conformance/run.py check` compares it with the programs in `conformance/`, and `python3 conformance/run.py lint` checks the programs themselves.
+- `VESTRAC=<path> python3 RunTests/run.py`, in `compiler/`, builds and runs programs.
+- `python3 compare.py <vestrac> [seeds] [first seed]`, in `experiments/calculus/`, compares it with the model on random programs. **Exit status 1 is the serious one:** the compiler accepted what the model rejects. It last ran over 4,000 seeds from 60000, at `aab6bab`: none of those, and 5 programs that only the compiler rejects, where the model is looser than the text.
+- A program in `conformance/` that passes shows that the compiler agrees with the author's reading. `conformance/README.md` says which were written before a compiler could check them.
+
+---
+
 ## 3.1 Phase Overview
 
 ```mermaid
@@ -20,6 +61,8 @@ flowchart LR
 ---
 
 ## 3.2 Detailed Phases & Exit Criteria
+
+All phases are done; §3.0 lists what they left.
 
 ### Phase 0: Project Scaffolding & LLVM C API Bridge
 **Goal:** Establish the SwiftPM multi-target workspace, diagnostics infrastructure, and a verified `CLLVM` link against Homebrew LLVM 23.
@@ -119,17 +162,12 @@ flowchart LR
 
 ## 3.3 Spec Coordination & Risk Register
 
-Because [SPEC.md](../SPEC.md) and [conformance/](../conformance/README.md) are being hardened in parallel by another agent, the compiler design intentionally isolates the few areas where the spec is still settling:
+The items that were waiting for the specification are settled: the package manifest (§13.2), pointer operations (§12.1), alignment under `as` (§4.2), and `Sendable` against `Shareable` (§7.3). These risks remain:
 
-| Open Spec / Design Item | Affected Compiler Component | Mitigation / Isolation Strategy |
+| Risk | Affected Compiler Component | Mitigation / Isolation Strategy |
 |---|---|---|
-| **Package manifest format (`Vestra.toml`)** (not yet specified in §13) | `VestraDriver` | Keep manifest parsing behind a `PackageConfig` protocol; support `--lib` CLI mode first so `conformance/run.py` works before the manifest format is finalized. |
-| **Pointer dereference syntax** (other than volatile intrinsics) | `VestraSyntax` / `VestraSema` | Keep `Ptr`/`MutPtr` built-in methods in a single table in `VestraSema` so adding `.read()`/`.write()` or `*p` is a localized change. |
-| **`as` alignment rule** (§4.2 now needs equal size and a fixed layout; the code still needs equal alignment) | `VestraSema` (`checkBitCast`) | Isolated to one predicate in `checkBitCast`. |
-| **`Sendable` vs. `Sync` for `RawCell` (X2)** | `VestraSema` (marker derivation) | Marker protocol rules are table-driven over `holdsByValue`; splitting `Sendable` into move-vs-share if the spec adopts it touches one module. |
 | **LLVM C API version drift** | `CLLVM` / `VestraLLVM` | All `LLVM*` C calls live strictly inside `VestraLLVM`; no LLVM types leak into `VestraVIL` or `VestraSema`. |
 | **Swift ARC overhead in compiler passes** | `VestraSyntax` / `VestraSema` / `VestraVIL` | Arena-backed `ContiguousArray` storage with `UInt32` IDs avoids class retain/release traffic from Phase 1 onward. |
-| **Multi-cfg `@when` complexity** | `VestraSema` | Implement active-cfg checking in Phase 2, then layer full inactive-branch checking in Phase 3 using the immutable AST + side-table design. |
 
 ---
 
@@ -141,7 +179,7 @@ Because [SPEC.md](../SPEC.md) and [conformance/](../conformance/README.md) are b
    - `VestraComptimeTests`: target-width overflow, step budget exhaustion, `Type.of(T)` reflection walks, `derive` expansion.
    - `VestraVILTests`: VIL CFG snapshots + targeted tests for partial moves, drop flags, known-`nil`, linear exits, exclusivity, `nonescaping` last-use release, and `@nopanic`.
    - `VestraLLVMTests`: LLVM IR (`FileCheck`-style) assertions for Tier V ABI zero-cost erasure, trapping arithmetic, SIMD, atomics, volatile MMIO, and linkage attributes.
-2. **Conformance Gate:** `VESTRAC=... python3 conformance/run.py check` runs in CI on every commit from Phase 2 onward, tracking progress across all 46+ cases in `expect.tsv`.
+2. **Conformance Gate:** `VESTRAC=... python3 conformance/run.py check` runs in CI on every commit from Phase 2 onward, tracking progress across all cases in `expect.tsv`.
 3. **Execution & Bare-Metal Tests:** Host arm64 compile-and-run tests in Phase 6; `aarch64-none-elf` / `riscv64-none-elf` cross-compilation and QEMU boot tests in Phase 7.
 
 ---
@@ -157,5 +195,5 @@ Ideas to try. S1–S6 come from a review of the Blood language (2026-12-27). Non
 | **S3. One table of diagnostics** | Generate a page of codes, causes and fixes from `DiagnosticTag`, with a test that it is current. Try machine-readable diagnostics with file and line. | Can the table have one home, and can `run.py` use the machine-readable form? |
 | **S4. Library naming guide** | A short non-normative page: what `as`, `to` and `into` promise, how absence differs from failure, one word for one meaning. | Do the names already in the specification fit one set of rules? To be done before the standard library is written. |
 | **S5. Defaults and their costs** | A page listing what the standard library picks when the program does not say. First case: maps hash with a random seed unless a fixed hash is asked for. | Which defaults put safety first, and what does each cost? |
-| **S6. Property tests and model checking** | A library that shrinks failing inputs, prints a replay token and explores the states of a model, with fakes bound by `with`. A `test` declaration is not part of it (SPEC §16). | Is this possible as ordinary library code? Needs code generation (Phase 6). |
+| **S6. Property tests and model checking** | A library that shrinks failing inputs, prints a replay token and explores the states of a model, with fakes bound by `with`. A `test` declaration is not part of it (SPEC §16). | Is this possible as ordinary library code? Code generation, which it needs, now exists. |
 | **S7. Unattended compiler fixing** | After S2: a loop in which the fuzzer finds and shrinks a disagreement, an agent fixes the compiler, and the fix is kept only if conformance, the unit tests and freshly generated programs pass. The loop may not edit the specification, the model or the expected results; a disagreement that points at one of those goes to a person. | Does the compiler improve on unseen programs without a person steering each fix, or only on the programs it is scored against? |

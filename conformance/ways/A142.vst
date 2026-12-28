@@ -1,0 +1,12 @@
+// A142: select between lanes that are not numbers
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+struct Id { let n: Int32 }
+
+func pick(_ mask: [2]Bool, _ a: [2]Int32, _ b: [2]Int32) -> [2]Int32 { // @ok
+func pick(_ mask: [2]Bool, _ a: [2]Id, _ b: [2]Id) -> [2]Id { // @bad
+    select(mask, a, b)
+}
+
+public func caseBody() {}
