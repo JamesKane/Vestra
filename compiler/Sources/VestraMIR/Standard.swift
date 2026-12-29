@@ -373,8 +373,9 @@ extension FunctionBuilder {
         }
         isStandard = true
         /// The address of an operand, which is only read.
+        let writes = mayWrite(args, receiver: base, inoutReceiver: false, row: [])
         func borrowed(_ operand: ExprID) throws -> Operand {
-            try argument(operand, mode: .read, byPointer: true)
+            try copying(writes) { try $0.argument(operand, mode: .read, byPointer: true) }
         }
         switch name {
         case "eq":

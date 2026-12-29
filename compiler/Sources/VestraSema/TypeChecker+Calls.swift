@@ -327,7 +327,20 @@ extension TypeChecker {
                 if member == "slice" { allowed = ["from", "to"] }
                 if member == "shiftedWrapping" { allowed = ["left", "right"] }
                 if member == "offset" { allowed = ["by"] }
-                if member == "from" { allowed = ["raw"] }
+                // `E.from(raw:)` of an enum, and `Str.from(utf8:)`.
+                if member == "from" {
+                    let isText: Bool
+                    if case .function(_, _, _, _, _, _, _, let result) = types[calleeTy],
+                       case .optional(let inner) = types[result], case .primitive(.str) = types[inner] {
+                        isText = true
+                    } else {
+                        isText = false
+                    }
+                    allowed = isText ? ["utf8"] : ["raw"]
+                    if isText && args.first.map({ $0.label != "utf8" }) == true {
+                        diagnostics.error(.typeMismatch, "argument label mismatch: expected `utf8:`", at: args[0].span)
+                    }
+                }
                 if member == "loadAs" { allowed = ["at"] }
                 if ["load", "store", "exchange"].contains(member) || member.hasPrefix("fetch") { allowed = ["order"] }
                 if member.hasPrefix("compareExchange") { allowed = ["expected", "desired", "success", "failure", "order"] }

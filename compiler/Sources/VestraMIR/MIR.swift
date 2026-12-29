@@ -108,6 +108,10 @@ public enum LaneOp: Hashable, Sendable {
     case compare(BinaryOp)
     /// By amounts of any integer type, modulo the width of a lane.
     case shiftWrapping(left: Bool)
+    /// `+` or `-`, clamped to the ends of the type (§11).
+    case saturating(BinaryOp)
+    /// §4.1, of single values too.
+    case countOnes, leadingZeros, trailingZeros, byteSwapped
     /// `mask`, `t`, `f`.
     case select
     case sum, min, max
@@ -144,6 +148,8 @@ public enum Rvalue: Sendable {
     case lanes(LaneOp, [Operand])
     /// The value written `count` times, as a fixed array.
     case repeatElement(Operand, count: Int)
+    /// Whether the bytes of a span are well-formed UTF-8 (§4.4).
+    case validUTF8(MIRPlace)
     /// The same bytes as a value of another type of the same layout.
     case reinterpret(Operand, TypeID)
     /// The data pointer of a span or `Str`, as an address.
@@ -424,6 +430,7 @@ public enum MIRPrinter {
             case .spanData(let p): return "data(\(place(p)))"
             case .length(let p): return "length(\(place(p)))"
             case .textOrder(let a, let b): return "textOrder(\(place(a)), \(place(b)))"
+            case .validUTF8(let a): return "validUTF8(\(place(a)))"
             case .makeView(let p, let n): return "view(&\(place(p)), \(operand(n)))"
             case .makeFunction(let id, let environment, _):
                 switch environment {
@@ -481,7 +488,7 @@ extension Rvalue {
         var found = operands.compactMap(\.place)
         switch self {
         case .addressOf(let p), .volatileLoad(let p), .loadUnaligned(let p), .discriminant(let p), .spanData(let p),
-             .length(let p), .makeView(let p, _), .makeDyn(let p, _), .makeFunction(_, .place(let p), _):
+             .length(let p), .validUTF8(let p), .makeView(let p, _), .makeDyn(let p, _), .makeFunction(_, .place(let p), _):
             found.append(p)
         case .textOrder(let a, let b):
             found += [a, b]

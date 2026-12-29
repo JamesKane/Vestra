@@ -49,6 +49,9 @@ extension TypeChecker {
                         returnType: types.optional(baseTy)
                     )
                 }
+                // §4.1: counts of bits, and the bytes in the other order.
+                if name == "countOnes" || name == "leadingZeros" || name == "trailingZeros" { return types.intType }
+                if name == "byteSwapped" && p != .int8 && p != .uint8 { return baseTy }
                 if name == "shiftedWrapping" {
                     return types.function(
                         isNoPanic: true,
@@ -95,6 +98,9 @@ extension TypeChecker {
                         if case .param(let parameter) = count { lanesNeeded.insert(parameter) }
                     }
                     return types.function(isNoPanic: true, returnType: elem)
+                }
+                if (name == "addingSaturating" || name == "subtractingSaturating") && types.isInteger(elem) {
+                    return types.function(isNoPanic: true, params: [FnParamType(mode: .read, type: baseTy)], returnType: baseTy)
                 }
                 if name == "shiftedWrapping" && types.isInteger(elem) {
                     return types.function(isNoPanic: true, params: [FnParamType(mode: .read, type: baseTy)], returnType: baseTy)
@@ -507,6 +513,11 @@ extension TypeChecker {
 
     func lookupStaticMember(on inner: TypeID, name: String, exprID: ExprID, at span: SourceSpan) -> TypeID {
         switch types[inner] {
+        // §4.4: the bytes as a `Str`, if they are well-formed UTF-8.
+        case .primitive(.str) where name == "from":
+            let bytes = types.intern(.nominal(symbols.spanSym, [.type(types.uint8Type)]))
+            return types.function(isNoPanic: true, params: [FnParamType(mode: .read, type: bytes)], returnType: types.optional(inner))
+
         case .primitive(let p) where p.isInteger:
             if name == "min" || name == "max" { return inner }
             if name == "bitWidth" { return types.intType }

@@ -219,9 +219,9 @@ public struct Lexer {
 
             case 0x26: // '&'
                 if peek() == 0x26 { pos += 1; kind = .ampAmp }
-                else if peek() == 0x2B { pos += 1; kind = .ampPlus }
-                else if peek() == 0x2D { pos += 1; kind = .ampMinus }
-                else if peek() == 0x2A { pos += 1; kind = .ampStar }
+                else if peek() == 0x2B { pos += 1; if peek() == 0x3D { pos += 1; kind = .ampPlusEq } else { kind = .ampPlus } }
+                else if peek() == 0x2D { pos += 1; if peek() == 0x3D { pos += 1; kind = .ampMinusEq } else { kind = .ampMinus } }
+                else if peek() == 0x2A { pos += 1; if peek() == 0x3D { pos += 1; kind = .ampStarEq } else { kind = .ampStar } }
                 else if peek() == 0x3D { pos += 1; kind = .ampEq }
                 else { kind = .amp }
 

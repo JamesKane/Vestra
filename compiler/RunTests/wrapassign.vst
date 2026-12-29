@@ -1,0 +1,52 @@
+module wrapassign
+
+// `&+=`, `&-=` and `&*=` (§4.1): they wrap, find the place once, and work on
+// fields, elements, lanes, `@bits` fields and in `comptime`.
+// stdout: 0
+
+struct Counter { var head: UInt32; var slots: [4]UInt8 }
+
+comptime func stepped() -> UInt8 {
+    var x: UInt8 = 250
+    x &+= 10
+    x &*= 3
+    x &-= 20
+    x
+}
+
+@nopanic func bump(_ c: inout Counter) {
+    c.head &+= 1
+    c.head &*= 3
+}
+
+func pick(_ n: inout Int) -> Int {
+    n += 1
+    2
+}
+
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func main() {
+    var failed = 0
+    var c = Counter(head: 0xFFFF_FFFF, slots: [1, 2, 255, 4])
+    bump(&c)
+    if c.head != 0 { failed = 1 }
+    var n = 0
+    c.slots[pick(&n)] &+= 3
+    if n != 1 || c.slots[2] != 2 || c.slots[1] != 2 { failed = 2 }
+    var byte: Int8 = 127
+    byte &+= 1
+    if byte != -128 { failed = 3 }
+    byte &-= 1
+    if byte != 127 { failed = 4 }
+    var v: [4]UInt8 = [200, 1, 2, 3]
+    v &+= [100; 4]
+    if v != [44, 101, 102, 103] { failed = 5 }
+    let k: UInt8 = comptime stepped()
+    if k != 0xF8 { failed = 6 }
+    // Safety: `putchar` takes any value.
+    with Extern {
+        _ = putchar((48 + failed).to[Int32]())
+        _ = putchar(10)
+    }
+}

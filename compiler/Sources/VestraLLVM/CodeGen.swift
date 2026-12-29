@@ -659,6 +659,94 @@ public final class CodeGenerator {
         store(LLVMBuildSelect(builder, same, byLength, byBytes, ""), destination, pointerBytes)
     }
 
+    /// Whether the bytes a span views are well-formed UTF-8 (§4.4, RFC 3629):
+    /// no overlong form, no surrogate, nothing above U+10FFFF. It is written
+    /// out where it is asked, so that nothing is called.
+    func validUTF8(_ view: LLVMValueRef, _ frame: Frame, into destination: LLVMValueRef) {
+        let bit = LLVMInt1TypeInContext(context)!
+        let data = load(pointerType, view, pointerBytes)
+        let count = load(wordType, gep(view, pointerBytes), pointerBytes)
+        func block(_ name: String) -> LLVMBasicBlockRef { LLVMAppendBasicBlockInContext(context, frame.llvm, name)! }
+        func word(_ n: UInt64) -> LLVMValueRef { constant(wordType, n) }
+        func byte(_ n: UInt64) -> LLVMValueRef { constant(byteType, n) }
+        func add(_ a: LLVMValueRef, _ b: LLVMValueRef) -> LLVMValueRef { LLVMBuildAdd(builder, a, b, "") }
+        func compare(_ p: LLVMIntPredicate, _ a: LLVMValueRef, _ b: LLVMValueRef) -> LLVMValueRef { LLVMBuildICmp(builder, p, a, b, "") }
+        func select(_ c: LLVMValueRef, _ a: LLVMValueRef, _ b: LLVMValueRef) -> LLVMValueRef { LLVMBuildSelect(builder, c, a, b, "") }
+        func byteAt(_ index: LLVMValueRef) -> LLVMValueRef {
+            var list: [LLVMValueRef?] = [index]
+            return load(byteType, LLVMBuildGEP2(builder, byteType, data, &list, 1, "")!, 1)
+        }
+        /// Whether `low <= x` and `x < low + span`, for bytes.
+        func within(_ x: LLVMValueRef, _ low: UInt64, _ span: UInt64) -> LLVMValueRef {
+            compare(LLVMIntULT, LLVMBuildSub(builder, x, byte(low), ""), byte(span))
+        }
+        func incoming(_ phi: LLVMValueRef, _ value: LLVMValueRef, _ from: LLVMBasicBlockRef) {
+            var values: [LLVMValueRef?] = [value]
+            var blocks: [LLVMBasicBlockRef?] = [from]
+            LLVMAddIncoming(phi, &values, &blocks, 1)
+        }
+
+        let entry = LLVMGetInsertBlock(builder)!
+        let head = block("utf8"), lead = block("utf8.lead"), longer = block("utf8.longer")
+        let second = block("utf8.second"), rest = block("utf8.rest"), more = block("utf8.more")
+        let valid = block("utf8.valid"), invalid = block("utf8.invalid"), done = block("utf8.done")
+        LLVMBuildBr(builder, head)
+
+        // One character at a time, from `index`.
+        LLVMPositionBuilderAtEnd(builder, head)
+        let index = LLVMBuildPhi(builder, wordType, "")!
+        incoming(index, word(0), entry)
+        LLVMBuildCondBr(builder, compare(LLVMIntEQ, index, count), valid, lead)
+
+        LLVMPositionBuilderAtEnd(builder, lead)
+        let first = byteAt(index)
+        let next = add(index, word(1))
+        incoming(index, next, lead)
+        LLVMBuildCondBr(builder, compare(LLVMIntULT, first, byte(0x80)), head, longer)
+
+        // How many bytes follow, or none where this one begins no character.
+        LLVMPositionBuilderAtEnd(builder, longer)
+        let follow = select(within(first, 0xC2, 0x1E), word(1),
+            select(within(first, 0xE0, 0x10), word(2), select(within(first, 0xF0, 5), word(3), word(0))))
+        // The second byte has a narrower range after four of the first bytes.
+        let low = select(compare(LLVMIntEQ, first, byte(0xE0)), byte(0xA0),
+            select(compare(LLVMIntEQ, first, byte(0xF0)), byte(0x90), byte(0x80)))
+        let high = select(compare(LLVMIntEQ, first, byte(0xED)), byte(0x9F),
+            select(compare(LLVMIntEQ, first, byte(0xF4)), byte(0x8F), byte(0xBF)))
+        let fits = LLVMBuildAnd(builder, compare(LLVMIntNE, follow, word(0)),
+            compare(LLVMIntUGT, LLVMBuildSub(builder, count, index, ""), follow), "")!
+        LLVMBuildCondBr(builder, fits, second, invalid)
+
+        LLVMPositionBuilderAtEnd(builder, second)
+        let after = byteAt(next)
+        let inRange = LLVMBuildAnd(builder, compare(LLVMIntUGE, after, low), compare(LLVMIntULE, after, high), "")!
+        LLVMBuildCondBr(builder, inRange, rest, invalid)
+
+        // The bytes after the second.
+        LLVMPositionBuilderAtEnd(builder, rest)
+        let place = LLVMBuildPhi(builder, wordType, "")!
+        incoming(place, word(2), second)
+        let end = add(index, add(follow, word(1)))
+        let finished = compare(LLVMIntUGT, place, follow)
+        incoming(index, end, rest)
+        LLVMBuildCondBr(builder, finished, head, more)
+
+        LLVMPositionBuilderAtEnd(builder, more)
+        let following = byteAt(add(index, place))
+        incoming(place, add(place, word(1)), more)
+        LLVMBuildCondBr(builder, within(following, 0x80, 0x40), rest, invalid)
+
+        LLVMPositionBuilderAtEnd(builder, valid)
+        LLVMBuildBr(builder, done)
+        LLVMPositionBuilderAtEnd(builder, invalid)
+        LLVMBuildBr(builder, done)
+        LLVMPositionBuilderAtEnd(builder, done)
+        let result = LLVMBuildPhi(builder, bit, "")!
+        incoming(result, constant(bit, 1), valid)
+        incoming(result, constant(bit, 0), invalid)
+        store(boolean(result), destination, 1)
+    }
+
     /// `vestra_start` runs `main` and returns its status (§13.1).
     func defineStart(_ main: InstanceID) {
         let i32 = intType(32)
@@ -1615,6 +1703,8 @@ public final class CodeGenerator {
         case .tableSlot(let table, let index):
             let slot = gep(load(pointerType, location(table, frame), pointerBytes), index * pointerBytes)
             store(load(pointerType, slot, pointerBytes), destination, pointerBytes)
+        case .validUTF8(let view):
+            validUTF8(address(of: view, frame).0, frame, into: destination)
         case .textOrder(let a, let b):
             textOrder(address(of: a, frame).0, address(of: b, frame).0, into: destination)
         case .length(let place):

@@ -57,6 +57,11 @@ extension FunctionBuilder {
         case .mulAdd:
             let a = try operand(base), b = try operand(args[0].expr), c = try operand(args[1].expr)
             store(.mulAdd, [a, b, c], &self)
+        case .addingSaturating, .subtractingSaturating:
+            // On a single integer these are lowered as arithmetic.
+            guard case .array = types[source] else { return false }
+            let a = try operand(base), b = try operand(args[0].expr)
+            store(.saturating(member == .addingSaturating ? .add : .sub), [a, b], &self)
         case .shiftedWrapping:
             let left = args[0].label == "left"
             let a = try operand(base), b = try operand(args[0].expr)

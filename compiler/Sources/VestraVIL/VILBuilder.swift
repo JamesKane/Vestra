@@ -470,6 +470,9 @@ private final class FnLowerCtx {
     /// How many `linear` values have been moved into a call or aggregate not yet
     /// made: leaving then would strand them (§5.5).
     var pendingLinear = 0
+    /// The calls whose arguments are being lowered, the innermost last (§5.6).
+    private var openCalls: [Int] = []
+    private var nextCall = 0
 
     /// Lowers a whole body that stands by itself, for its ownership to be checked.
     func check(block: Block) {
@@ -765,24 +768,57 @@ private final class FnLowerCtx {
     /// One argument of a call. A `read` or `inout` argument is a borrow of its place,
     /// or of the temporary that holds it, from here to the call.
     func loanArgument(
-        _ value: LoweredValue, mode: ParamMode, declaredType: TypeID, contribution: Contribution, span: SourceSpan
+        _ value: LoweredValue, mode: ParamMode, declaredType: TypeID, contribution: Contribution, span: SourceSpan,
+        copied: Bool = false
     ) -> LoanArg {
-        var passed = value.loanFrom.first
+        if copied { builder.program.copiedArguments.insert(span) }
+        // What is copied out views nothing, whatever view it was read through.
+        var passed = copied ? nil : value.loanFrom.first
         let root = value.place?.root ?? value.localID ?? value.closureLocal
         if mode != .sink, let place = value.place ?? (value.localID ?? value.closureLocal).map({ Place(root: $0) }) {
             let borrow = makeTemp(type: value.type, span: span)
             if isExclusiveFunctionValue(value.type) {
                 emit(.loanLend(dest: borrow, place: place, span: span))
+            } else if copied {
+                emit(.loanCopy(dest: borrow, place: place, span: span))
             } else {
                 emit(.loanBorrow(dest: borrow, place: place, mode: mode == .inout ? .inoutMut : .read, span: span))
             }
             passed = borrow
         }
         let exempt = mode == .read && builder.isDeclaredTypeExemptFromViewBound(declaredType)
+        // What was borrowed to make this argument is the call's own (§5.6).
+        if let call = openCalls.last, let passed { emit(.loanOwn(call: call, value: passed, span: span)) }
         return LoanArg(
             mode: mode, value: passed, root: root, declaredType: declaredType,
             isView: builder.isNonescapingType(value.type, typeParamBounds: typeParamBounds),
             contribution: exempt ? .none : contribution)
+    }
+
+    /// §5.6: a `read` argument that is copied implicitly, holds no view and
+    /// bounds neither the result nor the error is copied out. A `sink` one is
+    /// taken by value anyway.
+    func isCopiedOut(
+        _ type: TypeID, mode: ParamMode, declaredType: TypeID, contribution: Contribution, resultsEscape: Bool
+    ) -> Bool {
+        mode == .read && builder.isImplicitlyCopyable(type, typeParamBounds: typeParamBounds)
+            && !builder.isNonescapingType(type, typeParamBounds: typeParamBounds)
+            // An array whose length a `const` parameter gives may be any size.
+            && !holds(type) { if case .array(_, let count) = builder.program.types[$0] { count.isSymbolic } else { false } }
+            && (resultsEscape || contribution == .none || builder.isDeclaredTypeExemptFromViewBound(declaredType))
+    }
+
+    /// Whether `type`, or anything a value of it holds, is one `found` says.
+    func holds(_ type: TypeID, visited: Set<TypeID> = [], _ found: (TypeID) -> Bool) -> Bool {
+        if visited.contains(type) { return false }
+        return found(type) || builder.program.rules.directHeldTypes(of: type)
+            .contains { holds($0, visited: visited.union([type]), found) }
+    }
+
+    /// Whether a value of `type` may hold a view once the types are known. A
+    /// body is checked once, so `T?` may view where `T` may (§5.4).
+    func mayHoldView(_ type: TypeID) -> Bool {
+        holds(type) { builder.isNonescapingType($0, typeParamBounds: typeParamBounds) }
     }
 
     /// Whether `value` is a protocol capability where its block holds it.
@@ -826,6 +862,7 @@ private final class FnLowerCtx {
                      .loanStore(let p, _, _), .loanLend(_, let p, _):
                     note(p, .inoutMut)
                 case .loanBorrow(_, let p, let mode, _): note(p, mode)
+                case .loanCopy(_, let p, _): note(p, .read)
                 case .loanClosure(_, let captures, _): for c in captures { note(c.place, c.mode) }
                 default: break
                 }
@@ -2263,6 +2300,13 @@ private final class FnLowerCtx {
         var activeBorrows: [BorrowID] = []
         var callArgs: [VILCallArg] = []
 
+        // §5.6: what this call's arguments borrow is told from what was already.
+        nextCall += 1
+        let call = nextCall
+        let parent = openCalls.last
+        openCalls.append(call)
+        defer { openCalls.removeLast() }
+        emit(.callOpen(call, span: span))
 
         let heldBefore = pendingLinear
         // Calling a `linear` function value consumes it (§7.4).
@@ -2287,6 +2331,12 @@ private final class FnLowerCtx {
         // Calling a function value uses it until the call returns.
         let lent = fSym == nil && !consumesCallee && isExclusiveFunctionValue(exprType(calleeExpr))
             ? tryBuildPlace(calleeExpr) : nil
+
+        // Whether the result and the thrown error can hold no view, so that no
+        // argument bounds them (§5.4), judged with the types of this call.
+        var thrownType: TypeID? = nil
+        if case .function(_, _, _, _, _, _, let thrown, _) = builder.program.types[signature(of: calleeTy)] { thrownType = thrown }
+        let resultsEscape = !mayHoldView(resultType) && thrownType.map { !mayHoldView($0) } != false
 
         // Evaluate receiver if method call (`obj.method(...)`)
         let rawCallee: ExprID
@@ -2328,7 +2378,9 @@ private final class FnLowerCtx {
                 if lent == nil {
                     var selfType = recvTy
                     if isChained, case .optional(let wrapped) = builder.program.types[recvTy] { selfType = wrapped }
-                    var lentSelf = loanArgument(rv, mode: recvMode, declaredType: selfType, contribution: contribution(of: "self"), span: ast.arena[recvExpr].span)
+                    var lentSelf = loanArgument(
+                        rv, mode: recvMode, declaredType: selfType, contribution: contribution(of: "self"), span: ast.arena[recvExpr].span,
+                        copied: isCopiedOut(rv.type, mode: recvMode, declaredType: selfType, contribution: contribution(of: "self"), resultsEscape: resultsEscape))
                     if isCapabilityWords(rv) { lentSelf.words = .behind }
                     loanArgs.append(lentSelf)
                 }
@@ -2420,7 +2472,10 @@ private final class FnLowerCtx {
             callArgs.append(VILCallArg(mode: pMode, operand: av.operand, borrowID: bid, span: arg.span))
             let forgotten = bounded.isEmpty && !holdsFunction
                 && builder.program.rules.isFunctionValue(declTy, typeParamBounds: signatureBounds)
-            var lentArg = loanArgument(av, mode: pMode, declaredType: declTy, contribution: forgotten ? .none : contribution(of: pName), span: arg.span)
+            let given = forgotten ? .none : contribution(of: pName)
+            var lentArg = loanArgument(
+                av, mode: pMode, declaredType: declTy, contribution: given, span: arg.span,
+                copied: isCopiedOut(av.type, mode: pMode, declaredType: declTy, contribution: given, resultsEscape: resultsEscape))
             if pMode == .inout && isCapabilityWords(av) { lentArg.words = .taken }
             loanArgs.append(lentArg)
 
@@ -2487,7 +2542,7 @@ private final class FnLowerCtx {
             span: span
         ))
 
-        emit(.loanCall(args: loanArgs, dest: dst, resultType: resultType, span: span))
+        emit(.loanCall(args: loanArgs, dest: dst, resultType: resultType, span: span, call: call, parent: parent))
 
         // End all argument borrows after the call returns (§5.6)
         for b in activeBorrows.reversed() {

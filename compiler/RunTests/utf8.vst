@@ -1,0 +1,141 @@
+module utf8
+
+// `Str.from(utf8:)` (§4.4): it agrees with a decoder that works from the code
+// point, over every one and two bytes and the edges of three and four; the
+// `Str` views the same bytes; and it works in `comptime`.
+// stdout: 0
+
+/// How long the character that begins with `x` is, or 0.
+func length(_ x: Int) -> Int {
+    if x < 0x80 { return 1 }
+    if x >= 0xC0 && x < 0xE0 { return 2 }
+    if x >= 0xE0 && x < 0xF0 { return 3 }
+    if x >= 0xF0 && x < 0xF8 { return 4 }
+    0
+}
+
+/// The bits of the first byte that belong to the code point.
+func lead(_ x: Int, _ n: Int) -> Int {
+    if n == 2 { return x - 0xC0 }
+    if n == 3 { return x - 0xE0 }
+    if n == 4 { return x - 0xF0 }
+    x
+}
+
+/// Whether `point` is one that may be written in `n` bytes.
+func inRange(_ point: Int, _ n: Int) -> Bool {
+    let least: [5]Int = [0, 0, 0x80, 0x800, 0x10000]
+    point >= least[n] && point <= 0x10FFFF && (point < 0xD800 || point >= 0xE000)
+}
+
+/// The code point of the `n` bytes at `i`, or -1.
+func point(_ b: [8]UInt8, _ i: Int, _ n: Int) -> Int {
+    var value = lead(b[i].to[Int](), n)
+    for k in 1..<n {
+        let y = b[i + k].to[Int]()
+        if y < 0x80 || y >= 0xC0 { return -1 }
+        value = value * 64 + (y - 0x80)
+    }
+    value
+}
+
+/// Whether the first `n` bytes are UTF-8, by decoding each code point and
+/// asking that it is in range for the length it was written with.
+func decodes(_ b: [8]UInt8, _ n: Int) -> Bool {
+    var i = 0
+    while i < n {
+        let size = length(b[i].to[Int]())
+        if size == 0 || i + size > n { return false }
+        let found = point(b, i, size)
+        if found < 0 || !inRange(found, size) { return false }
+        i += size
+    }
+    true
+}
+
+@nopanic func valid(_ s: Span[UInt8]) -> Bool {
+    if let text = Str.from(utf8: s) { text.count == s.count } else { false }
+}
+
+comptime func read(_ second: UInt8) -> Int {
+    let bytes: [3]UInt8 = [0x61, 0xC3, second]
+    if let text = Str.from(utf8: bytes.span()) { text.count } else { -1 }
+}
+
+const GOOD: Int = read(0xA9)
+const BAD: Int = read(0x29)
+
+const EDGES: [14]UInt8 = [0x00, 0x41, 0x7F, 0x80, 0x8F, 0x90, 0x9F, 0xA0, 0xBF, 0xC0, 0xC2, 0xED, 0xF4, 0xFF]
+
+func agree(_ b: [8]UInt8, _ n: Int) -> Bool {
+    if let s = b.span().slice(from: 0, to: n) { valid(s) == decodes(b, n) } else { false }
+}
+
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func short() -> Int {
+    var b: [8]UInt8 = [0; 8]
+    if !agree(b, 0) { return 1 }
+    for x in 0..<256 {
+        b[0] = x.to[UInt8]()
+        if !agree(b, 1) { return 2 }
+        for y in 0..<256 {
+            b[1] = y.to[UInt8]()
+            if !agree(b, 2) { return 3 }
+        }
+    }
+    0
+}
+
+/// `b` as it is in three and four bytes, and with a character after the four,
+/// whole and cut short.
+func longer(_ b: inout [8]UInt8) -> Int {
+    for w in EDGES {
+        b[3] = w
+        if !agree(b, 4) { return 5 }
+        b[4] = 0xC3
+        b[5] = 0xA9
+        if !agree(b, 6) || !agree(b, 5) { return 6 }
+    }
+    0
+}
+
+/// Every first byte of three and four, with the others at the edges.
+func long() -> Int {
+    var b: [8]UInt8 = [0; 8]
+    for x in 0xC0..<256 {
+        b[0] = x.to[UInt8]()
+        for y in EDGES {
+            b[1] = y
+            for z in EDGES {
+                b[2] = z
+                if !agree(b, 3) { return 4 }
+                let found = longer(&b)
+                if found != 0 { return found }
+            }
+        }
+    }
+    0
+}
+
+func views() -> Int {
+    let text: [6]UInt8 = [0x68, 0xC3, 0xA9, 0x6C, 0x6C, 0x6F]
+    if let s = Str.from(utf8: text.span()) {
+        if s != "h\u{e9}llo" { return 7 }
+    } else {
+        return 8
+    }
+    if GOOD != 3 || BAD != -1 { return 9 }
+    0
+}
+
+func main() {
+    var failed = views()
+    if failed == 0 { failed = short() }
+    if failed == 0 { failed = long() }
+    // Safety: `putchar` takes any value.
+    with Extern {
+        _ = putchar((48 + failed).to[Int32]())
+        _ = putchar(10)
+    }
+}

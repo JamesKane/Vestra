@@ -301,5 +301,8 @@ func main() -> Int32 {
         case .err(let e):
             if e.code != 4 { return 71 }
     }
+
+    let port: UInt16 = 0x0100
+    if port.countOnes != 1 || port.leadingZeros != 7 || port.trailingZeros != 8 || port.byteSwapped != 1 { return 74 }
     return 0
 }

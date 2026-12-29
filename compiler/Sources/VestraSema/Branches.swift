@@ -23,6 +23,10 @@ public struct CfgBranch: Sendable {
             ((arena.gates[decl] ?? []) + arena[decl].kind.attributes.filter { $0.name == "when" })
                 .filter { $0.args.count == 1 }.map { .gate($0.args[0].expr, expected: true) }
         }
+        // A gated file is a branch of its own, and what is in it nests in it.
+        if let span = ast.gatedSpan {
+            own.append((span, ast.fileGates.filter { $0.args.count == 1 }.map { .gate($0.args[0].expr, expected: true) }))
+        }
         for index in arena.decls.indices {
             let id = DeclID(UInt32(index))
             let terms = gates(of: id)

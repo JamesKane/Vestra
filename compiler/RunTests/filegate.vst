@@ -1,0 +1,15 @@
+@when(cfg.pointerBits == 64)
+module filegate
+
+// A `@when` before the `module` line gates the whole file (§10).
+// stdout: 0
+
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func main() {
+    // Safety: `putchar` takes any value.
+    with Extern {
+        _ = putchar(48)
+        _ = putchar(10)
+    }
+}

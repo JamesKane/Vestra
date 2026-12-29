@@ -205,10 +205,22 @@ extension TypeChecker {
         var map: [String: ModuleID] = [:]
         var shortNames: [String: [String]] = [:]
         var fullNames: Set<String> = []
+        func isFalse(_ gate: Attribute) -> Bool { gate.args.count == 1 && evalGate(gate.args[0].expr) == false }
+        let fileIsOut = ast.fileGates.contains(where: isFalse)
+        /// What the file would import under its own configuration: its `forbid`
+        /// covers the module on every target, so its names are still found (§8.4).
+        var ownImports: [String: ModuleID] = [:]
         for imp in ast.imports {
             validateWhenAttributes(imp.attributes)
             // An import gated out by `@when` is not looked for (§10).
-            if imp.attributes.contains(where: { $0.args.count == 1 && evalGate($0.args[0].expr) == false }) { continue }
+            if imp.attributes.contains(where: isFalse) { continue }
+            if fileIsOut {
+                if let found = symbols.findModule(fullName: imp.path.joined) {
+                    ownImports[imp.path.parts.last ?? imp.path.joined] = found
+                    ownImports[imp.path.joined] = found
+                }
+                continue
+            }
             let full = imp.path.joined
             if let package = build.packages[ast.fileID], let first = imp.path.parts.first,
                first != package.name && !package.dependencies.contains(first) {
@@ -233,6 +245,8 @@ extension TypeChecker {
         fileImports[ast.fileID] = map
 
         var forbidden: Set<TypeID> = []
+        if fileIsOut { fileImports[ast.fileID] = ownImports }
+        let said = diagnostics.diagnostics.count
         for f in ast.forbids {
             for capExpr in f.capabilities {
                 let capTy = resolveType(capExpr)
@@ -240,6 +254,12 @@ extension TypeChecker {
                     forbidden.insert(capTy)
                 }
             }
+        }
+        // A file that is not here may name what is not here either; it is checked
+        // under a configuration that has it.
+        if fileIsOut {
+            diagnostics.truncate(to: said)
+            fileImports[ast.fileID] = [:]
         }
         for name in build.packages[ast.fileID]?.forbid ?? [] {
             let declared = symbols.modules.compactMap { $0.members[name] }.first { (id: SymbolID) -> Bool in
@@ -1194,6 +1214,12 @@ extension TypeChecker {
                     if let targetSym = ownerSym,
                        hasMember(fn.name, of: targetSym) {
                         diagnostics.error(.typeMismatch, "a second member named `\(fn.name)`: there is no overloading", at: fn.span)
+                    }
+                    // §6.1: nor may one take the name of an integer's own.
+                    if !fn.isStatic, case .primitive(let p) = types[targetTy], p.isInteger,
+                       ["countOnes", "leadingZeros", "trailingZeros"].contains(fn.name)
+                        || fn.name == "byteSwapped" && p != .int8 && p != .uint8 {
+                        diagnostics.error(.typeMismatch, "a second member named `\(fn.name)`: `\(p.rawValue)` has one of its own", at: fn.span)
                     }
                     extMethods[fn.name] = mSymID
                     if let targetSym = ownerSym {

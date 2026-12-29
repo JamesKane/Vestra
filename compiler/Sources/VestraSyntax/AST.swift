@@ -670,6 +670,9 @@ public enum AssignOp: String, Equatable, Hashable, Sendable {
     case bitXorAssign = "^="
     case shlAssign = "<<="
     case shrAssign = ">>="
+    case wrapAddAssign = "&+="
+    case wrapSubAssign = "&-="
+    case wrapMulAssign = "&*="
 }
 
 public enum StmtKind: Equatable, Sendable {
@@ -837,6 +840,10 @@ public struct SourceFileAST: Sendable {
     public var arena: ASTArena
     /// Every attribute written in the file, wherever it stands.
     public let allAttributes: [Attribute]
+    /// The `@when`s before the `module` line, which gate everything in the file (§10).
+    public var fileGates: [Attribute] = []
+    /// All of the file, where it is gated.
+    public var gatedSpan: SourceSpan?
 
     public init(
         fileID: FileID,

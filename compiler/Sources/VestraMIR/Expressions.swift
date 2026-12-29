@@ -514,6 +514,13 @@ extension FunctionBuilder {
             let bits = UInt64(properties.size(integer) * 8)
             if let destination { emit(.assign(destination, .use(.constant(.int(bits, type)))), node.span) }
             return
+        case .builtin(.countOnes), .builtin(.leadingZeros), .builtin(.trailingZeros), .builtin(.byteSwapped):
+            guard case .member(let base, let which) = node.kind, types.isInteger(concrete(self.type(of: base))) else { break }
+            let value = try operand(base)
+            let op: LaneOp = which == "countOnes" ? .countOnes : which == "leadingZeros" ? .leadingZeros
+                : which == "trailingZeros" ? .trailingZeros : .byteSwapped
+            if let destination { emit(.assign(destination, .lanes(op, [value])), node.span) }
+            return
         case .builtin(.max), .builtin(.min):
             guard types.isInteger(type), case .member(_, let which) = node.kind else { break }
             let bits = properties.size(type) * 8
@@ -672,7 +679,9 @@ extension FunctionBuilder {
         }
         if lowering.isCompound(type) && compares {
             // Both are borrowed while they are compared.
-            let a = try argument(lhs, mode: .read, byPointer: true), b = try argument(rhs, mode: .read, byPointer: true)
+            let (a, b) = try copying(!isInert(lhs) || !isInert(rhs)) {
+                (try $0.argument(lhs, mode: .read, byPointer: true), try $0.argument(rhs, mode: .read, byPointer: true))
+            }
             let result = scratch(types.boolType, span)
             let id = lowering.comparison(op == .neq ? .eq : op, type, span: span)
             emit(.call(Call(callee: id, arguments: [a, b]), destination: .local(result)), span)
@@ -863,10 +872,28 @@ extension FunctionBuilder {
             // The capabilities follow the declared parameters, as the header has them.
             let row = lowering.passed(lowering.substitutedRow(chosen.capabilities, target.arguments))
             parameters = parameters.dropLast(row.count)
-            if let receiver = lowering.receiver(of: chosen, target.symbol) {
+            let received = lowering.receiver(of: chosen, target.symbol)
+            let writes = mayWrite(args, receiver: received == nil ? nil : base, inoutReceiver: received?.mode == .inout, row: row)
+                || info.parameters.contains { if case .written = $0 { false } else { true } }
+            let copied = program.copiedArguments
+            // A default is no argument the checks have seen. A result that may view
+            // it is not given a copy of it, which would end first; `@bounded` says
+            // which cannot be viewed.
+            let escapes = program.rules.isEscapable(header.result)
+            let boundedAst = lowering.bodies[target.symbol].map { program.asts[$0.0] } ?? nil
+            let bounding = Set(chosen.attributes.filter { $0.name == "bounded" }.flatMap(\.args).compactMap { arg -> String? in
+                switch boundedAst?.arena[arg.expr].kind {
+                case .ident(let name)?: return name
+                case .selfLower?: return "self"
+                default: return nil
+                }
+            })
+            if let receiver = received {
                 guard let base else { throw Unlowered(span: span, what: "this receiver") }
                 let parameter = parameters.removeFirst()
-                operands.append(try argument(base, mode: receiver.mode, byPointer: parameter.byPointer))
+                operands.append(try copying(writes && copied.contains(ast.arena[base].span)) {
+                    try $0.argument(base, mode: receiver.mode, byPointer: parameter.byPointer)
+                })
             }
             for (index, source) in info.parameters.enumerated() {
                 let mode = chosen.params[index].mode
@@ -874,10 +901,14 @@ extension FunctionBuilder {
                 switch source {
                 case .written(let position):
                     let local = parameters[parameters.startIndex + index].local
-                    operands.append(try argument(
-                        args[position].expr, mode: mode, byPointer: pointer, expected: header.locals[local].type.type))
+                    operands.append(try copying(writes && copied.contains(args[position].span)) {
+                        try $0.argument(
+                            args[position].expr, mode: mode, byPointer: pointer, expected: header.locals[local].type.type)
+                    })
                 case .defaulted:
-                    operands.append(try defaultArgument(symbol, index, mode: mode, byPointer: pointer, target.arguments, span))
+                    operands.append(try copying(writes && (escapes || !bounding.isEmpty && !bounding.contains(chosen.params[index].name))) {
+                        try $0.defaultArgument(symbol, index, mode: mode, byPointer: pointer, target.arguments, span)
+                    })
                 case .omitted:
                     break
                 }
@@ -947,6 +978,35 @@ extension FunctionBuilder {
     }
 
 
+    /// Whether evaluating this can change nothing.
+    private func isInert(_ expr: ExprID) -> Bool {
+        switch ast.arena[expr].kind {
+        case .intLiteral, .floatLiteral, .stringLiteral, .byteStringLiteral, .byteCharLiteral, .boolLiteral,
+             .nilLiteral, .unitLiteral, .ident, .selfLower, .implicitMember:
+            return true
+        case .member(let base, _):
+            return isInert(base)
+        default:
+            return false
+        }
+    }
+
+    /// §5.6: whether something in a call of these may write what one of them was
+    /// read from, after it was read. An `&` and an `inout` receiver or capability
+    /// do, and so may anything that has to be run.
+    func mayWrite(_ args: [CallArg], receiver: ExprID?, inoutReceiver: Bool, row: [CapEntry]) -> Bool {
+        inoutReceiver || row.contains { $0.isInout } || args.contains { $0.isInout || !isInert($0.expr) }
+            || receiver.map { !isInert($0) } == true
+    }
+
+    /// Runs `body`, the arguments of one call, with what is said of their copies.
+    mutating func copying<T>(_ copies: Bool, _ body: (inout FunctionBuilder) throws -> T) rethrows -> T {
+        let before = copiesArguments
+        copiesArguments = copies
+        defer { copiesArguments = before }
+        return try body(&self)
+    }
+
     /// One argument, as its parameter takes it (§9.7).
     mutating func argument(
         _ expr: ExprID, mode: ParamMode, byPointer pointer: Bool, expected: TypeID? = nil
@@ -972,7 +1032,20 @@ extension FunctionBuilder {
             return try consume(expr)
         case .read:
             if pointer {
-                return .copy(.local(addressTemporary(try materialize(expr), writable: false, span)))
+                // Taken before what is inside lowers its own calls, which each
+                // say for themselves.
+                let copies = copiesArguments
+                copiesArguments = false
+                var place = try materialize(expr)
+                // What is copied out is taken now: the callee sees it as it was here.
+                let type = properties.type(of: place, in: f)
+                if copies, program.rules.isEscapable(type),
+                   program.rules.isImplicitlyCopyable(type, typeParamBounds: [:], size: { properties.layout.layout(of: $0)?.size }) {
+                    let local = scratch(type, span)
+                    emit(.assign(.local(local), .use(.copy(place))), span)
+                    place = .local(local)
+                }
+                return .copy(.local(addressTemporary(place, writable: false, span)))
             }
             if try wraps(expr) > 0 || isConverted(expr) { return .copy(try wrapped(expr)) }
             if let value = try constant(expr) { return .constant(value) }
@@ -1027,6 +1100,27 @@ extension FunctionBuilder {
         }
         if member == .withElement || member == .withMutElement {
             try lowerWithElement(expr, base: base, args: args, mutable: member == .withMutElement, into: destination)
+            return
+        }
+        // `Str.from(utf8:)` (§4.4): the two words of the span, if they are text.
+        if member == .from, args.count == 1, case .metatype(let inner) = types[source], case .primitive(.str) = types[inner] {
+            let input = try operand(args[0].expr)
+            let span_ = scratch(self.type(of: args[0].expr), span)
+            emit(.assign(.local(span_), .use(input)), span)
+            let result = destination ?? .local(temporary(target, span))
+            let valid = scratch(types.boolType, span)
+            emit(.assign(.local(valid), .validUTF8(.local(span_))), span)
+            let some = newBlock(span), none = newBlock(span), after = newBlock(span)
+            terminate(.branch(.copy(.local(valid)), then: some, else: none))
+            current = some
+            let text = scratch(inner, span)
+            emit(.assign(.local(text), .reinterpret(.copy(.local(span_)), inner)), span)
+            emit(.assign(result, .aggregate(target, case: 1, [.copy(.local(text))])), span)
+            go(to: after)
+            current = none
+            emit(.assign(result, .aggregate(target, case: 0, [])), span)
+            go(to: after)
+            current = after
             return
         }
         // `E.from(raw:)` on a raw-value enum (§6.3).

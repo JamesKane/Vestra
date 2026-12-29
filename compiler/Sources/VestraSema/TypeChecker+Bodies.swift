@@ -947,7 +947,7 @@ extension TypeChecker {
             if op != .assign, case .array(let element, _) = types[targetTy] { lane = element }
             let laneAllowed = lane.map { element in
                 types.isFloat(element) ? [.addAssign, .subAssign, .mulAssign, .divAssign].contains(op)
-                    : types.isInteger(element) && [.divAssign, .remAssign, .bitAndAssign, .bitOrAssign, .bitXorAssign].contains(op)
+                    : types.isInteger(element) && [.divAssign, .remAssign, .bitAndAssign, .bitOrAssign, .bitXorAssign, .wrapAddAssign, .wrapSubAssign, .wrapMulAssign].contains(op)
             } ?? false
             if op != .assign && targetTy != types.errorType && !laneAllowed {
                 switch op {
@@ -959,6 +959,10 @@ extension TypeChecker {
                     if op == .shlAssign || op == .shrAssign { checkConstantShift(value, of: targetTy) }
                     if !types.isInteger(targetTy) {
                         diagnostics.error(.typeMismatch, "bitwise assignment `\(op.rawValue)` requires integer type, found `\(types.format(targetTy, symbols: symbols))`", at: node.span)
+                    }
+                case .wrapAddAssign, .wrapSubAssign, .wrapMulAssign:
+                    if !types.isInteger(targetTy) {
+                        diagnostics.error(.typeMismatch, "wrapping assignment `\(op.rawValue)` requires integer type, found `\(types.format(targetTy, symbols: symbols))`", at: node.span)
                     }
                 case .assign:
                     break

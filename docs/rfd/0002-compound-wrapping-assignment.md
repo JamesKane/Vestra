@@ -1,6 +1,6 @@
 # RFD 2: `&+=`, `&-=`, `&*=`
 
-State: **accepted** 2026-12-29, not yet built. Declined once before (backlog D3). Written
+State: **accepted** 2026-12-29, and built. Declined once before (backlog D3). Written
 2026-12-29.
 
 ## The problem

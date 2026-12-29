@@ -293,7 +293,16 @@ public enum VILInstruction: Sendable {
     /// A function value is used, which is an `inout` access to the place that holds it.
     case loanLend(dest: LocalID, place: Place, span: SourceSpan)
     /// The result of a call takes its sources from the arguments.
-    case loanCall(args: [LoanArg], dest: LocalID?, resultType: TypeID, span: SourceSpan)
+    /// The arguments of a call begin to be evaluated (§5.6).
+    case callOpen(Int, span: SourceSpan)
+    /// An argument that is copied out: its value, borrowed so that it may not be
+    /// moved, and nothing more (§5.6).
+    case loanCopy(dest: LocalID, place: Place, span: SourceSpan)
+    /// `value` is an argument of the call `call`: what was borrowed to make it,
+    /// since the call was opened, is that call's own.
+    case loanOwn(call: Int, value: LocalID, span: SourceSpan)
+    /// `call` and `parent` are those of `callOpen`, where the call has one.
+    case loanCall(args: [LoanArg], dest: LocalID?, resultType: TypeID, span: SourceSpan, call: Int? = nil, parent: Int? = nil)
     /// A value that must still be usable here.
     case loanUse(LocalID, span: SourceSpan)
     /// The temporaries of a statement end.
@@ -510,7 +519,10 @@ public enum VILPrinter {
         case .loanClosure(let d, let cs, _):
             return "loan_closure \(d) <- [\(cs.map { "\($0.mode.rawValue) \($0.place)" }.joined(separator: ", "))]"
         case .loanLend(let d, let p, _): return "loan_lend \(d) = \(p)"
-        case .loanCall(let args, let d, _, _):
+        case .callOpen(let call, _): return "call_open \(call)"
+        case .loanCopy(let d, let p, _): return "loan_copy \(d) = \(p)"
+        case .loanOwn(let call, let value, _): return "loan_own \(call) \(value)"
+        case .loanCall(let args, let d, _, _, _, _):
             return "loan_call \(d.map(\.description) ?? "-") <- [\(args.map { $0.value?.description ?? "-" }.joined(separator: ", "))]"
         case .loanUse(let l, _): return "loan_use \(l)"
         case .tempEnd(let ls, _): return "temp_end [\(ls.map(\.description).joined(separator: ", "))]"

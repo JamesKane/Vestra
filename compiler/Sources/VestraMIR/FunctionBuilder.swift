@@ -57,6 +57,9 @@ struct FunctionBuilder {
     /// Set in an adopted reflective default.
     var reflection: Reflection? = nil
     var closureReturn: ClosureReturn? = nil
+    /// Whether the arguments now being lowered that go by pointer are copied
+    /// where they are evaluated (§5.6, §13).
+    var copiesArguments = false
 
     init(lowering: MIRLowering, function: MIRFunction, file: FileID, arguments: MIRLowering.Arguments) {
         self.lowering = lowering
@@ -628,6 +631,9 @@ struct FunctionBuilder {
         case .bitXorAssign: binary = .bitXor
         case .shlAssign: binary = .shl
         case .shrAssign: binary = .shr
+        case .wrapAddAssign: binary = .wrapAdd
+        case .wrapSubAssign: binary = .wrapSub
+        case .wrapMulAssign: binary = .wrapMul
         case .assign: return
         }
         let old = scratch(type, span)

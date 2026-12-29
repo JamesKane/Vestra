@@ -17,6 +17,18 @@ enum LoanSource: Hashable {
 struct Held: Hashable {
     let source: LoanSource
     let access: BorrowMode
+    /// The innermost call whose arguments were being evaluated when this was
+    /// borrowed exclusively.
+    var born: Int? = nil
+    /// The call that was given this exclusive hold, while it is one of that
+    /// call's own (§5.6).
+    var by: Int? = nil
+    /// The calls whose own holds a read passed, to make this view. It must be
+    /// dead when each of them begins.
+    var under: Set<Int> = []
+    /// Only the value of the place was taken: a move or a write of the place
+    /// conflicts, and an access formed for the call does not.
+    var copied = false
 }
 
 struct Spoil: Equatable {
@@ -34,8 +46,15 @@ struct LocalLoans: Equatable {
 /// What each local holds. A local that is absent holds nothing.
 struct LoanState: Equatable {
     var locals: [LocalID: LocalLoans] = [:]
+    /// The calls whose arguments are being evaluated, the innermost last.
+    var calls: [Int] = []
+    /// Where each of them last formed an exclusive hold, to say so.
+    var formedAt: [Int: SourceSpan] = [:]
 
     mutating func join(_ other: LoanState) {
+        // A path that leaves a call half made has no part in it any more.
+        calls = Array(zip(calls, other.calls).prefix { $0 == $1 }.map(\.0))
+        formedAt.merge(other.formedAt) { mine, _ in mine }
         for (id, loans) in other.locals {
             var mine = locals[id] ?? LocalLoans()
             mine.bound.formUnion(loans.bound)
@@ -120,7 +139,7 @@ struct LoanAnalysis {
             state = atEntry[id] ?? LoanState()
             for inst in block.instructions { transfer(inst) }
             for successor in block.successors {
-                var next = atEntry[successor] ?? LoanState()
+                var next = atEntry[successor] ?? LoanState(calls: state.calls)
                 next.join(state)
                 if atEntry[successor] != next {
                     atEntry[successor] = next
@@ -147,7 +166,7 @@ struct LoanAnalysis {
     private mutating func transfer(_ inst: VILInstruction) {
         switch inst {
         case .readPlace(let p, let isMut, let span):
-            access(p, isMut ? .inoutMut : .read, at: span)
+            access(p, isMut ? .inoutMut : .read, forming: isMut, at: span)
         case .copyPlace(let p, _, _, let span):
             access(p, .read, at: span)
         case .movePlace(let p, _, let span):
@@ -161,8 +180,22 @@ struct LoanAnalysis {
             // `put` looks at the slot, so it uses what the slot holds (§5.5).
             access(p, .inoutMut, at: span)
         case .loanBorrow(let dest, let place, let mode, let span):
-            access(place, mode, at: span)
-            state.locals[dest] = LocalLoans(bound: held(place, mode))
+            let passed = access(place, mode, forming: true, at: span)
+            state.locals[dest] = LocalLoans(bound: formed(held(place, mode), at: place, mode, past: passed))
+            if mode == .inoutMut, let call = state.calls.last { state.formedAt[call] = span }
+        case .loanCopy(let dest, let place, let span):
+            access(place, .read, at: span)
+            state.locals[dest] = LocalLoans(bound: [Held(source: .place(place), access: .read, copied: true)])
+        case .callOpen(let call, _):
+            // Calls are numbered as they are opened, so what an earlier time here
+            // left has this number or a later one, and is no longer anyone's.
+            retag {
+                if let born = $0.born, born >= call { $0.born = nil }
+                if $0.by == call { $0.by = nil }
+            }
+            state.calls.append(call)
+        case .loanOwn(let call, let value, _):
+            own(call, value)
         case .loanDerive(let dest, let from, let span):
             var bound: Set<Held> = []
             for source in from {
@@ -173,8 +206,8 @@ struct LoanAnalysis {
         case .loanClosure(let dest, let captures, let span):
             var bound: Set<Held> = []
             for capture in captures {
-                access(capture.place, capture.mode, at: span)
-                bound.formUnion(held(capture.place, capture.mode))
+                let passed = access(capture.place, capture.mode, forming: true, at: span)
+                bound.formUnion(formed(held(capture.place, capture.mode), at: capture.place, capture.mode, past: passed))
             }
             // A closure cannot change what another of its captures views,
             // whichever of the two its body names first.
@@ -187,18 +220,20 @@ struct LoanAnalysis {
                     diagnostics.error(.exclusivity, "a `nonescaping` function value held in a field may be used only where that place can be borrowed `inout` (§7.4)", at: span)
                 }
             }
-            access(place, .inoutMut, at: span)
-            state.locals[dest] = LocalLoans(bound: held(place, .inoutMut))
+            let passed = access(place, .inoutMut, forming: true, at: span)
+            state.locals[dest] = LocalLoans(bound: formed(held(place, .inoutMut), at: place, .inoutMut, past: passed))
         case .loanUse(let id, let span):
             use(id, at: span)
         case .loanStore(let dest, let value, let span):
             store(dest, value, at: span)
-        case .loanCall(let args, let dest, let resultType, let span):
+        case .loanCall(let args, let dest, let resultType, let span, let made, let parent):
             if reporting && (program.suspendingCalls.contains(span) || program.maybeSuspendingCalls.contains(span)
                 || program.suspendingDefaults[span] != nil) {
                 loansAtCall[span, default: LoanState()].join(state)
             }
+            if let made { begin(made, at: span) }
             call(args, dest, resultType, at: span)
+            if let made { end(made, parent: parent, result: dest) }
         case .call(_, _, _, _, let args, _, let span):
             for arg in args {
                 if case .local(let id) = arg.operand { use(id, at: span) }
@@ -210,16 +245,99 @@ struct LoanAnalysis {
         }
     }
 
+    /// An exclusive borrow of a place says during which call it was made, and a
+    /// view made past a call's own hold says so.
+    private func formed(_ bound: Set<Held>, at place: Place, _ mode: BorrowMode, past: Set<Int>) -> Set<Held> {
+        var result: Set<Held> = []
+        for var held in bound {
+            if mode == .inoutMut && held.born == nil && held.source == .place(place) { held.born = state.calls.last }
+            held.under.formUnion(past)
+            result.insert(held)
+        }
+        return result
+    }
+
+    private mutating func retag(_ change: (inout Held) -> Void) {
+        for (id, var loans) in state.locals where loans.bound.contains(where: { $0.born != nil || $0.by != nil || !$0.under.isEmpty }) {
+            loans.bound = Set(loans.bound.map { held in
+                var held = held
+                change(&held)
+                return held
+            })
+            state.locals[id] = loans
+        }
+    }
+
+    /// `value` is an argument of the call. What it holds that was borrowed since
+    /// the call was opened is the call's own, in it and in the temporaries it was
+    /// made through; a variable that holds the same keeps it for itself.
+    private mutating func own(_ call: Int, _ value: LocalID) {
+        let given = Set((state.locals[value]?.bound ?? []).filter { ($0.born ?? 0) >= call }.map(\.source))
+        guard !given.isEmpty else { return }
+        for (id, var loans) in state.locals where fn.locals[id.rawValue].kind == .temp {
+            loans.bound = Set(loans.bound.map { held in
+                var held = held
+                if let born = held.born, born >= call, given.contains(held.source) { held.by = call }
+                return held
+            })
+            state.locals[id] = loans
+        }
+    }
+
+    /// The call begins: a view that was made past one of its own holds, and is
+    /// still wanted, sees what the call may change (§5.6).
+    private mutating func begin(_ call: Int, at span: SourceSpan) {
+        for (id, loans) in state.locals where loans.spoiled == nil {
+            for held in loans.bound where held.under.contains(call) {
+                guard case .place(let place) = held.source else { continue }
+                state.locals[id]?.spoiled = Spoil(cause: .written, place: place, at: state.formedAt[call] ?? span)
+                break
+            }
+        }
+        retag { $0.under.remove(call) }
+    }
+
+    /// The call is over. What its result still holds is the holding of the call
+    /// it is an argument of.
+    private mutating func end(_ call: Int, parent: Int?, result: LocalID?) {
+        if let i = state.calls.lastIndex(of: call) { state.calls.removeSubrange(i...) }
+        if let result, var loans = state.locals[result] {
+            // The result is handed on: it is for the outer call to take.
+            loans.bound = Set(loans.bound.map { held in
+                var held = held
+                if let born = held.born, born >= call { held.born = parent }
+                held.by = nil
+                return held
+            })
+            state.locals[result] = loans
+        }
+        retag { if $0.by == call { $0.by = nil } }
+    }
+
     /// An access to a place: every live holder it conflicts with is spoiled.
+    /// `forming` says that it begins a borrow, and writes nothing itself. The
+    /// calls whose own holds a read passes are returned (§5.6).
+    @discardableResult
     private mutating func access(
-        _ p: Place, _ mode: BorrowMode, overwrite: Bool = false, cause: Spoil.Cause? = nil, at span: SourceSpan
-    ) {
+        _ p: Place, _ mode: BorrowMode, overwrite: Bool = false, cause: Spoil.Cause? = nil, forming: Bool = false,
+        at span: SourceSpan
+    ) -> Set<Int> {
         if !overwrite { use(p.root, at: span) }
         let p = widened(p)
+        var passed: Set<Int> = []
         for (id, loans) in state.locals where loans.spoiled == nil {
-            let conflicts = loans.bound.contains { held in
-                guard case .place(let q) = held.source else { return false }
-                return (mode == .inoutMut || held.access == .inoutMut) && p.overlaps(widened(q), isUnionAt: isUnionPlace)
+            var conflicts = false
+            for held in loans.bound {
+                guard case .place(let q) = held.source,
+                      (mode == .inoutMut || held.access == .inoutMut) && p.overlaps(widened(q), isUnionAt: isUnionPlace)
+                else { continue }
+                if held.copied {
+                    if !forming { conflicts = true }
+                } else if mode == .read, let by = held.by, state.calls.contains(by), fn.locals[id.rawValue].kind == .temp {
+                    passed.insert(by)
+                } else {
+                    conflicts = true
+                }
             }
             if conflicts, fn.locals[id.rawValue].name.hasPrefix("$cap") {
                 // No later use is needed: the block itself is the use.
@@ -233,6 +351,7 @@ struct LoanAnalysis {
                 state.locals[id]?.spoiled = Spoil(cause: why, place: p, at: span)
             }
         }
+        return passed
     }
 
     /// The bound of a borrow of `p`: the place, and what the value there views.

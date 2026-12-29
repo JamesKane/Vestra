@@ -279,20 +279,21 @@ struct SpikeBacklogTests {
         #expect(!oneLine.contains("starts with `.`"), "\(oneLine)")
     }
 
+    /// §5.6: what is not copied out conflicts, and is reported as the call's doing.
     @Test("Two arguments that need one value are named as such", arguments: [
-        ("k.n", "reads"), ("k.a[1]", "reads"),
+        ("Span[Int]", "k.a.span()"), ("[16]Int", "k.big"),
     ])
-    func argumentsThatConflict(_ argument: String, _ verb: String) {
+    func argumentsThatConflict(_ type: String, _ argument: String) {
         let text = rendered("""
         module m
-        struct K { var a: [4]Int; var n: Int }
-        func f(_ k: inout K, _ v: Int) {}
+        struct K { var a: [4]Int; var big: [16]Int }
+        func f(_ k: inout K, _ v: \(type)) {}
         func g() {
-            var k = K(a: [0; 4], n: 0)
+            var k = K(a: [0; 4], big: [0; 16])
             f(&k, \(argument))
         }
         """)
-        #expect(text.contains("one argument of this call views `k` while another \(verb) it"), "\(text)")
+        #expect(text.contains("one argument of this call views `k` while another changes it"), "\(text)")
     }
 
     @Test("A `linear` value left at the end of a block is reported at its `}`")

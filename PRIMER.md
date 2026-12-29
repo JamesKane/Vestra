@@ -79,12 +79,13 @@ A few things to notice right away:
 Vestra has `Int8`..`Int128`, `UInt8`..`UInt128`, pointer-sized `Int`/`UInt`, `Float32`, `Float64`, and `Bool`.
 
 - **Overflow always stops the program — in debug *and* release builds.** `+`, `-`, `*`, division by zero, and out-of-range shifts trap consistently in every build profile. The program you test is the program you ship.
-- **Want wrap-around math?** Ask for it explicitly with `&+`, `&-`, `&*`, and `.shiftedWrapping(left: n)`. You can also use `.addingChecked` (returns `(value, didOverflow)`), `.addingSaturating` (clamps at min/max), or `a.dividingChecked(b)` (returns `nil` where `/` would trap).
+- **Want wrap-around math?** Ask for it explicitly with `&+`, `&-`, `&*` (and `&+=`, `&-=`, `&*=`), and `.shiftedWrapping(left: n)`. You can also use `.addingChecked` (returns `(value, didOverflow)`), `.addingSaturating` (clamps at min/max), or `a.dividingChecked(b)` (returns `nil` where `/` would trap).
 - **No surprise conversions.** Integers never silently widen, truncate, or change sign:
   - `x.to[UInt32]()` — converts, trapping if `x` doesn't fit.
   - `x.toChecked[UInt32]()` — returns `UInt32?` (`nil` if out of range).
   - `x.toWrapping[UInt32]()` — truncates or extends without trapping.
   - `x.toSaturating[UInt32]()` — clamps to the target range.
+- **Bits:** `x.countOnes`, `x.leadingZeros`, `x.trailingZeros` and, above 8 bits, `x.byteSwapped`.
 - **Literals adopt their context type.** `let mask: UInt64 = 1 << 32` computes in `UInt64`, not 32-bit `Int`.
 
 ### No `null` — Only `Optional` (`T?`)
@@ -117,6 +118,7 @@ Vestra does not bake a heap-allocated `String` into the language:
 - `"hello"` has type `StrConst` — a validated UTF-8 string baked into read-only static memory. It copies cheaply and can be stored anywhere.
 - `Str` is a borrowed UTF-8 view over any bytes (like a slice of a buffer). A string literal works wherever a `Str` is expected.
 - `b"PING"` is a fixed byte array `[4]UInt8`; `b'A'` is a `UInt8`.
+- Bytes become text with `Str.from(utf8: bytes)`, which is `nil` if they are not UTF-8 and copies nothing: the `Str` views the bytes.
 - Growable heap `String`s live in the standard library so bare-metal code never pays for them.
 
 For text over several lines, use `"""`. The indentation of the closing `"""` is removed from each line:
@@ -250,7 +252,9 @@ func demo() {
 
 ### One Writer *or* Many Readers (Exclusivity)
 
-While a variable is borrowed `inout`, nothing else can read or write it — so `swap(&a, &a)` or `add(&list, list.count)` is caught at compile time.
+While a variable is borrowed `inout`, nothing else can read or write it — so `swap(&a, &a)` or `append(&list, list.items.span())` is caught at compile time.
+
+A small value that is copied out for the call is no longer borrowed, so `add(&list, list.count)` and `self.wake(self.current)` are fine: the callee gets the value as it was when the argument was evaluated. "Small" means what copies implicitly (up to 64 bytes) and holds no view.
 
 Distinct struct fields are independent (`bump(&stats.hits)` doesn't conflict with reading `stats.misses`). And if a struct contains a writable `MutSpan[T]` field, reading the struct through `read` automatically downgrades that field to a read-only `Span[T]`. You can't sneak a write through a `read` parameter.
 
@@ -744,6 +748,7 @@ comptime func alignUp(_ n: Int, to a: Int) -> Int {
 const PAGE_ALIGNED: Int = alignUp(5000, to: 4096)
 ```
 
+- **Gate a whole file:** `@when(cfg.arch == .x86_64)` written above the `module` line applies to every declaration and import in the file.
 - **Compile-time checks that always run:** `comptime { assert(Type.of(Regs).field("ctrl").offset == 0x10, "bad layout") }` checks struct layouts, constant ranges, or even walks a message type's fields with `Type.of(T)` to prove it contains no pointers before sending it across address spaces.
 - **`derive`:** `derive(Eq, Hash, Clone) for Config` generates standard implementations without macros — and respects `private` fields, so outsiders cannot derive `Clone` on your handle type. You can also write them by hand: `Eq` asks for `eq`, `Ord` for `compare`, `Hash` for `hash(into:)` and `Clone` for `clone()`. `==` and `<` then use what you wrote. Floats have `==` and `<` but are neither `Ord` nor `Hash`, because of `NaN`.
 - **Conditional compilation that doesn't rot:**
@@ -759,7 +764,7 @@ const PAGE_ALIGNED: Int = alignUp(5000, to: 4096)
 
 ### Hardware Layout, SIMD, MMIO, Assembly, and C FFI
 
-- **Fixed arrays & portable SIMD (`[N]T`):** Always laid out contiguously like a C array. Numeric arrays support lane-wise wrapping math (`&+`, `&-`, `&*`), comparisons (`a.laneEq(b)`), branch-free `select(mask, a, b)`, reordering (`v.shuffle[[3, 2, 1, 0]]()`), and reductions (`.sum()`, `.min()`, `.max()`). Plain `a == b` compares whole arrays and returns a `Bool`.
+- **Fixed arrays & portable SIMD (`[N]T`):** Always laid out contiguously like a C array. Numeric arrays support lane-wise wrapping math (`&+`, `&-`, `&*`), comparisons (`a.laneEq(b)`), branch-free `select(mask, a, b)`, reordering (`v.shuffle[[3, 2, 1, 0]]()`), reductions (`.sum()`, `.min()`, `.max()`), and saturating lanes (`.addingSaturating`, `.subtractingSaturating`). Plain `a == b` compares whole arrays and returns a `Bool`.
 - **Exact layouts:** `@repr(C)`, `@repr(packed)`, `@repr(packed(N))`, `@repr(align(N))`, `@repr(union)`, and bitfields with `@bits(N)`. Misaligned packed fields cannot be borrowed by address — you read or assign them by value, preventing hardware alignment faults.
 - **Safe byte parsing:** `bytes.loadAs[Header](at: offset)` decodes fixed-layout plain structs from any `Span[UInt8]` without needing `RawMemory` or alignment guarantees.
 - **Inline assembly (`Asm`):** an operand is `name: value`, which the compiler puts in a register of its choosing and the template names as `{name}`, or `"register": value`, which pins it, as a system call needs: `in: ["rax": number, "rdi": first], lateout: ["rax": &result]`. On `x86_64` the template is in Intel syntax, where `1b` is a binary number, so give a local label a name (`.Lhalt:`, not `1:`).
@@ -857,7 +862,7 @@ Most habits from another language get an error that names the Vestra spelling. T
 | Two statements in a `match` arm | Braces: `case .a: { ... }` |
 | `.done` alone on a line after another statement | A leading `.` continues the line above: write `;.done` or `return .done` |
 | `t.0` on a tuple | Take it apart: `let (a, b) = t` |
-| `self.put(self.count)` in an `inout` method | An argument is borrowed until the call returns: `let n = self.count`, then `self.put(n)` |
+| `self.send(self.big)` or `self.load(self.table.span())` in an `inout` method | A view, or a value too big to copy implicitly, is borrowed until the call returns: take what the callee needs into a local first |
 | `if let x = slot { consume(x) }` | To take it out, `slot.take()`; in a consuming loop, `if let x = sink slot` |
 | `try f() == 3` | `try` covers the comparison too: `(try f()) == 3` |
 | `some`, `with`, `copy` or `protocol` as a name | They are keywords |

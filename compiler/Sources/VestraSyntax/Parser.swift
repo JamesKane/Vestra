@@ -169,6 +169,10 @@ public struct Parser {
         consumeOptionalSemicolons()
 
         var moduleName: DottedName? = nil
+        let fileGates = parseAttributes()
+        for attribute in fileGates where attribute.name != "when" {
+            diagnostics.error(.syntax, "`module` takes only `@when`", at: attribute.span)
+        }
         if match(.kwModule) {
             moduleName = parseDottedName()
             requireLineEnd()
@@ -232,7 +236,7 @@ public struct Parser {
             sawSep = consumeOptionalSemicolons()
         }
 
-        return SourceFileAST(
+        var parsed = SourceFileAST(
             fileID: file.id,
             moduleName: moduleName,
             forbids: forbids,
@@ -241,6 +245,11 @@ public struct Parser {
             arena: arena,
             allAttributes: allAttributes
         )
+        parsed.fileGates = fileGates.filter { $0.name == "when" }
+        if !parsed.fileGates.isEmpty {
+            parsed.gatedSpan = SourceSpan(fileID: file.id, start: 0, end: current.span.end)
+        }
+        return parsed
     }
 
     // MARK: - Attributes & Visibility
@@ -1696,6 +1705,9 @@ public struct Parser {
         case .eq: return .assign
         case .plusEq: return .addAssign
         case .minusEq: return .subAssign
+        case .ampPlusEq: return .wrapAddAssign
+        case .ampMinusEq: return .wrapSubAssign
+        case .ampStarEq: return .wrapMulAssign
         case .starEq: return .mulAssign
         case .slashEq: return .divAssign
         case .percentEq: return .remAssign
@@ -2767,13 +2779,6 @@ extension Parser {
 
     /// An expression that is another language's, or a keyword taken for a name.
     private mutating func parseForeignExpr() -> ExprID? {
-        let operators: [TokenKind: String] = [.ampPlus: "&+", .ampMinus: "&-", .ampStar: "&*"]
-        if current.kind == .eq && index > 0, let written = operators[tokens[index - 1].kind],
-           tokens[index - 1].span.end == current.span.start {
-            diagnostics.error(.syntax, "Vestra has no `\(written)=`: write `x = x \(written) y`", at: tokens[index - 1].span.merged(with: current.span))
-            advance()
-            return parseExpr()
-        }
         let word = text(of: current)
         if word == "some" || word == "in" {
             diagnostics.error(.syntax, "`\(word)` is a keyword, so it cannot be a name", at: current.span)

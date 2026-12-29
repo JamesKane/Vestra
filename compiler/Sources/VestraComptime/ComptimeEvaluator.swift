@@ -1059,6 +1059,9 @@ public final class ComptimeEvaluator {
         case .bitXorAssign: binary = .bitXor
         case .shlAssign: binary = .shl
         case .shrAssign: binary = .shr
+        case .wrapAddAssign: binary = .wrapAdd
+        case .wrapSubAssign: binary = .wrapSub
+        case .wrapMulAssign: binary = .wrapMul
         }
         let current = try load(place, at: span)
         let shifts = binary == .shl || binary == .shr
@@ -1510,6 +1513,9 @@ public final class ComptimeEvaluator {
 
         let baseVal = try evalExpr(baseExpr, frame: frame, expectedType: nil)
         switch baseVal {
+        case .int(let value) where ["countOnes", "leadingZeros", "trailingZeros", "byteSwapped"].contains(name):
+            return .int(value.bits(name, pointerBits: layout.target.pointerBits))
+
         case .struct(_, let fields):
             guard let v = fields[name] else {
                 throw EvalSignal.fail(tag: .comptimeAssert, message: "struct value has no field `\(name)`", span: span)
@@ -1527,6 +1533,9 @@ public final class ComptimeEvaluator {
                 return .int(TargetInt(signed: Int64(elems.count), kind: .int, pointerBits: layout.target.pointerBits))
             }
             throw EvalSignal.fail(tag: .comptimeAssert, message: "array has no comptime member `.\(name)`", span: span)
+
+        case .string(let text) where name == "count":
+            return .int(TargetInt(signed: Int64(text.utf8.count), kind: .int, pointerBits: layout.target.pointerBits))
 
         case .typeValue(let ty):
             return try evalTypeReflectionMember(ty, name: name, span: span)
@@ -1833,6 +1842,48 @@ public final class ComptimeEvaluator {
                 throw EvalSignal.fail(
                     tag: .comptimeAssert, message: "`cfg.option(\"\(key)\")` has no value: give it one with `--option`", span: span)
             }
+        }
+
+        // The read-only views that make a `Str` or are made from one (§4.4, §5.4).
+        // A value here is never changed through them, so a copy stands for each.
+        if case .member(let baseExpr, let view) = frame.ast.arena[calleeExpr].kind, args.isEmpty,
+           ["span", "bytes", "str"].contains(view), let baseTy = staticType(of: baseExpr, frame: frame) {
+            switch program.types[baseTy] {
+            case .array where view == "span", .primitive(.strConst), .primitive(.str):
+                let value = try evalExpr(baseExpr, frame: frame, expectedType: baseTy)
+                if case .array = value, view == "span" { return value }
+                if case .string(let text) = value {
+                    if view == "str" { return value }
+                    if view == "bytes" {
+                        return .array(elementType: program.types.uint8Type, elements: text.utf8.map {
+                            .int(TargetInt(unsigned: UInt64($0), kind: .uint8, pointerBits: layout.target.pointerBits))
+                        })
+                    }
+                }
+            default:
+                break
+            }
+        }
+
+        // `Str.from(utf8:)` (§4.4).
+        if case .member(let baseExpr, "from") = frame.ast.arena[calleeExpr].kind, args.count == 1,
+           let baseTy = staticType(of: baseExpr, frame: frame),
+           case .metatype(let inner) = program.types[baseTy], case .primitive(.str) = program.types[inner]
+        {
+            let input = try evalExpr(args[0].expr, frame: frame, expectedType: nil)
+            guard case .array(_, let elements) = input else {
+                throw unsupported("`Str.from(utf8:)` of these bytes", at: span)
+            }
+            let bytes = elements.compactMap { element -> UInt8? in
+                if case .int(let n) = element { return UInt8(truncatingIfNeeded: n.lo) }
+                return nil
+            }
+            // Swift's decoder refuses what §4.4 does: overlong forms, surrogates
+            // and what is above U+10FFFF. It puts U+FFFD in their place, so the
+            // bytes come back changed.
+            let decoded = String(decoding: bytes, as: UTF8.self)
+            let text = bytes.count == elements.count && decoded.utf8.elementsEqual(bytes) ? decoded : nil
+            return .optional(innerType: inner, value: text.map { Box(.string($0)) })
         }
 
         // `E.from(raw:)` on a raw-value enum (§6.3).

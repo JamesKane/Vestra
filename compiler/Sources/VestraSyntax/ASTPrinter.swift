@@ -13,7 +13,7 @@ public struct ASTPrinter {
         line("(file")
         indent += 2
         if let mod = ast.moduleName {
-            line("(module \(mod.joined))")
+            line("(module \(mod.joined))" + (ast.fileGates.isEmpty ? "" : " (gated)"))
         }
         for forbid in ast.forbids {
             let caps = forbid.capabilities.map { formatType($0) }.joined(separator: ", ")

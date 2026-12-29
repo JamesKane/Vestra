@@ -115,8 +115,8 @@ extension DiagnosticTag {
             return Explanation(
                 "While one thing may change a value, nothing else may read or change it (§5.4).",
                 fix: "Take what the other needs into a local first, or end the first use.",
-                wrong: "struct K { var n: Int }\nfunc add(_ k: inout K, _ v: Int) { k.n += v }\nfunc f(_ k: inout K) { add(&k, k.n) }",
-                right: "struct K { var n: Int }\nfunc add(_ k: inout K, _ v: Int) { k.n += v }\nfunc f(_ k: inout K) { let n = k.n; add(&k, n) }")
+                wrong: "struct K { var n: Int }\nfunc take(_ k: inout K) -> Int { k.n += 1; return k.n }\nfunc add(_ k: inout K, _ v: Int) { k.n += v }\nfunc f(_ k: inout K) { add(&k, take(&k)) }",
+                right: "struct K { var n: Int }\nfunc take(_ k: inout K) -> Int { k.n += 1; return k.n }\nfunc add(_ k: inout K, _ v: Int) { k.n += v }\nfunc f(_ k: inout K) { let n = take(&k); add(&k, n) }")
         case .forbiddenCapability:
             return Explanation(
                 "A capability is used where `forbid` or `@without` rules it out, or an unsafe `with` lacks its `// Safety:` comment (§8).",

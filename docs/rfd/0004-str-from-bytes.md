@@ -1,6 +1,6 @@
 # RFD 4: a `Str` from bytes
 
-State: **accepted** 2026-12-29, not yet built. Written 2026-12-29.
+State: **accepted** 2026-12-29, and built. Written 2026-12-29.
 
 ## The problem
 

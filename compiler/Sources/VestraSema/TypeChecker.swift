@@ -341,7 +341,17 @@ public final class TypeChecker {
             currentModule = symbols.coreModuleID
             currentAST = ast
             let arena = ast.arena
+            let fileGates = ast.fileGates
+            // The file's own guard is checked where the file declares nothing, too.
+            if !fileGates.isEmpty { gated[currentFile, default: []].append(fileGates) }
+            for gate in fileGates where gate.args.count == 1 && evalGate(gate.args[0].expr) == nil { undecidedGuards.insert(gate.args[0].span) }
+            let fileIsOut = fileGates.contains { $0.args.count == 1 && evalGate($0.args[0].expr) == false }
+            let topLevel = Set(ast.declarations)
             func isOut(_ decl: DeclID) -> Bool {
+                if fileIsOut && topLevel.contains(decl) {
+                    prunedDecls[ast.fileID, default: []].append(arena[decl].span)
+                    return true
+                }
                 let gates = (arena.gates[decl] ?? []) + arena[decl].kind.attributes.filter { $0.name == "when" }
                 if gates.isEmpty { return false }
                 gated[currentFile, default: []].append(gates)

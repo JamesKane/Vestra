@@ -333,10 +333,10 @@ struct VILTests {
     func exclusivityAndSplit() {
         let badCall = """
         module excl_bad
-        func two(_ a: inout UInt32, _ b: UInt32) {}
+        func two(_ a: inout UInt32, _ b: inout UInt32) {}
         func bad() {
             var x: UInt32 = 1
-            two(&x, x)
+            two(&x, &x)
         }
         """
         let (_, _, badDiags) = checkVIL(badCall)

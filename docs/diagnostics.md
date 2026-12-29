@@ -115,16 +115,18 @@ Gets this code:
 
 ```vestra
 struct K { var n: Int }
+func take(_ k: inout K) -> Int { k.n += 1; return k.n }
 func add(_ k: inout K, _ v: Int) { k.n += v }
-func f(_ k: inout K) { add(&k, k.n) }
+func f(_ k: inout K) { add(&k, take(&k)) }
 ```
 
 Put right:
 
 ```vestra
 struct K { var n: Int }
+func take(_ k: inout K) -> Int { k.n += 1; return k.n }
 func add(_ k: inout K, _ v: Int) { k.n += v }
-func f(_ k: inout K) { let n = k.n; add(&k, n) }
+func f(_ k: inout K) { let n = take(&k); add(&k, n) }
 ```
 
 ## `forbidden-capability`

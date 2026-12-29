@@ -1,6 +1,6 @@
 # RFD 1: a copy taken for an argument does not conflict with `inout`
 
-State: **accepted** 2026-12-29, not yet built. Written 2026-12-29.
+State: **accepted** 2026-12-29, and built. Written 2026-12-29.
 
 ## The problem
 

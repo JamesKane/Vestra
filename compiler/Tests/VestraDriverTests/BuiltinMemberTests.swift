@@ -42,7 +42,8 @@ struct BuiltinMemberTests {
              .asFunction, .load, .store, .initialize, .loadUnaligned, .storeUnaligned,
              .offset, .byteOffset, .cast, .loadAs, .pointer, .get, .slice, .next,
              .unwrap, .ptr, .rawValue, .mapError, .withElement, .withMutElement,
-             .of, .fromAddress, .volatileLoad, .volatileStore, .raw, .bitWidth, .from:
+             .of, .fromAddress, .volatileLoad, .volatileStore, .raw, .bitWidth, .from,
+             .countOnes, .leadingZeros, .trailingZeros, .byteSwapped:
             return .allowed
 
         // Conditional: lossless `.to[T]()` is `@nopanic`, narrowing `.to[T]()` traps.

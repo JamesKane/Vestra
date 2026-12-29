@@ -1,6 +1,6 @@
 # RFD 3: bit counts, byte swap and saturating lanes
 
-State: **accepted** 2026-12-29, not yet built. Written 2026-12-29.
+State: **accepted** 2026-12-29, and built. Written 2026-12-29.
 
 ## The problem
 

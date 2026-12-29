@@ -526,17 +526,21 @@ extension FunctionBuilder {
 
     /// The arguments for the parameters of `header` after `skip`, as the modes say.
     private mutating func valueArguments(
-        _ modes: [ParamMode], _ header: MIRFunction, skip: Int, _ info: CallInfo, _ args: [CallArg], _ span: SourceSpan
+        _ modes: [ParamMode], _ header: MIRFunction, skip: Int, _ info: CallInfo, _ args: [CallArg], row: [CapEntry],
+        _ span: SourceSpan
     ) throws -> [Operand] {
         var operands: [Operand] = []
+        let writes = mayWrite(args, receiver: nil, inoutReceiver: false, row: row)
         for (index, source) in info.parameters.enumerated() {
             guard case .written(let position) = source, index < modes.count else {
                 throw Unlowered(span: span, what: "this argument")
             }
             let parameter = header.parameters[skip + index]
-            operands.append(try argument(
-                args[position].expr, mode: modes[index], byPointer: parameter.byPointer,
-                expected: header.locals[parameter.local].type.type))
+            operands.append(try copying(writes && program.copiedArguments.contains(args[position].span)) {
+                try $0.argument(
+                    args[position].expr, mode: modes[index], byPointer: parameter.byPointer,
+                    expected: header.locals[parameter.local].type.type)
+            })
         }
         return operands
     }
@@ -564,7 +568,7 @@ extension FunctionBuilder {
             let pointer = scratch(pointerType, span)
             emit(.assign(.local(pointer), .addressOf(place)), span)
             var operands: [Operand] = [.copy(.local(pointer))]
-            operands += try valueArguments(shape.parameters.map(\.mode), header, skip: 1, info, args, span)
+            operands += try valueArguments(shape.parameters.map(\.mode), header, skip: 1, info, args, row: shape.row, span)
             operands += try capabilityArguments(lowering.passed(shape.row), span)
             var made = Call(callee: code, arguments: operands)
             if closure.isLinear { made.consumed = place }
@@ -589,7 +593,7 @@ extension FunctionBuilder {
         }
         let held = scratch(pointerType, span)
         emit(.assign(.local(held), .reinterpret(code, pointerType)), span)
-        operands += try valueArguments(shape.parameters.map(\.mode), header, skip: environment ? 1 : 0, info, args, span)
+        operands += try valueArguments(shape.parameters.map(\.mode), header, skip: environment ? 1 : 0, info, args, row: shape.row, span)
         operands += try capabilityArguments(lowering.passed(shape.row), span)
         var made = Call(callee: id, arguments: operands)
         made.code = .copy(.local(held))
@@ -624,14 +628,17 @@ extension FunctionBuilder {
         emit(.assign(.local(table), .use(.copy(pair.appending(.word(1))))), span)
         emit(.assign(.local(method), .tableSlot(.copy(.local(table)), index: index)), span)
         var operands: [Operand] = [.copy(.local(data))]
+        let row = lowering.passed(lowering.substitutedRow(function.capabilities, lowering.requirementArguments(symbol, receiver)))
+        let writes = mayWrite(args, receiver: base, inoutReceiver: function.receiverMode == .inout, row: row)
         for (position, source) in info.parameters.enumerated() {
             guard case .written(let written) = source else { throw Unlowered(span: span, what: "a default through `dyn`") }
             let parameter = header.parameters[position + 1]
-            operands.append(try argument(
-                args[written].expr, mode: function.params[position].mode, byPointer: parameter.byPointer,
-                expected: header.locals[parameter.local].type.type))
+            operands.append(try copying(writes && program.copiedArguments.contains(args[written].span)) {
+                try $0.argument(
+                    args[written].expr, mode: function.params[position].mode, byPointer: parameter.byPointer,
+                    expected: header.locals[parameter.local].type.type)
+            })
         }
-        let row = lowering.passed(lowering.substitutedRow(function.capabilities, lowering.requirementArguments(symbol, receiver)))
         operands += try capabilityArguments(row, span)
         var made = Call(callee: id, arguments: operands)
         made.code = .copy(.local(method))

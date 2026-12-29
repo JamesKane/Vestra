@@ -44,7 +44,7 @@ struct SuspendCheck {
         for block in fn.blocks {
             var live = liveAtExit(of: block, liveAtEntry)
             for (index, inst) in block.instructions.enumerated().reversed() {
-                if case .loanCall(let args, let dest, _, let span) = inst, let loans = loansAtCall[span] {
+                if case .loanCall(let args, let dest, _, let span, _, _) = inst, let loans = loansAtCall[span] {
                     var across = live
                     if let dest { across.remove(dest) }
                     // What the call borrows is held for as long as it runs.
@@ -219,6 +219,9 @@ struct SuspendCheck {
         case .loanBorrow(let dest, let place, _, _), .loanLend(let dest, let place, _):
             live.remove(dest)
             live.insert(place.root)
+        case .loanCopy(let dest, let place, _):
+            live.remove(dest)
+            live.insert(place.root)
         case .loanDerive(let dest, let from, _):
             live.remove(dest)
             live.formUnion(from)
@@ -228,7 +231,7 @@ struct SuspendCheck {
         case .loanClosure(let dest, let captures, _):
             live.remove(dest)
             live.formUnion(captures.map(\.place.root))
-        case .loanCall(let args, let dest, _, _):
+        case .loanCall(let args, let dest, _, _, _, _):
             if let dest { live.remove(dest) }
             for arg in args { live.formUnion([arg.value, arg.root].compactMap { $0 }) }
         case .call(_, _, _, _, let args, _, _):

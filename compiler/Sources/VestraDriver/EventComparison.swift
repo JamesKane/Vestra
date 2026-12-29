@@ -280,7 +280,7 @@ private struct MIRSide {
             case .spanData(let view):
                 if case .local(let target) = place.base { state.viewed[target] = name(view, state) }
             case .addressOf, .discriminant, .length, .volatileLoad, .loadUnaligned, .staticAddress, .functionAddress,
-                 .makeDyn, .textOrder:
+                 .makeDyn, .textOrder, .validUTF8:
                 break
             case .makeFunction(_, let environment, _):
                 if case .moved(let place) = environment { use(.move(place), &state) }

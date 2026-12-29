@@ -119,6 +119,9 @@ public enum TokenKind: Equatable, Hashable, Sendable {
     // Compound assignment
     case plusEq       // +=
     case minusEq      // -=
+    case ampPlusEq    // &+=
+    case ampMinusEq   // &-=
+    case ampStarEq    // &*=
     case starEq       // *=
     case slashEq      // /=
     case percentEq    // %=
@@ -156,7 +159,7 @@ public enum TokenKind: Equatable, Hashable, Sendable {
              .lt, .ltEq, .gt, .gtEq, .eqEq, .bangEq,
              .ampAmp, .pipePipe, .ltLt, .gtGt,
              .dotDot, .dotDotLt, .questionQuestion,
-             .plusEq, .minusEq, .starEq, .slashEq, .percentEq,
+             .ampPlusEq, .ampMinusEq, .ampStarEq, .plusEq, .minusEq, .starEq, .slashEq, .percentEq,
              .ampEq, .pipeEq, .caretEq, .ltLtEq, .gtGtEq,
              .arrow, .fatArrow, .kwAs:
             return true
@@ -167,7 +170,7 @@ public enum TokenKind: Equatable, Hashable, Sendable {
 
     public var isAssignOp: Bool {
         switch self {
-        case .eq, .plusEq, .minusEq, .starEq, .slashEq, .percentEq,
+        case .eq, .ampPlusEq, .ampMinusEq, .ampStarEq, .plusEq, .minusEq, .starEq, .slashEq, .percentEq,
              .ampEq, .pipeEq, .caretEq, .ltLtEq, .gtGtEq:
             return true
         default:

@@ -1,0 +1,154 @@
+module copiedargument
+
+// §5.6: an argument that is copied out is seen as it was when it was evaluated,
+// however it is passed: the callee may change what it was read from. `W` is
+// three words, which go by pointer.
+// stdout: 0
+
+struct W { var a: Int; var b: Int; var c: Int }
+struct Machine { var current: W; var runs: Int }
+struct Box { var w: W }
+
+extension W: Eq {
+    func eq(_ other: W) -> Bool { self.a == other.a && self.b == other.b && self.c == other.c }
+}
+
+func change(_ w: inout W) -> Int { w.a = 100; 0 }
+func changed(_ w: inout W) -> W { let old = w; w.a = 100; old }
+
+func seen(_ w: W, _ into: inout W) -> Int { into.a = 50; w.a }
+func first(_ w: W, _ n: Int) -> Int { w.a &+ n }
+func second(_ n: Int, _ w: W) -> Int { w.a &+ n }
+func generic[T](_ into: inout W, _ v: T, _ get: fn(T) -> Int) -> Int { into.a = 50; get(v) }
+func geta(_ w: W) -> Int { w.a }
+
+extension W {
+    func held(_ n: Int) -> Int { self.a &+ n }
+}
+extension Machine {
+    inout func wake(_ task: W) -> Int {
+        self.current.a = 70
+        task.a
+    }
+    func next() -> W { self.current }
+}
+
+protocol Seer { func see(_ w: W, _ n: Int) -> Int }
+struct Plain { var unused: Int }
+extension Plain: Seer { func see(_ w: W, _ n: Int) -> Int { w.a &+ n } }
+
+func throughTable(_ s: dyn Seer, _ w: inout W) -> Int { s.see(w, change(&w)) }
+func throughValue(_ f: nonescaping (W, Int) -> Int, _ w: inout W) -> Int { f(w, change(&w)) }
+
+// The result views the argument itself, which is therefore not a copy of it.
+func view(_ a: [4]Int, _ n: Int) -> Span[Int] { a.span() }
+func one() -> Int { 1 }
+
+func direct() -> Int {
+    var w = W(a: 1, b: 2, c: 3)
+    if first(w, change(&w)) != 1 { return 1 }
+    w.a = 1
+    if second(change(&w), w) != 100 { return 2 }
+    w.a = 1
+    if seen(w, &w) != 1 || w.a != 50 { return 3 }
+    w.a = 1
+    if generic(&w, w, geta) != 1 { return 4 }
+    w.a = 1
+    if w.held(change(&w)) != 1 { return 5 }
+    var box = Box(w: W(a: 1, b: 2, c: 3))
+    if first(box.w, change(&box.w)) != 1 || box.w.a != 100 { return 6 }
+    0
+}
+
+func methods() -> Int {
+    var m = Machine(current: W(a: 1, b: 2, c: 3), runs: 0)
+    if m.wake(m.current) != 1 || m.current.a != 70 { return 7 }
+    m.current.a = 1
+    if m.wake(m.next()) != 1 { return 8 }
+    0
+}
+
+func indirect() -> Int {
+    var w = W(a: 1, b: 2, c: 3)
+    if throughTable(Plain(unused: 0), &w) != 1 { return 9 }
+    w.a = 1
+    if throughValue({ x, n => x.a &+ n }, &w) != 1 { return 10 }
+    0
+}
+
+func compared() -> Bool {
+    var w = W(a: 1, b: 2, c: 3)
+    if !(w == changed(&w)) { return false }
+    w.a = 1
+    if !w.eq(changed(&w)) { return false }
+    true
+}
+
+func views() -> Int {
+    let a: [4]Int = [5, 6, 7, 8]
+    let s = view(a, one())
+    if s[0] != 5 || s[3] != 8 { return 12 }
+    0
+}
+
+// A default is copied as a written argument is.
+capability struct Ctr { var w: W; var n: Int }
+func byDefault(_ w: W = Ctr.w) using inout Ctr -> Int { Ctr.w.a = 50; w.a }
+
+// A default whose result views it is not copied, whatever call it is in.
+static TABLE: [4]Int = [10, 11, 12, 13]
+func table(_ a: [4]Int = TABLE) -> Span[Int] { a.span() }
+func kept() -> Span[Int] {
+    var keep = TABLE.span()
+    _ = first(W(a: 1, b: 2, c: 3), if true { keep = table(); 1 } else { 0 })
+    keep
+}
+func clobber(_ n: Int) -> Int {
+    var a: [8]Int = [n; 8]
+    a[n % 8] = 3
+    a[(n &+ 1) % 8] &+ a[n % 8]
+}
+
+// `@bounded` on a requirement excuses through `dyn` what it does directly.
+protocol Picker { @bounded(by: s) func pick(_ w: W, _ s: Span[Int], _ n: Int) -> Int }
+extension Plain: Picker { @bounded(by: s) func pick(_ w: W, _ s: Span[Int], _ n: Int) -> Int { w.a } }
+protocol Viewer { @bounded(by: s) func view(_ w: W, _ s: Span[Int], _ n: Int) -> Span[Int] }
+extension Plain: Viewer {
+    @bounded(by: s) func view(_ w: W, _ s: Span[Int], _ n: Int) -> Span[Int] { if w.a == 1 { s } else { s.slice(from: 1, to: 2)! } }
+}
+func viaDyn(_ p: dyn Viewer, _ w: inout W, _ s: Span[Int]) -> Int { p.view(w, s, change(&w))[0] }
+
+@bounded(by: s) func besides(_ s: Span[Int], _ w: W = Ctr.w) using inout Ctr -> Span[Int] {
+    Ctr.w.a = 50
+    if w.a == 1 { s } else { s.slice(from: 1, to: 2)! }
+}
+
+func reviewed() -> Int {
+    var c = Ctr(w: W(a: 1, b: 2, c: 3), n: 0)
+    with Ctr = &c {
+        if byDefault() != 1 { return 13 }
+        Ctr.w.a = 1
+        let nine: [4]Int = [10, 11, 12, 13]
+        if besides(nine.span())[0] != 10 { return 16 }
+    }
+    let s = kept()
+    if clobber(77) == 0 || s[0] != 10 { return 14 }
+    let nums: [4]Int = [10, 11, 12, 13]
+    var w = W(a: 1, b: 2, c: 3)
+    if viaDyn(Plain(unused: 0), &w, nums.span()) != 10 { return 15 }
+    0
+}
+
+func max(_ a: Int, _ b: Int) -> Int { if a > b { a } else { b } }
+
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func main() {
+    var failed = max(direct(), max(methods(), max(indirect(), max(views(), reviewed()))))
+    if !compared() { failed = 11 }
+    // Safety: `putchar` takes any value.
+    with Extern {
+        _ = putchar((48 &+ failed).to[Int32]())
+        _ = putchar(10)
+    }
+}

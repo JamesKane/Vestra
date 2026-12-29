@@ -1,0 +1,67 @@
+module bits
+
+// §4.1: `countOnes`, `leadingZeros`, `trailingZeros` and `byteSwapped`, on
+// every width, signed and not, at run time and in `comptime`; §11: saturating
+// lanes.
+// stdout: 0
+
+struct Row { var ones: Int; var high: Int; var low: Int }
+
+comptime func row(_ x: UInt16) -> Row {
+    Row(ones: x.countOnes, high: x.leadingZeros, low: x.trailingZeros)
+}
+comptime func swapped(_ x: Int32) -> Int32 { x.byteSwapped }
+
+const ROW: Row = row(0x00F0)
+const SWAPPED: Int32 = swapped(-2)
+
+@nopanic func bytes(_ x: UInt8) -> Int { x.countOnes &* 100 &+ x.leadingZeros &* 10 &+ x.trailingZeros }
+@nopanic func words(_ x: UInt64) -> Int { x.countOnes &+ x.leadingZeros &* 100 &+ x.trailingZeros &* 10_000 }
+@nopanic func signedOnes(_ x: Int16) -> Int { x.countOnes &+ x.leadingZeros &* 100 &+ x.trailingZeros &* 10_000 }
+@nopanic func wide(_ x: UInt128) -> Int { x.countOnes &+ x.leadingZeros &* 1000 &+ x.trailingZeros &* 1_000_000 }
+@nopanic func swap32(_ x: Int32) -> Int32 { x.byteSwapped }
+@nopanic func swap64(_ x: UInt64) -> UInt64 { x.byteSwapped }
+@nopanic func swap128(_ x: UInt128) -> UInt128 { x.byteSwapped }
+
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func counts() -> Int {
+    if bytes(0) != 88 || bytes(0x14) != 232 || bytes(255) != 800 { return 1 }
+    if words(0) != 646400 || words(1) != 6301 || words(1 << 63) != 630001 { return 2 }
+    if signedOnes(-1) != 16 || signedOnes(0) != 161600 || signedOnes(-32768) != 150001 { return 3 }
+    if wide(0) != 128_128_000 || wide(1 << 100) != 100_027_001 { return 4 }
+    0
+}
+
+func swaps() -> Int {
+    if swap32(-2) != -16777217 || swap32(0x01020304) != 0x04030201 { return 5 }
+    if swap64(0x0102030405060708) != 0x0807060504030201 { return 6 }
+    if swap128(1) != 1 << 120 { return 7 }
+    let port: UInt16 = 0x1234
+    if port.byteSwapped != 0x3412 || (-1).countOnes != Int.bitWidth { return 8 }
+    if ROW.ones != 4 || ROW.high != 8 || ROW.low != 4 || SWAPPED != swap32(-2) { return 9 }
+    0
+}
+
+func saturating() -> Int {
+    var a: [20]UInt8 = [200; 20]
+    a[19] = 3
+    let up = a.addingSaturating([100; 20])
+    let down = a.subtractingSaturating([100; 20])
+    if up[0] != 255 || up[19] != 103 || down[0] != 100 || down[19] != 0 { return 10 }
+    let s: [4]Int8 = [-100, 100, -5, 5]
+    if s.addingSaturating([-100, 100, 1, 1]) != [-128, 127, -4, 6] { return 11 }
+    if s.subtractingSaturating([100, -100, 1, 1]) != [-128, 127, -6, 4] { return 12 }
+    0
+}
+
+func main() {
+    var failed = counts()
+    if failed == 0 { failed = swaps() }
+    if failed == 0 { failed = saturating() }
+    // Safety: `putchar` takes any value.
+    with Extern {
+        _ = putchar((48 + failed).to[Int32]())
+        _ = putchar(10)
+    }
+}

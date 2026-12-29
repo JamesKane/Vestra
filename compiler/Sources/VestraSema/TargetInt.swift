@@ -29,6 +29,25 @@ public struct TargetInt: Equatable, Hashable, Sendable, CustomStringConvertible 
         self.init(lo: value, hi: 0, kind: kind, pointerBits: pointerBits)
     }
 
+    /// `countOnes`, `leadingZeros`, `trailingZeros` or `byteSwapped` (§4.1).
+    public func bits(_ name: String, pointerBits: Int) -> TargetInt {
+        // What is above the width holds the sign, and is no part of the value.
+        let low = bitWidth >= 64 ? lo : lo & ((1 << UInt64(bitWidth)) - 1)
+        let high = bitWidth >= 128 ? hi : 0
+        if name == "byteSwapped" {
+            let swapped: (lo: UInt64, hi: UInt64) = bitWidth >= 128
+                ? (high.byteSwapped, low.byteSwapped) : (low.byteSwapped >> UInt64(64 - bitWidth), 0)
+            return TargetInt(lo: swapped.lo, hi: swapped.hi, kind: kind, pointerBits: pointerBits)
+        }
+        let count: Int
+        switch name {
+        case "countOnes": count = low.nonzeroBitCount + high.nonzeroBitCount
+        case "leadingZeros": count = high != 0 ? high.leadingZeroBitCount : bitWidth - (64 - low.leadingZeroBitCount)
+        default: count = low != 0 ? low.trailingZeroBitCount : high != 0 ? 64 + high.trailingZeroBitCount : bitWidth
+        }
+        return TargetInt(signed: Int64(count), kind: .int, pointerBits: pointerBits)
+    }
+
     public static func width(of kind: PrimitiveKind, pointerBits: Int) -> Int {
         switch kind {
         case .int8, .uint8: return 8

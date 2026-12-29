@@ -187,6 +187,31 @@ extension CodeGenerator {
                 found = LLVMBuildOr(builder, found, any(bit), "")
             }
             store(boolean(found), destination, alignment(type))
+        case .saturating(let binary):
+            let name = "llvm.\(signed ? "s" : "u")\(binary == .add ? "add" : "sub").sat"
+            pieces { from, width in
+                let a = read(0, from, width), b = read(1, from, width)
+                write(intrinsic(name, [LLVMTypeOf(a)], [a, b]), from)
+            }
+        case .countOnes, .leadingZeros, .trailingZeros, .byteSwapped:
+            // Of one integer alone. A count is an `Int`, whatever it counts.
+            let a = read(0, 0, 1)
+            var made: LLVMValueRef
+            switch op {
+            case .byteSwapped: made = intrinsic("llvm.bswap", [element], [a])
+            case .countOnes: made = intrinsic("llvm.ctpop", [element], [a])
+            default:
+                // Zero has as many as the type has bits.
+                let defined = LLVMConstInt(LLVMInt1TypeInContext(context), 0, 0)!
+                made = intrinsic(op == .leadingZeros ? "llvm.ctlz" : "llvm.cttz", [element], [a, defined])
+            }
+            if op != .byteSwapped {
+                let word = scalar(type)!
+                let given = bytes, wanted = properties.size(type)
+                if given > wanted { made = LLVMBuildTrunc(builder, made, word, "") }
+                if given < wanted { made = LLVMBuildZExt(builder, made, word, "") }
+            }
+            store(made, destination, alignment(type))
         case .anyDiffers:
             var found = constant(LLVMInt1TypeInContext(context), 0)
             pieces { from, width in

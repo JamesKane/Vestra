@@ -143,7 +143,7 @@ extension Rvalue {
         case .aggregate(_, _, let parts), .lanes(_, let parts): return parts
         case .repeatElement(let a, _), .reinterpret(let a, _), .makeView(_, let a): return [a]
         case .addressOf, .volatileLoad, .loadUnaligned, .discriminant, .spanData, .length, .staticAddress, .functionAddress,
-             .makeDyn, .textOrder:
+             .makeDyn, .textOrder, .validUTF8:
             return []
         case .makeFunction(_, let environment, _):
             switch environment {

@@ -115,6 +115,9 @@ public final class TypedProgram {
     public let genericInstantiations: [GenericInstantiation]
     /// Calls whose row holds `Suspend` (§12.7).
     public let suspendingCalls: Set<SourceSpan>
+    /// The arguments the ownership checks take to be copied out (§5.6), which
+    /// code generation therefore copies. The checks fill it in.
+    public var copiedArguments: Set<SourceSpan> = []
     /// Calls at which an omitted argument suspends, with the number of written
     /// arguments evaluated after it.
     public let suspendingDefaults: [SourceSpan: Int]
