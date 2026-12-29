@@ -153,8 +153,8 @@ Building it found:
 
 - **A word the program must relocate that no `static` holds.** A `const` that is
   viewed in place (§5.4) is static data, and one holding a `StrConst` needs
-  relocating. §13.2 asks the program to relocate before reading such a `static`
-  only. Open.
+  relocating. §13.2 asked the program to relocate before reading such a `static`
+  only; it now names a `const` viewed in place too.
 - **`x86_64-uefi` takes no `probe-stack`,** which LLVM reads there as the name of
   the function to call.
 - **The fiber routines keep System V on `x86_64-uefi`** and are called by that
