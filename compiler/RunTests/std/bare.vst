@@ -1,0 +1,22 @@
+module bare
+
+// All three without an operating system: built, not run.
+// target: aarch64-freestanding
+
+import std.fmt
+import std.sync
+import std.text
+
+struct Log { var line: text.FixedText[64] }
+
+comptime func log() -> sync.Lock[Log, 1] { sync.Lock[Log, 1].make(Log(line: text.FixedText[64].empty())) }
+static LOG: sync.Lock[Log, 1] = log()
+
+@extern("C") @symbol("_start") public func start() -> Never {
+    var rank = sync.rootRank()
+    LOG.hold(&rank, { state, _ =>
+        _ = fmt.hex(&state.line, 4096)
+        _ = text.startsWith(state.line.bytes(), "0x".bytes())
+    })
+    while true {}
+}

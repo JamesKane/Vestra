@@ -398,6 +398,34 @@ def effects(vestrac: str, here: pathlib.Path, scratch: str, driver: pathlib.Path
     return []
 
 
+def standard(vestrac: str, source: pathlib.Path, scratch: str) -> list:
+    """Built as a package that depends on the toolchain's `std`: run on this machine
+    in both profiles, or only built where its header gives a target."""
+    name, text = source.stem, source.read_text()
+    target = next((l.split(":", 1)[1].strip() for l in text.splitlines() if l.startswith("// target:")), None)
+    lines = [l.split(":", 1)[1].removeprefix(" ") for l in text.splitlines() if l.startswith("// stdout:")]
+    package = pathlib.Path(scratch, f"std-{name}")
+    package.mkdir()
+    (package / source.name).write_text(text)
+    start = f'entry = "_start"\npanic = "hang"' if target else f'main = "{name}.main"\npanic = "abort"'
+    (package / "Vestra.toml").write_text(
+        f'[package]\nname = "{name}"\ntargets = ["{target or "aarch64-macos"}"]\n\n[modules]\n"{name}" = ["{source.name}"]\n\n'
+        f'[dependencies]\nstd = {{ toolchain = true }}\n\n[[image]]\nname = "{name}"\nkind = "program"\n{start}\n')
+    for flags in ([], ["--release"]):
+        binary = str(package / "out")
+        aimed = ["--target", target] if target else []
+        built = subprocess.run(
+            [vestrac, "build", "--package", str(package), *aimed, "-o", binary, *flags], capture_output=True, text=True)
+        if built.returncode != 0:
+            return [f"{' '.join(flags)} does not build\n{built.stderr}{built.stdout}"]
+        if target:
+            continue
+        ran = subprocess.run([binary], capture_output=True, text=True, timeout=20)
+        if ran.returncode != 0 or ran.stdout.splitlines() != lines:
+            return [f"{' '.join(flags)} status {ran.returncode}, output {ran.stdout.splitlines()}\n  expected {lines}"]
+    return []
+
+
 def main() -> int:
     here = pathlib.Path(__file__).resolve().parent
     vestrac = os.environ.get("VESTRAC", str(here.parent / ".build/debug/vestrac"))
@@ -407,6 +435,14 @@ def main() -> int:
     if not rosetta:
         print("x86_64: skipped, this machine cannot run it")
     with tempfile.TemporaryDirectory() as scratch:
+        for source in sorted(here.glob("std/*.vst")):
+            if wanted and source.stem not in wanted:
+                continue
+            total += 1
+            problems = standard(vestrac, source, scratch)
+            if problems:
+                failed += 1
+                print(f"std-{source.stem}: " + "\n  ".join(problems))
         for source in sorted(here.glob("*.vst")):
             if wanted and source.stem not in wanted:
                 continue

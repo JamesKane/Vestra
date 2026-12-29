@@ -1,0 +1,11 @@
+# The standard library that comes with `vestrac` (docs/13-standard-library.md).
+# It works without an operating system, and lists no `targets`: it is built for
+# those of the package that uses it.
+
+[package]
+name = "std"
+
+[modules]
+"std.fmt" = ["fmt.vst"]
+"std.sync" = ["sync.vst"]
+"std.text" = ["text.vst"]

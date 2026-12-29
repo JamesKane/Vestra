@@ -1,0 +1,69 @@
+module std.text
+
+// Bytes taken as text. Nothing here allocates, and nothing is cut without the
+// caller being told.
+forbid RawMemory, Mmio, Asm, Extern
+
+@nopanic public func equal(_ a: Span[UInt8], _ b: Span[UInt8]) -> Bool {
+    if a.count != b.count { return false }
+    for i in 0..<a.count {
+        if (a.get(i) ?? 0) != (b.get(i) ?? 0) { return false }
+    }
+    true
+}
+
+@nopanic public func startsWith(_ text: Span[UInt8], _ prefix: Span[UInt8]) -> Bool {
+    if let head = text.slice(from: 0, to: prefix.count) { return equal(head, prefix) }
+    false
+}
+
+/// The word that starts at or after `from`, as its two ends.
+@nopanic public func nextWord(_ text: Span[UInt8], from: Int, separator: UInt8 = 32) -> (Int, Int)? {
+    var start = from
+    while (text.get(start) ?? (separator &+ 1)) == separator { start = start &+ 1 }
+    if start >= text.count { return nil }
+    var end = start
+    while end < text.count && (text.get(end) ?? separator) != separator { end = end &+ 1 }
+    (start, end)
+}
+
+/// An unsigned decimal number, or `nil` for anything else or one too large.
+@nopanic public func decimal(_ text: Span[UInt8]) -> UInt? {
+    if text.count == 0 { return nil }
+    var value: UInt = 0
+    for byte in text {
+        if byte < b'0' || byte > b'9' { return nil }
+        let (tens, high) = value.multiplyingChecked(10)
+        let (sum, carry) = tens.addingChecked((byte &- b'0').toWrapping[UInt]())
+        if high || carry { return nil }
+        value = sum
+    }
+    value
+}
+
+/// Text of at most `N` bytes, held by value.
+public struct FixedText[const N: Int] where N > 0 {
+    private var data: [N]UInt8
+    private var used: Int
+
+    public comptime static func empty() -> FixedText[N] { FixedText[N](data: [0; N], used: 0) }
+
+    /// `false` when it is full: nothing is cut without the caller knowing.
+    public inout func push(_ byte: UInt8) -> Bool {
+        if self.used >= N { return false }
+        self.data[self.used] = byte
+        self.used += 1
+        true
+    }
+
+    /// All of `bytes`, or none of it.
+    public inout func append(_ bytes: Span[UInt8]) -> Bool {
+        if bytes.count > N - self.used { return false }
+        for byte in bytes { _ = self.push(byte) }
+        true
+    }
+
+    public func bytes() -> Span[UInt8] { self.data.span().slice(from: 0, to: self.used)! }
+    public func count() -> Int { self.used }
+    public inout func clear() { self.used = 0 }
+}

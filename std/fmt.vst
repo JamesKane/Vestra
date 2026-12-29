@@ -1,0 +1,38 @@
+module std.fmt
+
+// Numbers as text, written into a buffer of the caller's. Nothing here sends it
+// anywhere.
+forbid RawMemory, Mmio, Asm, Extern
+
+import std.text
+
+/// Appends a number in decimal, or nothing where it does not fit.
+public func decimal[const N: Int](_ out: inout text.FixedText[N], _ value: UInt) -> Bool where N > 0 {
+    var digits: [20]UInt8 = [0; 20]
+    var at = 20
+    var rest = value
+    while true {
+        at -= 1
+        digits[at] = b'0' &+ (rest % 10).toWrapping[UInt8]()
+        rest /= 10
+        if rest == 0 { break }
+    }
+    out.append(digits.span().slice(from: at, to: 20)!)
+}
+
+/// Appends a number as `0x` and its hexadecimal digits.
+public func hex[const N: Int](_ out: inout text.FixedText[N], _ value: UInt) -> Bool where N > 0 {
+    var digits: [18]UInt8 = [0; 18]
+    var at = 18
+    var rest = value
+    while true {
+        at -= 1
+        let d = (rest % 16).toWrapping[UInt8]()
+        digits[at] = if d < 10 { b'0' &+ d } else { b'a' &+ (d &- 10) }
+        rest /= 16
+        if rest == 0 { break }
+    }
+    digits[at - 1] = b'x'
+    digits[at - 2] = b'0'
+    out.append(digits.span().slice(from: at - 2, to: 18)!)
+}

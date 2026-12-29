@@ -123,6 +123,9 @@ def check():
             return p.returncode == 0, p.stdout + p.stderr
         for r in rows():
             libs = effects if r["file"].startswith("effects/") else model
+            # A case that imports the standard library is given its files.
+            for name in re.findall(r"^import std\.(\w+)", (ROOT / r["file"]).read_text(), re.M):
+                libs = libs + ["--lib", str(ROOT.parent / "std" / f"{name}.vst")]
             got = judge(r["kind"], r["diagnostic"], (ROOT / r["file"]).read_text(),
                         lambda src, libs=libs: compile_(src, libs))
             mark = "" if got == r["expect"] else f"   (predicted {r['expect']})"

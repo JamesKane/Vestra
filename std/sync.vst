@@ -1,0 +1,44 @@
+module std.sync
+
+// A lock whose rank the compiler checks: it is taken only while every lock held
+// has a lower one. Two things rest on review. It does not mask interrupts, so a
+// lock that a handler takes needs them masked where it is held. `rootRank` is
+// public, so whoever calls it says that nothing is held there.
+forbid Mmio, Asm, Extern
+
+/// Says that this core holds no lock of rank `Cur` or higher.
+public unique struct Rank[const Cur: Int] {
+    private let marker: UInt8
+}
+
+/// For the entry of a core or of a handler only, and for review.
+@nopanic public func rootRank() -> Rank[0] { Rank[0](marker: 0) }
+
+/// A ticket lock taken in the order of its rank. It does not mask interrupts.
+public unique struct Lock[T: Escapable, const R: Int] where R > 0 {
+    private let next: Atomic[UInt32]
+    private let owner: Atomic[UInt32]
+    private let cell: RawCell[T]
+
+    public comptime static func make(_ value: sink T) -> Lock[T, R] {
+        Lock[T, R](next: Atomic(0), owner: Atomic(0), cell: RawCell(value))
+    }
+
+    public func hold[const Held: Int, Out: Escapable](
+        _ rank: inout Rank[Held],
+        _ body: sink nonescaping linear (inout T, inout Rank[R]) -> Out
+    ) -> Out where R > Held {
+        let mine = self.next.fetchAdd(1, order: .relaxed)
+        while self.owner.load(order: .acquire) != mine {}
+        defer { self.owner.store(mine &+ 1, order: .release) }
+        var inner = Rank[R](marker: 0)
+        // Safety: only the holder of ticket `mine` is here until `owner` moves on.
+        with RawMemory {
+            var data = MutSpan.raw(self.cell.ptr(), count: 1)
+            body(&data[0], &inner)
+        }
+    }
+}
+
+// Safety: `cell` is reached only between taking a ticket and passing it on.
+@asserted extension[T: Sendable & Escapable, const R: Int] Lock[T, R]: Shareable where R > 0 {}

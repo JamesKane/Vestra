@@ -23,6 +23,8 @@ struct Image {
 struct Dependency {
     var name: String
     var path: String?
+    /// Comes with the compiler.
+    var toolchain = false
     var features: [String] = []
     var options: [(String, String)] = []
     var span: SourceSpan
@@ -207,6 +209,7 @@ private struct ManifestReader {
                 if interface { diagnostics.error(.unimplemented, "a dependency given by an `interface` file is not yet read by this compiler (§13.1)", at: span(offset)) }
                 if toolchain && dependency != "std" && dependency != "core" { error("the toolchain has no package `\(dependency)`", offset) }
                 var read = Dependency(name: dependency, path: path, span: span(offset))
+                read.toolchain = toolchain
                 read.features = strings(entry["features"], "`features`")
                 if let options = table(entry["options"], "`options`") {
                     for key in options.keys { if let v = string(options[key], "an option's value") { read.options.append((key, v)) } }
@@ -336,8 +339,17 @@ extension PackageGraph {
         var pending = [root.config.name]
         while let name = pending.popLast() {
             for dependency in packages[name]!.dependencies {
-                guard let path = dependency.path else { continue }
-                let at = canonical(packages[name]!.config.root + "/" + path)
+                let at: String
+                if dependency.toolchain && dependency.name == "std" {
+                    guard let folder = Toolchain.standardLibrary else {
+                        diagnostics.error(.ioError, "the toolchain's `std` is not found: set `VESTRA_STD` to its folder", at: dependency.span)
+                        continue
+                    }
+                    at = canonical(folder)
+                } else {
+                    guard let path = dependency.path else { continue }
+                    at = canonical(packages[name]!.config.root + "/" + path)
+                }
                 if let had = packages[dependency.name] {
                     if had.config.root != at {
                         diagnostics.error(.typeMismatch, "two packages are named `\(dependency.name)` (§13.2)", at: dependency.span)

@@ -1,0 +1,36 @@
+module locks
+
+// `std.sync`: two locks taken in the order of their ranks.
+// stdout: 12
+
+import std.sync
+
+struct Counter { var hits: Int }
+
+comptime func counter() -> sync.Lock[Counter, 10] { sync.Lock[Counter, 10].make(Counter(hits: 0)) }
+comptime func second() -> sync.Lock[Counter, 20] { sync.Lock[Counter, 20].make(Counter(hits: 0)) }
+static OUTER: sync.Lock[Counter, 10] = counter()
+static INNER: sync.Lock[Counter, 20] = second()
+
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func main() {
+    var rank = sync.rootRank()
+    var total = 0
+    for _ in 0..<2 {
+        total = OUTER.hold(&rank, { outer, held =>
+            outer.hits += 1
+            let inner = INNER.hold(&held, { state, _ =>
+                state.hits += 5
+                state.hits
+            })
+            outer.hits + inner
+        })
+    }
+    // Safety: `putchar` takes any value.
+    with Extern {
+        _ = putchar((48 + total / 10).to[Int32]())
+        _ = putchar((48 + total % 10).to[Int32]())
+        _ = putchar(10)
+    }
+}

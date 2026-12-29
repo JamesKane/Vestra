@@ -1,0 +1,14 @@
+// X43: a lock of the standard library is not taken while one of a higher rank is held
+module probe.locks
+
+import std.sync
+
+struct Counter { var hits: Int }
+
+func both(_ low: sync.Lock[Counter, 10], _ high: sync.Lock[Counter, 20]) {
+    var rank = sync.rootRank()
+    low.hold(&rank, { _, held => high.hold(&held, { _, _ => () }) }) // @ok
+    high.hold(&rank, { _, held => low.hold(&held, { _, _ => () }) }) // @bad
+}
+
+public func caseBody() {}

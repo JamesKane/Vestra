@@ -1,0 +1,39 @@
+module words
+
+// `std.text` and `std.fmt`.
+// stdout: n=18446744073709551615 0x0 0x1000 ab cd
+
+import std.fmt
+import std.text
+
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func main() -> Int32 {
+    if !text.equal("ab".bytes(), "ab".bytes()) || text.equal("ab".bytes(), "ac".bytes()) || text.equal("a".bytes(), "ab".bytes()) { return 1 }
+    if !text.startsWith("abc".bytes(), "ab".bytes()) || text.startsWith("a".bytes(), "ab".bytes()) || !text.startsWith("a".bytes(), "".bytes()) { return 2 }
+    if (text.decimal("123".bytes()) ?? 0) != 123 || text.decimal("".bytes()) != nil || text.decimal("1x".bytes()) != nil { return 3 }
+    if (text.decimal("18446744073709551615".bytes()) ?? 0) != UInt.max || text.decimal("18446744073709551616".bytes()) != nil { return 4 }
+    if let (from, to) = text.nextWord("  ab cd".bytes(), from: 0) { if from != 2 || to != 4 { return 5 } } else { return 6 }
+    if let (_, _) = text.nextWord("ab  ".bytes(), from: 2) { return 7 }
+
+    var small = text.FixedText[3].empty()
+    if !small.append("ab".bytes()) || small.append("cd".bytes()) || small.count() != 2 { return 8 }
+    if !small.push(b'c') || small.push(b'd') || !text.equal(small.bytes(), "abc".bytes()) { return 9 }
+    small.clear()
+    if small.count() != 0 || fmt.decimal(&small, 1234) || small.count() != 0 || !fmt.decimal(&small, 123) { return 10 }
+
+    var line = text.FixedText[64].empty()
+    _ = line.append("n=".bytes())
+    _ = fmt.decimal(&line, UInt.max)
+    _ = line.push(b' ')
+    _ = fmt.hex(&line, 0)
+    _ = line.push(b' ')
+    _ = fmt.hex(&line, 4096)
+    _ = line.append(" ab cd".bytes())
+    // Safety: `putchar` takes any value.
+    with Extern {
+        for b in line.bytes() { _ = putchar(b.to[Int32]()) }
+        _ = putchar(10)
+    }
+    0
+}
