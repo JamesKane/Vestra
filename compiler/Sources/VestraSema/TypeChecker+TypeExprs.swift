@@ -503,6 +503,9 @@ extension TypeChecker {
     /// its type, that is said (§4.1).
     func constantArgument(_ expr: ExprID, as expected: TypeID?) -> ConstArgValue? {
         if let value = evalConstExpr(expr, as: expected) { return value }
+        if case .stringLiteral(let raw) = currentAST.arena[expr].kind {
+            return .string(literalBytes(of: raw, quote: "\""))
+        }
         if let kind = constantKind(expr) ?? integerKind(expected) { checkConstantRange(expr, types.primitive(kind)) }
         return nil
     }

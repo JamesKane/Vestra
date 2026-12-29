@@ -127,11 +127,11 @@ extension FunctionBuilder {
             guard let value = floatValue(text.filter { $0 != " " }, primitive(type)) else { throw Unlowered(span: span, what: "this literal") }
             equals(.float(value, type), &self)
         case .byteCharLiteral(let text):
-            guard let byte = bytes(of: text, quote: "'").first else { throw Unlowered(span: span, what: "this literal") }
+            guard let byte = literalBytes(of: text, quote: "'").first else { throw Unlowered(span: span, what: "this literal") }
             equals(.int(UInt64(byte), type), &self)
         case .stringLiteral(let text):
             let held = scratch(type, span)
-            emit(.assign(.local(held), .use(.constant(.string(bytes(of: text, quote: "\""), type)))), span)
+            emit(.assign(.local(held), .use(.constant(.string(literalBytes(of: text, quote: "\""), type)))), span)
             try matches(place, .local(held), type, require: { require($0, &$1) }, &self, span)
         case .nilLiteral:
             try testCase(0, place, else: fail, span)

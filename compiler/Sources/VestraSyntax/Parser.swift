@@ -2571,7 +2571,13 @@ public struct Parser {
             return arena.addPattern(PatternNode(kind: .ident(text(of: tok)), span: tok.span))
 
         default:
-            diagnostics.error(.syntax, "expected pattern, found '\(text(of: current))'", at: current.span)
+            // A keyword where a name is bound, as in `let some = …`.
+            let word = text(of: current)
+            if TokenKind.keyword(for: word) != nil {
+                let (name, span) = expectIdent()
+                return arena.addPattern(PatternNode(kind: .ident(name), span: span))
+            }
+            diagnostics.error(.syntax, "expected pattern, found '\(word)'", at: current.span)
             let tok = advance()
             return arena.addPattern(PatternNode(kind: .wildcard, span: tok.span))
         }

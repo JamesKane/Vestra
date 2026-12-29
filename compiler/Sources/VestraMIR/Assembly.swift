@@ -107,7 +107,10 @@ extension MIRLowering {
         _ expr: ExprID, in file: FileID, type: TypeID, _ arguments: Arguments, _ span: SourceSpan
     ) throws -> String {
         if case .constParameter(let symbol)? = program.lowering.names[file]?[expr] {
-            if case .const(let given)? = arguments[symbol], let number = given.asInt { return String(number) }
+            if case .const(let given)? = arguments[symbol] {
+                if let number = given.asInt { return String(number) }
+                if case .string(let bytes) = given { return String(decoding: bytes, as: UTF8.self) }
+            }
             throw Unlowered(span: span, what: "this `const` parameter in `asm`")
         }
         switch evaluator.evaluateValue(expr, in: file, expected: type) {

@@ -1,0 +1,40 @@
+module conststrings
+
+// A `const` parameter of `StrConst`: read, forwarded, held by a type, and put
+// into assembly (§7.2, §12.3). A block of `with` gives an Optional its value.
+// exit: 0
+
+func length[const S: StrConst]() -> Int { S.bytes().count }
+func forwarded[const T: StrConst]() -> Int { length[T]() }
+
+struct Tag[const N: StrConst] {
+    let v: Int
+    func length() -> Int { forwarded[N]() }
+}
+
+func instruction[const I: StrConst]() using Asm {
+    asm(const: [i: I]) { "{i}" }
+}
+
+func returned(_ p: UInt) -> UInt8? {
+    // Safety: `p` is the address of a byte that lives.
+    return with RawMemory { Ptr[UInt8].fromAddress(p).load() }
+}
+
+func bound(_ p: UInt) -> UInt8? {
+    // Safety: as above.
+    let v: UInt8? = with RawMemory { Ptr[UInt8].fromAddress(p).load() }
+    v
+}
+
+static byte: UInt8 = 7
+
+func main() -> Int32 {
+    if length["ab"]() != 2 || length["\u{63}"]() != 1 { return 1 }
+    if Tag["def"](v: 1).length() != 3 { return 2 }
+    // Safety: it does nothing.
+    with Asm { instruction["nop"]() }
+    let at = addr(byte).address
+    if (returned(at) ?? 0) != 7 || (bound(at) ?? 0) != 7 { return 3 }
+    return 0
+}

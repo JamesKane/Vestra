@@ -714,6 +714,14 @@ extension TypeChecker {
         case (.constant, .const(let value)):
             guard case .genericConstParam(_, let wanted) = symbols[param.symbol],
                   case .primitive(let primitive) = types[wanted] else { return }
+            // A string is for a `StrConst` and nothing else is.
+            switch value {
+            case .string where wanted != types.strConstType,
+                 .int where wanted == types.strConstType, .uint where wanted == types.strConstType, .bool where wanted == types.strConstType:
+                diagnostics.error(.typeMismatch, "`\(param.name)` has type `\(types.format(wanted, symbols: symbols))`, which does not hold this value (§7.2)", at: span)
+                return
+            default: break
+            }
             let fits: Bool
             switch value {
             case .bool: fits = primitive == .bool

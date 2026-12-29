@@ -1,0 +1,78 @@
+import Foundation
+import Testing
+@testable import VestraDriver
+
+/// What the kernel pilot of 2026-12-28 found.
+@Suite("Kernel pilot findings")
+struct KernelFindingsTests {
+    private func package(_ files: [String: String]) throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("vestra-pilot-\(UUID().uuidString)")
+        for (name, content) in files {
+            let url = root.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try content.write(to: url, atomically: true, encoding: .utf8)
+        }
+        return root
+    }
+
+    @Test("A definition is linked where a dependency declares the same symbol")
+    func symbolDeclaredByADependency() throws {
+        let root = try package([
+            "lib/Vestra.toml": """
+            [package]
+            name = "rt"
+            targets = ["aarch64-freestanding"]
+            [modules]
+            "rt" = ["rt.vst"]
+            """,
+            "lib/rt.vst": """
+            module rt
+            @extern("C") func app_main()
+            @extern("C") @symbol("_start") public func start() -> Never {
+                // Safety: the program defines it.
+                with Extern { app_main() }
+                while true {}
+            }
+            @panic_handler @nopanic func onPanic(_ f: StrConst, _ l: UInt32) -> Never { while true {} }
+            """,
+            "app/Vestra.toml": """
+            [package]
+            name = "app"
+            targets = ["aarch64-freestanding"]
+            [modules]
+            "app" = ["main.vst"]
+            [dependencies]
+            rt = { path = "../lib" }
+            [[image]]
+            name = "app"
+            kind = "program"
+            entry = "_start"
+            """,
+            "app/main.vst": """
+            module app
+            import rt
+            @extern("C") @symbol("app_main") public func appMain() {}
+            """,
+        ])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let status = Driver.run(arguments: [
+            "build", "--package", root.appendingPathComponent("app").path, "--target", "aarch64-freestanding",
+            "-o", root.appendingPathComponent("out.elf").path,
+        ])
+        #expect(status == 0)
+    }
+
+    @Test("A constant argument of another kind is refused")
+    func constantArgumentKinds() throws {
+        for call in ["g[3]()", "f[\"x\"]()"] {
+            let root = try package(["a.vst": """
+            module a
+            func f[const N: Int]() {}
+            func g[const S: StrConst]() {}
+            func h() { \(call) }
+            """])
+            defer { try? FileManager.default.removeItem(at: root) }
+            #expect(Driver.run(arguments: ["check", root.appendingPathComponent("a.vst").path]) == 1, "\(call)")
+        }
+    }
+}

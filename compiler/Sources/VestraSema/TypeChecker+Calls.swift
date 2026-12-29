@@ -217,7 +217,12 @@ extension TypeChecker {
             signature = inner
         }
         guard case .function(let calleeTraits, _, _, _, var fnParams, let fnCaps, let fnThrowsTy, let retTy) = types[callableSignature(signature)] else {
-            diagnostics.error(.typeMismatch, "cannot call value of type `\(types.format(calleeTy, symbols: symbols))`", at: span)
+            if case .module(let mod) = types[calleeTy] {
+                let name = symbols.modules[Int(mod.rawValue)].fullName
+                diagnostics.error(.typeMismatch, "`\(name)` is a module here and cannot be called: a submodule hides a function of the same name", at: span)
+            } else {
+                diagnostics.error(.typeMismatch, "cannot call value of type `\(types.format(calleeTy, symbols: symbols))`", at: span)
+            }
             return types.errorType
         }
         if calleeTraits.contains(.interrupt) {

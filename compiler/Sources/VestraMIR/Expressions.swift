@@ -149,9 +149,9 @@ extension FunctionBuilder {
         let node = ast.arena[expr]
         let type = type(of: expr)
         if let value = program.constantNames[file]?[expr] { return .int(UInt64(bitPattern: value), type) }
-        if case .constParameter(let param)? = program.lowering.names[file]?[expr], case .const(let value)? = arguments[param],
-           let number = value.asInt {
-            return .int(UInt64(bitPattern: Int64(number)), type)
+        if case .constParameter(let param)? = program.lowering.names[file]?[expr], case .const(let value)? = arguments[param] {
+            if let number = value.asInt { return .int(UInt64(bitPattern: Int64(number)), type) }
+            if case .string(let bytes) = value { return .string(bytes, type) }
         }
         switch node.kind {
         case .intLiteral(let text):
@@ -162,7 +162,7 @@ extension FunctionBuilder {
             guard let value = integer(text) else { throw Unlowered(span: node.span, what: "integers of more than 64 bits") }
             return .int(value, type)
         case .byteCharLiteral(let text):
-            guard let byte = bytes(of: text, quote: "'").first else { throw Unlowered(span: node.span, what: "this literal") }
+            guard let byte = literalBytes(of: text, quote: "'").first else { throw Unlowered(span: node.span, what: "this literal") }
             return .int(UInt64(byte), type)
         case .floatLiteral(let text):
             guard let value = floatValue(text, primitive(type)) else { throw Unlowered(span: node.span, what: "this literal") }
@@ -172,9 +172,9 @@ extension FunctionBuilder {
         case .unitLiteral:
             return .unit
         case .stringLiteral(let text):
-            return .string(bytes(of: text, quote: "\""), type)
+            return .string(literalBytes(of: text, quote: "\""), type)
         case .byteStringLiteral(let text):
-            return .string(bytes(of: text, quote: "\""), type)
+            return .string(literalBytes(of: text, quote: "\""), type)
         case .unary(.negate, let inner):
             switch try constant(inner) {
             case .int(let v, _)? where types.isInteger(type): return .int(0 &- v, type)
@@ -204,39 +204,6 @@ extension FunctionBuilder {
         return UInt64(digits)
     }
 
-    /// The bytes of a literal as written, with its escapes.
-    func bytes(of text: String, quote: Character) -> [UInt8] {
-        var body = Substring(text)
-        if body.first == "b" { body = body.dropFirst() }
-        if body.first == quote { body = body.dropFirst() }
-        if body.last == quote { body = body.dropLast() }
-        var out: [UInt8] = []
-        var rest = body.utf8[...]
-        while let byte = rest.popFirst() {
-            guard byte == UInt8(ascii: "\\"), let next = rest.popFirst() else { out.append(byte); continue }
-            switch next {
-            case UInt8(ascii: "n"): out.append(10)
-            case UInt8(ascii: "t"): out.append(9)
-            case UInt8(ascii: "r"): out.append(13)
-            case UInt8(ascii: "0"): out.append(0)
-            case UInt8(ascii: "x"):
-                let hex = String(decoding: rest.prefix(2), as: UTF8.self)
-                rest = rest.dropFirst(2)
-                out.append(UInt8(hex, radix: 16) ?? 0)
-            case UInt8(ascii: "u"):
-                let hex = rest.dropFirst().prefix { $0 != UInt8(ascii: "}") }
-                rest = rest.dropFirst(hex.count + 2)
-                let scalar = UInt32(String(decoding: hex, as: UTF8.self), radix: 16).flatMap(Unicode.Scalar.init)
-                // A byte literal holds the one byte; a string holds the UTF-8.
-                if let scalar {
-                    if quote == "'" { out.append(UInt8(truncatingIfNeeded: scalar.value)) }
-                    else { out += Array(String(Character(scalar)).utf8) }
-                }
-            default: out.append(next)
-            }
-        }
-        return out
-    }
 
     /// A value to compute with, taken now: what follows cannot change it.
     mutating func operand(_ expr: ExprID) throws -> Operand {
@@ -268,6 +235,11 @@ extension FunctionBuilder {
     // MARK: - Expressions
 
     mutating func lower(_ expr: ExprID, into destination: MIRPlace?) throws {
+        // A `with` block's value is made into what is wanted where the block ends;
+        // doing it again around the block would do it twice.
+        if case .statement(let id) = ast.arena[expr].kind, case .with = ast.arena.stmts[Int(id.rawValue)].kind {
+            return try lowerUnwrapped(expr, into: destination)
+        }
         if let destination, let first = program.lowering.conversions[file]?[expr]?.steps.first,
            first == .functionValue || first == .formDyn {
             try lowerConverted(expr, first, into: destination)

@@ -32,6 +32,8 @@ public final class CodeGenerator {
 
     var functions: [LLVMValueRef] = []
     var functionTypes: [LLVMTypeRef] = []
+    /// The names declared so far with no body.
+    var foreignDeclarations: Set<String> = []
     var strings: [[UInt8]: LLVMValueRef] = [:]
     var statics: [LLVMValueRef] = []
     var tables: [LLVMValueRef] = []
@@ -437,8 +439,21 @@ public final class CodeGenerator {
             functionTypes.append(made.type)
             return
         }
-        if LLVMGetNamedFunction(module.module, name) != nil { name += ".\(functions.count)" }
+        // The definition of what was declared foreign before it takes its place:
+        // beside it, it would be given another name and the declaration be left
+        // for the linker to find.
+        let declared = f.blocks.isEmpty || !foreignDeclarations.contains(name) ? nil : LLVMGetNamedFunction(module.module, name)
+        if declared == nil && LLVMGetNamedFunction(module.module, name) != nil { name += ".\(functions.count)" }
         let function = LLVMAddFunction(module.module, name, made.type)!
+        if let declared {
+            functions = functions.map { $0 == declared ? function : $0 }
+            LLVMReplaceAllUsesWith(declared, function)
+            LLVMDeleteFunction(declared)
+            LLVMSetValueName2(function, name, name.utf8.count)
+            foreignDeclarations.remove(name)
+        } else if f.blocks.isEmpty {
+            foreignDeclarations.insert(name)
+        }
         functions.append(function)
         functionTypes.append(made.type)
         if f.returnsNever { attribute(function, functionIndex, "noreturn") }

@@ -3114,6 +3114,8 @@ public final class ComptimeEvaluator {
             var element = program.types.intType
             if case .array(let held, _) = program.types[expectedType] { element = held }
             return .array(elementType: element, elements: values.map { constArgToValue($0, expectedType: element) })
+        case .string(let bytes):
+            return .string(String(decoding: bytes, as: UTF8.self))
         case .param, .op, .unevaluated:
             return .unit
         }
@@ -3265,6 +3267,7 @@ public final class ComptimeEvaluator {
             case .bool(let b): return "\(b)"
             case .param(let s): return program.symbols.name(of: s)
             case .unevaluated(let s): return s
+            case .string: return c.description
             case .list, .op: return c.description
             }
         }

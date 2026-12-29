@@ -86,6 +86,8 @@ public indirect enum ConstArgValue: Hashable, Sendable, CustomStringConvertible 
     case param(SymbolID)
     case list([ConstArgValue])
     case unevaluated(String)
+    /// The bytes of a `StrConst` argument.
+    case string([UInt8])
     /// Arithmetic over `const` parameters, worked out once they are fixed (§7.2).
     case op(String, PrimitiveKind, [ConstArgValue])
 
@@ -163,6 +165,7 @@ public indirect enum ConstArgValue: Hashable, Sendable, CustomStringConvertible 
         case .op(let op, _, let operands):
             return operands.count == 1 ? "-\(operands[0])" : "(\(operands.map(\.description).joined(separator: " \(op) ")))"
         case .unevaluated(let s): return s
+        case .string(let bytes): return "\"\(String(decoding: bytes, as: UTF8.self))\""
         case .list(let values): return "[\(values.map(\.description).joined(separator: ", "))]"
         }
     }
@@ -570,7 +573,7 @@ public final class TypeTable {
         case .intLiteral: return "{integer}"
         case .floatLiteral: return "{float}"
         case .metatype(let inner): return "Type<\(format(inner, symbols: symbols))>"
-        case .module(let mod): return "module#\(mod.rawValue)"
+        case .module(let mod): return "module \(symbols.modules[Int(mod.rawValue)].fullName)"
         }
     }
 }
