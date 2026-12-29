@@ -119,7 +119,7 @@ struct ManifestCheck {
     func checkNames(into diagnostics: DiagnosticEngine) {
         for ast in asts {
             let package = graph.packages[packageOfFile[ast.fileID]!]!.config
-            let known: Set<String> = Set(["macos", "linux", "windows", "freestanding"]
+            let known: Set<String> = Set(["macos", "linux", "windows", "freestanding", "uefi"]
                 + graph.packages[packageOfFile[ast.fileID]!]!.targets.compactMap { graph.targets[$0]?.osName })
             for node in ast.arena.exprs {
                 if case .binary(let op, let lhs, let rhs) = node.kind, op == .eq || op == .neq {
@@ -273,6 +273,23 @@ struct ManifestCheck {
             }) {
                 error("no package linked into a `c-library` declares a `@thread_local`, since it may be loaded when threads run already (§13)")
             }
+            if graph.targets[target]!.isUEFI && image.kind == "program" {
+                checkUEFI(image, program, error, into: diagnostics)
+            }
+            if image.pie {
+                if graph.targets[target]!.isUEFI { error("`pie` is not for a `uefi` target, whose images the firmware relocates (§13.2)") }
+                if image.entry == nil || image.kind != "program" || hosted { error("`pie` is for an image with an `entry` (§13.2)") }
+                if graph.targets[target]!.pointerBits != 64 { error("`pie` needs a 64-bit target (§13.2)") }
+                for symbol in program.symbols.symbols {
+                    switch symbol {
+                    case .func(let f) where f.isForeign && f.attributes.contains { $0.name == "weak" }:
+                        diagnostics.error(.typeMismatch, "`\(f.name)` is `@weak`: whether it is there could not be known in a `pie` image (§13.2)", at: f.span)
+                    case .staticVar(let s) where s.isExtern && s.isWeak:
+                        diagnostics.error(.typeMismatch, "`\(s.name)` is `@weak`: whether it is there could not be known in a `pie` image (§13.2)", at: s.span)
+                    default: break
+                    }
+                }
+            }
             guard image.kind != "library" else { continue }
             let total = handlers + (image.panic == nil ? 0 : 1)
             if total != 1 {
@@ -288,6 +305,44 @@ struct ManifestCheck {
                 continue
             }
             checkMain(main, program, error)
+        }
+    }
+
+    /// What the first argument of an attribute says, if it is a string.
+    private func written(_ attribute: Attribute, in file: FileID) -> String? {
+        guard let argument = attribute.args.first, let ast = asts.first(where: { $0.fileID == file }),
+              case .stringLiteral(let text) = ast.arena[argument.expr].kind else { return nil }
+        return text.trimmingCharacters(in: ["\""])
+    }
+
+    /// What a UEFI application is (§13.2).
+    private func checkUEFI(
+        _ image: Image, _ program: TypedProgram, _ error: (String) -> Void, into diagnostics: DiagnosticEngine
+    ) {
+        if image.linkerScript != nil { error("a `uefi` target takes no `linker-script` (§13.2)") }
+        for symbol in program.symbols.symbols {
+            switch symbol {
+            case .func(let f):
+                guard f.name == image.entry, let external = f.attributes.first(where: { $0.name == "extern" }) else { continue }
+                let pointers = f.params.count == 2 && f.params.allSatisfy {
+                    if case .nominal(let sym, _) = program.types[$0.type] {
+                        return sym == program.symbols.ptrSym || sym == program.symbols.mutPtrSym
+                    }
+                    return false
+                }
+                let status: Bool = if case .primitive(.uint) = program.types[f.returnType] { true } else { false }
+                if written(external, in: f.declFileID) != "efiapi" || !pointers || !status {
+                    diagnostics.error(
+                        .typeMismatch,
+                        "the entry of a UEFI application is `@extern(\"efiapi\")`, takes two pointers and returns a `UInt` (§13.2)",
+                        at: f.span)
+                }
+            case .staticVar(let s):
+                if s.isThreadLocal {
+                    diagnostics.error(.typeMismatch, "a `uefi` target has no thread-local storage (§13.2)", at: s.span)
+                }
+            default: break
+            }
         }
     }
 

@@ -20,9 +20,10 @@ public enum RuntimeSymbols {
     /// naming it, or `nil` for a target that it does not build for.
     public static func list(for target: TargetConfig, noFloat: Bool) -> [String]? {
         guard ["aarch64", "x86_64", "riscv64"].contains(target.archName), target.osName != "windows" else { return nil }
-        if noFloat { return memory + integers }
+        let probe = target.isUEFI && target.archName == "x86_64" ? ["__chkstk"] : []
+        if noFloat { return memory + integers + probe }
         // The baseline `x86_64` has no instruction for `mulAdd` (§11).
-        return memory + integers + floats + (target.archName == "x86_64" ? fused : [])
+        return memory + integers + floats + (target.archName == "x86_64" ? fused : []) + probe
     }
 }
 
@@ -33,6 +34,7 @@ extension CodeGenerator {
         var text = Self.integerHelpers
         if !noFloat { text += Self.floatHelpers }
         if !noFloat && target.archName == "x86_64" { text += Self.fusedHelpers }
+        if target.isUEFI && target.archName == "x86_64" { text += Self.stackProbe }
         let buffer = text.withCString {
             LLVMCreateMemoryBufferWithMemoryRangeCopy($0, strlen($0), "runtime")
         }
@@ -58,6 +60,16 @@ extension CodeGenerator {
             throw LLVMBackendError.emissionFailed("the runtime helpers do not link")
         }
     }
+
+    /// Touches each page of a frame of `rax` bytes, top down, and changes no
+    /// register but the flags (§13).
+    private static let stackProbe = #"""
+        define weak void @__chkstk() naked nounwind {
+          call void asm sideeffect "pushq %rcx\0Apushq %rax\0Aleaq 24(%rsp), %rcx\0A1:\0Acmpq $$4096, %rax\0Ajbe 2f\0Asubq $$4096, %rcx\0Atestq %rcx, (%rcx)\0Asubq $$4096, %rax\0Ajmp 1b\0A2:\0Asubq %rax, %rcx\0Atestq %rcx, (%rcx)\0Apopq %rax\0Apopq %rcx\0Aretq", ""()
+          unreachable
+        }
+
+    """#
 
     /// One bit of the quotient at a time: nothing here is itself a call of a
     /// helper. The divisor is not zero, which is checked before (§4.1).

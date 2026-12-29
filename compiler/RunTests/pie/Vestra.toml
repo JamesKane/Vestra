@@ -1,0 +1,12 @@
+[package]
+name = "pie"
+targets = ["aarch64-freestanding", "riscv64-freestanding"]
+
+[modules]
+"pie" = ["pie.vst"]
+
+[[image]]
+name = "pie"
+kind = "program"
+entry = "_start"
+pie = true

@@ -60,6 +60,8 @@ public final class CodeGenerator {
     public internal(set) var summaries: [InstanceID: FiberSummary] = [:]
     /// The functions whose need the object loads.
     public internal(set) var needRequests: Set<NeedSymbol> = []
+    /// The image can be loaded at any address (§13.2).
+    public var positionIndependent = false
 
     public func size(_ type: TypeID) -> Int { properties.size(type) }
 
@@ -211,9 +213,13 @@ public final class CodeGenerator {
     /// that is not aligned faults.
     public var targetFeatures: String {
         // No Vestra code may use a register that a switch does not then save.
+        // UEFI leaves `x18` to the platform, and promises no unaligned access.
+        let uefi = target.isUEFI && target.archName == "aarch64" ? "+strict-align,+reserve-x18" : ""
         if noFloat && target.archName == "aarch64" {
+            if target.isUEFI { return uefi + ",-fp-armv8,-neon" }
             return (target.triple.hasPrefix("aarch64-unknown-none") ? "+strict-align,+el3," : "") + "-fp-armv8,-neon"
         }
+        if !uefi.isEmpty { return uefi }
         // Without a system the program may be the one that calls the monitor:
         // `el3` is what lets `smc` be assembled. It changes no code.
         if target.triple.hasPrefix("aarch64-unknown-none") { return "+strict-align,+el3" }
@@ -289,6 +295,7 @@ public final class CodeGenerator {
             try defineArithmeticHelpers()
         }
         if optimizing { keepSuspending() }
+        if positionIndependent { reachWithoutAddresses() }
         try module.verify()
         try checkAccesses()
     }
@@ -375,7 +382,7 @@ public final class CodeGenerator {
 
     /// Without a system, an interrupt is pushed just below the stack pointer of
     /// `x86_64`, where the red zone would be.
-    var redZoneForbidden: Bool { target.triple.hasPrefix("x86_64") && target.triple.contains("-none-") }
+    var redZoneForbidden: Bool { target.triple.hasPrefix("x86_64") && target.isBare }
 
     /// What every function defined here carries.
     func decorate(_ function: LLVMValueRef, suspending: Bool = false) {
@@ -393,8 +400,12 @@ public final class CodeGenerator {
             // Frames are touched in order, in steps below the guard size (§9.1),
             // which the target fixes.
             let guardSize = target.triple.contains("apple") ? 16384 : 4096
-            attribute(function, functionIndex, "probe-stack", "inline-asm")
-            attribute(function, functionIndex, "stack-probe-size", String(guardSize / 2))
+            // On `x86_64` UEFI a large frame calls `__chkstk`, as LLVM has it
+            // there, and `probe-stack` would name the function to call.
+            if !(target.isUEFI && target.archName == "x86_64") {
+                attribute(function, functionIndex, "probe-stack", "inline-asm")
+                attribute(function, functionIndex, "stack-probe-size", String(guardSize / 2))
+            }
             if redZoneForbidden { attribute(function, functionIndex, "noredzone") }
         }
         if optimizing {
@@ -403,24 +414,58 @@ public final class CodeGenerator {
             // across a switch.
             if suspending {
                 attribute(function, functionIndex, "optnone")
-            } else if forSize && !target.triple.contains("-none-") {
+            } else if forSize && !target.isBare {
                 // Without a system it makes a float remainder a call of
                 // `trunc`, which is not there.
                 attribute(function, functionIndex, "optsize")
             }
             // Without a system, no loop or comparison becomes a call of a
             // library routine that is not there.
-            if target.triple.contains("-none-") || noFloat { attribute(function, functionIndex, "no-builtins", "") }
+            if target.isBare || noFloat { attribute(function, functionIndex, "no-builtins", "") }
         }
         if noFloat { attribute(function, functionIndex, "noimplicitfloat") }
         if !targetFeatures.isEmpty { attribute(function, functionIndex, "target-features", targetFeatures) }
     }
 
+    /// What a `pie` image reaches, it reaches from where the code is: no entry
+    /// of a global offset table, no table of addresses for a `match`, and no
+    /// thread-local offset that a loader writes (§13.2).
+    private func reachWithoutAddresses() {
+        for (name, level) in [("PIC Level", 2), ("PIE Level", 2)] {
+            LLVMAddModuleFlag(
+                module.module, LLVMModuleFlagBehaviorError, name, name.utf8.count,
+                LLVMValueAsMetadata(constant(intType(32), UInt64(level))))
+        }
+        var function = LLVMGetFirstFunction(module.module)
+        while let one = function {
+            if LLVMIsDeclaration(one) != 0 {
+                if LLVMGetIntrinsicID(one) == 0 { LLVMSetVisibility(one, LLVMHiddenVisibility) }
+            } else {
+                attribute(one, functionIndex, "no-jump-tables", "true")
+            }
+            function = LLVMGetNextFunction(one)
+        }
+        var global = LLVMGetFirstGlobal(module.module)
+        while let one = global {
+            if LLVMIsDeclaration(one) != 0 { LLVMSetVisibility(one, LLVMHiddenVisibility) }
+            if LLVMIsThreadLocal(one) != 0 { LLVMSetThreadLocalMode(one, LLVMLocalExecTLSModel) }
+            global = LLVMGetNextGlobal(one)
+        }
+    }
+
     func define(_ table: MIRWitnessTable) -> LLVMValueRef {
-        var values: [LLVMValueRef?] = table.methods.map { functions[$0] }
-        let type = LLVMArrayType2(pointerType, UInt64(values.count))
+        // In a `pie` image each entry is how far the method is from its table:
+        // an address would have to be relocated (§13.2).
+        let entry = positionIndependent ? intType(32) : pointerType
+        let type = LLVMArrayType2(entry, UInt64(table.methods.count))
         let made = LLVMAddGlobal(module.module, type, table.symbolName)!
-        LLVMSetInitializer(made, LLVMConstArray2(pointerType, &values, UInt64(values.count)))
+        var values: [LLVMValueRef?] = table.methods.map { method in
+            guard positionIndependent else { return functions[method] }
+            let distance = LLVMConstSub(
+                LLVMConstPtrToInt(functions[method], intType(64)), LLVMConstPtrToInt(made, intType(64)))
+            return LLVMConstTrunc(distance, intType(32))
+        }
+        LLVMSetInitializer(made, LLVMConstArray2(entry, &values, UInt64(values.count)))
         LLVMSetGlobalConstant(made, 1)
         LLVMSetLinkage(made, LLVMInternalLinkage)
         return made
@@ -1714,8 +1759,14 @@ public final class CodeGenerator {
             store(address(of: place, frame).0, destination, pointerBytes)
             store(tables[table], gep(destination, pointerBytes), pointerBytes)
         case .tableSlot(let table, let index):
-            let slot = gep(load(pointerType, location(table, frame), pointerBytes), index * pointerBytes)
-            store(load(pointerType, slot, pointerBytes), destination, pointerBytes)
+            let start = load(pointerType, location(table, frame), pointerBytes)
+            guard positionIndependent else {
+                store(load(pointerType, gep(start, index * pointerBytes), pointerBytes), destination, pointerBytes)
+                break
+            }
+            let distance = LLVMBuildSExt(builder, load(intType(32), gep(start, index * 4), 4), intType(64), "")
+            var offsets: [LLVMValueRef?] = [distance]
+            store(LLVMBuildGEP2(builder, byteType, start, &offsets, 1, ""), destination, pointerBytes)
         case .validUTF8(let view):
             validUTF8(address(of: view, frame).0, frame, into: destination)
         case .textOrder(let a, let b):

@@ -32,6 +32,7 @@ struct Build {
         var entry: String? = nil
         var objects: [String] = []
         var linkerScript: String? = nil
+        var positionIndependent = false
         /// `[build] nofp`.
         var noFloat = false
         /// The `stack-factor` of the profile (§12.7).
@@ -77,6 +78,15 @@ struct Build {
         let lowering = MIRLowering(program: plan.typed, diagnostics: diagnostics)
         var program = lowering.lower(files: plan.files, main: plan.main)
         if diagnostics.hasErrors { return report(1) }
+        if plan.target.isUEFI {
+            // What COFF has in an image (§13.2).
+            let sections = program.functions.compactMap(\.section) + program.statics.compactMap(\.section)
+            for name in sections where name.prefix(while: { $0 != "$" }).utf8.count > 8 {
+                diagnostics.error(
+                    .typeMismatch, "the section `\(name)`: a `uefi` image has names of at most 8 bytes before any `$` (§13.2)")
+                return report(1)
+            }
+        }
         let properties = lowering.properties
         let violations = MIRVerifier(properties: properties).verify(program)
         if !violations.isEmpty {
@@ -104,6 +114,11 @@ struct Build {
             try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
             let links = plan.main == nil && !options.emitObject
             generator.noFloat = plan.noFloat
+            generator.positionIndependent = plan.positionIndependent
+            if options.listsRelocations && !plan.positionIndependent {
+                fputs("error[cli]: `--relocations` lists the records of a `pie` image\n", stderr)
+                return 2
+            }
             let (passes, codeGen) = optimization(plan)
             generator.optimizing = passes != nil
             generator.forSize = forSize(plan)
@@ -113,7 +128,7 @@ struct Build {
             let frames = FrameSizes()
             try module.emitObject(
                 to: object, targetTriple: plan.target.triple, cpu: plan.target.cpu ?? "generic", features: generator.targetFeatures,
-                optLevel: codeGen, passes: passes, refine: passes == nil ? [] : generator.summaries.values.map(\.symbol), frames: generator.summaries.isEmpty && !reportsStack ? nil : frames,
+                optLevel: codeGen, positionIndependent: plan.positionIndependent, passes: passes, refine: passes == nil ? [] : generator.summaries.values.map(\.symbol), frames: generator.summaries.isEmpty && !reportsStack ? nil : frames,
                 inspect: generator.summaries.isEmpty ? nil : generator.checkSuspending,
                 assembly: options.emitAssembly ? "\(options.output ?? plan.name).s" : nil,
                 bitcode: options.emitBitcode ? "\(options.output ?? plan.name).bc" : nil)
@@ -136,6 +151,10 @@ struct Build {
                     try FileManager.default.copyItem(atPath: object, toPath: output)
                     return report(0)
                 }
+                if plan.target.isUEFI {
+                    fputs("error[cli]: this program needs more than one object, which `--emit-object` cannot join for a `uefi` target\n", stderr)
+                    return 2
+                }
                 let linker = plan.target.triple.contains("apple")
                     ? ["ld", "-r", "-arch", plan.target.triple.hasPrefix("arm64") ? "arm64" : "x86_64"]
                     : ["ld.lld", "-r"]
@@ -146,11 +165,52 @@ struct Build {
                     fputs("error[cli]: the image has no `entry`\n", stderr)
                     return 1
                 }
+                if plan.target.isUEFI {
+                    let output = options.output ?? "\(plan.name).efi"
+                    // `/Brepro`: the same program is the same bytes.
+                    let linked = try spawn(
+                        "/usr/bin/env",
+                        ["lld-link", "/subsystem:efi_application", "/entry:\(entry)", "/nodefaultlib", "/Brepro",
+                         "/out:\(output)"] + objects + plan.objects)
+                    if linked != 0 { return report(1) }
+                    do { try PEImage.check(path: output) } catch let refused as PEImage.Refused {
+                        try? FileManager.default.removeItem(atPath: output)
+                        diagnostics.error(.typeMismatch, "image `\(plan.name)`: \(refused.message) (§13.2)")
+                        return report(1)
+                    }
+                    return report(0)
+                }
                 // A missing entry symbol is a warning to the linker.
-                var arguments = ["ld.lld", "--fatal-warnings", "-e", entry, "-o", options.output ?? plan.name]
-                if let script = plan.linkerScript { arguments += ["-T", script] }
+                let output = options.output ?? (options.listsRelocations ? scratch.appendingPathComponent(plan.name).path : plan.name)
+                var arguments = ["ld.lld", "--fatal-warnings", "-e", entry, "-o", output]
+                var script = plan.linkerScript
+                if plan.positionIndependent {
+                    // A reference that would need the loader to write to the
+                    // code is an error to the linker, as it stands.
+                    arguments += ["-pie", "--no-dynamic-linker", "-z", "text", "--pack-dyn-relocs=none"]
+                    if script == nil {
+                        let made = scratch.appendingPathComponent("pie.ld")
+                        try PIEImage.script.write(to: made, atomically: true, encoding: .utf8)
+                        script = made.path
+                    }
+                }
+                if let script { arguments += ["-T", script] }
                 let linked = try spawn("/usr/bin/env", arguments + objects + plan.objects)
-                return linked == 0 ? report(0) : 1
+                if linked != 0 { return report(1) }
+                if plan.positionIndependent {
+                    let image: PIEImage
+                    do { image = try PIEImage(path: output) } catch let refused as PIEImage.Refused {
+                        try? FileManager.default.removeItem(atPath: output)
+                        diagnostics.error(.typeMismatch, "image `\(plan.name)`: \(refused.message) (§13.2)")
+                        return report(1)
+                    }
+                    if options.listsRelocations {
+                        for record in image.records {
+                            print("0x\(String(record.offset, radix: 16)) 0x\(String(record.addend, radix: 16))")
+                        }
+                    }
+                }
+                return report(0)
             }
             let output = options.output ?? (run ? scratch.appendingPathComponent(plan.name).path : plan.name)
             var inputs = objects + plan.objects + plan.libraries.map { "-l\($0)" }
@@ -511,7 +571,7 @@ struct Build {
             return nil
         }
         let hosted = ["aarch64", "x86_64"].contains(target.archName)
-        guard target.osName == "macos" || target.osName == "freestanding" || target.osName == "linux" && hosted else {
+        guard target.osName == "macos" || target.osName == "freestanding" || target.isUEFI || target.osName == "linux" && hosted else {
             fail("programs are built for macOS, for `aarch64` and `x86_64` Linux, and without a system")
             return nil
         }
@@ -540,7 +600,8 @@ struct Build {
             typed: typed, files: asts.map(\.fileID), main: main, target: target,
             panic: image.panic.flatMap(PanicChoice.init(rawValue:)), names: names, name: image.name,
             entry: image.entry, objects: image.objects.map { graph.root.config.root + "/" + $0 },
-            linkerScript: image.linkerScript.map { graph.root.config.root + "/" + $0 }, noFloat: graph.root.noFloat,
+            linkerScript: image.linkerScript.map { graph.root.config.root + "/" + $0 },
+            positionIndependent: image.pie, noFloat: graph.root.noFloat,
             stackFactor: graph.root.stackFactors[options.build.profile] ?? 1,
             optimize: graph.root.optimize[options.build.profile], libraries: image.cLibraries)
     }

@@ -1,0 +1,21 @@
+[package]
+name = "uefi"
+targets = ["aarch64-uefi", "x86_64-uefi"]
+
+[modules]
+"uefi" = ["uefi.vst"]
+"uefi.checks" = ["checks.vst"]
+
+[[image]]
+name = "uefi-aarch64"
+kind = "program"
+targets = ["aarch64-uefi"]
+entry = "efi_main"
+objects = ["checks-aarch64.obj"]
+
+[[image]]
+name = "uefi-x86_64"
+kind = "program"
+targets = ["x86_64-uefi"]
+entry = "efi_main"
+objects = ["checks-x86_64.obj"]

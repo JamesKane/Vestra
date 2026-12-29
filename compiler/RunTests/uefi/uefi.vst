@@ -1,0 +1,185 @@
+module uefi
+
+import uefi.checks
+
+// A UEFI application, booted by the run script under the firmware QEMU comes
+// with (§13.2). It writes through the firmware's console and shuts down.
+
+/// Where the firmware's tables are, set once on entry.
+static SYSTEM: Atomic[UInt] = Atomic(0)
+
+/// What is at `offset` of the table at `address`.
+func word(_ address: UInt, _ offset: UInt) -> UInt {
+    // Safety: the offsets are those of the tables the specification of UEFI lays
+    // out, and the firmware's tables stay while boot services do.
+    with RawMemory { Ptr[UInt].fromAddress(address + offset).load() }
+}
+
+func put(_ byte: UInt8) {
+    var string: [2]UInt16 = [byte.to[UInt16](), 0]
+    let system = SYSTEM.load()
+    // Safety: `ConOut` of the system table and its `OutputString`, which takes
+    // the protocol and a string that ends in zero.
+    with RawMemory, Extern {
+        let console = Ptr[UInt].fromAddress(system &+ 64).load()
+        let entry = Ptr[UInt].fromAddress(console &+ 8).load()
+        let out = Ptr[UInt8].fromAddress(entry).asFunction[@extern("efiapi") fn(UInt, MutPtr[UInt16]) using Extern -> UInt]()
+        _ = out(console, MutSpan.of(&string).pointer.cast[UInt16]())
+    }
+}
+
+func text(_ s: Str) {
+    for b in s.bytes() {
+        if b == 10 { put(13) }
+        put(b)
+    }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + (n % 10).to[UInt8]())
+}
+
+func line(_ label: Str, _ n: Int) {
+    text(label)
+    put(32)
+    digits(n)
+    put(10)
+}
+
+// A panic calls nothing of the firmware's: it writes to the serial port itself
+// and powers the machine off.
+@when(cfg.arch == .aarch64)
+@nopanic func raw(_ byte: UInt8) {
+    // Safety: the data register of the serial port of QEMU's `virt`.
+    with RawMemory, Mmio { volatileStore(MutPtr[UInt8].fromAddress(0x0900_0000), byte) }
+}
+
+@when(cfg.arch == .x86_64)
+@nopanic func raw(_ byte: UInt8) {
+    // Safety: the data register of the first serial port.
+    with Asm { asm(in: ["al": byte], clobbers: ["rdx"]) { "mov dx, 0x3f8\nout dx, al" } }
+}
+
+@when(cfg.arch == .aarch64)
+@nopanic func shutDown() -> Never {
+    // Safety: PSCI `SYSTEM_OFF`, which does not return.
+    with Asm { asm(clobbers: ["x0"], options: [noreturn]) { "movz x0, #0x0008\nmovk x0, #0x8400, lsl #16\nhvc #0\nb ." } }
+}
+
+@when(cfg.arch == .x86_64)
+@nopanic func shutDown() -> Never {
+    // Safety: the power management register of QEMU's `q35`.
+    with Asm { asm(options: [noreturn]) { "mov dx, 0x604\nmov ax, 0x2000\nout dx, ax\n2: jmp 2b" } }
+}
+
+@panic_handler @nopanic func onPanic(_ file: StrConst, _ line: UInt32) -> Never {
+    for b in "panic ".bytes() { raw(b) }
+    for b in file.str().bytes() { raw(b) }
+    raw(10)
+    shutDown()
+}
+
+@noinit @repr(align(16)) static FIBER: [2048]UInt64
+
+/// A frame of several pages, each of which is touched on the way down.
+@inline(.never) func deep(_ seed: Int) -> Int {
+    var page = [seed; 2000]
+    page[1999] = seed + 1
+    page[0] + page[1999]
+}
+
+protocol Shape {
+    func area() -> Int
+    func kind() -> Int
+}
+
+struct Square { let side: Int }
+struct Line { let length: Int }
+
+extension Square: Shape {
+    func area() -> Int { self.side * self.side }
+    func kind() -> Int { 4 }
+}
+
+extension Line: Shape {
+    func area() -> Int { 0 }
+    func kind() -> Int { self.length }
+}
+
+/// A call through a method table, which holds no address.
+@inline(.never) func measure(_ shape: dyn Shape) -> Int { shape.area() * 100 + shape.kind() }
+
+/// A `match` of addresses, which is not made a table of them.
+@inline(.never) func name(_ n: Int) -> StrConst {
+    match n {
+        case 0: "zero"
+        case 1: "one"
+        case 2: "two"
+        case 3: "three"
+        case 4: "four"
+        case 5: "five"
+        case 6: "six"
+        case _: "many"
+    }
+}
+
+/// Says which turn this is, and hands the core back between them.
+static TURNS: Atomic[Int] = Atomic(0)
+
+protocol Turn {
+    @stack(max: 1024) func take(_ n: Int) using Suspend
+}
+
+struct Counting {}
+
+extension Counting: Turn {
+    func take(_ n: Int) using Suspend {
+        _ = TURNS.fetchAdd(n)
+        Fiber.pause()
+    }
+}
+
+/// Suspends through a method table, whose stack need travels with it.
+func bounce(_ by: dyn Turn) using Suspend {
+    for turn in 1..<4 { by.take(turn) }
+}
+
+func pingPong() -> Int {
+    var seen = 0
+    let by = Counting()
+    let body = { bounce(by) }
+    if stackSize(of: body) > 8192 { return 0 }
+    // Safety: the stack is `stackSize` bytes, and this is its only use.
+    with RawMemory {
+        var next: Fiber? = Fiber.start(addr(FIBER[0]).cast[UInt8](), body)
+        while let fiber = sink next.take() {
+            seen = seen * 10 + TURNS.load()
+            next = fiber.resume()
+        }
+    }
+    seen * 10 + TURNS.load()
+}
+
+/// A word that holds an address, which the firmware relocates.
+static NAMES: [2]StrConst = ["first", "second"]
+
+@extern("efiapi") func efi_main(_ image: Ptr[UInt8], _ system: Ptr[UInt8]) -> UInt {
+    SYSTEM.store(system.address)
+    text(name(2).str())
+    put(10)
+    line("dyn", measure(Square(side: 3)) + measure(Line(length: 7)))
+    line("fiber", pingPong())
+    text(NAMES[1].str())
+    put(10)
+    let twice: fn(Int) -> Int = { n => n * 2 }
+    line("fn", twice(21))
+    line("deep", deep(20))
+    line("cabi", checks.wrong())
+    let turns = TURNS.load()
+    text(NAMES[turns % 2].str())
+    put(10)
+    line("bounds", turns)
+    text(NAMES[turns].str())
+    shutDown()
+}

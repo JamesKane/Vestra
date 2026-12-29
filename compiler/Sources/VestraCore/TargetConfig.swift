@@ -72,6 +72,9 @@ extension TargetConfig {
         for arch in ["aarch64", "x86_64"] {
             all["\(arch)-windows"] = TargetConfig(triple: "\(arch)-pc-windows-msvc", pointerBits: 64)
         }
+        for arch in ["aarch64", "x86_64"] {
+            all["\(arch)-uefi"] = TargetConfig(triple: "\(arch)-unknown-uefi", pointerBits: 64)
+        }
         all["arm-freestanding"] = TargetConfig(triple: "arm-unknown-none-eabi", pointerBits: 32)
         all["wasm32-freestanding"] = .wasm32
         return all
@@ -84,11 +87,17 @@ extension TargetConfig {
         return "arm"
     }
 
+    /// No operating system was started before the program: freestanding, and
+    /// UEFI, which is treated as it is but where §13.2 says.
+    public var isBare: Bool { triple.contains("-none-") || isUEFI }
+    public var isUEFI: Bool { triple.contains("uefi") }
+
     public var osName: String {
         if let osOverride { return osOverride }
         if triple.contains("macosx") || triple.contains("darwin") { return "macos" }
         if triple.contains("linux") { return "linux" }
         if triple.contains("windows") { return "windows" }
+        if triple.contains("uefi") { return "uefi" }
         return "freestanding"
     }
 }

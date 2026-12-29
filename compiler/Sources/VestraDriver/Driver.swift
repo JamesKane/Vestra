@@ -39,6 +39,8 @@ public struct DriverOptions: Sendable {
     public var emitBitcode = false
     /// Stop at the object of a program without an operating system.
     public var emitObject = false
+    /// `build --relocations`: the records of a `pie` image (§13.2).
+    public var listsRelocations = false
     /// Print what the compiler may call without the program naming it (§13).
     public var listsRuntimeSymbols = false
     /// What follows `--` in `run`, for the program.
@@ -153,7 +155,7 @@ public enum Driver {
         var allTargets = false
         var output: String? = nil
         var panic: String? = nil
-        var emitMIR = false, emitLLVM = false, emitObject = false, emitAssembly = false, emitBitcode = false
+        var emitMIR = false, listsRelocations = false, emitLLVM = false, emitObject = false, emitAssembly = false, emitBitcode = false
         var optimization: String? = nil
         var listsRuntimeSymbols = false
         let builds = cmd == .build || cmd == .run
@@ -185,6 +187,9 @@ public enum Driver {
                 i += 1
             } else if cmd == .build && arg == "--runtime-symbols" {
                 listsRuntimeSymbols = true
+                i += 1
+            } else if cmd == .build && arg == "--relocations" {
+                listsRelocations = true
                 i += 1
             } else if builds && arg == "--emit-object" {
                 emitObject = true
@@ -254,6 +259,7 @@ public enum Driver {
         options.emitAssembly = emitAssembly
         options.emitBitcode = emitBitcode
         options.emitObject = emitObject
+        options.listsRelocations = listsRelocations
         options.optimization = optimization
         options.listsRuntimeSymbols = listsRuntimeSymbols
         options.programArguments = programArguments
@@ -348,6 +354,7 @@ public enum Driver {
                                                         --emit-asm, --emit-bitcode write .o, .s, .bc)
           build --runtime-symbols [--target <name>]     List what the compiler may call that a program
                                                         does not name
+          build --relocations --package <dir>           Also list the records of a `pie` image
           run [--panic <choice>] <file.vst> [-- <arg>...]
                                                 Build a program and run it with the arguments
           fmt [--check | --stdout | --stdin] [--indent <N>] [--tabs] <file.vst>...

@@ -488,7 +488,7 @@ public final class SymbolTable {
         let caseSym = addBuiltinStruct("Case")
         let cfgSym = addBuiltinStruct("Cfg")
         let cfgArchSym = addBuiltinEnum("CfgArch", cases: ["aarch64", "x86_64", "riscv64", "arm", "wasm32"])
-        let cfgOsSym = addBuiltinEnum("CfgOs", cases: ["freestanding", "macos", "linux", "windows"])
+        let cfgOsSym = addBuiltinEnum("CfgOs", cases: ["freestanding", "macos", "linux", "windows", "uefi"])
         let cfgEndianSym = addBuiltinEnum("CfgEndian", cases: ["little", "big"])
         let cfgProfileSym = addBuiltinEnum("CfgProfile", cases: ["debug", "release"])
         let cfgConstSym = addSym(.const(ConstSymbol(

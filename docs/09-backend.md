@@ -448,6 +448,11 @@ What remains:
 - **Stack budgets in debug.** Release builds optimize suspending functions (docs/10 §13), and `conformance/effects` F1–F8 and R5's accepted variant build with the budgets as written (`stack-factor` 1). On `aarch64-macos`, `FakeDb.user` and `FakeHttp.posts` of F2 need 272 bytes each, 336 through `user`'s adapter, of 512; R5's `Disk.save` needs exactly its 256. A debug build still needs a factor: F2's need 544 and 592 bytes, R5's 448. `RunTests/effects` gives 4 to the debug profile only.
 - **Targets.** Linux programs have not been run, and linking them needs `zig`: the specification names no linker or C library for them. `riscv64-linux`, Windows, `arm` and `wasm32` are not built. `x86_64` without a system has no boot test.
 - **`c-library` images** (§13) are not built.
+- **`pie` and UEFI** (§13.2) are built and boot under QEMU, not on hardware. In a
+  `pie` image method tables hold 32-bit distances, no `match` becomes a table,
+  and `@extern` items are reached directly; `VestraDriver/PIEImage.swift` holds
+  the linked image to the relative relocations. UEFI is COFF linked by
+  `lld-link`. `--emit-object` cannot join two objects for it.
 - **`@interrupt` entered by the hardware** works on `riscv64` only, and is refused elsewhere, as §12.3 allows.
 - **Dynamic linking** (§13.1, §13.3–§13.5) is not started.
 - **Compile-time floats** use the host's arithmetic, not a software IEEE one (§10).

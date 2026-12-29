@@ -60,7 +60,7 @@ extension MIRLowering {
         case ("sysv64", _): return .sysv64
         case ("win64", _), ("efiapi", "x86_64"): return .win64
         case ("aapcs64", _), (_, "aarch64"): return .aapcs64
-        case (_, "x86_64"): return program.target.osName == "windows" ? .win64 : .sysv64
+        case (_, "x86_64"): return program.target.osName == "windows" || program.target.isUEFI ? .win64 : .sysv64
         case (_, "riscv64"): return .riscv64
         default: return nil
         }
