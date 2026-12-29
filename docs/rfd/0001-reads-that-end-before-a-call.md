@@ -1,6 +1,6 @@
 # RFD 1: a copy taken for an argument does not conflict with `inout`
 
-State: **open**. Written 2026-12-29.
+State: **accepted** 2026-12-29, not yet built. Written 2026-12-29.
 
 ## The problem
 
@@ -96,4 +96,8 @@ the gain is smaller than the table suggests.
 
 ## Decision
 
-None yet.
+Accepted as written by the owner, 2026-12-29. The count this RFD asked for first was not made. It is in `SPEC.md`.
+
+A copy is excused from exclusive access and not from a move: `two(k.a, k)`, where
+the second parameter takes `k`, stays an error. The owner accepted that on
+2026-12-29.

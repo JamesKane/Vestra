@@ -1,6 +1,6 @@
 # RFD 5: one `@when` over many declarations
 
-State: **open**. Written 2026-12-29.
+State: **accepted** 2026-12-29, not yet built. Written 2026-12-29.
 
 ## The problem
 
@@ -90,4 +90,4 @@ of the target, and is the recommendation.
 
 ## Decision
 
-None yet.
+Accepted as written by the owner, 2026-12-29. Form A only; form B waits for a file with sections. It is in `SPEC.md`.

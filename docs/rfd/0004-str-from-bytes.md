@@ -1,6 +1,6 @@
 # RFD 4: a `Str` from bytes
 
-State: **open**. Written 2026-12-29.
+State: **accepted** 2026-12-29, not yet built. Written 2026-12-29.
 
 ## The problem
 
@@ -51,4 +51,4 @@ if a measurement asks for it.
 
 ## Decision
 
-None yet.
+Accepted as written by the owner, 2026-12-29. It is in `SPEC.md`.

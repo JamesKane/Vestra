@@ -1,16 +1,16 @@
 # Requests for discussion
 
-A change to the language that has not been decided. Each one says what was met,
+A proposed change to the language. Each one says what was met,
 how often, what would change in `SPEC.md`, and what speaks against it. The
 language is under a feature freeze, so none is built until the owner accepts it.
 
 | RFD | Subject | State | Evidence | Suggested order |
 |---|---|---|---|---|
-| [1](0001-reads-that-end-before-a-call.md) | A copy taken for an argument does not conflict with `inout` | open | three kernel pilots | 1 |
-| [2](0002-compound-wrapping-assignment.md) | `&+=`, `&-=`, `&*=` | open (declined once) | three pilots, the ring spike, both ports | 2 |
-| [3](0003-bit-operations.md) | Bit counts, byte swap, saturating lanes | open | the bwa port | 3 |
-| [4](0004-str-from-bytes.md) | A `Str` from bytes | open | one pilot's finding, and the workarounds in all three | 4 |
-| [5](0005-conditions-over-many-declarations.md) | One `@when` over a file or a block | open | every declaration of two 900-line files | 3 |
+| [1](0001-reads-that-end-before-a-call.md) | A copy taken for an argument does not conflict with `inout` | accepted, not built | three kernel pilots | 1 |
+| [2](0002-compound-wrapping-assignment.md) | `&+=`, `&-=`, `&*=` | accepted, not built | three pilots, the ring spike, both ports | 2 |
+| [3](0003-bit-operations.md) | Bit counts, byte swap, saturating lanes | accepted, not built | the bwa port | 3 |
+| [4](0004-str-from-bytes.md) | A `Str` from bytes | accepted, not built | one pilot's finding, and the workarounds in all three | 4 |
+| [5](0005-conditions-over-many-declarations.md) | One `@when` over a file | accepted, not built | every declaration of two 900-line files | 3 |
 
 ## Looked at, and no RFD written
 

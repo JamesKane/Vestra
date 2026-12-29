@@ -1,6 +1,6 @@
 # RFD 2: `&+=`, `&-=`, `&*=`
 
-State: **open**. Declined once under the freeze (backlog D3). Written
+State: **accepted** 2026-12-29, not yet built. Declined once before (backlog D3). Written
 2026-12-29.
 
 ## The problem
@@ -58,4 +58,4 @@ behaviour.
 
 ## Decision
 
-None yet.
+Accepted as written by the owner, 2026-12-29. It is in `SPEC.md`.
