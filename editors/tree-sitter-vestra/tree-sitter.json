@@ -1,0 +1,4 @@
+{
+  "grammars": [{ "name": "vestra", "scope": "source.vestra", "file-types": ["vst"] }],
+  "metadata": { "version": "0.1.0", "license": "UNLICENSED", "links": { "repository": "https://github.com/JamesKane/Vestra" } }
+}

@@ -1,0 +1,19 @@
+id = "vestra"
+name = "Vestra"
+description = "Vestra highlighting, outline and vestra-lsp"
+version = "0.1.0"
+schema_version = 1
+authors = ["James Kane"]
+repository = "https://github.com/JamesKane/Vestra"
+
+# Zed clones the grammar at `rev`, so a change to it takes effect once it is
+# committed and `rev` names that commit. The repository is this clone's path:
+# change it for a clone elsewhere.
+[grammars.vestra]
+repository = "file:///Users/jkane/Projects/OS/Vestra2"
+rev = "GRAMMAR_COMMIT"
+path = "editors/tree-sitter-vestra"
+
+[language_servers.vestra-lsp]
+name = "Vestra LSP"
+languages = ["Vestra"]
