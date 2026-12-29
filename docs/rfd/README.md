@@ -14,6 +14,7 @@ language is under a feature freeze, so none is built until the owner accepts it.
 | [6](0006-throw-inside-do.md) | A `do` catches `throw` as well as `try` | accepted, built | one silent bug in a spike, one blind pilot | 1 |
 | [7](0007-asm-labels.md) | An `asm` block defines numeric labels only | accepted, built | one blind pilot | 2 |
 | [8](0008-pie-and-uefi.md) | Position-independent images, and UEFI applications | accepted, not built | one blind pilot | 1 |
+| [9](0009-program-arguments.md) | A program reads its arguments | accepted, not built | one blind pilot, one benchmark | 2 |
 
 ## Looked at, and no RFD written
 
@@ -32,4 +33,4 @@ The pilots' `FINDINGS.md` and `RETROSPECTIVE.md` are in
 `../VectraOS-workspace/VectraOS-Vestra` and its archives. The bwa port is
 `~/Projects/vestra-bwa`. Counts of source lines were taken on 2026-12-29 and are
 approximate. Each "today" in RFDs 1 to 5 was compiled with `vestrac` at
-`8737770`, in 6 and 7 at `c3a0cbd`, and in 8 at `4c9c467`.
+`8737770`, in 6 and 7 at `c3a0cbd`, in 8 at `4c9c467`, and in 9 at `c9fc909`.

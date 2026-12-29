@@ -1269,6 +1269,20 @@ Each package has one file, `Vestra.toml`, at its root, written in TOML 1.0. Path
 
 **One file without a manifest** can be built too, as a program for an operating system that the compiler knows. It starts at the file's only `main`, which is declared as under `main` below, and its `panic` is `"abort"` unless the file has a `@panic_handler` or the tool is told otherwise. Its module may have any name, and it may import the packages that come with the toolchain. In a panic the file is given by its name alone (§9).
 
+**Program arguments.** `main` has no parameters. The module `std.process`, which comes with the toolchain, has what the program was started with:
+
+```vestra
+public enum CommandLine {
+    public static func arguments() -> Arguments
+}
+public struct Arguments {                              // Copyable
+    public let count: Int                              // the program's name is the first
+    public func bytes(_ index: Int) -> Span[UInt8]     // traps unless 0 <= index < count
+}
+```
+
+`bytes(i)` is the argument without its zero byte, and its bound is the `Arguments` value (§5.4). An argument is bytes, which no system promises to be UTF-8: text is made with `Str.from(utf8:)` (§4.3). Arguments never change, so every thread and fiber reads the same ones, and any function that imports the module may read them. In a `comptime` evaluation `arguments()` is an error. The `main` that the compiler writes for the system keeps what it is passed, before any Vestra code runs, and every image of the program reads that. In a `c-library` image the program's `main` is not the compiler's, and `count` is 0. `std.process` is not declared where `cfg.os` is `freestanding` or `uefi`, or is one the compiler does not know.
+
 **Facts about the package** hold wherever it is used:
 
 ```toml
@@ -1781,6 +1795,7 @@ For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm
 - *Accepted (2026-12-27), from comparing the compiler with the model, not independently reviewed:* a block may not bind one name twice (§4.3).
 - *Accepted (2026-12-27), from an audit of the compiler's checker, not independently reviewed:* what makes a place known to be `nil`, and a struct whose linear fields are all `nil` (§5.5, §5.7; the second is in the model and proved); one conformance for a type constructor and a protocol, and the visibility of conforming methods (§7.3); `==` on an `enum` needs a conformance (§7.3); equal last parts of imports (§13); constant indexes and shift amounts for each lane (§11); float literals too large for their type (§4.1); `sink` and `Extern` in C signatures (§12.3); arms that can never be taken (§6.2), `nil` without a context (§9), and the depth of `comptime` calls (§10).
 - *Accepted (2026-12-29), RFDs 1 to 5 (`docs/rfd/`), exceptions to the freeze; the reference compiler has them. The wording was independently reviewed twice; the corrections from the second pass are not reviewed again:* an argument that is copied out conflicts with less (§5.6); `&+=`, `&-=` and `&*=` (§4.1), which were declined on 2026-12-26; counts of bits, `byteSwapped` and saturating lanes (§4.1, §11); `Str.from(utf8:)` (§4.4); and `@when` on a file (§10).
+- *Accepted (2026-12-29), RFD 9, not yet built:* `std.process` with `CommandLine.arguments()`, as in Swift; `main` keeps no parameters (§13.2). The wording is not independently reviewed.
 - *Accepted (2026-12-29), RFD 8, not yet built:* `pie` on an image, with the program applying its own relocations, and the targets `aarch64-uefi` and `x86_64-uefi` (§13.2). The wording was independently reviewed once; the corrections are not reviewed again.
 - *Accepted (2026-12-29), RFDs 6 and 7, exceptions to the freeze; the reference compiler has them. The wording is not independently reviewed:* a `do` catches `throw` as well as `try` (§9), and an `asm` block in a function defines numbered labels only (§12.3).
 - *Accepted (2026-12-27):* replacing a library while programs run (§13.5), off by default and outside §15 unless the author vouches for the change. An independent review of the wording found two holes, a changed type behind a `some` result and ways past the import table, which are closed. The corrected wording has not been reviewed again, and no compiler has it.

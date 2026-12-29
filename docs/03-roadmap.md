@@ -17,6 +17,7 @@ This roadmap sequences `vestrac` into **8 incremental phases**. A core goal is t
 | **Other targets** | `x86_64` freestanding has not been booted. `riscv64-linux`, Windows, `arm` and `wasm32` are not built. |
 | **`c-library` images** (§13) | Not built. |
 | **`pie` images and `uefi` targets** (§13.2, [RFD 8](rfd/0008-pie-and-uefi.md)) | Accepted 2026-12-29, not built. |
+| **`std.process`** (§13.2, [RFD 9](rfd/0009-program-arguments.md)) | Accepted 2026-12-29, not built. |
 | **Runtime symbols with `--emit-object`** (§13) | The object lacks `memcpy` and the others, which §13 says the toolchain offers. |
 | **`@interrupt` entered by the hardware** | On `riscv64` only; refused elsewhere, as §12.3 allows. |
 | **Floats at compile time** | Computed with the host's arithmetic, not in software as §10 asks. |
