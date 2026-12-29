@@ -119,3 +119,21 @@ struct ForeignSpellingTests {
         #expect(!found.contains { $0.contains("Vestra has no") }, "\(found)")
     }
 }
+
+@Suite("One-line diagnostics")
+struct ShortFormatTests {
+    @Test("A diagnostic and its notes are one line, led by their place")
+    func oneLine() {
+        let sources = SourceManager()
+        let diagnostics = DiagnosticEngine()
+        diagnostics.format = .short
+        let file = sources.addFile(path: "src/a.vst", content: "one\ntwo\nthree\n")
+        let elsewhere = sources.addFile(path: "src/b.vst", content: "four\n")
+        diagnostics.error(
+            .typeMismatch, "first\nsecond", at: SourceSpan(fileID: file, start: 4, end: 7),
+            labels: [DiagnosticLabel(span: SourceSpan(fileID: file, start: 8, end: 9), message: "here"),
+                     DiagnosticLabel(span: SourceSpan(fileID: elsewhere, start: 0, end: 1), message: "there")])
+        #expect(diagnostics.renderAll(using: sources)
+            == "src/a.vst:2:1: error[type-mismatch]: first second | note 3:1: here | note src/b.vst:1:1: there")
+    }
+}

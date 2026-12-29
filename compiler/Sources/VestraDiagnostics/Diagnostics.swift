@@ -1,3 +1,4 @@
+import Foundation
 import VestraCore
 
 public enum DiagnosticSeverity: String, Sendable {
@@ -166,12 +167,33 @@ public final class DiagnosticEngine {
         }
     }
 
+    /// How a diagnostic is written out: with its source line, or on one line,
+    /// which costs a program that reads it less.
+    public enum Format: String, Sendable { case long, short }
+    public var format = Format(rawValue: ProcessInfo.processInfo.environment["VESTRAC_MESSAGE_FORMAT"] ?? "") ?? .long
+
     public func renderAll(using sources: SourceManager) -> String {
         diagnostics.map { render($0, using: sources) }.joined(separator: "\n")
     }
 
     public func render(_ diag: Diagnostic, using sources: SourceManager) -> String {
+        let notes = notes(of: diag, using: sources)
         var out = "\(diag.severity.rawValue)[\(diag.tag.rawValue)]: \(diag.message)"
+        if format == .short {
+            // `file:line:col: severity[tag]: message | note line:col: message`
+            var here = ""
+            if let span = diag.primarySpan {
+                let file = sources.file(for: span.fileID)
+                let loc = file.lineColumn(for: span.start)
+                here = file.path
+                out = "\(here):\(loc.line):\(loc.column): \(out)"
+            }
+            for note in notes {
+                let place = note.path == here ? "" : "\(note.path):"
+                out += " | note \(place)\(note.line)\(note.column.map { ":\($0)" } ?? ""): \(note.message)"
+            }
+            return out.split(whereSeparator: \.isNewline).joined(separator: " ")
+        }
         if let span = diag.primarySpan {
             let file = sources.file(for: span.fileID)
             let loc = file.lineColumn(for: span.start)
@@ -186,21 +208,31 @@ public final class DiagnosticEngine {
             out += "\n\(pad) |"
             out += "\n\(lineNum) | \(lineStr)"
             out += "\n\(pad) | \(caretPad)\(carets)"
-            // A line that starts with `.` continues the one above (§3), which
-            // is easy to miss when the member is not found.
-            if diag.tag == .noMember {
-                let last = file.lineColumn(for: max(span.start, span.end &- 1)).line
-                let text = file.lineText(line: last).drop { $0 == " " || $0 == "\t" }
-                if last > loc.line && (text.hasPrefix(".") || text.hasPrefix("?.")) {
-                    out += "\n  note: line \(last) starts with `.`, so it continues the line above (§3); to begin a new statement there, put `;` before the `.` (\(file.path):\(last))"
-                }
+        }
+        for note in notes {
+            out += "\n  note: \(note.message) (\(note.path):\(note.line)\(note.column.map { ":\($0)" } ?? ""))"
+        }
+        return out
+    }
+
+    private func notes(of diag: Diagnostic, using sources: SourceManager) -> [(message: String, path: String, line: Int, column: Int?)] {
+        var notes: [(message: String, path: String, line: Int, column: Int?)] = []
+        // A line that starts with `.` continues the one above (§3), which is
+        // easy to miss when the member is not found.
+        if diag.tag == .noMember, let span = diag.primarySpan {
+            let file = sources.file(for: span.fileID)
+            let first = file.lineColumn(for: span.start).line
+            let last = file.lineColumn(for: max(span.start, span.end &- 1)).line
+            let text = file.lineText(line: last).drop { $0 == " " || $0 == "\t" }
+            if last > first && (text.hasPrefix(".") || text.hasPrefix("?.")) {
+                notes.append(("line \(last) starts with `.`, so it continues the line above (§3); to begin a new statement there, put `;` before the `.`", file.path, last, nil))
             }
         }
         for label in diag.labels {
             let file = sources.file(for: label.span.fileID)
             let loc = file.lineColumn(for: label.span.start)
-            out += "\n  note: \(label.message) (\(file.path):\(loc.line):\(loc.column))"
+            notes.append((label.message, file.path, loc.line, loc.column))
         }
-        return out
+        return notes
     }
 }

@@ -189,6 +189,13 @@ public enum Driver {
                 }
                 if arg == "--package" { package = args[i + 1] } else { target = args[i + 1] }
                 i += 2
+            } else if arg == "--message-format" {
+                guard i + 1 < args.count, DiagnosticEngine.Format(rawValue: args[i + 1]) != nil else {
+                    return DriverOptions(command: .error("`--message-format` takes `long` or `short`"))
+                }
+                // Every engine of this run reads it, those of the passes it starts too.
+                setenv("VESTRAC_MESSAGE_FORMAT", args[i + 1], 1)
+                i += 2
             } else if arg == "--release" {
                 build.profile = "release"
                 i += 1
@@ -307,6 +314,8 @@ public enum Driver {
           --option <key=value> Give `cfg.option(key)` a value
           --release            Build the `release` profile
           --package-root <dir> What `embedBytes` paths are relative to (default: the first file's folder)
+          --message-format <f> Write each error `long`, with its source line (default), or
+                               `short`, on one line. Also VESTRAC_MESSAGE_FORMAT
         """
 
     /// What a program that passed the check is made of.
