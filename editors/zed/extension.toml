@@ -11,7 +11,7 @@ repository = "https://github.com/JamesKane/Vestra"
 # change it for a clone elsewhere.
 [grammars.vestra]
 repository = "file:///Users/jkane/Projects/OS/Vestra2"
-rev = "GRAMMAR_COMMIT"
+rev = "45c6b8aa20fae0ecacf1e2216ef2edfa6ee7b883"
 path = "editors/tree-sitter-vestra"
 
 [language_servers.vestra-lsp]
