@@ -40,6 +40,12 @@ struct ForeignSpellingTests {
     }
 
     static let habits: [Habit] = [
+        Habit("func f(_ x: inout Int) { x &+= 1 }", "write `x = x &+ y`", "func f(_ x: inout Int) { x = x &+ 1 }"),
+        Habit("func f(_ x: inout Int) { x &-= 1 }", "write `x = x &- y`", "func f(_ x: inout Int) { x = x &- 1 }"),
+        Habit("func f(_ o: Int?) { if var x = o { x += 1 } }", "then `var y = x`", "func f(_ o: Int?) { if let x = o { var y = x; y += 1 } }"),
+        Habit("func f(_ o: Int?) { while var x = o { x += 1 } }", "then `var y = x`", "func f() {}"),
+        Habit("enum E { case a }\nfunc f(_ e: E) { if case .a = e {} }", "write `match v", "enum E { case a }\nfunc f(_ e: E) { match e { case .a: () } }"),
+        Habit("func f() { let n = some + 1 }", "`some` is a keyword", "func f() { let other = 1; let n = other + 1 }"),
         Habit("fn f(x: Int) -> Int { x }", "write `func`", "func f(x: Int) -> Int { x }"),
         Habit("def f() {}", "write `func`", "func f() {}"),
         Habit("pub func f() {}", "write `public`", "public func f() {}"),

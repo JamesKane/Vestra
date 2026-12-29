@@ -408,7 +408,7 @@ extension TypeChecker {
             var paramTy = rules.substitute(param.type, with: inferredSubst)
             // §4.1: the amount of `shiftedWrapping` may be of any integer type.
             // On a vector it is one amount for each lane (§11).
-            if case .member(_, "shiftedWrapping") = currentAST.arena[calleeExpr].kind,
+            if case .member(_, "shiftedWrapping") = currentAST.arena[calleeExpr].kind, calleeFuncSymbol[calleeExpr] == nil,
                paramTy == types.intType || isArray(paramTy) && !needsContext(arg.expr) {
                 let found = checkExpr(arg.expr, expected: nil)
                 if takesShiftAmount(found, as: paramTy) {

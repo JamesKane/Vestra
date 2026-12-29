@@ -1547,7 +1547,10 @@ private final class FnLowerCtx {
 
         case .unary(let op, let operand):
             let v = lowerExpr(operand, mode: .read)
-            if op == .negate && builder.program.types.isInteger(ty) {
+            // A literal has no value to negate that could overflow (§4.1).
+            var isLiteral = false
+            if case .intLiteral = ast.arena[operand].kind { isLiteral = true }
+            if op == .negate && !isLiteral && builder.program.types.isInteger(ty) {
                 emit(.checkedUnaryNeg(span: node.span))
             }
             return LoweredValue(operand: .constant("unop"), type: ty, carried: v.loanFrom)
@@ -2024,8 +2027,16 @@ private final class FnLowerCtx {
             return LoweredValue(operand: .unit, type: builder.program.types.neverType)
         }
 
+        // What follows goes by the name written, and is the built-in's alone: a
+        // function somebody declared with that name is called like any other.
+        var callsDeclared = false
+        if let symbol = builder.program.calleeFuncSymbols[fileID]?[calleeExpr],
+           case .func(let declared) = builder.program.symbols[symbol] {
+            callsDeclared = !declared.isBuiltin
+        }
+
         // `.to[T]()` / `.toWrapping[T]()`
-        if case .bracketApply(let innerCallee, _) = ast.arena[calleeExpr].kind,
+        if !callsDeclared, case .bracketApply(let innerCallee, _) = ast.arena[calleeExpr].kind,
            case .member(let recvExpr, let mName) = ast.arena[innerCallee].kind,
            ["to", "toWrapping", "toChecked", "toSaturating"].contains(mName)
         {
@@ -2034,7 +2045,7 @@ private final class FnLowerCtx {
             return LoweredValue(operand: .constant(mName), type: resultType)
         }
 
-        if case .member(let recvExpr, let mName) = ast.arena[calleeExpr].kind {
+        if !callsDeclared, case .member(let recvExpr, let mName) = ast.arena[calleeExpr].kind {
             let recvTy = exprType(recvExpr)
 
             // The bytes of a `Str` are what it views, not the place that holds it,

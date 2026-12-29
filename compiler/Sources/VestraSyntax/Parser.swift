@@ -1670,8 +1670,10 @@ public struct Parser {
         let saved = allowClosureLiteral
         allowClosureLiteral = false
         let cond: WhileCondition
-        if current.kind == .kwLet || current.kind == .kwInout {
-            _ = match(.kwLet)
+        if skipForeignCase("while") {
+            cond = .expr(parseExpr())
+        } else if current.kind == .kwLet || current.kind == .kwInout || current.kind == .kwVar {
+            if !rejectVarCondition("while") { _ = match(.kwLet) }
             let pat = parseBinder()
             expect(.eq, "expected `=` in `while let`")
             let isSink = match(.kwSink)
@@ -2095,6 +2097,7 @@ public struct Parser {
             return parseClosureExpr()
 
         default:
+            if let foreign = parseForeignExpr() { return foreign }
             diagnostics.error(.syntax, "expected expression, found '\(text(of: current))'", at: current.span)
             let tok = advance()
             return arena.addExpr(ExprNode(kind: .unitLiteral, span: tok.span))
@@ -2121,8 +2124,10 @@ public struct Parser {
         let saved = allowClosureLiteral
         allowClosureLiteral = false
         let cond: IfCondition
-        if current.kind == .kwLet || current.kind == .kwInout {
-            let isInout = !match(.kwLet)
+        if skipForeignCase("if") {
+            cond = .expr(parseExpr())
+        } else if current.kind == .kwLet || current.kind == .kwInout || current.kind == .kwVar {
+            let isInout = !rejectVarCondition("if") && !match(.kwLet)
             let pat = parseBinder()
             expect(.eq, "expected `=` in `if let`")
             if isInout && current.kind == .kwSink {
@@ -2741,6 +2746,41 @@ extension Parser {
         index = elseIndex + 1
         let body = parseBlock()
         return arena.addStmt(StmtNode(kind: .defer(body), span: start.merged(with: body.span)))
+    }
+
+    /// The `var` of `if var`, taken as `let` from here on.
+    private mutating func rejectVarCondition(_ keyword: String) -> Bool {
+        guard current.kind == .kwVar else { return false }
+        diagnostics.error(.syntax, "Vestra has no `\(keyword) var`: write `\(keyword) let x = ...`, then `var y = x` inside", at: current.span)
+        advance()
+        return true
+    }
+
+    /// `case pattern =` of `if case`, so that what is matched is read next.
+    private mutating func skipForeignCase(_ keyword: String) -> Bool {
+        guard current.kind == .kwCase else { return false }
+        diagnostics.error(.syntax, "Vestra has no `\(keyword) case`: write `match v { case .a(x): ... default: ... }`", at: current.span)
+        while !isAtEnd && current.kind != .eq && current.kind != .lBrace { advance() }
+        _ = match(.eq)
+        return true
+    }
+
+    /// An expression that is another language's, or a keyword taken for a name.
+    private mutating func parseForeignExpr() -> ExprID? {
+        let operators: [TokenKind: String] = [.ampPlus: "&+", .ampMinus: "&-", .ampStar: "&*"]
+        if current.kind == .eq && index > 0, let written = operators[tokens[index - 1].kind],
+           tokens[index - 1].span.end == current.span.start {
+            diagnostics.error(.syntax, "Vestra has no `\(written)=`: write `x = x \(written) y`", at: tokens[index - 1].span.merged(with: current.span))
+            advance()
+            return parseExpr()
+        }
+        let word = text(of: current)
+        if word == "some" || word == "in" {
+            diagnostics.error(.syntax, "`\(word)` is a keyword, so it cannot be a name", at: current.span)
+            let tok = advance()
+            return arena.addExpr(ExprNode(kind: .unitLiteral, span: tok.span))
+        }
+        return nil
     }
 
     /// The `mut` of `let mut x`.

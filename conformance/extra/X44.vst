@@ -1,0 +1,18 @@
+// X44: a method that takes its value takes it, whatever its name
+module probe.methodnames
+
+unique struct Buffer { var length: Int }
+
+extension Buffer {
+    sink func span() -> Int { self.length }
+}
+
+func take(_ b: sink Buffer) {}
+
+func use() {
+    let b = Buffer(length: 1)
+    _ = b.span()
+    take(b) // @bad
+}
+
+public func caseBody() {}

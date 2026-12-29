@@ -253,3 +253,4 @@ X40	extra/X40.vst	reject	extra	pass	linear-not-consumed	4.3	Added 2026-12-28.
 X41	extra/X41.vst	reject	extra	pass	move-out-of-borrow	7.1	Added 2026-12-28.
 X42	extra/X42.vst	reject	extra	pass	move-out-of-borrow	5.7	Added 2026-12-28.
 X43	extra/X43.vst	reject	extra	pass	type-mismatch	7.2	Added 2026-12-29.
+X44	extra/X44.vst	reject	extra	pass	use-after-move	5.7	Was a hole. Added 2026-12-29.

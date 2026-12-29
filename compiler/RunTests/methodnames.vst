@@ -1,0 +1,33 @@
+module methodnames
+
+// A method may have the name of a built-in one, and is then called like any
+// other: none of what the built-in does applies to it.
+// stdout: 79
+
+struct Name {
+    var bytes: [32]UInt8
+    var length: Int
+    func span() -> Span[UInt8] {
+        let (used, _) = self.bytes.span().split(at: self.length)
+        used
+    }
+    func split(at n: Int) -> Int { self.length + n }
+    inout func take() -> Int { self.length += 1; self.length }
+    @nopanic func get() -> Int { -1 }
+}
+
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+@nopanic func least() -> Int8 { -128 }
+
+func main() {
+    var n = Name(bytes: [65; 32], length: 3)
+    let first = n.span().count + n.split(at: 2) + n.get()
+    let digits = [n.take() + 3, first + 2]
+    // Safety: `putchar` takes any value.
+    with Extern {
+        for d in digits { _ = putchar((48 + d).to[Int32]()) }
+        _ = putchar(10)
+    }
+    if least() != -128 { panic("least") }
+}
