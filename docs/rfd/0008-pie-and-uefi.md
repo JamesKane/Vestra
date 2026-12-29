@@ -1,6 +1,6 @@
 # RFD 8: position-independent images, and UEFI applications
 
-State: **proposed**. Written 2026-12-29, against `vestrac` at `4c9c467`.
+State: **accepted** 2026-12-29, both parts; not built. Written 2026-12-29, against `vestrac` at `4c9c467`.
 
 ## The problem
 
@@ -108,3 +108,17 @@ C arguments, so this shows that the linker step works and nothing more.
 - `--emit-object` leaving out the runtime symbols. §13 already says the toolchain
   offers them, so this is for the compiler to fix.
 - `main` arguments and file access for host tools. Another RFD.
+
+## Decision
+
+Accepted by the owner, 2026-12-29, with B: any operating system project needs
+it, or does what the pilot did. It is in `SPEC.md` §13.2.
+
+Writing it into the specification settled what the proposal left open:
+
+- The compiler puts no address of its own into data in a `pie` image, so that
+  what a program must relocate is what its source asks for.
+- `pie` is an error on a `uefi` target and on an image without an `entry`.
+- A `uefi` target is treated as a freestanding one wherever nothing else is said.
+  `cfg.os == .freestanding` is false on it.
+- `objects` are COFF there, and `linker-script` is an error.
