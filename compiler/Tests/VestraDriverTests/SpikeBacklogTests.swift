@@ -244,6 +244,16 @@ struct SpikeBacklogTests {
         #expect(diags.hasErrors)
     }
 
+    @Test("a literal on the left has to fit the type on the right", arguments: [
+        "func f(_ v: UInt8) -> Bool { 300 < v }",
+        "func f(_ v: UInt8) -> Int { (300 + v).to[Int]() }",
+        "func f(_ v: UInt8) -> Int { (300 &+ v).to[Int]() }",
+    ])
+    func leftLiteralFits(_ declaration: String) {
+        let (diags, _) = check("module m\n" + declaration + "\n")
+        #expect(diags.hasErrors)
+    }
+
     // MARK: - Views of what is lent
 
     private static let viewPrelude = """

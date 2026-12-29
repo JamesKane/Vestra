@@ -77,7 +77,8 @@ extension TypeChecker {
             let r = checkExpr(rhs, expected: rExpected)
             if l == types.intLiteralType || l == types.floatLiteralType {
                 if r != types.intLiteralType && r != types.floatLiteralType {
-                    let adopted = l == types.intLiteralType && types.isFloat(r) ? checkExpr(lhs, expected: r) : l
+                    // Of an optional it is checked as the right side would be.
+                    let adopted = if case .optional = types[r] { checkExpr(lhs, expected: r) } else { adoptLiteral(lhs, l, from: r) }
                     checkAssignable(from: adopted, to: r, at: currentAST.arena[lhs].span)
                 }
             } else {
@@ -125,6 +126,7 @@ extension TypeChecker {
             if r != types.errorType && !types.isInteger(r) {
                 diagnostics.error(.typeMismatch, "range endpoint must be an integer, found `\(types.format(r, symbols: symbols))`", at: currentAST.arena[rhs].span)
             }
+            _ = adoptLiteral(lhs, l, from: r)
             let element = types.defaultLiteralType(l == types.intLiteralType ? r : l)
             return element == types.errorType ? element : types.intern(.nominal(symbols.rangeSym, [.type(element)]))
 
@@ -132,7 +134,7 @@ extension TypeChecker {
             let l = checkExpr(lhs, expected: expected)
             let rExp = (l == types.intLiteralType) ? expected : l
             let r = checkExpr(rhs, expected: rExp)
-            let result = (l == types.intLiteralType && types.isInteger(r)) ? r : l
+            let result = adoptLiteral(lhs, l, from: r)
             // `[N]T` is lane-wise (§11).
             if result != types.errorType && !types.isInteger(laneType(result)) {
                 diagnostics.error(.typeMismatch, "operator `\(op.rawValue)` requires integer operands, found `\(types.format(result, symbols: symbols))`", at: span)
@@ -145,11 +147,7 @@ extension TypeChecker {
             let l = checkExpr(lhs, expected: expected)
             let rExp = (l == types.intLiteralType || l == types.floatLiteralType) ? expected : l
             let r = checkExpr(rhs, expected: rExp)
-            let result: TypeID
-            if l == types.intLiteralType && types.isInteger(r) { result = r }
-            else if l == types.floatLiteralType && types.isFloat(r) { result = r }
-            else if l == types.intLiteralType && types.isFloat(r) { result = checkExpr(lhs, expected: r) }
-            else { result = l }
+            let result = adoptLiteral(lhs, l, from: r)
             checkConstantOperand(op, result, rhs)
             // Integer lanes wrap: only `/` and `%` of these apply to them (§11).
             let lanes = laneType(result)
@@ -161,6 +159,16 @@ extension TypeChecker {
             }
             return result
         }
+    }
+
+    /// A literal on the left takes the type of what is on the right, and is
+    /// checked again with it, so that what is lowered has that type too.
+    private func adoptLiteral(_ expr: ExprID, _ literal: TypeID, from other: TypeID) -> TypeID {
+        let takes = literal == types.intLiteralType
+            ? (types.isInteger(other) && other != types.intLiteralType) || types.isFloat(other)
+            : literal == types.floatLiteralType && types.isFloat(other)
+        guard takes, other != types.floatLiteralType else { return literal }
+        return checkExpr(expr, expected: other)
     }
 
     private func laneType(_ type: TypeID) -> TypeID {

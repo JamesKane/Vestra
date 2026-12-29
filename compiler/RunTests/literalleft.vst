@@ -1,0 +1,37 @@
+// A literal on the left of an operator takes the type on its right, as one on
+// the right does (§4.1).
+// exit: 0
+module literalleft
+
+func sum(_ v: Int64) -> UInt8 { (48 + v).to[UInt8]() }
+func wrapped(_ v: Int64) -> UInt8 { (48 &+ v).to[UInt8]() }
+func either(_ v: Int64) -> UInt8 { (48 | v).to[UInt8]() }
+func nested(_ v: Int64) -> UInt8 { ((1 + 2) * v).to[UInt8]() }
+func negative(_ v: Int64) -> Int { (-1 + v).to[Int]() }
+func below(_ v: UInt8) -> Bool { 48 < v }
+func unsigned(_ v: UInt64) -> Bool { 48 < v }
+func single(_ v: Float32) -> Bool { 1.5 < v }
+func isIt(_ v: UInt8?) -> Bool { 48 == v }
+
+func count(_ n: UInt8) -> Int {
+    var c = 0
+    for i in 0..<n {
+        _ = i
+        c += 1
+    }
+    c
+}
+
+func main() -> Int32 {
+    if sum(2) != 50 { return 1 }
+    if wrapped(2) != 50 { return 2 }
+    if either(1) != 49 { return 3 }
+    if nested(4) != 12 { return 4 }
+    if negative(3) != 2 { return 5 }
+    if below(3) || !below(200) { return 6 }
+    if !unsigned(0xFFFF_FFFF_FFFF_FFFF) { return 7 }
+    if single(1.0) || !single(2.0) { return 8 }
+    if !isIt(48) || isIt(49) || isIt(nil) { return 9 }
+    if count(3) != 3 { return 10 }
+    0
+}
