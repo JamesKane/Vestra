@@ -6,17 +6,19 @@ This repository holds its specification, conformance cases, proofs of a core cal
 
 ## Status
 
-As of 2026-12-28. **Vestra programs compile and run natively** on macOS (`aarch64` and `x86_64`) and bare-metal freestanding targets (`aarch64` and `riscv64` booted under QEMU).
+As of 2026-12-29. **Vestra programs compile and run natively** on macOS (`aarch64` and `x86_64`) and bare-metal freestanding targets (`aarch64` and `riscv64` booted under QEMU).
 
 | Part | State |
 |---|---|
-| Specification | Draft under a feature freeze since 2026-12-26 (SPEC.md §16). Corrections continue, and several recent sections still await independent review ([docs/03-roadmap.md](docs/03-roadmap.md) §3.0). |
+| Specification | Draft under a feature freeze since 2026-12-26 (SPEC.md §16). Changes go through [RFDs](docs/rfd/), of which all but RFD 8 (`pie` images and UEFI targets) are built. Corrections continue, and several recent sections still await independent review ([docs/03-roadmap.md](docs/03-roadmap.md) §3.0). |
 | Compiler | `vestrac` implements all eight planned phases: parsing, type/capability/effect checking, `comptime` evaluation and reflection, VIL ownership/loan/`@nopanic` passes, MIR lowering and verification, LLVM 23 code generation, split-stack fibers, SIMD, freestanding builds, and `audit`. |
-| Conformance | All **246** conformance programs in `conformance/` (including `conformance/effects/`) pass `conformance/run.py check`. |
-| Run & unit tests | All 8 Swift test targets pass `swift test` (including exhaustive build-and-run and `@nopanic` checks for every compiler-known member), and all **257** end-to-end checks in `compiler/RunTests/run.py` pass across debug, release, `x86_64`, freestanding, `cabi/`, `boot/`, `effects/`, and `kernel/`. |
+| Conformance | All **257** conformance programs in `conformance/` (including `conformance/effects/`) pass `conformance/run.py check`. |
+| Run & unit tests | All 10 Swift test targets pass `swift test` (including exhaustive build-and-run and `@nopanic` checks for every compiler-known member), and all **298** end-to-end checks in `compiler/RunTests/run.py` pass across debug, release, `x86_64`, freestanding, `cabi/`, `boot/`, `effects/`, and `kernel/`. |
+| Standard library | Small: `std.sync`, `std.text`, `std.fmt` and `std.process` ([docs/13-standard-library.md](docs/13-standard-library.md)). |
+| View checking | Adversarial reviews on 2026-12-29 found programs it accepted that read dead storage. Those found are fixed, and [`experiments/viewsearch/`](experiments/viewsearch/search.py) searches for more, so far only over `Span[Int]`. |
 | Proofs | Lean proofs that programs accepted by a model of the view, ownership, and closure rules do not get stuck. They cover a core calculus, not the whole language, and do not show that the model matches the spec text. |
 
-**Still open:** running Linux binaries on a Linux host (they currently link via `zig cc` and have not been executed), `c-library` images and dynamic linking (§13, awaiting owner sign-off), independent review of the latest SPEC wording, and feature-freeze decisions from the VectraOS spikes. See [docs/03-roadmap.md](docs/03-roadmap.md) §3.0 and [docs/11-spike-backlog.md](docs/11-spike-backlog.md) for the full list.
+**Still open:** building RFD 8, running Linux binaries on a Linux host (they currently link via `zig cc` and have not been executed), `c-library` images and dynamic linking (§13, awaiting owner sign-off), independent review of the latest SPEC wording, and feature-freeze decisions from the VectraOS spikes. See [docs/03-roadmap.md](docs/03-roadmap.md) §3.0 and [docs/11-spike-backlog.md](docs/11-spike-backlog.md) for the full list.
 
 ## The compiler
 
@@ -27,7 +29,7 @@ cd compiler
 swift build
 swift run vestrac check <program.vst>
 swift run vestrac build -o prog <program.vst>
-swift run vestrac run <program.vst>
+swift run vestrac run <program.vst> [-- <arg>...]
 swift run vestrac audit <program.vst>
 swift run vestrac fmt <program.vst>
 ```

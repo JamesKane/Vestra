@@ -2,13 +2,14 @@
 
 *A plain-English guide to Vestra for programmers coming from C, C++, Go, Swift, or Rust. No type-theory jargon — just what the language does, why it works that way, and how to read and write it.*
 
-> **Note on status:** The authoritative rules live in [SPEC.md](SPEC.md). The compiler, `vestrac` in `compiler/`, checks and builds programs for macOS (`aarch64` and `x86_64`) and for bare-metal `aarch64` and `riscv64`; Linux programs link, but none has been run. What it does not build yet is listed in [docs/09-backend.md](docs/09-backend.md) §9.12, chiefly dynamic libraries. Its standard library is small so far (`std.sync`, `std.text` and `std.fmt`, in [`std/`](std/)): where this primer names `Vec`, `Box`, `String` or `Mutex`, it means code a library would hold. A package that uses it says `std = { toolchain = true }` under `[dependencies]` ([docs/13-standard-library.md](docs/13-standard-library.md)).
+> **Note on status:** The authoritative rules live in [SPEC.md](SPEC.md). The compiler, `vestrac` in `compiler/`, checks and builds programs for macOS (`aarch64` and `x86_64`) and for bare-metal `aarch64` and `riscv64`; Linux programs link, but none has been run. What it does not build yet is listed in [docs/09-backend.md](docs/09-backend.md) §9.12, chiefly dynamic libraries; position-independent images and UEFI targets are accepted ([RFD 8](docs/rfd/0008-pie-and-uefi.md)) and not built either. Its standard library is small so far (`std.sync`, `std.text`, `std.fmt` and `std.process`, in [`std/`](std/)): where this primer names `Vec`, `Box`, `String` or `Mutex`, it means code a library would hold. A package that uses it says `std = { toolchain = true }` under `[dependencies]`; a single file just imports the module ([docs/13-standard-library.md](docs/13-standard-library.md)).
 
 To try it:
 
 ```sh
 cd compiler && swift build          # the compiler is .build/debug/vestrac
 vestrac run hello.vst               # build one file and run it
+vestrac run hello.vst -- a b        # ... with arguments for the program
 vestrac check --package <dir>       # check a package without building it
 vestrac explain <code>              # what an error code means and how to fix it
 vestrac fmt hello.vst
@@ -118,6 +119,7 @@ Vestra does not bake a heap-allocated `String` into the language:
 - `"hello"` has type `StrConst` — a validated UTF-8 string baked into read-only static memory. It copies cheaply and can be stored anywhere.
 - `Str` is a borrowed UTF-8 view over any bytes (like a slice of a buffer). A string literal works wherever a `Str` is expected.
 - `b"PING"` is a fixed byte array `[4]UInt8`; `b'A'` is a `UInt8`.
+- A span of a byte string or of a `const` array (`b"PING".span()`, `TABLE.span()`) views static data, so you can return it or store it anywhere. Every other use of a `const` gives you a fresh copy.
 - Bytes become text with `Str.from(utf8: bytes)`, which is `nil` if they are not UTF-8 and copies nothing: the `Str` views the bytes.
 - Growable heap `String`s live in the standard library so bare-metal code never pays for them.
 
@@ -385,6 +387,19 @@ You only need four plain rules to understand views:
    A *writable* view goes further: while `buf.mutSpan()` is in use, nobody else may even read `buf`.
 3. **As soon as you finish using the view, the source is unlocked again.** Once `r` has no more uses left in the function, `lease.end()` compiles cleanly.
 4. **Views stay on the stack.** You can't store a view in a global `static`, behind a raw pointer, or inside a heap container like `Box` or `Vec`.
+
+A name bound by `if let`, `match` or a `for` loop **points into** what it was taken from. Change that, and the name can't be used any more:
+
+```vestra
+var current: Span[UInt8]? = data
+if let view = current {
+    let first = view[0]      // fine: `first` is a byte of its own
+    current = other
+    // view[1]               // Compile error: `current` was changed while it was viewed
+}
+```
+
+The same goes for a loop: `for s in scores` views `scores` until it ends. To change the elements as you go, write `for inout s in scores`, or loop over indices.
 
 ### Splitting Mutable Buffers
 
@@ -767,7 +782,7 @@ const PAGE_ALIGNED: Int = alignUp(5000, to: 4096)
 - **Fixed arrays & portable SIMD (`[N]T`):** Always laid out contiguously like a C array. Numeric arrays support lane-wise wrapping math (`&+`, `&-`, `&*`), comparisons (`a.laneEq(b)`), branch-free `select(mask, a, b)`, reordering (`v.shuffle[[3, 2, 1, 0]]()`), reductions (`.sum()`, `.min()`, `.max()`), and saturating lanes (`.addingSaturating`, `.subtractingSaturating`). Plain `a == b` compares whole arrays and returns a `Bool`.
 - **Exact layouts:** `@repr(C)`, `@repr(packed)`, `@repr(packed(N))`, `@repr(align(N))`, `@repr(union)`, and bitfields with `@bits(N)`. Misaligned packed fields cannot be borrowed by address — you read or assign them by value, preventing hardware alignment faults.
 - **Safe byte parsing:** `bytes.loadAs[Header](at: offset)` decodes fixed-layout plain structs from any `Span[UInt8]` without needing `RawMemory` or alignment guarantees.
-- **Inline assembly (`Asm`):** an operand is `name: value`, which the compiler puts in a register of its choosing and the template names as `{name}`, or `"register": value`, which pins it, as a system call needs: `in: ["rax": number, "rdi": first], lateout: ["rax": &result]`. On `x86_64` the template is in Intel syntax, where `1b` is a binary number, so give a local label a name (`.Lhalt:`, not `1:`).
+- **Inline assembly (`Asm`):** an operand is `name: value`, which the compiler puts in a register of its choosing and the template names as `{name}`, or `"register": value`, which pins it, as a system call needs: `in: ["rax": number, "rdi": first], lateout: ["rax": &result]`. A label in an `asm` block is a number, so the block can be copied wherever the function is; names are for module-level `asm` and `@naked` functions. On `x86_64` the template is in Intel syntax, where `1b` is a binary number, so use other digits (`2:` and `jmp 2b`).
   ```vestra
   func readCycleCounter() using Asm -> UInt64 {
       var out: UInt64
@@ -823,6 +838,30 @@ panic = "abort"
 - **No version numbers for now.** A dependency is a folder, or comes with the compiler. A program contains exactly one build of each package.
 - **`main` is an ordinary function that you name here.** It takes nothing and returns nothing or an `Int32` exit status. A kernel gives an `entry` symbol instead.
 
+### What the Program Was Started With
+
+`main` has no parameters. As in Swift, the arguments are something you ask the standard library for, from anywhere in the program:
+
+```vestra
+module count
+
+import std.process
+
+func main() -> Int32 {
+    let args = process.CommandLine.arguments()
+    for i in 1..<args.count {                        // argument 0 is the program's name
+        if Str.from(utf8: args.bytes(i)) == nil { return 100 }
+    }
+    (args.count - 1).to[Int32]()
+}
+```
+
+- **An argument is bytes** (`Span[UInt8]`), because no system promises UTF-8. `Str.from(utf8:)` turns it into text, or tells you it isn't.
+- **You name it through the module,** `process.CommandLine`, as with anything you import.
+- **It exists on macOS, Linux and Windows.** A freestanding program has no arguments, and there `std.process` declares nothing.
+
+Environment variables and files are not in the standard library yet; call C for those (`Extern`).
+
 ### Dynamic Libraries
 
 There are two ways to share code between separately built files:
@@ -863,6 +902,8 @@ Most habits from another language get an error that names the Vestra spelling. T
 | `.done` alone on a line after another statement | A leading `.` continues the line above: write `;.done` or `return .done` |
 | `t.0` on a tuple | Take it apart: `let (a, b) = t` |
 | `self.send(self.big)` or `self.load(self.table.span())` in an `inout` method | A view, or a value too big to copy implicitly, is borrowed until the call returns: take what the callee needs into a local first |
+| `func main(_ args: ...)` | `main` takes nothing: `import std.process`, then `process.CommandLine.arguments()` |
+| Changing `o` inside `if let v = o`, then using `v` | Copy what you need out of `v` first |
 | `if let x = slot { consume(x) }` | To take it out, `slot.take()`; in a consuming loop, `if let x = sink slot` |
 | `try f() == 3` | `try` covers the comparison too: `(try f()) == 3` |
 | `some`, `with`, `copy` or `protocol` as a name | They are keywords |

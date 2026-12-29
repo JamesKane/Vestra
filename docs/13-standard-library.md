@@ -26,7 +26,8 @@ printing. No library shipped with `vestrac`, although a manifest could already s
   there it is an ordinary package.
 - The folder is found at `$VESTRA_STD`, then beside the installed compiler
   (`../share/vestra/std`), then in the source tree the compiler was built from.
-- Its manifest lists no `targets`, so it is built for those of whoever uses it.
+- It is built for the targets of whoever uses it. The `targets` its manifest lists
+  are what its `@when` branches are checked against (`SPEC.md` §10).
 - A trap reports a file of a package as `std/text.vst`, not by where it is, so two
   machines build the same bytes.
 - `audit` lists its discharges with everyone else's.
