@@ -1,0 +1,132 @@
+module throwdo
+
+// §9: a `throw` in the body of a `do` goes to its clauses, as a `try` does.
+// stdout: 0
+
+struct E { let c: Int }
+struct F { let c: Int }
+linear struct Token { let n: Int }
+func close(_ t: sink Token) -> Int { let Token(n: n) = t; n }
+nonescaping struct Bad { let at: Span[Int] }
+struct Log { var n: Int }
+struct Guard { let n: Int; deinit { } }
+
+func step(_ i: Int) throws(E) -> Int { i }
+
+func bind(_ held: inout Int, _ free: Int?) throws(E) {
+    do {
+        for i in 0..<3 {
+            held += 1
+            _ = try step(i)
+            if i == 1 { _ = free ?? throw E(c: 1) }
+        }
+    } catch let e {
+        held = 0
+        throw e
+    }
+}
+
+// No `throws` is needed for what is caught here.
+func caught(_ x: Int) -> Int {
+    do {
+        if x > 0 { throw E(c: x) }
+        if x < 0 { throw F(c: x) }
+        100
+    } catch E(let e) {
+        e.c
+    } catch F(let f) {
+        f.c &* 10
+    }
+}
+
+// Deferred work of the scopes left runs before the clause, innermost first.
+func order(_ log: inout Log) -> Int {
+    do {
+        defer { log.n = log.n &* 10 &+ 1 }
+        if true {
+            defer { log.n = log.n &* 10 &+ 2 }
+            throw E(c: 0)
+        }
+    } catch {
+        log.n = log.n &* 10 &+ 3
+    }
+    log.n
+}
+
+func nested() -> Int {
+    do {
+        do {
+            throw E(c: 4)
+        } catch let e {
+            throw F(c: e.c &+ 1)
+        }
+    } catch let f {
+        f.c
+    }
+}
+
+func owned() -> Int {
+    do {
+        throw Token(n: 7)
+    } catch let t {
+        close(t)
+    }
+}
+
+func viewing(_ a: [4]Int) -> Int {
+    do {
+        let held = Guard(n: 1)
+        if held.n > 0 { throw Bad(at: a.span()) }
+        0
+    } catch let b {
+        b.at[2]
+    }
+}
+
+comptime func early(_ x: Int) -> Int {
+    do {
+        if x > 0 { throw E(c: x) }
+        0
+    } catch let e {
+        e.c &+ 1
+    }
+}
+const EARLY = early(5)
+
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func bound() -> Int {
+    var held = 0
+    var failed = 0
+    do { try bind(&held, nil) } catch { failed = failed }
+    if held != 0 { failed = 1 }
+    do { try bind(&held, 3) } catch { failed = 2 }
+    if held != 3 { failed = 2 }
+    failed
+}
+
+func clauses() -> Int {
+    var log = Log(n: 0)
+    if caught(5) != 5 || caught(-3) != -30 || caught(0) != 100 { return 3 }
+    if order(&log) != 213 { return 4 }
+    if nested() != 5 { return 5 }
+    0
+}
+
+func values() -> Int {
+    if owned() != 7 { return 6 }
+    if viewing([5, 6, 7, 8]) != 7 { return 7 }
+    if EARLY != 6 || early(EARLY) != 7 { return 8 }
+    0
+}
+
+func main() {
+    var failed = bound()
+    if failed == 0 { failed = clauses() }
+    if failed == 0 { failed = values() }
+    // Safety: any value.
+    with Extern {
+        _ = putchar((48 &+ failed).to[Int32]())
+        _ = putchar(10)
+    }
+}

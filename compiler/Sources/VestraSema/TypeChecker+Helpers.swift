@@ -476,7 +476,29 @@ extension TypeChecker {
     }
 
     /// What one block's operands must agree on (§12.3).
+    /// §12.3: a block is written out wherever its function is, so what it defines
+    /// is a number, which may be defined again.
+    private func checkAsmLabels(_ templates: [String], at span: SourceSpan) {
+        let x86 = target.triple.hasPrefix("x86_64")
+        for line in templates.map(templateText).joined(separator: "\n").split(whereSeparator: { $0 == "\n" || $0 == ";" }) {
+            var rest = line.drop { $0 == " " || $0 == "\t" }
+            while true {
+                let label = rest.prefix { $0.isLetter || $0.isNumber || "_.$".contains($0) }
+                guard !label.isEmpty, rest.dropFirst(label.count).first == ":" else { break }
+                if label.allSatisfy(\.isNumber) {
+                    if x86 && label.allSatisfy({ $0 == "0" || $0 == "1" }) {
+                        diagnostics.error(.typeMismatch, "on `x86_64` the label `\(label)` reads as a binary number where it is used: write `2:` (§12.3)", at: span)
+                    }
+                } else if !namedAsmLabels {
+                    diagnostics.error(.typeMismatch, "an `asm` block defines numbered labels only: write `2:` for `\(label):`, and `2b` or `2f` to reach it (§12.3)", at: span)
+                }
+                rest = rest.dropFirst(label.count + 1).drop { $0 == " " || $0 == "\t" }
+            }
+        }
+    }
+
     func checkAsmShape(_ args: [AsmArg], templates: [String], at span: SourceSpan) {
+        checkAsmLabels(templates, at: span)
         var names: Set<String> = []
         var inputRegisters: Set<String> = [], outputRegisters: Set<String> = []
         var hasOutput = false, isVolatile = true
@@ -905,4 +927,28 @@ extension TypeChecker {
         default: return false
         }
     }
+}
+
+/// The text of an `asm` template, without quotes and with escapes read.
+public func templateText(_ written: String) -> String {
+    var body = Substring(written)
+    if body.hasPrefix("\"\"\"") { return String(body.dropFirst(3).dropLast(3)) }
+    if body.first == "\"" { body = body.dropFirst().dropLast() }
+    var out = ""
+    var escaped = false
+    for c in body {
+        if escaped {
+            switch c {
+            case "n": out.append("\n")
+            case "t": out.append("\t")
+            default: out.append(c)
+            }
+            escaped = false
+        } else if c == "\\" {
+            escaped = true
+        } else {
+            out.append(c)
+        }
+    }
+    return out
 }

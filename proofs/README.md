@@ -360,6 +360,11 @@ also not with the `panic` of `match_` replaced by something that gets stuck. Thr
 closure. Where one way moves an optional linear value that the other knows to be `nil`, `core.py` refuses and
 Lean need not; such programs are written so that both refuse.
 
+On 2026-12-29, with a `throw` in a `do` going to its `catch`, 15,000 programs (45,117 functions) gave 60
+differences. No accepted program got stuck. The difference is not new with that rule: before it, the same generator
+gave 13 in 4,000 programs, and after it 14. The smallest ones looked at are of the kind described below, where an
+error that is never used views something that has ended.
+
 `compare_closures.py` writes each closure in both forms: a literal for `core.py`, and its struct and
 function for Lean. `core.py` must accept a function exactly when Lean accepts it and the bodies of its
 closures. Only that verdict is compared. On 20,000 programs, 39,935 functions, 14,740 of them refused and

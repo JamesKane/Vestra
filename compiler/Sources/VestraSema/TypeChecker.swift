@@ -225,6 +225,9 @@ public final class TypeChecker {
     var sealedLoopBase: Int? = nil
     /// What kind of block that is the base of.
     var sealedBlock = ""
+    /// Whether the function being checked is written out once, so that an `asm`
+    /// block in it may name its labels (§12.3).
+    var namedAsmLabels = false
     /// Types an enclosing `catch` arm has shown an error-set parameter to contain (§9).
     var shownInErrorSet: [TypeID] = []
     /// Type parameters of a call that its closure arguments may still determine.

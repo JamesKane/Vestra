@@ -426,10 +426,11 @@ class Checker:
         if not nonescaping(t): v.bound = frozenset()
         return y
 
-    def fail(self, y, e):
-        """The error path of a `try`: the innermost `do`, or the function, gets the error. Then the other path."""
+    def fail(self, y, e, result=True):
+        """The error path of a `try` or a `throw`: the innermost `do`, or the function, gets the error. Then the
+        other path. `result` says that `y` is the `Result` of a `try`, and not yet the error itself."""
         here = self.save()
-        self.open(y, e)
+        if result: self.open(y, e)
         for x in [x for x in self.unfinished() if x != y]:         # an unfinished expression is given up
             if "unfinished" in self.rules.off: self.vars[x].t = INT
             self.drop(x)
@@ -446,7 +447,7 @@ class Checker:
         self.load(here)
 
     def throw(self, y):
-        """§9: always out of the function."""
+        """§9: out of the function, where no `do` is around."""
         if not self.fn.throws: raise Reject("type", "throws nothing")
         self.fits(y, Err(self.fn.throws), True)
         if "thrown" in self.rules.off: self.vars[y].bound = frozenset()
@@ -671,7 +672,9 @@ class Checker:
             self.leave(t); self.dead = True
             del self.vars[t]                            # it goes to the caller, a linear one too
         elif k == "throw":
-            t = self.expr(s[1]); self.types[id(s)] = self.vars[t].t; self.throw(t); self.dead = True
+            t = self.expr(s[1]); self.types[id(s)] = self.vars[t].t
+            if any(m[0] not in ("int", "st") for m in members(self.vars[t].t)): raise Reject("type", "not an error")
+            self.fail(t, self.vars[t].t, False); self.dead = True
             del self.vars[t]
         elif k == "match":                              # `match sink`, of a Result
             t = self.expr(s[1]); r = self.vars[t].t
@@ -878,13 +881,13 @@ class Continue(Exception): pass
 class Ret(Exception):
     def __init__(self, v): self.v = v
 class Thrown(Exception):
-    """An error on its way: a member of the set, and its value. `far` if from `throw`, which no `do` catches."""
-    def __init__(self, t, v, far=False): self.t, self.v, self.far = t, v, far
+    """An error on its way: a member of the set, and its value."""
+    def __init__(self, t, v): self.t, self.v = t, v
     def as_(self, e): return Case("in", self.t, self.v) if e[0] == "set" else self.v
 class Case:
     """An enum at run time: which case, and the payload with its type."""
     def __init__(self, tag, t, v): self.tag, self.t, self.v = tag, t, v
-    def thrown(self, far=False): return self.v.thrown(far) if isinstance(self.v, Case) and self.v.tag == "in" else Thrown(self.t, self.v, far)
+    def thrown(self): return self.v.thrown() if isinstance(self.v, Case) and self.v.tag == "in" else Thrown(self.t, self.v)
 
 class Clo:
     hook, frame = None, [True]
@@ -1289,7 +1292,7 @@ class Run:
         elif k == "continue": raise Continue()
         elif k == "return": raise Ret(self.expr(env, s[1]))
         elif k == "throw":
-            v = self.expr(env, s[1]); raise v.thrown(True) if isinstance(v, Case) else Thrown(self.types[id(s)], v, True)
+            v = self.expr(env, s[1]); raise v.thrown() if isinstance(v, Case) else Thrown(self.types[id(s)], v)
         elif k == "match":
             v = self.expr(env, s[1]); t = self.types[id(s)]
             if v.tag == "ok": self.block(env, s[3], (s[2], t[1], v.v))
@@ -1297,7 +1300,6 @@ class Run:
         elif k == "do":
             try: self.block(env, s[1])
             except Thrown as x:
-                if x.far: raise
                 c = next(c for c in s[2] if c[0] in (None, x.t)); t = self.types[id(c)]; v = x.v if c[0] else x.as_(t)
                 if not c[1] and self.leaks(self.new(t, v)): raise Stuck("linear value discarded")
                 self.block(env, c[2], (c[1], t, v) if c[1] else None)

@@ -163,7 +163,8 @@ class Write:
                 else: self.b(f"drop {y}")
         elif k == "eval": x, t = self.expr(s[1]); self.b(f"drop {x}")
         elif k == "put": x, _ = self.expr(s[2]); self.b(f"put {self.at(s[1])} {x}")
-        elif k in ("return", "throw"): x, t = self.expr(s[1]); self.go(x, t, "ok" if k == "return" else "err")
+        elif k == "return": x, t = self.expr(s[1]); self.go(x, t, "ok")
+        elif k == "throw": x, t = self.expr(s[1]); self.error(x, t)        # to the `do` around, as from a `try`
         elif k == "if": self.meet([self.way(self.scoped(b)) for b in s[2:4]], lambda ls: self.out.append(".ite " + " ".join(f"(block [{', '.join(l)}])" for l in ls)))
         elif k == "while": l, _, _ = self.way(self.scoped(s[1])); self.out.append(f".loop (block [{', '.join(l)}])")
         elif k == "match":
@@ -191,7 +192,7 @@ class Write:
         self.cases(*a, *ways)
 
 class Gen:
-    def __init__(self, r): self.r, self.prog, self.n = r, [], 0; self.errors = r.choice([[INT], [L], [R], [W], [INT, L], [L, R], [INT, R], [L, W]])
+    def __init__(self, r): self.r, self.prog, self.n, self.doing = r, [], 0, 0; self.errors = r.choice([[INT], [L], [R], [W], [INT, L], [L, R], [INT, R], [L, W]])
     def name(self): self.n += 1; return f"v{self.n}"
     def ok(self, partial=True):
         try: Checker({f.name: f for f in self.prog}, RULES).check(self.fn, partial); return True
@@ -232,6 +233,9 @@ class Gen:
             del body[n:]; self.env = keep
     def stmt(self, d):
         r = self.r; k = r.random()
+        if self.doing and d < 2 and r.random() < .1:                      # a `throw` that the `do` takes
+            e = self.expr(r.choice(self.errors))
+            if e: return ("if", None, [("throw", e)], [])
         if k < .3:
             t = r.choice([INT, L, L, R, W, OL]); e = self.expr(t)
             if e: x = self.name(); self.env.append((x, t)); return ("let", x, e)
@@ -255,12 +259,12 @@ class Gen:
             before = {x for x, _ in self.env}; a = self.block(d + 1, lambda b: ("while", b), leave=False)
             return None if any(x in before for x in moves(a)) else ("while", a)
     def handler(self, d):
-        r = self.r; a = self.block(d + 1, lambda b: ("do", b, []), leave=False); out = set()
+        r = self.r; self.doing += 1; a = self.block(d + 1, lambda b: ("do", b, []), leave=False); self.doing -= 1; out = set()
         class Peek(Checker):
             watch = 0
-            def fail(c, y, e):
+            def fail(c, y, e, result=True):
                 if c.handlers and c.watch == len(c.handlers): out.update(members(e))
-                super().fail(y, e)
+                super().fail(y, e, result)
             def stmt(c, s):
                 if s[0] == "do" and s[1] is a: c.watch = len(c.handlers) + 1
                 super().stmt(s)
@@ -282,8 +286,9 @@ class Gen:
         self.finish(body, self.env[len(keep):])
         if leave and r.random() < .3:
             if r.random() < .8: self.finish(body, keep)
-            t = r.choice(list(self.fn.throws) + [self.fn.ret]); e = self.expr(t)
-            if e: body.append((("throw" if t in self.fn.throws and (t != self.fn.ret or r.random() < .5) else "return"), e)); self.ok() or body.pop()
+            caught = self.errors if self.doing else []
+            t = r.choice(list(self.fn.throws) + caught + [self.fn.ret]); e = self.expr(t)
+            if e: body.append((("throw" if t in list(self.fn.throws) + caught and (t != self.fn.ret or r.random() < .5) else "return"), e)); self.ok() or body.pop()
         outer.pop(); self.sink = outer; self.env = keep; return body
     def finish(self, body, xs):
         for x, t in xs:

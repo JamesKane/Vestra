@@ -628,7 +628,6 @@ func dial() throws(NetError) -> Int { 1 }
         "func f() -> Int { do { try fetch() } catch Timeout(let t) { 0 } }",
         "func f() -> Int { do { try dial() } catch .refused { 1 } }",
         "func f() -> Int { do { try fetch() } catch NetError(let e) { 0 } catch { 1 } }",
-        "func f() -> Int { do { throw DbError(code: 1) } catch { 1 } }",
         "func f(_ g: nonescaping () -> Int) {} func h() throws(DbError | Timeout) { f({ try fetch() }) }",
         "struct S { let e: DbError | Timeout }",
     ] {

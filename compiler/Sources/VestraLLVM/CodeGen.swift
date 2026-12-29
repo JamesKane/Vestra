@@ -1341,16 +1341,6 @@ public final class CodeGenerator {
         }
     }
 
-    /// Whether a label that is not a local number is defined in the template.
-    private func definesLabel(_ template: String) -> Bool {
-        template.split(whereSeparator: { $0 == "\n" || $0 == ";" }).contains { line in
-            let text = line.drop { $0 == " " || $0 == "\t" }
-            guard let first = text.first, first.isLetter || first == "_" || first == "." else { return false }
-            let name = text.prefix { $0.isLetter || $0.isNumber || "_.$".contains($0) }
-            return text.dropFirst(name.count).first == ":"
-        }
-    }
-
     func emit(_ block: InlineAsm, _ frame: Frame) {
         var arguments: [LLVMValueRef?] = []
         var parameters: [LLVMTypeRef?] = []
@@ -1380,13 +1370,6 @@ public final class CodeGenerator {
             type, block.template, block.template.utf8.count, constraints, constraints.utf8.count,
             block.isVolatile ? 1 : 0, 0, dialect, 0)!
         let made = LLVMBuildCall2(builder, type, assembly, &arguments, UInt32(arguments.count), "")!
-        // A label may be defined once, so a template that has one is not to be
-        // written out twice by inlining or unrolling.
-        if definesLabel(block.template) {
-            let name = "noduplicate"
-            let kind = LLVMGetEnumAttributeKindForName(name, name.utf8.count)
-            LLVMAddCallSiteAttribute(made, functionIndex, LLVMCreateEnumAttribute(context, kind, 0))
-        }
         for (i, output) in outputs.enumerated() {
             let part = outputs.count == 1 ? made : LLVMBuildExtractValue(builder, made, UInt32(i), "")!
             store(part, output.0, alignment(output.1))

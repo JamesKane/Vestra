@@ -786,13 +786,29 @@ extension TypeChecker {
             return checkExpr(inner, expected: expected)
 
         case .throw(let inner):
-            // `throw` returns the error from the function; a `do` catches only `try` (§9).
+            // Inside a `do` it goes to the clauses, as a `try` does (§9).
+            if doErrors != nil {
+                var head = inner
+                if case .call(let callee, _) = currentAST.arena[head].kind { head = callee }
+                if case .implicitMember(let name) = currentAST.arena[head].kind {
+                    diagnostics.error(.typeMismatch, "a `throw` inside a `do` has no type to take `.\(name)` from: write `T.\(name)` (§9)", at: currentAST.arena[inner].span)
+                    // So that the `do` is not also said to raise nothing.
+                    doErrors?.append(types.errorType)
+                    return types.neverType
+                }
+                let got = types.defaultLiteralType(checkExpr(inner, expected: nil))
+                requireErrors(types.errorMembers(got), at: currentAST.arena[inner].span)
+                doErrors?.append(contentsOf: types.errorMembers(got))
+                return types.neverType
+            }
             let members = types.errorMembers(currentThrowsType)
             let singleExpected: TypeID? = (inferredErrors == nil && members.count == 1) ? members[0] : nil
             let got = types.defaultLiteralType(checkExpr(inner, expected: singleExpected))
             if inferredErrors == nil && members.count == 1 && types.errorMembers(got).count == 1 && !shownInErrorSet.contains(got) {
                 checkAssignable(from: got, to: members[0], at: currentAST.arena[inner].span)
             } else if got != types.errorType {
+                // Where the set is inferred, nothing else says what may be in it.
+                if inferredErrors != nil { requireErrors(types.errorMembers(got), at: currentAST.arena[inner].span) }
                 requirePropagable(types.errorMembers(got), verb: "`throw` returns", at: node.span)
             }
             return types.neverType
@@ -1199,6 +1215,18 @@ extension TypeChecker {
         return (value, error)
     }
 
+    /// §9: what is thrown is a struct, enum or primitive, as in `throws(...)`.
+    private func requireErrors(_ members: [TypeID], at span: SourceSpan) {
+        for member in members {
+            switch types[member] {
+            case .array, .tuple, .optional, .dynBound, .someBound, .function, .closure:
+                diagnostics.error(.typeMismatch, "an error is a struct, enum or primitive, not `\(types.format(member, symbols: symbols))` (§9)", at: span)
+            default:
+                break
+            }
+        }
+    }
+
     private func requirePropagable(_ errors: [TypeID], verb: String, at span: SourceSpan) {
         let declared = types.errorMembers(currentThrowsType)
         for error in errors where error != types.errorType && !declared.contains(error) && !shownInErrorSet.contains(error) {
@@ -1207,13 +1235,11 @@ extension TypeChecker {
                 continue
             }
             let name = types.format(error, symbols: symbols)
-            // Who comes from Swift expects the `catch` to take it.
-            let note = verb.hasPrefix("`throw`") && doErrors != nil ? "; a `catch` takes what a `try` raises, not a `throw` (§9)" : ""
             diagnostics.error(
                 .typeMismatch,
-                (declared.isEmpty
+                declared.isEmpty
                     ? "\(verb) error `\(name)` in a function that does not declare `throws(...)`"
-                    : "\(verb) error `\(name)`, which `throws(\(types.format(currentThrowsType!, symbols: symbols)))` does not contain") + note,
+                    : "\(verb) error `\(name)`, which `throws(\(types.format(currentThrowsType!, symbols: symbols)))` does not contain",
                 at: span
             )
         }
@@ -1253,7 +1279,8 @@ extension TypeChecker {
         }
     }
 
-    /// `do { } catch ...`: the clauses must cover every error the `try`s in the body raise (§9).
+    /// `do { } catch ...`: the clauses must cover every error the body raises, by
+    /// `try` or by `throw` (§9).
     private func checkDo(body: Block, catches: [CatchClause], expected: TypeID?, at span: SourceSpan) -> TypeID {
         let savedDo = doErrors
         doErrors = []

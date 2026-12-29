@@ -536,6 +536,8 @@ extension TypeChecker {
         isInComptimeContext = fn.isComptime || savedComptime
         checkPredicateTypes(fSym.wherePredicates)
         currentReceiverMode = fn.receiverMode
+        // A generic function is written out once for each of its types.
+        namedAsmLabels = fn.attributes.contains { $0.name == "naked" } && genericScope.isEmpty
         loopStack = []
         inferredRow = nil
         inferredErrors = nil

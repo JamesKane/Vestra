@@ -11,6 +11,8 @@ language is under a feature freeze, so none is built until the owner accepts it.
 | [3](0003-bit-operations.md) | Bit counts, byte swap, saturating lanes | accepted, built | the bwa port | 3 |
 | [4](0004-str-from-bytes.md) | A `Str` from bytes | accepted, built | one pilot's finding, and the workarounds in all three | 4 |
 | [5](0005-conditions-over-many-declarations.md) | One `@when` over a file | accepted, built | every declaration of two 900-line files | 3 |
+| [6](0006-throw-inside-do.md) | A `do` catches `throw` as well as `try` | accepted, built | one silent bug in a spike, one blind pilot | 1 |
+| [7](0007-asm-labels.md) | An `asm` block defines numeric labels only | accepted, built | one blind pilot | 2 |
 
 ## Looked at, and no RFD written
 
@@ -28,4 +30,5 @@ language is under a feature freeze, so none is built until the owner accepts it.
 The pilots' `FINDINGS.md` and `RETROSPECTIVE.md` are in
 `../VectraOS-workspace/VectraOS-Vestra` and its archives. The bwa port is
 `~/Projects/vestra-bwa`. Counts of source lines were taken on 2026-12-29 and are
-approximate. Each "today" below was compiled with `vestrac` at `8737770`.
+approximate. Each "today" in RFDs 1 to 5 was compiled with `vestrac` at
+`8737770`, and in 6 and 7 at `c3a0cbd`.

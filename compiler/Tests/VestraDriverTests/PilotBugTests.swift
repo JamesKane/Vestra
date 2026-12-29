@@ -7,7 +7,7 @@ import Testing
 @Suite("Second blind pilot")
 struct PilotBugTests {
     /// The arm of a `comptime if` that a target leaves out names what it has not,
-    /// and a label in a template survives the inlining of its function.
+    /// and a numbered label survives the inlining of its function (§12.3).
     @Test(arguments: ["aarch64-freestanding", "x86_64-freestanding"])
     func builds(_ target: String) throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vestra-pilot-\(UUID().uuidString)")
@@ -36,9 +36,9 @@ struct PilotBugTests {
                 with Asm {
                     asm(options: [noreturn]) {
                         \"\"\"
-                        .Lpark:
+                        2:
                         wfe
-                        b .Lpark
+                        b 2b
                         \"\"\"
                     }
                 }
@@ -53,9 +53,9 @@ struct PilotBugTests {
                 with Asm {
                     asm(options: [noreturn]) {
                         \"\"\"
-                        .Lpark:
+                        2:
                         hlt
-                        jmp .Lpark
+                        jmp 2b
                         \"\"\"
                     }
                 }
@@ -76,15 +76,15 @@ struct PilotBugTests {
                     comptime if cfg.arch == .aarch64 {
                         asm(options: [noreturn]) {
                             \"\"\"
-                            .Lstop:
-                            b .Lstop
+                            2:
+                            b 2b
                             \"\"\"
                         }
                     } else {
                         asm(options: [noreturn]) {
                             \"\"\"
-                            .Lstop:
-                            jmp .Lstop
+                            2:
+                            jmp 2b
                             \"\"\"
                         }
                     }

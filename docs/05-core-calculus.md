@@ -506,6 +506,11 @@ The search accepted 33,513 random programs with errors (906,364 statements), and
 
 The first of these was missed at first: the generator hardly ever wrote a `try` after another value in one call. It does now.
 
+On 2026-12-29 a `throw` inside a `do` began to go to its `catch`, as a failed `try` does
+([RFD 6](rfd/0006-throw-inside-do.md)); before, it left the function. X16 changed with it and X25 to X27 were
+added. The search, which now writes such throws, accepted 16,793 programs (610,424 statements) of 30,000, and
+none went wrong. Each rule of the table, broken on purpose, was still found.
+
 In Lean the same constructs are written out with what was already proved ([proofs/README.md](../proofs/README.md),
 step 8). The two agree on 45,060 functions in 15,000 random programs.
 

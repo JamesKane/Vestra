@@ -1666,9 +1666,19 @@ private final class FnLowerCtx {
                 builder.diagnostics.error(.linearNotConsumed, "cannot `throw` inside a consuming `for ... in sink` loop (§5.5)", at: node.span)
             }
             let ev = lowerExpr(errExpr, mode: .sink)
-            rejectStranding("throw", keeping: 0, at: node.span)
-            unwind(downTo: 0, keeping: keptTemps(of: ev), span: node.span)
-            terminate(.throwErr(ev.operand, span: node.span))
+            rejectStranding("throw", keeping: handlerStack.last?.pending ?? 0, at: node.span)
+            if let handler = handlerStack.last {
+                // To the clauses of the `do`, as the error of a `try` goes.
+                errorTypes[handler.error] = ev.type
+                if builder.isNonescapingType(ev.type, typeParamBounds: typeParamBounds) {
+                    emit(.loanDerive(dest: handler.error, from: ev.loanFrom, span: node.span))
+                }
+                unwind(downTo: handler.depth, keeping: keptTemps(of: ev), span: node.span)
+                terminate(.br(handler.dispatch))
+            } else {
+                unwind(downTo: 0, keeping: keptTemps(of: ev), span: node.span)
+                terminate(.throwErr(ev.operand, span: node.span))
+            }
             return LoweredValue(operand: .unit, type: builder.program.types.neverType)
 
         case .tuple(let elems):

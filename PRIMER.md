@@ -492,7 +492,7 @@ func parsePort(_ text: Str) throws(ParseError) -> UInt16 {
 
 - **Propagate with `try`:** `let port = try parsePort(input)` returns the error to your caller if it fails.
   *(Heads up: `try` covers the whole expression to its right, so write `(try fetch()).size` when accessing a field on the result.)*
-- **Handle inline with `do` / `catch`:**
+- **Handle inline with `do` / `catch`:** an error from a `try` or a `throw` inside the `do` goes to its `catch`.
 
 ```vestra
 let port = do {
@@ -866,7 +866,8 @@ Most habits from another language get an error that names the Vestra spelling. T
 | `if let x = slot { consume(x) }` | To take it out, `slot.take()`; in a consuming loop, `if let x = sink slot` |
 | `try f() == 3` | `try` covers the comparison too: `(try f()) == 3` |
 | `some`, `with`, `copy` or `protocol` as a name | They are keywords |
-| `1:` and `jmp 1b` in `x86_64` assembly | Name the label: `.Lhalt:` |
+| `1:` and `jmp 1b` in `x86_64` assembly | Other digits: `2:` and `jmp 2b`. A number made of 0s and 1s reads as binary there |
+| A named label, `.Lhalt:`, in an `asm` block | A numbered one. Names are for module-level `asm` and `@naked` functions |
 
 `forbid` covers a whole module, though one file's header writes it: code that needs an unsafe capability goes in another module.
 

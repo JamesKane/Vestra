@@ -9,7 +9,7 @@ extension FunctionBuilder {
     struct DoContext {
         /// How many frames remain after leaving its body.
         let depth: Int
-        /// Where each `try` ends up, and the error it holds there.
+        /// Where each `try` and `throw` ends up, and the error it holds there.
         var sites: [(block: BlockID, error: LocalID, type: TypeID)] = []
     }
 
@@ -78,7 +78,19 @@ extension FunctionBuilder {
     mutating func lowerThrow(_ value: ExprID, _ span: SourceSpan) throws {
         let taken = newLocal(.value(type(of: value)), .temporary, span)
         try lower(value, into: .local(taken))
-        try fail(taken, span)
+        try raise(taken, type(of: value), span)
+    }
+
+    /// Sends the error `taken` to the clauses of the `do` around, or else to the
+    /// caller (§9).
+    mutating func raise(_ taken: LocalID, _ type: TypeID, _ span: SourceSpan) throws {
+        guard let context = doStack.last else { return try fail(taken, span) }
+        // The error outlives what is left on the way to the `catch`.
+        keep(taken, in: context.depth - 1)
+        try leave(to: context.depth, span)
+        let landing = newBlock(span)
+        cut(.goto(landing), span)
+        doStack[doStack.count - 1].sites.append((landing, taken, type))
     }
 
     /// Returns `value`, which a function that throws wraps in `.ok`.
@@ -140,16 +152,7 @@ extension FunctionBuilder {
                 if properties.needsDrop(whole) || properties.isLinear(whole) { emit(.dissolve(.local(result)), span) }
                 let taken = newLocal(.value(parts.error), .temporary, span)
                 emit(.assign(.local(taken), .use(consumption(error))), span)
-                if let context = doStack.last {
-                    // The error outlives what is left on the way to the `catch`.
-                    keep(taken, in: context.depth - 1)
-                    try leave(to: context.depth, span)
-                    let landing = newBlock(span)
-                    terminate(.goto(landing))
-                    doStack[doStack.count - 1].sites.append((landing, taken, parts.error))
-                } else {
-                    try fail(taken, span)
-                }
+                try raise(taken, parts.error, span)
             }
             current = good
             succeed(into: destination, &self)

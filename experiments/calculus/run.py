@@ -61,7 +61,7 @@ ARRAY_WORLDS = [[Arr(INT), Slice("w", INT), W], [Arr(INT), Slice("w", INT), Slic
 
 class Gen:
     temps = arrays = False
-    def __init__(self, rng, rules, closures=False, errors=False): self.errors, self.throws = errors, (); self.rng, self.rules, self.n, self.prog, self.nest, self.closures, self.loops, self.ret, self.exits = rng, rules, 0, [], 0, closures, 0, INT, True
+    def __init__(self, rng, rules, closures=False, errors=False): self.errors, self.throws, self.doing = errors, (), 0; self.rng, self.rules, self.n, self.prog, self.nest, self.closures, self.loops, self.ret, self.exits = rng, rules, 0, [], 0, closures, 0, INT, True
     def name(self): self.n += 1; return f"v{self.n}"
 
     def paths(self, want=None, steps=4):
@@ -136,7 +136,7 @@ class Gen:
     def closure(self, t):
         """Grown in place inside a throwaway call, so that each step can be checked."""
         if self.nest > (0 if self.errors else 1) or self.errors and self.rng.random() < .4: return None
-        self.nest += 1; around = self.loops, self.ret, self.throws; f = Body("", [], t[2], []); self.loops, self.ret, self.throws = 0, f.ret, f.throws
+        self.nest += 1; around = self.loops, self.ret, self.throws; doing, self.doing = self.doing, 0; f = Body("", [], t[2], []); self.loops, self.ret, self.throws = 0, f.ret, f.throws
         names, body, keep, outer = [self.name() for _ in t[1]], [], list(self.env), self.sink
         a = ("fn", t, names, body)
         outer.append(("eval", ("call", "touch", [a])))
@@ -173,7 +173,7 @@ class Gen:
                 if self.ok(): break
                 body.pop()
         good = self.ok()
-        outer.pop(); self.sink, self.env = outer, keep; self.nest -= 1; self.loops, self.ret, self.throws = around
+        outer.pop(); self.sink, self.env = outer, keep; self.nest -= 1; self.loops, self.ret, self.throws = around; self.doing = doing
         return a if good else None
 
     def stmt(self, d):
@@ -192,6 +192,9 @@ class Gen:
                 if j < .25: return ("let", self.name(), e), f.out
                 e = ("try" if j < .9 else "try?", e); return (("eval", e), None) if f.ret == INT else (("let", self.name(), e), f.ret if j < .9 else Opt(f.ret))
             return a and ("eval", ("call", f.name, a)), None
+        if self.doing and self.throws and r.random() < .06:
+            e = self.thrown()
+            if e: return ("if", None, [("throw", e)], []), None
         if self.errors and d < 2 and r.random() < (.12 if d or self.nest else .3): return self.handler(d)
         if self.arrays and r.random() < .05:                        # a slot at some index, taken to be nil
             ps = [p for p in self.paths() if indexed(p) and self.type(p)[0] == "opt"]
@@ -262,7 +265,11 @@ class Gen:
             a = self.block(d + 1, 3, given=(y, t[1]), at=lambda b: ("match", s[1], y, b, z, []))
             b = self.block(d + 1, 3, not leaves(a), given=(z, t[2]), at=lambda b: ("match", s[1], y, [], z, b))
             return ("match", s[1], y, a, z, b), None
+        # A `throw` in the body goes to the clauses, whatever the function declares.
+        around, self.throws = self.throws, tuple(dict.fromkeys(list(self.throws) + [m for e in ERRORS_OF for m in e if m in self.types]))
+        self.doing += 1
         a = self.block(d + 1, 5, False, at=lambda b: ("do", b, []))
+        self.doing -= 1; self.throws = around
         left, cs = self.check_do(a), []
         if not left: return None, None
         while left:
@@ -278,9 +285,9 @@ class Gen:
         out = set()
         class Peek(Checker):
             watch = 0
-            def fail(c, y, e):
+            def fail(c, y, e, result=True):
                 if c.handlers and c.watch == len(c.handlers): out.update(members(e))
-                super().fail(y, e)
+                super().fail(y, e, result)
             def stmt(c, s):
                 if s[0] == "do" and s[1] is a: c.watch = len(c.handlers) + 1
                 super().stmt(s)

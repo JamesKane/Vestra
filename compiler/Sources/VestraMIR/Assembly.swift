@@ -56,29 +56,7 @@ extension MIRLowering {
         return String(triple.prefix { $0 != "-" })
     }
 
-    /// The text of the templates, without quotes and with escapes read.
-    static func text(_ written: String) -> String {
-        var body = Substring(written)
-        if body.hasPrefix("\"\"\"") { return String(body.dropFirst(3).dropLast(3)) }
-        if body.first == "\"" { body = body.dropFirst().dropLast() }
-        var out = ""
-        var escaped = false
-        for c in body {
-            if escaped {
-                switch c {
-                case "n": out.append("\n")
-                case "t": out.append("\t")
-                default: out.append(c)
-                }
-                escaped = false
-            } else if c == "\\" {
-                escaped = true
-            } else {
-                out.append(c)
-            }
-        }
-        return out
-    }
+    static func text(_ written: String) -> String { templateText(written) }
 
     /// A template in the assembler's form: `$` doubled, doubled braces single,
     /// and each `{name}` replaced by what `operand` says.
