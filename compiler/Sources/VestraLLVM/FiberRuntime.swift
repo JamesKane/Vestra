@@ -11,6 +11,10 @@ public struct FiberRuntime: Sendable {
     public let arch: Arch
     /// A Mach-O symbol, which carries a `_`.
     public let isMachO: Bool
+    /// COFF, as UEFI has it. On `x86_64` the routines keep the System V
+    /// convention, which they are called by, and call Vestra code by the
+    /// Microsoft one.
+    public let isCOFF: Bool
     /// Under `[build] nofp` a switch saves integer registers only.
     public let noFloat: Bool
 
@@ -32,9 +36,10 @@ public struct FiberRuntime: Sendable {
         case "x86_64": arch = .x86_64
         default: return nil
         }
-        // The assembly is for Mach-O and ELF, and `x86_64` for System V only.
-        guard ["macos", "linux", "freestanding"].contains(target.osName) else { return nil }
+        // The assembly is for Mach-O, ELF and the COFF of UEFI.
+        guard ["macos", "linux", "freestanding", "uefi"].contains(target.osName) else { return nil }
         isMachO = target.triple.contains("apple")
+        isCOFF = target.isUEFI
         self.noFloat = noFloat
     }
 
@@ -69,6 +74,10 @@ public struct FiberRuntime: Sendable {
     /// Where a register of the saved area is, from the stack pointer.
     public func offset(of register: String) -> Int { saved.first { $0.register == register }!.offset }
 
+    /// The routines are called as System V has it, also where the target's C
+    /// convention is another.
+    public var callsAsSystemV: Bool { isCOFF && arch == .x86_64 }
+
     public var symbolPrefix: String { isMachO ? "_" : "" }
 
     /// What a first `resume` is to "return" to.
@@ -82,12 +91,18 @@ public struct FiberRuntime: Sendable {
         func begin(_ name: String) {
             let symbol = symbolPrefix + name
             out += ".globl \(symbol)\n"
-            out += isMachO ? ".private_extern \(symbol)\n" : ".hidden \(symbol)\n.type \(symbol), %function\n"
+            if isMachO {
+                out += ".private_extern \(symbol)\n"
+            } else if isCOFF {
+                out += ".def \(symbol)\n.scl 2\n.type 32\n.endef\n"
+            } else {
+                out += ".hidden \(symbol)\n.type \(symbol), %function\n"
+            }
             out += "\(symbol):\n"
         }
         func end(_ name: String) {
             let symbol = symbolPrefix + name
-            if !isMachO { out += ".size \(symbol), . - \(symbol)\n" }
+            if !isMachO && !isCOFF { out += ".size \(symbol), . - \(symbol)\n" }
         }
         func line(_ text: String) { out += "    " + text + "\n" }
         func registers(_ store: Bool) {
@@ -134,8 +149,15 @@ public struct FiberRuntime: Sendable {
             end(Self.pauseName)
             // rbx is the record, r12 the body and r13 its environment.
             begin(Self.entryName)
-            line("movq %r13, %rdi")
-            line("movq %rbx, %rsi")
+            if isCOFF {
+                // With the 32 bytes the callee may write over its return.
+                line("movq %r13, %rcx")
+                line("movq %rbx, %rdx")
+                line("subq $32, %rsp")
+            } else {
+                line("movq %r13, %rdi")
+                line("movq %rbx, %rsi")
+            }
             line("callq *%r12")
             line("movq \(Self.callerSPOffset)(%rbx), %rsp")
             pop()
@@ -147,6 +169,10 @@ public struct FiberRuntime: Sendable {
             line("movq %rsp, %rbp")
             line("movq \(Self.callerSPOffset)(%rdx), %rsp")
             line("andq $-16, %rsp")
+            if isCOFF {
+                line("movq %rdi, %rcx")
+                line("subq $32, %rsp")
+            }
             line("callq *%rsi")
             line("movq %rbp, %rsp")
             line("popq %rbp")

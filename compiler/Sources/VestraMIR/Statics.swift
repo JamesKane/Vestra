@@ -56,8 +56,12 @@ extension MIRLowering {
     }
 
     /// A read-only copy of a constant's value, for the uses that copy it.
-    func constantStorage(_ symbol: SymbolID?, _ type: TypeID, _ value: ComptimeValue, span: SourceSpan) throws -> Int {
-        if let symbol, let known = staticIDs[symbol] { return known }
+    func constantStorage(
+        _ symbol: SymbolID?, _ type: TypeID, _ value: ComptimeValue, copied: Bool = false, span: SourceSpan
+    ) throws -> Int {
+        // What is copied and what is viewed differ in a `pie` image alone.
+        let copied = copied && positionIndependent
+        if let symbol, let known = (copied ? copiedIDs : staticIDs)[symbol] { return known }
         var made = MIRStatic(
             symbolName: "_Vconst.\(out.statics.count)", size: properties.size(type),
             alignment: max(1, properties.layout.layout(of: type)?.alignment ?? 1))
@@ -66,8 +70,11 @@ extension MIRLowering {
         try write(value, type, at: 0, into: &image, span)
         made.bytes = image.bytes
         made.strings = image.strings
+        made.isCopiedWithoutAddresses = copied && !image.strings.isEmpty
         let id = out.statics.count
-        if let symbol { staticIDs[symbol] = id }
+        if let symbol {
+            if copied { copiedIDs[symbol] = id } else { staticIDs[symbol] = id }
+        }
         out.statics.append(made)
         return id
     }

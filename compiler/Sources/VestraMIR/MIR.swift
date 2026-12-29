@@ -341,6 +341,9 @@ public struct MIRStatic: Sendable {
     public var bytes: [UInt8] = []
     public var strings: [StringReference] = []
     public var isConstant = false
+    /// A `const` that a `pie` image copies and that holds addresses: the data
+    /// holds none, and they are written into each copy (§13.2).
+    public var isCopiedWithoutAddresses = false
     public var isExternal = false
     public var isExported = false
     public var isWeak = false

@@ -263,7 +263,13 @@ extension CodeGenerator {
             return made
         }()
         var list: [LLVMValueRef?] = arguments
-        return LLVMBuildCall2(builder, type, function, &list, UInt32(list.count), "")
+        let made = LLVMBuildCall2(builder, type, function, &list, UInt32(list.count), "")!
+        if fiberRuntime?.callsAsSystemV == true {
+            let convention = UInt32(LLVMX8664SysVCallConv.rawValue)
+            LLVMSetFunctionCallConv(function, convention)
+            LLVMSetInstructionCallConv(made, convention)
+        }
+        return made
     }
 
     private func isShort(_ length: LLVMValueRef) -> Bool {

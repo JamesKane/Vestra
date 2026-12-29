@@ -1,6 +1,6 @@
 # RFD 8: position-independent images, and UEFI applications
 
-State: **accepted** 2026-12-29, both parts; not built. Written 2026-12-29, against `vestrac` at `4c9c467`.
+State: **accepted** 2026-12-29, both parts; built 2026-12-29. Written 2026-12-29, against `vestrac` at `4c9c467`.
 
 ## The problem
 
@@ -141,3 +141,22 @@ and its corrections are in `SPEC.md`. What the proposal above has wrong:
   has to supply.
 - **`@thread_local`** compiles for these triples to Windows accesses that do not
   work under UEFI, so it is refused.
+
+## Built
+
+2026-12-29. `compiler/RunTests/pie/` is loaded away from where it was linked and
+boots on `aarch64` and `riscv64`; `compiler/RunTests/uefi/` boots under the
+firmware QEMU comes with on `aarch64` and `x86_64`, with the C ABI checks of
+`cabi/`. Neither has run on hardware.
+
+Building it found:
+
+- **A word the program must relocate that no `static` holds.** A `const` that is
+  viewed in place (§5.4) is static data, and one holding a `StrConst` needs
+  relocating. §13.2 asked the program to relocate before reading such a `static`
+  only; it now names a `const` viewed in place too.
+- **`x86_64-uefi` takes no `probe-stack`,** which LLVM reads there as the name of
+  the function to call.
+- **The fiber routines keep System V on `x86_64-uefi`** and are called by that
+  convention.
+

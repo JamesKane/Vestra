@@ -1,0 +1,247 @@
+module pie
+
+// Linked at address 0, loaded by the run script somewhere else: it applies its
+// own relocations and powers off (§13.2). The toolchain's own layout is used.
+
+@when(cfg.arch == .aarch64) const UART: UInt = 0x0900_0000
+@when(cfg.arch == .riscv64) const UART: UInt = 0x1000_0000
+
+// Safety: the reset vector: it sets a stack and calls `kmain`, which never
+// returns. Every address is taken from where the code is.
+@when(cfg.arch == .aarch64)
+@naked @section(".text.boot") @extern("C") func _start() {
+    // Safety: nothing else runs yet. Floating point is enabled before any
+    // compiled code, which may use its registers.
+    with Asm {
+        asm(sym: [main: kmain, stack: STACK]) {
+            "adrp x0, {stack}"
+            "add x0, x0, :lo12:{stack}"
+            "add x0, x0, #16384"
+            "mov sp, x0"
+            "mov x0, #(3 << 20)"
+            "msr cpacr_el1, x0"
+            "isb"
+            "bl {main}"
+        }
+    }
+}
+
+// Safety: as above, for the hart that starts.
+@when(cfg.arch == .riscv64)
+@naked @section(".text.boot") @extern("C") func _start() {
+    // Safety: nothing else runs yet.
+    with Asm {
+        asm(sym: [main: kmain, stack: STACK]) {
+            "lla sp, {stack}"
+            "li t0, 16384"
+            "add sp, sp, t0"
+            "li t0, 0x2000"
+            "csrs mstatus, t0"
+            "call {main}"
+        }
+    }
+}
+
+@noinit @repr(align(16)) static STACK: [2048]UInt64
+@noinit @repr(align(16)) static FIBER: [1024]UInt64
+
+@nopanic func put(_ byte: UInt8) {
+    // Safety: the serial port's data register takes one byte at a time, and
+    // QEMU's is always ready.
+    with RawMemory, Mmio { volatileStore(MutPtr[UInt8].fromAddress(UART), byte) }
+}
+
+@nopanic func text(_ s: Str) {
+    for b in s.bytes() { put(b) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + (n % 10).to[UInt8]())
+}
+
+func line(_ label: Str, _ n: Int) {
+    text(label)
+    put(32)
+    digits(n)
+    put(10)
+}
+
+@when(cfg.arch == .aarch64)
+@nopanic func powerOff() -> Never {
+    // Safety: PSCI `SYSTEM_OFF`, which does not return.
+    with Asm { asm(clobbers: ["x0"], options: [noreturn]) { "movz x0, #0x0008\nmovk x0, #0x8400, lsl #16\nhvc #0\nb ." } }
+}
+
+@when(cfg.arch == .riscv64)
+@nopanic func powerOff() -> Never {
+    // Safety: the test device of the `virt` machine ends it.
+    with RawMemory, Mmio {
+        volatileStore(MutPtr[UInt32].fromAddress(0x10_0000), 0x5555)
+    }
+    // Safety: nothing follows.
+    with Asm { asm(options: [noreturn]) { "1: j 1b" } }
+}
+
+@panic_handler @nopanic func onPanic(_ file: StrConst, _ line: UInt32) -> Never {
+    text("panic ")
+    text(file.str())
+    put(10)
+    powerOff()
+}
+
+@extern("C") static __vestra_image_start: UInt8
+@extern("C") static __vestra_rela_start: UInt8
+@extern("C") static __vestra_rela_end: UInt8
+
+/// Each record: the word at `offset` plus the bias becomes `addend` plus it.
+func relocate() -> Int {
+    var count = 0
+    // Safety: the toolchain's symbols bound the records, and nothing has read a
+    // word that they name.
+    with RawMemory, Extern {
+        let bias = addr(__vestra_image_start).address
+        var at = addr(__vestra_rela_start).address
+        let end = addr(__vestra_rela_end).address
+        while at < end {
+            let offset = Ptr[UInt].fromAddress(at).load()
+            let addend = Ptr[UInt].fromAddress(at + 16).load()
+            MutPtr[UInt].fromAddress(bias + offset).store(bias &+ addend)
+            at += 24
+            count += 1
+        }
+    }
+    count
+}
+
+protocol Shape {
+    func area() -> Int
+    func kind() -> Int
+}
+
+struct Square { let side: Int }
+struct Line { let length: Int }
+
+extension Square: Shape {
+    func area() -> Int { self.side * self.side }
+    func kind() -> Int { 4 }
+}
+
+extension Line: Shape {
+    func area() -> Int { 0 }
+    func kind() -> Int { self.length }
+}
+
+/// A call through a method table, which holds no address.
+@inline(.never) func measure(_ shape: dyn Shape) -> Int { shape.area() * 100 + shape.kind() }
+
+/// A `match` of addresses, which is not made a table of them.
+@inline(.never) func name(_ n: Int) -> StrConst {
+    match n {
+        case 0: "zero"
+        case 1: "one"
+        case 2: "two"
+        case 3: "three"
+        case 4: "four"
+        case 5: "five"
+        case 6: "six"
+        case _: "many"
+    }
+}
+
+/// Says which turn this is, and hands the core back between them.
+static TURNS: Atomic[Int] = Atomic(0)
+
+protocol Turn {
+    @stack(max: 1024) func take(_ n: Int) using Suspend
+}
+
+struct Counting {}
+
+extension Counting: Turn {
+    func take(_ n: Int) using Suspend {
+        _ = TURNS.fetchAdd(n)
+        Fiber.pause()
+    }
+}
+
+/// Suspends through a method table, whose stack need travels with it.
+func bounce(_ by: dyn Turn) using Suspend {
+    for turn in 1..<4 { by.take(turn) }
+}
+
+func pingPong() -> Int {
+    var seen = 0
+    let by = Counting()
+    let body = { bounce(by) }
+    if stackSize(of: body) > 8192 { return 0 }
+    // Safety: the stack is `stackSize` bytes, and this is its only use.
+    with RawMemory {
+        var next: Fiber? = Fiber.start(addr(FIBER[0]).cast[UInt8](), body)
+        while let fiber = sink next.take() {
+            seen = seen * 10 + TURNS.load()
+            next = fiber.resume()
+        }
+    }
+    seen * 10 + TURNS.load()
+}
+
+/// What is exported is reached as directly as what is not.
+@section(".data.kept") static KEPT: Atomic[Int] = Atomic(5)
+
+@extern("C") func cdouble(_ n: Int) -> Int { n * 2 }
+@extern("C") func ctriple(_ n: Int) -> Int { n * 3 }
+
+/// A function value chosen when the program runs.
+@inline(.never) func chosen(_ n: Int) -> @extern("C") fn(Int) -> Int {
+    if n > 0 { cdouble } else { ctriple }
+}
+
+/// Copies of a `const` hold what they need without being relocated.
+const WORDS: [4]StrConst = ["ka", "kb", "kc", "kd"]
+
+struct Both { let a: StrConst; let b: StrConst }
+const BOTH: Both = Both(a: "pa", b: "pb")
+
+@inline(.never) func word(_ i: Int) -> StrConst { WORDS[i] }
+
+func before() {
+    line("kept", KEPT.fetchAdd(1))
+    line("cfn", chosen(TURNS.load() + 1)(21))
+    for i in 0..<4 { text(word(i).str()) }
+    let both = BOTH
+    text(both.a.str())
+    text(both.b.str())
+    put(10)
+}
+
+/// A word that holds addresses: read only once the records are applied.
+static NAMES: [2]StrConst = ["first", "second"]
+
+@extern("C") func kmain() -> Never {
+    // Before the records are applied: what reads no such `static` works.
+    text(name(2).str())
+    put(10)
+    line("dyn", measure(Square(side: 3)) + measure(Line(length: 7)))
+    line("fiber", pingPong())
+    before()
+    line("applied", if relocate() > 0 { 1 } else { 0 })
+    text(NAMES[1].str())
+    put(10)
+    line("kept", KEPT.load())
+    // The address of a function, taken from where the code is.
+    let twice: fn(Int) -> Int = { n => n * 2 }
+    line("fn", twice(21))
+    for n in 0..<8 {
+        text(name(n).str())
+        put(32)
+    }
+    put(10)
+    // An index that is not known when the program is built.
+    let turns = TURNS.load()
+    text(NAMES[turns % 2].str())
+    put(10)
+    line("bounds", turns)
+    text(NAMES[turns].str())
+    powerOff()
+}

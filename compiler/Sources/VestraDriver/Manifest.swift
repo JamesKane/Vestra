@@ -14,6 +14,8 @@ struct Image {
     var objects: [String] = []
     var linkerScript: String? = nil
     var panic: String? = nil
+    /// Can be loaded at any address (§13.2).
+    var pie = false
     var usesLibraries = false
     /// The C libraries it is loaded with, in the order to be searched (§13).
     var cLibraries: [String] = []
@@ -230,7 +232,7 @@ private struct ManifestReader {
         }
 
         for (image, offset) in tables(top["image"], "image") {
-            checkKeys(image, ["name", "targets", "kind", "main", "entry", "exports", "copies", "uses", "c-libraries", "objects", "linker-script", "panic"], in: "[[image]]")
+            checkKeys(image, ["name", "targets", "kind", "main", "entry", "exports", "copies", "uses", "c-libraries", "objects", "linker-script", "panic", "pie"], in: "[[image]]")
             var read = Image(span: span(offset))
             read.name = string(image["name"], "`name`") ?? ""
             read.kind = string(image["kind"], "`kind`") ?? ""
@@ -252,6 +254,7 @@ private struct ManifestReader {
                 _ = inside(script, offset)
                 read.linkerScript = script
             }
+            read.pie = boolean(image["pie"], "`pie`") ?? false
             // The keys that are for some kinds only (§13.2).
             let only: [(String, [String])] = [
                 ("main", ["program"]), ("entry", ["program"]), ("exports", ["library"]),
@@ -452,7 +455,11 @@ extension PackageGraph {
                 continue
             }
             var config = targets[definition.base]!
-            if let os = definition.os { config.osOverride = os }
+            if let os = definition.os, config.isUEFI, os != "uefi" {
+                diagnostics.error(.typeMismatch, "a target whose base is a `uefi` one keeps its `os` (§13.2)", at: definition.span)
+            } else if let os = definition.os {
+                config.osOverride = os
+            }
             if let cpu = definition.cpu { config.cpu = cpu }
             targets[definition.name] = config
         }

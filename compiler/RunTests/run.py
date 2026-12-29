@@ -171,6 +171,188 @@ def booted(vestrac: str, here: pathlib.Path, scratch: str, arch: str) -> list:
     return []
 
 
+PIE = ["two", "dyn 911", "fiber 1366", "kept 5", "cfn 42", "kakbkckdpapb", "applied 1", "second", "kept 6", "fn 42",
+       "zero one two three four five six many ", "first", "bounds 6", "panic pie/pie.vst"]
+# Where each machine is given the flat image, which was linked at 0.
+LOADED = {"aarch64": "0x40350000", "riscv64": "0x80350000"}
+# What each refused `pie` package is told, by what is put into it.
+REFUSED = {
+    "weak": ('@extern("C") @weak static gone: UInt8\n', "", "`@weak`"),
+    "moved": ("", "linker-script = \"moved.ld\"\n", "linked at address 0"),
+    "no-records": ("", "linker-script = \"bare.ld\"\n", "undefined hidden symbol: __vestra_rela_start"),
+    "absolute": ("// Safety: a word that cannot be relocated, to be refused.\nasm { \".data\\n.quad kmain\\n.text\" }\n@extern(\"C\") @section(\".text.x\") func abs() "
+                 "using Asm {\n    // Safety: never called.\n    with Asm { asm { \"movz x0, #:abs_g0:kmain\" } }\n}\n",
+                 "", "R_AARCH64"),
+}
+
+
+def pie(vestrac: str, here: pathlib.Path, scratch: str, arch: str) -> list:
+    """Boots `pie/` away from where it was linked, in debug and release."""
+    for flags in [(), ("--release",)]:
+        image = os.path.join(scratch, f"pie-{arch}" + "".join(flags))
+        built = subprocess.run(
+            [vestrac, "build", "--package", str(here / "pie"), "--target", f"{arch}-freestanding", "--relocations",
+             "-o", image, *flags], capture_output=True, text=True)
+        if built.returncode != 0:
+            return [f"{' '.join(flags)} does not link\n{built.stderr}{built.stdout}"]
+        # The two words of `NAMES`: the compiler makes none of its own.
+        if len(built.stdout.splitlines()) != 2:
+            return [f"{' '.join(flags)} records {built.stdout.splitlines()}, expected 2"]
+        subprocess.run([LLVM / "llvm-objcopy", "-O", "binary", image, image + ".bin"], check=True)
+        at = LOADED[arch]
+        command = MACHINES[arch] + [
+            "-display", "none", "-monitor", "none", "-serial", "stdio",
+            "-device", f"loader,file={image}.bin,addr={at},force-raw=on", "-device", f"loader,addr={at},cpu-num=0"]
+        try:
+            ran = subprocess.run(command, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired as hung:
+            return [f"{' '.join(flags)} did not power off; it wrote {hung.stdout!r}"]
+        if ran.stdout.splitlines() != PIE:
+            return [f"{' '.join(flags)} output {ran.stdout.splitlines()}\n  expected {PIE}\n  {ran.stderr}"]
+    return []
+
+
+def pie_refused(vestrac: str, here: pathlib.Path, scratch: str) -> list:
+    problems = []
+    for name, (source, image, message) in REFUSED.items():
+        package = pathlib.Path(scratch, "pie-" + name)
+        shutil.copytree(here / "pie", package)
+        with (package / "pie.vst").open("a") as out:
+            out.write(source)
+        with (package / "Vestra.toml").open("a") as out:
+            out.write(image)
+        (package / "moved.ld").write_text(
+            "SECTIONS { . = 0x1000; __vestra_image_start = .; .text : { *(.text*) } "
+            ".rela.dyn : { __vestra_rela_start = .; *(.rela*) __vestra_rela_end = .; } }\n")
+        (package / "bare.ld").write_text("SECTIONS { . = 0; .text : { *(.text*) } }\n")
+        built = subprocess.run(
+            [vestrac, "build", "--package", str(package), "--target", "aarch64-freestanding", "-o",
+             str(package / "image")], capture_output=True, text=True)
+        if built.returncode == 0 or message not in built.stderr + built.stdout:
+            problems.append(f"{name}: expected {message!r}, got status {built.returncode}\n{built.stderr}{built.stdout}")
+    return problems
+
+
+UEFI = ["two", "dyn 911", "fiber 1366", "second", "fn 42", "deep 41", "wide 1", "cabi 0", "first", "bounds 6",
+        "panic uefi/uefi.vst"]
+# The machine, its firmware and where on the disk the firmware looks.
+FIRMWARE = {
+    "aarch64": (["qemu-system-aarch64", "-machine", "virt", "-cpu", "cortex-a72"], "edk2-aarch64-code.fd",
+                "BOOTAA64.EFI"),
+    "x86_64": (["qemu-system-x86_64", "-machine", "q35"], "edk2-x86_64-code.fd", "BOOTX64.EFI"),
+}
+# What each refused `uefi` package is told: what is put into its program and
+# into its image.
+UEFI_REFUSED = {
+    "thread-local": ("@thread_local static COUNT: Int = 0\n", "", "no thread-local storage"),
+    "script": ("", "linker-script = \"uefi.ld\"\n", "takes no `linker-script`"),
+    "pie": ("", "pie = true\n", "`pie` is not for a `uefi` target"),
+    "section": ("@section(\".much_too_long\") static WORD: Int = 1\n", "", "at most 8 bytes"),
+    "entry-convention": (
+        "@extern(\"C\") @symbol(\"other\") func start(_ a: Int) -> Int { a }\n",
+        "[[image]]\nname = \"o\"\nkind = \"program\"\ntargets = [\"x86_64-uefi\"]\nentry = \"other\"\n",
+        "the entry of a UEFI application"),
+    "entry-static": (
+        "@symbol(\"blob\") static BLOB: Int = 1\n",
+        "[[image]]\nname = \"o\"\nkind = \"program\"\ntargets = [\"x86_64-uefi\"]\nentry = \"blob\"\n",
+        "is a `static`"),
+    "os": ("", "[[target]]\nname = \"mine\"\nbase = \"x86_64-uefi\"\nos = \"freestanding\"\n", "keeps its `os`"),
+}
+# Refused on `aarch64` alone.
+UEFI_REFUSED_ARM = {
+    "weak": ("@extern(\"C\") @weak static gone: UInt8\n", "", "not built for `aarch64-uefi`"),
+    "addr32": ("// Safety: a word that cannot be applied, to be refused.\n"
+               "asm { \".data\\nshort: .long efi_main\\n.text\" }\n", "", "32-bit address"),
+}
+
+
+def firmware(machine: str, name: str):
+    """The UEFI firmware that QEMU is installed with, or `None`."""
+    found = shutil.which(machine)
+    path = found and pathlib.Path(found).resolve().parent.parent / "share" / "qemu" / name
+    return path if path and path.exists() else None
+
+
+def uefi_package(here: pathlib.Path, package: pathlib.Path, arch: str) -> None:
+    """`uefi/` with the C ABI checks, and their C side compiled to COFF."""
+    shutil.copytree(here / "uefi", package)
+    checks = (here / "cabi" / "checks.vst").read_text()
+    (package / "checks.vst").write_text(checks.replace("module cabi.checks", "module uefi.checks"))
+    made = package / f"checks-{arch}.obj"
+    if arch == "aarch64":
+        # Clang has no `aarch64` UEFI target: compiled as for no system, which
+        # is AAPCS64, and written as COFF by `llc`.
+        bitcode = package / "checks.bc"
+        subprocess.run(
+            [LLVM / "clang", "--target=aarch64-unknown-none-elf", "-mstrict-align", "-ffreestanding",
+             "-fshort-wchar", "-ffixed-x18", "-O1", "-emit-llvm", "-c", here / "cabi" / "checks.c", "-o", bitcode],
+            check=True)
+        subprocess.run(
+            [LLVM / "llc", "-mtriple=aarch64-unknown-uefi", "-filetype=obj", bitcode, "-o", made], check=True)
+    else:
+        # A `long` of UEFI is 32 bits, and what the checks pass is 64.
+        source = package / "checks.c"
+        source.write_text(re.sub(r"\blong\b", "long long", (here / "cabi" / "checks.c").read_text()))
+        subprocess.run(
+            [LLVM / "clang", "--target=x86_64-unknown-uefi", "-ffreestanding", "-O1", "-c", source, "-o", made],
+            check=True)
+
+
+def uefi(vestrac: str, here: pathlib.Path, scratch: str, arch: str) -> list:
+    """Boots `uefi/` under the firmware, in debug and release."""
+    machine, code, boot_name = FIRMWARE[arch]
+    package = pathlib.Path(scratch, "uefi-" + arch)
+    uefi_package(here, package, arch)
+    for flags in [(), ("--release",)]:
+        disk = package / ("disk" + "".join(flags))
+        (disk / "EFI" / "BOOT").mkdir(parents=True)
+        image = disk / "EFI" / "BOOT" / boot_name
+        builds = []
+        for one in [image, package / "again.efi"]:
+            built = subprocess.run(
+                [vestrac, "build", "--package", str(package), "--target", f"{arch}-uefi", "-o", str(one), *flags],
+                capture_output=True, text=True)
+            if built.returncode != 0:
+                return [f"{' '.join(flags)} does not link\n{built.stderr}{built.stdout}"]
+            builds.append(one.read_bytes())
+        if builds[0] != builds[1]:
+            return [f"{' '.join(flags)} two builds differ"]
+        command = machine + [
+            "-m", "256", "-display", "none", "-monitor", "none", "-serial", "stdio", "-nic", "none",
+            "-drive", f"if=pflash,format=raw,readonly=on,file={firmware(machine[0], code)}",
+            "-drive", f"format=raw,file=fat:rw:{disk}"]
+        try:
+            ran = subprocess.run(command, capture_output=True, timeout=60, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired as hung:
+            said = (hung.stdout or b"").decode("utf-8", "replace")
+            return [f"{' '.join(flags)} did not power off; it wrote {said[-2000:]!r}"]
+        # The firmware writes first, and moves the cursor as it goes.
+        said = re.sub(r"\x1b\[[0-9;=?]*[a-zA-Z]|\r", "", ran.stdout.decode("utf-8", "replace")).splitlines()
+        start = next((i for i, line in enumerate(said) if line.endswith(UEFI[0])), None)
+        if start is None or said[start + 1:start + len(UEFI)] != UEFI[1:]:
+            return [f"{' '.join(flags)} output {said[-16:]}\n  expected {UEFI}"]
+    return []
+
+
+def uefi_refused(vestrac: str, here: pathlib.Path, scratch: str) -> list:
+    problems = []
+    cases = [("x86_64", one) for one in UEFI_REFUSED.items()] + [("aarch64", one) for one in UEFI_REFUSED_ARM.items()]
+    for arch, (name, (source, image, message)) in cases:
+        package = pathlib.Path(scratch, "uefi-refused-" + name)
+        uefi_package(here, package, arch)
+        with (package / "uefi.vst").open("a") as out:
+            out.write(source)
+        with (package / "Vestra.toml").open("a") as out:
+            out.write(image)
+        (package / "uefi.ld").write_text("SECTIONS { }\n")
+        built = subprocess.run(
+            [vestrac, "build", "--package", str(package), "--target", f"{arch}-uefi", "-o", str(package / "image")],
+            capture_output=True, text=True)
+        if built.returncode == 0 or message not in built.stderr + built.stdout:
+            problems.append(f"{name}: expected {message!r}, got status {built.returncode}\n{built.stderr}{built.stdout}")
+    return problems
+
+
 KERNEL = ["kernel up", "tick 1", "tick 2", "tick 3", "stray 0", "page 4096", "OK", "bounds 4", "panic kernel/kernel.vst"]
 # Each wrapper through a driver, and what it must compile to.
 UNWRAPPED = {"wrapped_greet": "raw_greet", "wrapped_arm": "raw_arm"}
@@ -554,6 +736,40 @@ def main() -> int:
             if problems:
                 failed += 1
                 print(f"cabi-{target}: " + "\n  ".join(problems))
+        for arch, (machine, code, _) in FIRMWARE.items():
+            if wanted and "uefi" not in wanted:
+                continue
+            if not firmware(machine[0], code) or not shutil.which("lld-link"):
+                print(f"uefi-{arch}: skipped, {machine[0]}, its firmware or lld-link is not installed")
+                continue
+            total += 1
+            problems = uefi(vestrac, here, scratch, arch)
+            if problems:
+                failed += 1
+                print(f"uefi-{arch}: " + "\n  ".join(problems))
+        if (not wanted or "uefi" in wanted) and shutil.which("lld-link"):
+            total += 1
+            problems = uefi_refused(vestrac, here, scratch)
+            if problems:
+                failed += 1
+                print("uefi-refused: " + "\n  ".join(problems))
+        for arch, machine in MACHINES.items():
+            if wanted and "pie" not in wanted:
+                continue
+            if not shutil.which(machine[0]) or not shutil.which("ld.lld"):
+                print(f"pie-{arch}: skipped, {machine[0]} or ld.lld is not installed")
+                continue
+            total += 1
+            problems = pie(vestrac, here, scratch, arch)
+            if problems:
+                failed += 1
+                print(f"pie-{arch}: " + "\n  ".join(problems))
+        if (not wanted or "pie" in wanted) and shutil.which("ld.lld"):
+            total += 1
+            problems = pie_refused(vestrac, here, scratch)
+            if problems:
+                failed += 1
+                print("pie-refused: " + "\n  ".join(problems))
         for arch, machine in MACHINES.items():
             if wanted and "boot" not in wanted:
                 continue
