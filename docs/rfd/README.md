@@ -1,0 +1,30 @@
+# Requests for discussion
+
+A change to the language that has not been decided. Each one says what was met,
+how often, what would change in `SPEC.md`, and what speaks against it. The
+language is under a feature freeze, so none is built until the owner accepts it.
+
+| RFD | Subject | State | Evidence | Suggested order |
+|---|---|---|---|---|
+| [1](0001-reads-that-end-before-a-call.md) | A copy taken for an argument does not conflict with `inout` | open | three kernel pilots | 1 |
+| [2](0002-compound-wrapping-assignment.md) | `&+=`, `&-=`, `&*=` | open (declined once) | three pilots, the ring spike, both ports | 2 |
+| [3](0003-bit-operations.md) | Bit counts, byte swap, saturating lanes | open | the bwa port | 3 |
+| [4](0004-str-from-bytes.md) | A `Str` from bytes | open | one pilot's finding, and the workarounds in all three | 4 |
+
+## Looked at, and no RFD written
+
+| Item | Why not |
+|---|---|
+| Shared libraries, static libraries | Specified already (§13); they are not built |
+| `min`, `max`, `abs`, sort, formatting | Ordinary functions: they go in `std` |
+| A safe public function that does unsafe things | Seen in two pilots and worth a tool, but `audit` can be extended without a language change |
+| `Copyable` implying `Discardable` | Met once |
+| `.0` on a tuple, two bindings in one `if let`, `guard` | Small, and the message says what to write |
+| `replace` for a move-only place | Decided 2026-12-28: a generic function does it |
+
+## Where the evidence is
+
+The pilots' `FINDINGS.md` and `RETROSPECTIVE.md` are in
+`../VectraOS-workspace/VectraOS-Vestra` and its archives. The bwa port is
+`~/Projects/vestra-bwa`. Counts of source lines were taken on 2026-12-29 and are
+approximate. Each "today" below was compiled with `vestrac` at `8737770`.
