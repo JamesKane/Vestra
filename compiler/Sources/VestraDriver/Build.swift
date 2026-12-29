@@ -177,6 +177,7 @@ struct Build {
             return try spawn(output, [])
         } catch {
             fputs("error[build]: \(error)\n", stderr)
+            RunLog.shared.found(severity: "error", code: "build", message: "\(error)", file: nil, line: nil)
             return 1
         }
     }

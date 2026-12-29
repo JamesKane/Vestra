@@ -120,6 +120,7 @@ public final class SourceManager {
         let file = SourceFile(id: id, path: path, content: content)
         files.append(file)
         pathToID[path] = id
+        RunLog.shared.read(path)
         return id
     }
 

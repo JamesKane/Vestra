@@ -173,7 +173,15 @@ public final class DiagnosticEngine {
     public var format = Format(rawValue: ProcessInfo.processInfo.environment["VESTRAC_MESSAGE_FORMAT"] ?? "") ?? .long
 
     public func renderAll(using sources: SourceManager) -> String {
-        diagnostics.map { render($0, using: sources) }.joined(separator: "\n")
+        // What is written out is what the run is remembered to have said.
+        for diagnostic in diagnostics {
+            let span = diagnostic.primarySpan
+            let file = span.map { sources.file(for: $0.fileID) }
+            RunLog.shared.found(
+                severity: diagnostic.severity.rawValue, code: diagnostic.tag.rawValue, message: diagnostic.message,
+                file: file?.path, line: span.map { file!.lineColumn(for: $0.start).line })
+        }
+        return diagnostics.map { render($0, using: sources) }.joined(separator: "\n")
     }
 
     public func render(_ diag: Diagnostic, using sources: SourceManager) -> String {

@@ -11,6 +11,7 @@ public struct DriverOptions: Sendable {
     public enum Command: Equatable, Sendable {
         case check
         case explain(String)
+        case log(String)
         case dumpAST
         case dumpVIL
         case build
@@ -71,6 +72,11 @@ public enum Driver {
             return DriverOptions(command: .version)
         case "--help", "-h", "help":
             return DriverOptions(command: .help)
+        case "log":
+            guard args.count == 2 else {
+                return DriverOptions(command: .error("`log` takes the file that `VESTRAC_LOG` named"))
+            }
+            return DriverOptions(command: .log(args[1]))
         case "explain":
             guard args.count == 2 else {
                 return DriverOptions(command: .error("`explain` takes one code, or `--markdown`"))
@@ -262,6 +268,15 @@ public enum Driver {
 
     /// Executes the requested CLI command and returns a process exit code.
     public static func run(arguments: [String]) -> Int32 {
+        let status = dispatch(arguments)
+        // Only what compiles is logged.
+        if let command = arguments.first, ["check", "build", "run", "audit"].contains(command) {
+            RunLog.shared.finish(compiler: version, command: command, status: status)
+        }
+        return status
+    }
+
+    private static func dispatch(_ arguments: [String]) -> Int32 {
         let options = parseArguments(arguments)
         switch options.command {
         case .version:
@@ -273,6 +288,13 @@ public enum Driver {
         case .error(let message):
             fputs("error[cli]: \(message)\n\n\(usageText)\n", stderr)
             return 2
+        case .log(let path):
+            guard let contents = try? String(contentsOfFile: path, encoding: .utf8) else {
+                fputs("error[cli]: cannot read `\(path)`\n", stderr)
+                return 2
+            }
+            print(LogReport.summary(of: contents), terminator: "")
+            return 0
         case .explain(let code):
             if code == "--markdown" {
                 print(DiagnosticTag.explanationsPage, terminator: "")
@@ -307,6 +329,8 @@ public enum Driver {
         Commands:
           check [--lib <file.vst>]... <file.vst>...     Type- and safety-check Vestra sources
           explain <code>                                What a diagnostic code means and how to fix it
+          log <file>                                    Summarize a log: with VESTRAC_LOG=<file>, each
+                                                        check, build or run adds what it refused
           dump-ast [--lib <file.vst>]... <file.vst>...  Parse and print AST for Vestra sources
           dump-vil [--lib <file.vst>]... <file.vst>...  Lower and print VIL CFG for Vestra sources
           audit [--unsafe] [--capabilities] [--asm] [--linkage] [--stack] <file.vst>...
