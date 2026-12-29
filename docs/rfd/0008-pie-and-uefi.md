@@ -116,9 +116,28 @@ it, or does what the pilot did. It is in `SPEC.md` §13.2.
 
 Writing it into the specification settled what the proposal left open:
 
-- The compiler puts no address of its own into data in a `pie` image, so that
-  what a program must relocate is what its source asks for.
-- `pie` is an error on a `uefi` target and on an image without an `entry`.
+- The compiler makes no word of its own that needs relocating in a `pie` image.
+- `pie` is an error on a `uefi` target, on an image without an `entry` or with
+  `exports`, and on a target that names a `system`.
 - A `uefi` target is treated as a freestanding one wherever nothing else is said.
   `cfg.os == .freestanding` is false on it.
 - `objects` are COFF there, and `linker-script` is an error.
+
+## Review
+
+An independent review of the wording, 2026-12-29, found it unsafe to build from,
+and its corrections are in `SPEC.md`. What the proposal above has wrong:
+
+- **The compiler does put addresses in data today:** the method tables of `dyn`
+  values, the pointer tables LLVM makes for a `match` in a release build, and the
+  table through which an `@extern` `static` is reached. Building `pie` includes
+  removing all three: offsets in place of addresses in method tables, no lookup
+  tables of pointers, and `@extern` items reached directly.
+- **`_fltused`** is needed by the `-windows` triple that was tried, not by
+  `x86_64-unknown-uefi`.
+- **The `aarch64` triple matters.** `aarch64-pc-windows-msvc` passes variadic
+  floating-point arguments as Windows does, not as UEFI does.
+- **`x86_64-uefi` calls `__chkstk`** for a large frame, a symbol the toolchain
+  has to supply.
+- **`@thread_local`** compiles for these triples to Windows accesses that do not
+  work under UEFI, so it is refused.
