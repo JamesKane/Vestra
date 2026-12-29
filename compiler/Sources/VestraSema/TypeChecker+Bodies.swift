@@ -797,7 +797,15 @@ extension TypeChecker {
             )
             return
         }
-        diagnostics.error(.typeMismatch, "a `\(types.format(type, symbols: symbols))` is dropped: write `_ = ...`, or mark the function `@discardable` (§7.1)", at: currentAST.arena[expr].span)
+        let dropped = "a `\(types.format(type, symbols: symbols))` is dropped"
+        let span = currentAST.arena[expr].span
+        if resultParts(type) != nil {
+            diagnostics.error(.unusedResult, "\(dropped): `try` it, `match` it, or write `_ = ...` (§7.1)", at: span)
+        } else if !rules.conforms(type, to: symbols.discardableProtoSym, typeParamBounds: typeParamBounds) {
+            diagnostics.error(.typeMismatch, "\(dropped), and it is `linear`: bind it and consume it (§5.5)", at: span)
+        } else {
+            diagnostics.error(.typeMismatch, "\(dropped): write `_ = ...`, or mark the function `@discardable` (§7.1)", at: span)
+        }
     }
 
     // MARK: - Completion (§7.1)

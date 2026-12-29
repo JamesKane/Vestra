@@ -10,6 +10,7 @@ import VestraVIL
 public struct DriverOptions: Sendable {
     public enum Command: Equatable, Sendable {
         case check
+        case explain(String)
         case dumpAST
         case dumpVIL
         case build
@@ -70,6 +71,11 @@ public enum Driver {
             return DriverOptions(command: .version)
         case "--help", "-h", "help":
             return DriverOptions(command: .help)
+        case "explain":
+            guard args.count == 2 else {
+                return DriverOptions(command: .error("`explain` takes one code, or `--markdown`"))
+            }
+            return DriverOptions(command: .explain(args[1]))
         case "check":
             return parseFileCommand(.check, args: Array(args.dropFirst()))
         case "dump-ast":
@@ -267,6 +273,17 @@ public enum Driver {
         case .error(let message):
             fputs("error[cli]: \(message)\n\n\(usageText)\n", stderr)
             return 2
+        case .explain(let code):
+            if code == "--markdown" {
+                print(DiagnosticTag.explanationsPage, terminator: "")
+            } else if let tag = DiagnosticTag(rawValue: code) {
+                print(tag.explanationText, terminator: "")
+            } else {
+                let codes = DiagnosticTag.allCases.map(\.rawValue).sorted().joined(separator: ", ")
+                fputs("error[cli]: no code `\(code)`. The codes are: \(codes)\n", stderr)
+                return 2
+            }
+            return 0
         case .dumpAST:
             return runDumpAST(options: options)
         case .dumpVIL:
@@ -289,6 +306,7 @@ public enum Driver {
 
         Commands:
           check [--lib <file.vst>]... <file.vst>...     Type- and safety-check Vestra sources
+          explain <code>                                What a diagnostic code means and how to fix it
           dump-ast [--lib <file.vst>]... <file.vst>...  Parse and print AST for Vestra sources
           dump-vil [--lib <file.vst>]... <file.vst>...  Lower and print VIL CFG for Vestra sources
           audit [--unsafe] [--capabilities] [--asm] [--linkage] [--stack] <file.vst>...

@@ -10,7 +10,7 @@ extension TypeChecker {
     func checkIrrefutable(_ patID: PatternID, type: TypeID) {
         let node = currentAST.arena[patID]
         func refuse() {
-            diagnostics.error(.typeMismatch, "this pattern may not match: use `if let`, `guard let` or `match` (§5.6)", at: node.span)
+            diagnostics.error(.typeMismatch, "this pattern may not match: use `if let` or `match` (§5.6)", at: node.span)
         }
         switch node.kind {
         case .intLiteral, .floatLiteral, .stringLiteral, .byteCharLiteral, .boolLiteral, .nilLiteral, .optionalSome:
