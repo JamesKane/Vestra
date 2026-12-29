@@ -462,11 +462,7 @@ public struct SemaRules {
         }
         if protoSym == symbols.discardableProtoSym { return isDiscardable(typeID, typeParamBounds: typeParamBounds) }
         if protoSym == symbols.escapableProtoSym {
-            // An abstract type has no property its bounds do not state (§5.5).
-            if case .typeParam(let param) = types[typeID], case .genericTypeParam = symbols[param] {
-                return (typeParamBounds[param] ?? []).contains { boundImpliesMarker($0, marker: protoSym) }
-            }
-            return isEscapable(typeID)
+            return isEscapable(typeID) && !holdsAbstractView(typeID, typeParamBounds: typeParamBounds)
         }
         if protoSym == symbols.sendableProtoSym { return isSendable(typeID, bounds: typeParamBounds) }
         if protoSym == symbols.shareableProtoSym { return isShareable(typeID, bounds: typeParamBounds) }
@@ -768,6 +764,19 @@ public struct SemaRules {
             return directHeldTypes(of: typeID).allSatisfy { isDiscardable($0, typeParamBounds: typeParamBounds, visited: nextVisited) }
         default:
             return directHeldTypes(of: typeID).allSatisfy { isDiscardable($0, typeParamBounds: typeParamBounds, visited: nextVisited) }
+        }
+    }
+
+    /// Whether `type` is, or holds, a type parameter that may be a view: an
+    /// abstract type has no property its bounds do not state (§5.5), and a
+    /// `T?` or a `Box[T]` views where its `T` does.
+    private func holdsAbstractView(_ type: TypeID, typeParamBounds: [SymbolID: [TypeID]], visited: Set<TypeID> = []) -> Bool {
+        if visited.contains(type) || assumes(type, symbols.escapableProtoSym) { return false }
+        if case .typeParam(let param) = types[type], case .genericTypeParam = symbols[param] {
+            return !(typeParamBounds[param] ?? []).contains { boundImpliesMarker($0, marker: symbols.escapableProtoSym) }
+        }
+        return directHeldTypes(of: type).contains {
+            holdsAbstractView($0, typeParamBounds: typeParamBounds, visited: visited.union([type]))
         }
     }
 

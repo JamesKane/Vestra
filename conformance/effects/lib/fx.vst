@@ -633,7 +633,7 @@ public struct Scope[S] {
     }
 }
 
-func deliver[A: Discardable, throws E: Discardable](
+func deliver[A: Discardable & Escapable, throws E: Discardable & Escapable](
     _ rec: MutPtr[Record], _ out: MutPtr[Join[A, throws (E)]], _ r: sink Result[A, E]
 ) {
     // Safety: runs on the fiber `rec` belongs to, whose block is not freed.
@@ -698,7 +698,7 @@ func setJoiner(_ p: MutPtr[Record], _ who: MutPtr[Record]) {
 }
 
 /// Every fiber forked in `body` has ended when this returns.
-public func withScope[R: Escapable, using C, throws E](
+public func withScope[R: Escapable, using C, throws E: Escapable](
     _ body: sink nonescaping linear [S](Scope[S]) using Suspend, C throws(E) -> R
 ) using Suspend, C throws(E) -> R {
     let cell = RawCell(Group(left: 0, first: 0, kids: [nil, nil], parent: current()))

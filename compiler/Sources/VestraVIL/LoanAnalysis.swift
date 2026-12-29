@@ -706,7 +706,10 @@ struct LoanAnalysis {
         for local in fn.locals where local.isNonescaping && local.kind == .param(mode: .inout) {
             use(local.id, at: span)
         }
-        guard let type, !program.rules.isEscapable(type), case .local(let result) = value else { return }
+        guard let type,
+            !program.rules.conforms(type, to: program.symbols.escapableProtoSym, typeParamBounds: fn.typeParamBounds),
+            case .local(let result) = value
+        else { return }
         // A result that is already spoiled outlived what it views, unless it is a raw
         // mint leaving its discharge block, which takes the signature's bound.
         if let spoil = state.locals[result]?.spoiled, isRawMint(spoil.place.root) || isUnattached(spoil.place.root), allowedReturn.allowUnattached {
