@@ -254,6 +254,60 @@ struct SpikeBacklogTests {
         #expect(diags.hasErrors)
     }
 
+    // MARK: - Messages that did not say what was wrong
+
+    private func rendered(_ source: String) -> String {
+        let (diags, sources) = check(source)
+        return diags.renderAll(using: sources)
+    }
+
+    @Test("A keyword used as a name is reported once, and called a keyword", arguments: [
+        ("copy", "struct S { let x: Int\n func copy() -> Int { self.x } }"),
+        ("protocol", "func protocol(_ x: Int) -> Int { x }"),
+        ("private", "func private() {}"),
+    ])
+    func keywordAsName(_ word: String, _ declaration: String) {
+        let (diags, _) = check("module m\n" + declaration + "\n")
+        #expect(diags.diagnostics.map(\.message) == ["`\(word)` is a keyword, so it cannot be a name"])
+    }
+
+    @Test("A line that starts with `.` is said to continue the one above")
+    func leadingDotNoted() {
+        let text = rendered("module m\nfunc f(_ x: Int?) -> Result[Int, Int] {\n    if let v = x { return .ok(v) }\n    .err(1)\n}\n")
+        #expect(text.contains("note: line 4 starts with `.`"), "\(text)")
+        let oneLine = rendered("module m\nfunc f() -> Int { 1.nothing }\n")
+        #expect(!oneLine.contains("starts with `.`"), "\(oneLine)")
+    }
+
+    @Test("Two arguments that need one value are named as such", arguments: [
+        ("k.n", "reads"), ("k.a[1]", "reads"),
+    ])
+    func argumentsThatConflict(_ argument: String, _ verb: String) {
+        let text = rendered("""
+        module m
+        struct K { var a: [4]Int; var n: Int }
+        func f(_ k: inout K, _ v: Int) {}
+        func g() {
+            var k = K(a: [0; 4], n: 0)
+            f(&k, \(argument))
+        }
+        """)
+        #expect(text.contains("one argument of this call views `k` while another \(verb) it"), "\(text)")
+    }
+
+    @Test("A `linear` value left at the end of a block is reported at its `}`")
+    func unconsumedAtClosingBrace() {
+        let text = rendered("""
+        module m
+        linear struct T { let x: Int }
+        func f() {
+            let t = T(x: 1)
+            _ = 1
+        }
+        """)
+        #expect(text.contains("test.vst:6:1"), "\(text)")
+    }
+
     // MARK: - Views of what is lent
 
     private static let viewPrelude = """

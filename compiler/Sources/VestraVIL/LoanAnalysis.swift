@@ -702,6 +702,20 @@ struct LoanAnalysis {
         case .gone: (tag, what) = (.viewEscapes, "\(target) is gone")
         case .frameGone: (tag, what) = (.exclusivity, "the block that wrote a closure in it ended")
         }
+        // A call's argument, spoiled from inside the same call, is two arguments
+        // that need one value at once.
+        if !escaping, fn.locals[id.rawValue].kind == .temp, !targetName.isEmpty,
+           spoil.cause == .read || spoil.cause == .written,
+           spoil.at.fileID == span.fileID, spoil.at.start >= span.start, spoil.at.end <= span.end {
+            let other = spoil.cause == .read ? "reads" : "changes"
+            diagnostics.error(
+                tag,
+                "one argument of this call views \(target) while another \(other) it (§5.4)",
+                at: span,
+                labels: [DiagnosticLabel(span: spoil.at, message: "the other argument \(other) \(target) here: take what it needs into a local first")]
+            )
+            return
+        }
         diagnostics.error(
             escaping ? .viewEscapes : tag,
             escaping

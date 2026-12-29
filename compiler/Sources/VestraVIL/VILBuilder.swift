@@ -193,7 +193,7 @@ public final class VILBuilder {
         ctx.emit(.initPlace(Place(root: selfLocal), value: .constant("param"), isNilInit: false, span: span))
         _ = ctx.lowerBlock(body, expectedResult: false, resultIsDynBorrow: false)
         if !ctx.currentBlockTerminated {
-            ctx.emitAllScopeExits(downTo: 0, span: body.span)
+            ctx.emitAllScopeExits(downTo: 0, span: body.span.closing)
             ctx.terminate(.returnValue(nil, span: body.span))
         }
         vilFn.computePredecessors()
@@ -305,7 +305,7 @@ public final class VILBuilder {
             var result = ctx.lowerBlock(body, expectedResult: fSym.returnType != program.types.unitType, resultIsDynBorrow: ctx.isDynBoundType(fSym.returnType))
             if !ctx.currentBlockTerminated {
                 result = result.map { ctx.materialize($0, span: body.span) }
-                ctx.emitAllScopeExits(downTo: 0, span: body.span)
+                ctx.emitAllScopeExits(downTo: 0, span: body.span.closing)
                 ctx.terminate(.returnValue(result?.operand, span: body.span))
             }
         }
@@ -475,7 +475,7 @@ private final class FnLowerCtx {
     func check(block: Block) {
         let result = lowerBlock(block, expectedResult: fn.returnType != builder.program.types.unitType)
         if !currentBlockTerminated {
-            emitAllScopeExits(downTo: 0, span: block.span)
+            emitAllScopeExits(downTo: 0, span: block.span.closing)
             terminate(.returnValue(result?.operand, span: block.span))
         }
         finishCheck(at: block.span)
@@ -995,7 +995,7 @@ private final class FnLowerCtx {
             lastVal = lowerStmt(stmtID, wantResult: isLast && expectedResult, resultIsDynBorrow: isLast && resultIsDynBorrow)
         }
         if !currentBlockTerminated {
-            popScope(span: block.span)
+            popScope(span: block.span.closing)
         } else {
             // Still pop compiler-side scope stack without emitting unreachable scopeExit
             if scopes.count > 1 {
@@ -1202,7 +1202,7 @@ private final class FnLowerCtx {
             for b in borrows.reversed() {
                 emit(.endBorrow(b, span: node.span))
             }
-            popScope(span: node.span)
+            popScope(span: node.span.closing)
             return wantResult ? value : nil
 
         case .asm(let args, _):
@@ -1295,7 +1295,7 @@ private final class FnLowerCtx {
             _ = lowerBlock(body, expectedResult: false)
             loopStack.removeLast()
             if !currentBlockTerminated {
-                popScope(span: span)
+                popScope(span: span.closing)
                 terminate(.br(headerBB))
             } else {
                 scopes.removeLast(); scopeLocals.removeLast()
@@ -1356,7 +1356,7 @@ private final class FnLowerCtx {
         _ = lowerBlock(body, expectedResult: false)
         loopStack.removeLast()
         if !currentBlockTerminated {
-            popScope(span: span)
+            popScope(span: span.closing)
             terminate(.br(headerBB))
         } else {
             scopes.removeLast(); scopeLocals.removeLast()
@@ -2852,7 +2852,7 @@ private final class FnLowerCtx {
 
         let res = cCtx.lowerBlock(body, expectedResult: retTy != builder.program.types.unitType)
         if !cCtx.currentBlockTerminated {
-            cCtx.emitAllScopeExits(downTo: 0, span: body.span)
+            cCtx.emitAllScopeExits(downTo: 0, span: body.span.closing)
             cCtx.terminate(.returnValue(res?.operand, span: body.span))
         }
         closureFn.computePredecessors()
@@ -3176,4 +3176,10 @@ private final class FnLowerCtx {
         }
         return nil
     }
+}
+
+extension SourceSpan {
+    /// The `}` that ends what this spans, where a value that is still owed
+    /// something is reported.
+    var closing: SourceSpan { SourceSpan(fileID: fileID, start: max(start, end &- 1), end: end) }
 }

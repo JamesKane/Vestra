@@ -186,6 +186,15 @@ public final class DiagnosticEngine {
             out += "\n\(pad) |"
             out += "\n\(lineNum) | \(lineStr)"
             out += "\n\(pad) | \(caretPad)\(carets)"
+            // A line that starts with `.` continues the one above (§3), which
+            // is easy to miss when the member is not found.
+            if diag.tag == .noMember {
+                let last = file.lineColumn(for: max(span.start, span.end &- 1)).line
+                let text = file.lineText(line: last).drop { $0 == " " || $0 == "\t" }
+                if last > loc.line && (text.hasPrefix(".") || text.hasPrefix("?.")) {
+                    out += "\n  note: line \(last) starts with `.`, so it continues the line above (§3); to begin a new statement there, put `;` before the `.` (\(file.path):\(last))"
+                }
+            }
         }
         for label in diag.labels {
             let file = sources.file(for: label.span.fileID)

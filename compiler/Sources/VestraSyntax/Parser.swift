@@ -95,6 +95,14 @@ public struct Parser {
             let tok = advance()
             return (text(of: tok), tok.span)
         }
+        // A keyword where a name belongs is taken as the name, so that one
+        // mistake is reported once.
+        let word = text(of: current)
+        if TokenKind.keyword(for: word) != nil {
+            diagnostics.error(.syntax, "`\(word)` is a keyword, so it cannot be a name", at: current.span)
+            let tok = advance()
+            return (word, tok.span)
+        }
         diagnostics.error(.syntax, message, at: current.span)
         return ("<error>", current.span)
     }
