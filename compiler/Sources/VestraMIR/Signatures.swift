@@ -159,7 +159,7 @@ extension MIRLowering {
         header.budget = budget(of: type)
         if shape.convention != 0 {
             let written = SemaRules.foreignConventionNames[shape.convention - 1]
-            header.isNamedConvention = written != "C" && written != "efiapi"
+            header.isNamedConvention = written != "C"
             header.foreign = foreignConvention(written)
         }
         header.locals = [MIRLocal(type: .value(shape.result), kind: .result, span: span)]

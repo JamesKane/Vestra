@@ -21,6 +21,7 @@ Lines of the shape `x = x &+ y`, with `&-` and `&*` counted too:
 
 | Code | Sites | Lines of Vestra |
 |---|---:|---:|
+| Kernel written without the guide (`VectraOS-gem`) | 216 | 10,100 |
 | bwa port | 65 | 3,500 |
 | Kernel pilot 3 | 30 | 6,600 |
 | Primes solutions | 16 | 490 |

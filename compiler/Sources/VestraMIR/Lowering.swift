@@ -404,7 +404,7 @@ public final class MIRLowering {
             apply(f.attributes, of: f.declFileID, to: &header, span: f.span)
             if let external {
                 let written = string(of: external, in: f.declFileID) ?? "C"
-                header.isNamedConvention = written != "C" && written != "efiapi"
+                header.isNamedConvention = written != "C"
                 header.isVariadic = f.isVariadic
                 header.foreign = foreignConvention(written)
             }

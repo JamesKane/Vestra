@@ -762,7 +762,7 @@ const PAGE_ALIGNED: Int = alignUp(5000, to: 4096)
 - **Fixed arrays & portable SIMD (`[N]T`):** Always laid out contiguously like a C array. Numeric arrays support lane-wise wrapping math (`&+`, `&-`, `&*`), comparisons (`a.laneEq(b)`), branch-free `select(mask, a, b)`, reordering (`v.shuffle[[3, 2, 1, 0]]()`), and reductions (`.sum()`, `.min()`, `.max()`). Plain `a == b` compares whole arrays and returns a `Bool`.
 - **Exact layouts:** `@repr(C)`, `@repr(packed)`, `@repr(packed(N))`, `@repr(align(N))`, `@repr(union)`, and bitfields with `@bits(N)`. Misaligned packed fields cannot be borrowed by address — you read or assign them by value, preventing hardware alignment faults.
 - **Safe byte parsing:** `bytes.loadAs[Header](at: offset)` decodes fixed-layout plain structs from any `Span[UInt8]` without needing `RawMemory` or alignment guarantees.
-- **Inline assembly (`Asm`):**
+- **Inline assembly (`Asm`):** an operand is `name: value`, which the compiler puts in a register of its choosing and the template names as `{name}`, or `"register": value`, which pins it, as a system call needs: `in: ["rax": number, "rdi": first], lateout: ["rax": &result]`. On `x86_64` the template is in Intel syntax, where `1b` is a binary number, so give a local label a name (`.Lhalt:`, not `1:`).
   ```vestra
   func readCycleCounter() using Asm -> UInt64 {
       var out: UInt64
@@ -861,6 +861,7 @@ Most habits from another language get an error that names the Vestra spelling. T
 | `if let x = slot { consume(x) }` | To take it out, `slot.take()`; in a consuming loop, `if let x = sink slot` |
 | `try f() == 3` | `try` covers the comparison too: `(try f()) == 3` |
 | `some`, `with`, `copy` or `protocol` as a name | They are keywords |
+| `1:` and `jmp 1b` in `x86_64` assembly | Name the label: `.Lhalt:` |
 
 `forbid` covers a whole module, though one file's header writes it: code that needs an unsafe capability goes in another module.
 

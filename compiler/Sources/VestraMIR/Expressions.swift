@@ -240,6 +240,8 @@ extension FunctionBuilder {
         if case .statement(let id) = ast.arena[expr].kind, case .with = ast.arena.stmts[Int(id.rawValue)].kind {
             return try lowerUnwrapped(expr, into: destination)
         }
+        // So is what each arm of a `do` gives.
+        if case .do = ast.arena[expr].kind { return try lowerUnwrapped(expr, into: destination) }
         if let destination, let first = program.lowering.conversions[file]?[expr]?.steps.first,
            first == .functionValue || first == .formDyn {
             try lowerConverted(expr, first, into: destination)

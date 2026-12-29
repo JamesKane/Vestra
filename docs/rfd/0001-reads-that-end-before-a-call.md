@@ -35,6 +35,11 @@ a few large values.
 | 2 | "about 45 sites" |
 | 3 | about 45 errors, "the largest single source of rework" |
 
+A fourth kernel, written without a guide or sight of this RFD
+(`VectraOS-gem`, 2026-12-29), asked for nearly this rule under the name of
+two-phase evaluation, giving `f(&m, core: 0, nowNs: m.clockNs)` and
+`self.refundFrame(self.mems[mi].ownerDomain)` as cases.
+
 Not all of those are this shape. Some held a binding from `if let h =
 self.table[s]` across an `inout` call, which this proposal does not change. The
 share of each has not been counted.
