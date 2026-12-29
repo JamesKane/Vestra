@@ -212,9 +212,11 @@ public final class CodeGenerator {
     public var targetFeatures: String {
         // No Vestra code may use a register that a switch does not then save.
         if noFloat && target.archName == "aarch64" {
-            return (target.triple.hasPrefix("aarch64-unknown-none") ? "+strict-align," : "") + "-fp-armv8,-neon"
+            return (target.triple.hasPrefix("aarch64-unknown-none") ? "+strict-align,+el3," : "") + "-fp-armv8,-neon"
         }
-        if target.triple.hasPrefix("aarch64-unknown-none") { return "+strict-align" }
+        // Without a system the program may be the one that calls the monitor:
+        // `el3` is what lets `smc` be assembled. It changes no code.
+        if target.triple.hasPrefix("aarch64-unknown-none") { return "+strict-align,+el3" }
         // RV64GC: without `A` an atomic is a call that takes a lock.
         if target.triple.hasPrefix("riscv64") { return "+m,+a,+f,+d,+c" }
         return ""

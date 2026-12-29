@@ -53,6 +53,7 @@ struct ThrowAndLabelTests {
         ("no type to take", "func f() throws(K) { do { throw .bad } catch {} }", "write `T.bad`"),
         ("out of a defer", "func f() throws(E) { defer { throw E(c: 1) } }", "throw"),
         ("a label with a name", "func f() {\n// Safety: none.\nwith Asm { asm { \"here:\" } } }", "numbered labels"),
+        ("a label with a name in a deinit after a naked function", "@naked @extern(\"C\") func n() -> Never {\n// Safety: none.\nwith Asm { asm(options: [noreturn]) { \"a:\" } } }\nstruct D { var x: Int; deinit {\n// Safety: none.\nwith Asm { asm { \"b:\" } } } }", "numbered labels"),
         ("a label with a name in a generic naked function", "@naked @extern(\"C\") func f[T](_ x: T) -> Never {\n// Safety: none.\nwith Asm { asm(options: [noreturn]) { \"here:\" } } }", "numbered labels"),
     ])
     func refused(_ name: String, _ program: String, _ said: String) {
@@ -63,6 +64,7 @@ struct ThrowAndLabelTests {
     @Test("accepted", arguments: [
         ("a throw in a defer that is caught in it", "func f() { defer { do { throw E(c: 1) } catch {} } }"),
         ("a number", "func f() {\n// Safety: none.\nwith Asm { asm { \"2:\" } } }"),
+        ("a name at module level after a function", "func f() {}\n// Safety: none.\nasm { \"here:\" }"),
         ("a name in a naked function", "@naked @extern(\"C\") func f() -> Never {\n// Safety: none.\nwith Asm { asm(options: [noreturn]) { \"here:\" } } }"),
     ])
     func accepted(_ name: String, _ program: String) {

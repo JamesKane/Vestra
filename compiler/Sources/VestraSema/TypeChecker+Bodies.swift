@@ -124,7 +124,10 @@ extension TypeChecker {
         let saved = activeCapabilities
         activeCapabilities[asm] = false
         pushScope()
+        // It is written out once, so its labels may have names.
+        namedAsmLabels = true
         _ = checkStmt(stmt, expectedExprType: nil)
+        namedAsmLabels = false
         popScope()
         activeCapabilities = saved
     }
@@ -537,7 +540,9 @@ extension TypeChecker {
         checkPredicateTypes(fSym.wherePredicates)
         currentReceiverMode = fn.receiverMode
         // A generic function is written out once for each of its types.
+        let savedNamedLabels = namedAsmLabels
         namedAsmLabels = fn.attributes.contains { $0.name == "naked" } && genericScope.isEmpty
+        defer { namedAsmLabels = savedNamedLabels }
         loopStack = []
         inferredRow = nil
         inferredErrors = nil
