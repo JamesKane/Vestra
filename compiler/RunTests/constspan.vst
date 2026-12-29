@@ -1,0 +1,46 @@
+module constspan
+
+// §5.4: a span of a constant views static data, and may go anywhere.
+// stdout: 0
+
+@extern("C")
+func putchar(_ c: Int32) -> Int32
+
+struct P { let a: [2]Int }
+const K: [4]Int = [5, 6, 7, 8]
+const G: P = P(a: [9, 10])
+func clobber() -> Int { var z: [96]Int = [77; 96]; var t = 0; for x in z { t += x }; t }
+func a() -> Span[Int] { K.span() }
+func b() -> Span[Int] { G.a.span() }
+func c() -> Span[UInt8] { b"xy".span() }
+func d(_ i: Int) -> Span[Int] { Span.of(K[i]) }
+func e(_ first: Bool) -> Span[UInt8] { if first { b"A".span() } else { b"B".span() } }
+func f(_ p: inout Span[Int]) { p = K.span() }
+func check() -> Int32 {
+    var keep = [1]
+    var s = keep.span()
+    f(&s)
+    let x = a()
+    let y = b()
+    let z = c()
+    let w = d(2)
+    let v = e(false)
+    var m = K
+    m[0] = 100
+    let n = clobber()
+    if x[0] != 5 { return 1 }
+    if y[1] != 10 { return 2 }
+    if z[1] != b'y' { return 3 }
+    if w[0] != 7 { return 4 }
+    if v[0] != b'B' { return 5 }
+    if s[3] != 8 { return 6 }
+    0
+}
+func main() {
+    let failed = check()
+    // Safety: any value.
+    with Extern {
+        _ = putchar((48 &+ failed).to[Int32]())
+        _ = putchar(10)
+    }
+}

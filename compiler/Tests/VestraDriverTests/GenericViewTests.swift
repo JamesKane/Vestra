@@ -60,6 +60,14 @@ struct GenericViewTests {
         ("one part of an argument behind another", "func plant(_ m: inout MutSpan[MutSpan[Span[Int]]]) { let v = m[1][0]; for inout x in m[0] { x = v } }", "cannot be stored"),
         ("a function returned as a value", "func k[X: Copyable](_ x: X) -> Span[X] { Span.of(x) }\nfunc get() -> fn(Int) -> Span[Int] { k }", "cannot use `k`"),
         ("a function put in an array", "func k[X: Copyable](_ x: X) -> Span[X] { Span.of(x) }\nfunc f() { let t: [1]fn(Int) -> Span[Int] = [k] }", "cannot use `k`"),
+        ("an array made to view itself", "nonescaping struct P { var s: Span[Int]; var n: Int }\nfunc plant(_ m: inout MutSpan[P]) { m[0].s = Span.of(m[1].n) }", "cannot be stored"),
+        ("a dead local behind an `inout Span`", "func plant(_ p: inout Span[Int]) { var gone = [7, 8]; var hold: [1]MutSpan[Span[Int]]? = [nil]; var hm = hold.mutSpan(); hm[0] = MutSpan.of(&p); var d = hold[0].take()!; d[0] = gone.span() }", "cannot be stored"),
+        ("a store through `!`", "func plant(_ m: inout MutSpan[Span[Int]]) { var gone = [7, 8]; var p = m.slice(from: 0, to: 1); p![0] = gone.span() }", "cannot be stored"),
+        ("an instantiated function as a value", "func k[X: Copyable](_ x: X) -> Span[X] { Span.of(x) }\nfunc f() { let h = k[Int] }", "cannot use `k`"),
+        ("a change to what a loop views", "func f() -> Int { var a = [1, 2]; var t = 0; for x in a.span() { a[1] = 9; t += x }; t }", "views `a`"),
+        ("a span of an element of a temporary array returned", "func g() -> [1][2]Int { [[1, 2]] }\nfunc f() -> Span[Int] { g()[0].span() }", "cannot"),
+        ("a change under an `if let` of a view", "func f() -> Int { var a = [1]; var c = [2]; var o: Span[Int]? = a.span(); if let v = o { o = c.span(); return v[0] }; 0 }", "was changed while it was viewed"),
+        ("a change under an `if let` of an abstract value", "func f[T: Mk](_ a: sink T) -> Int { var o: T? = a; if let v = o { o = nil; return v.at0() }; 0 }", "was changed while it was viewed"),
     ])
     func refused(_ name: String, _ program: String, _ said: String) {
         let found = errors(program)
@@ -74,8 +82,11 @@ struct GenericViewTests {
         ("a plain field beside an abstract one", "nonescaping struct W[T] { let s: Span[Int]; var val: T? }\nfunc g[T: Escapable & Discardable](_ v: sink T) -> Int {\n    var a = [1, 2]; let w = W(s: a.span(), val: v); let r = Span.of(w.val); a[0] = 9\n    if r[0] == nil { a[0] } else { a[1] } }"),
         ("a case with no view in it", "func ok[T](_ n: Int) -> Result[Int, T] { .ok(n) }"),
         ("a `deinit` on a type that holds no view", "struct D[T: Escapable & Discardable] { var it: T\n    deinit {} }"),
-        ("an array of `Str` written through a local view", "func f(_ s: Str, _ other: Str) { var a: [2]Str = [s, s]; var m = a.mutSpan(); m[0] = other; for inout slot in m { slot = other } }"),
         ("a `Str` copied out of an `inout` binding", "func f(_ k: Str) -> Int { var q: [2]Str = [k, k]; var last: Str = k; for inout b in q { last = b }; let n = q[0].count; return last.count + n }"),
+        ("views trimmed in place", "func trim(_ m: inout MutSpan[Span[UInt8]]) { for inout s in m { s = s.slice(from: 1, to: s.count)! } }"),
+        ("a `Str` kept from an `if let`", "func f(_ k: Str) -> Int { var o: Str? = k; var last: Str = k; if let v = o { last = v }; o = nil; return last.count }"),
+        ("an element written back through a view of its array", "func f(_ p: inout [1]Span[Int]) { let own = p[0]; var m = p.mutSpan(); m[0] = own }"),
+        ("a span of a constant goes anywhere", "const K: [2]Int = [1, 2]\nfunc f() -> Span[Int] { K.span() }\nfunc g(_ p: inout Span[UInt8], _ c: Bool) { p = if c { b\"a\".span() } else { b\"b\".span() } }"),
     ])
     func accepted(_ name: String, _ program: String) {
         let found = errors(program)

@@ -1105,6 +1105,8 @@ public final class VILVerifier {
     private func resolvePlaceType(_ place: Place, in fn: VILFunction) -> TypeID {
         var cur = fn.locals[place.root.rawValue].type
         for proj in place.projections {
+            // `p![0]` and `p!.field` are places in what is there.
+            if proj != .deref, case .optional(let wrapped) = program.types[cur] { cur = wrapped }
             switch proj {
             case .field(let name, _):
                 if case .tuple(let elements) = program.types[cur], let i = Int(name), elements.indices.contains(i) {

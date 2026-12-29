@@ -1365,7 +1365,7 @@ private final class FnLowerCtx {
 
         var sequence: LocalID? = nil
         var source = iterVal.place
-        if !isSink, source == nil, yielded == nil, isInoutBinding(patID) {
+        if !isSink, source == nil, yielded == nil {
             source = lowerToLocal(iterVal, span: ast.arena[iterExpr].span)
         }
         if !isSink, let p = source {
@@ -2146,8 +2146,11 @@ private final class FnLowerCtx {
                 let isMut = (mName == "mutSpan")
                 let recvVal = lowerExpr(recvExpr, mode: isMut ? .inout : .read)
                 let dst = makeTemp(type: resultType, span: span)
-                if let p = recvVal.place { emit(.loanBorrow(dest: dst, place: p, mode: isMut ? .inoutMut : .read, span: span)) }
+                // A constant is viewed where it is in the program, so the view holds nothing.
+                if !isMut && builder.program.isConstantData(recvExpr, in: fileID) {}
+                else if let p = recvVal.place { emit(.loanBorrow(dest: dst, place: p, mode: isMut ? .inoutMut : .read, span: span)) }
                 else if let held = recvVal.loanFrom.first { emit(.loanBorrow(dest: dst, place: Place(root: held), mode: isMut ? .inoutMut : .read, span: span)) }
+                else { emit(.loanBorrow(dest: dst, place: lowerToLocal(recvVal, span: span), mode: isMut ? .inoutMut : .read, span: span)) }
                 return LoweredValue(operand: .local(dst), type: resultType, localID: dst)
             }
 
@@ -2166,8 +2169,11 @@ private final class FnLowerCtx {
                 let isMut = sym == builder.program.symbols.mutSpanSym
                 let argVal = lowerExpr(args[0].expr, mode: isMut ? .inout : .read)
                 let dst = makeTemp(type: resultType, span: span)
-                if let p = argVal.place { emit(.loanBorrow(dest: dst, place: p, mode: isMut ? .inoutMut : .read, span: span)) }
+                // A constant is viewed where it is in the program, so the view holds nothing.
+                if !isMut && builder.program.isConstantData(args[0].expr, in: fileID) {}
+                else if let p = argVal.place { emit(.loanBorrow(dest: dst, place: p, mode: isMut ? .inoutMut : .read, span: span)) }
                 else if let held = argVal.loanFrom.first { emit(.loanBorrow(dest: dst, place: Place(root: held), mode: isMut ? .inoutMut : .read, span: span)) }
+                else { emit(.loanBorrow(dest: dst, place: lowerToLocal(argVal, span: span), mode: isMut ? .inoutMut : .read, span: span)) }
                 return LoweredValue(operand: .local(dst), type: resultType, localID: dst)
             }
 
@@ -3137,7 +3143,14 @@ private final class FnLowerCtx {
                 emit(.loanBorrow(dest: lid, place: source, mode: .read, span: pat.span))
             }
             if builder.isNonescapingType(value.type, typeParamBounds: typeParamBounds) {
-                derive(lid, from: [value], span: pat.span)
+                if isBorrowed, let source = borrowSource, fn.locals[lid.rawValue].isNonescaping {
+                    // A view is pointed into like anything else, and also views.
+                    let part = makeTemp(type: value.type, span: pat.span)
+                    emit(.loanBorrow(dest: part, place: source, mode: .read, span: pat.span))
+                    emit(.loanDerive(dest: lid, from: [part] + value.loanFrom, span: pat.span))
+                } else {
+                    derive(lid, from: [value], span: pat.span)
+                }
             }
 
         case .tuple(let subPats):

@@ -100,11 +100,11 @@ extension FunctionBuilder {
         switch member {
         case .of:
             guard properties.span(target) != nil, args.count == 1 else { return false }
-            let place = try materialize(args[0].expr)
+            let place = try viewed(args[0].expr, mutably: isMutSpan(target))
             emit(.assign(result, .makeView(data: place, count: constant(1))), span)
         case .span, .mutSpan:
             guard let array = properties.array(type(of: base)) else { return false }
-            let place = try materialize(base)
+            let place = try viewed(base, mutably: member == .mutSpan)
             emit(.assign(result, .makeView(data: place, count: constant(array.count))), span)
         case .loadAs:
             // `nil` unless all of the value's bytes are in the span (§4.2).
@@ -337,6 +337,21 @@ extension FunctionBuilder {
         frames.removeLast(2)
         terminate(.goto(head))
         current = after
+    }
+
+    /// The place a view is made of. A constant that is only read is viewed in
+    /// static storage, so that the view may go anywhere (§5.4).
+    private mutating func viewed(_ expr: ExprID, mutably: Bool) throws -> MIRPlace {
+        guard !mutably, program.isConstantData(expr, in: file) else { return try materialize(expr) }
+        let saved = viewingConstant
+        viewingConstant = true
+        defer { viewingConstant = saved }
+        return try materialize(expr)
+    }
+
+    private func isMutSpan(_ type: TypeID) -> Bool {
+        if case .nominal(let symbol, _) = types[type] { return symbol == program.symbols.mutSpanSym }
+        return false
     }
 
     // MARK: - Loops over elements (§7.5)

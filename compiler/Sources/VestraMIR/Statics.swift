@@ -72,6 +72,15 @@ extension MIRLowering {
         return id
     }
 
+    /// The bytes of a byte-string literal that is viewed.
+    func literalStorage(_ bytes: [UInt8]) -> Int {
+        var made = MIRStatic(symbolName: "_Vconst.\(out.statics.count)", size: bytes.count, alignment: 1)
+        made.isConstant = true
+        made.bytes = bytes
+        out.statics.append(made)
+        return out.statics.count - 1
+    }
+
     /// Whether a value of the type may be written through a `read` borrow (§12.4).
     private func holdsInterior(_ type: TypeID, _ seen: Set<TypeID>) -> Bool {
         if seen.contains(type) { return false }

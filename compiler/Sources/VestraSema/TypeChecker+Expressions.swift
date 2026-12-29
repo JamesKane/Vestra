@@ -39,6 +39,9 @@ extension TypeChecker {
         requireKeptInPlace(ty, isCall: isCall, at: currentAST.arena[exprID].span)
         // A function's own name has its signature, which is no type of a value.
         if case .function = types[ty], !isCall {} else { requireWellFormedRows(ty, at: currentAST.arena[exprID].span) }
+        if expected == nil, case .function = types[ty], !callTargets.contains(exprID) {
+            checkFunctionValueViewBounds(exprID: exprID, targetType: ty, at: currentAST.arena[exprID].span)
+        }
         checkUncalledMethod(exprID, type: ty)
         return ty
     }

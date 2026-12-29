@@ -69,6 +69,7 @@ extension FunctionBuilder {
         let node = ast.arena[expr]
         func found(_ place: MIRPlace) -> LazyPlace { { _ in place } }
         if !capturedParts.isEmpty, let held = capturedPlace(expr) { return found(held) }
+        if viewingConstant, let constant = try constantPlace(expr) { return constant }
         switch node.kind {
         case .ident(let name):
             if case .capability(let named)? = program.lowering.names[file]?[expr] {
@@ -105,6 +106,30 @@ extension FunctionBuilder {
             return try element(base, args, node.span)
         default:
             return nil
+        }
+    }
+
+    /// The static copy of a byte-string literal or a `const` that is viewed.
+    private mutating func constantPlace(_ expr: ExprID) throws -> LazyPlace? {
+        let node = ast.arena[expr], type = type(of: expr)
+        let id: Int
+        if case .byteStringLiteral(let text) = node.kind {
+            id = lowering.literalStorage(literalBytes(of: text, quote: "\""))
+        } else {
+            var symbol: SymbolID?
+            if case .symbol(let found)? = program.lowering.names[file]?[expr] { symbol = found }
+            switch program.lowering.members[file]?[expr] {
+            case .constant(let found)?, .moduleMember(let found)?: symbol = found
+            default: break
+            }
+            guard let symbol, case .const = symbols[symbol],
+                  let value = lowering.evaluator.evaluateConst(symID: symbol) else { return nil }
+            id = try lowering.constantStorage(symbol, type, value, span: node.span)
+        }
+        return { b in
+            let address = b.newLocal(.address(type, writable: false), .temporary, node.span)
+            b.emit(.assign(.local(address), .staticAddress(id)), node.span)
+            return MIRPlace(.pointee(address))
         }
     }
 

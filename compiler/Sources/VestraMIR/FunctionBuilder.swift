@@ -42,6 +42,8 @@ struct FunctionBuilder {
     var throwing: (ok: TypeID, error: TypeID)? = nil
     var names: [BindingID: Binding] = [:]
     var receiver: Binding? = nil
+    /// A view of a constant is being made, so its place is in static storage.
+    var viewingConstant = false
     /// Where each capability in scope is (§8.1).
     var capabilities: [TypeID: Binding] = [:]
     /// The places an escaping closure holds of a variable it does not hold whole.
