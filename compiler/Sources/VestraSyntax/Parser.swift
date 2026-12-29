@@ -4,7 +4,7 @@ import VestraDiagnostics
 /// Recursive-descent + Pratt parser for Vestra (SPEC.md §3, §14).
 public struct Parser {
     private let file: SourceFile
-    private let tokens: [Token]
+    private var tokens: [Token]
     private let diagnostics: DiagnosticEngine
     private var arena = ASTArena()
     private var index: Int = 0
@@ -111,8 +111,8 @@ public struct Parser {
         let (first, firstSpan) = expectIdent("expected identifier")
         var parts = [first]
         var span = firstSpan
-        while current.kind == .dot && peek().kind == .ident {
-            advance()
+        while current.kind == .dot && peek().kind == .ident || isPathSeparator {
+            if isPathSeparator { rejectPathSeparator() } else { advance() }
             let (part, partSpan) = expectIdent()
             parts.append(part)
             span = span.merged(with: partSpan)
@@ -187,6 +187,11 @@ public struct Parser {
                 }
                 forbids.append(ForbidDecl(capabilities: caps, span: start.merged(with: previous.span)))
                 requireLineEnd()
+                continue
+            }
+            if isForeignUse() {
+                diagnostics.error(.syntax, "Vestra has no `use`: write `import a.b`", at: current.span)
+                repeat { advance() } while !isAtEnd && !current.hasLeadingNewline
                 continue
             }
             let savedIndex = index
@@ -268,6 +273,8 @@ public struct Parser {
     }
 
     private mutating func parseVisibility() -> Visibility {
+        adoptForeignDeclaration()
+        defer { adoptForeignDeclaration() }
         switch current.kind {
         case .kwPrivate: advance(); return .private
         case .kwInternal: advance(); return .internal
@@ -459,6 +466,7 @@ public struct Parser {
                 variadicParams = true
                 break
             }
+            if skipDeclaredSelf() { continue }
             let (firstText, _) = expectIdent("expected parameter name or `_`", allowWildcard: true)
             let label: String?
             let name: String
@@ -498,6 +506,16 @@ public struct Parser {
     private mutating func parseParamMode() -> ParamMode {
         if match(.kwInout) { return .inout }
         if match(.kwSink) { return .sink }
+        if current.kind == .amp {
+            let amp = advance().span
+            if isContextual("mut") && (peek().kind == .ident || peek().kind == .lBracket) {
+                diagnostics.error(.syntax, "Vestra has no `&mut`: write `inout T` here, and `&x` at the call", at: amp)
+                advance()
+                return .inout
+            }
+            diagnostics.error(.syntax, "Vestra has no `&T`: write `T`; a parameter is borrowed unless it says `inout` or `sink`", at: amp)
+            return .read
+        }
         if isContextual("read") {
             advance()
             return .read
@@ -1064,6 +1082,13 @@ public struct Parser {
     private mutating func parsePrimaryType() -> TypeExprID {
         let start = current.span
 
+        if current.kind == .amp {
+            diagnostics.error(.syntax, "a type has no `&`: write `T`, or `inout T` for a parameter that is changed", at: current.span)
+            advance()
+            if isContextual("mut") && peek().kind == .ident { advance() }
+            return parsePrimaryType()
+        }
+
         // `some Bound` / `dyn Bound`
         if match(.kwSome) {
             let bounds = parseBoundList()
@@ -1344,7 +1369,12 @@ public struct Parser {
 
         // `let` / `var` binding
         if current.kind == .kwLet || current.kind == .kwVar {
-            let isMut = advance().kind == .kwVar
+            var isMut = advance().kind == .kwVar
+            if isContextual("mut") && peek().kind == .ident && !peek().hasLeadingNewline {
+                diagnostics.error(.syntax, "Vestra has no `let mut`: write `var`", at: current.span)
+                advance()
+                isMut = true
+            }
             let pat = parsePattern(inCase: false)
             var ty: TypeExprID? = nil
             if match(.colon) {
@@ -1612,6 +1642,12 @@ public struct Parser {
 
     private mutating func parseForStmt(label: String?, startSpan: SourceSpan) -> StmtID {
         expect(.kwFor, "expected `for`")
+        if let end = threePartForEnd() {
+            diagnostics.error(.syntax, "Vestra has no three-part `for`: count over a range, `for i in 0..<n { ... }`", at: current.span)
+            index = end
+            let body = parseBlock()
+            return arena.addStmt(StmtNode(kind: .defer(body), span: startSpan.merged(with: body.span)))
+        }
         let pat = parseBinder()
         expect(.kwIn, "expected `in` in `for` loop")
         if case .inoutBinding = arena[pat].kind, current.kind == .kwSink {
@@ -1695,6 +1731,24 @@ public struct Parser {
         while !isAtEnd {
             if !canContinueExpression() {
                 break
+            }
+
+            if isIncrement {
+                let op = text(of: current)
+                diagnostics.error(.syntax, "Vestra has no `\(op)\(op)`: write `x \(op)= 1`", at: current.span.merged(with: peek().span))
+                advance()
+                advance()
+                continue
+            }
+
+            // `c ? a : b`. A `?` against its operand is the pattern `p?`.
+            if isTernary {
+                if minPrec > 1 { break }
+                diagnostics.error(.syntax, "Vestra has no `? :`: write `if c { a } else { b }`", at: current.span)
+                advance()
+                _ = parseExpr()
+                if match(.colon) { _ = parseExpr() }
+                continue
             }
 
             // `as Type` at precedence 13
@@ -1864,6 +1918,11 @@ public struct Parser {
                 let end = expect(.rBracket, "expected `]` after bracket arguments").span
                 expr = arena.addExpr(ExprNode(kind: .bracketApply(base: expr, args: args), span: arena[expr].span.merged(with: end)))
 
+            case .colon where isPathSeparator:
+                rejectPathSeparator()
+                let (name, nameSpan) = expectIdent("expected member name after `.`")
+                expr = arena.addExpr(ExprNode(kind: .member(base: expr, name: name), span: arena[expr].span.merged(with: nameSpan)))
+
             case .dot:
                 advance()
                 let (name, nameSpan) = expectIdent("expected member name after `.`")
@@ -1889,6 +1948,12 @@ public struct Parser {
 
     private mutating func parsePrimaryExpr() -> ExprID {
         let start = current.span
+        if isContextual("unsafe") && peek().kind == .lBrace && !peek().hasLeadingNewline {
+            diagnostics.error(.syntax, "Vestra has no `unsafe`: write `with RawMemory { ... }` (or `Mmio`, `Asm`, `Extern`), with a `// Safety:` comment above", at: current.span)
+            advance()
+            let body = parseBlock()
+            return arena.addExpr(ExprNode(kind: .ident("<error>"), span: start.merged(with: body.span)))
+        }
         switch current.kind {
         case .intLiteral:
             let tok = advance()
@@ -2091,6 +2156,7 @@ public struct Parser {
         rejectEmptyList(.rBrace, "a `match`")
         var arms: [MatchArm] = []
         var sawSep = true
+        var saidArrow = false
         while !isAtEnd && current.kind != .rBrace {
             let semi = consumeOptionalSemicolons()
             if current.kind == .rBrace { break }
@@ -2110,9 +2176,22 @@ public struct Parser {
                 if match(.kwWhere) {
                     guardExpr = parseExpr()
                 }
-                expect(.colon, "expected `:` after `case` pattern")
+                if current.kind == .fatArrow {
+                    diagnostics.error(.syntax, "a `case` pattern ends with `:`, not `=>`", at: current.span)
+                    advance()
+                } else {
+                    expect(.colon, "expected `:` after `case` pattern")
+                }
                 let body: MatchArm.MatchArmBody = current.kind == .lBrace ? .block(parseBlock()) : .stmt(parseStatement())
                 arms.append(MatchArm(patterns: pats, isDefault: false, guardExpr: guardExpr, body: body, span: armStart.merged(with: previous.span)))
+            } else if let arrow = fatArrowOnThisLine() {
+                if !saidArrow {
+                    saidArrow = true
+                    diagnostics.error(.syntax, "an arm is written `case .name: body`, and `default: body` for the rest", at: current.span)
+                }
+                index = arrow + 1
+                if current.kind == .lBrace { _ = parseBlock() } else { _ = parseStatement() }
+                _ = match(.comma)
             } else {
                 diagnostics.error(.syntax, "expected `case` or `default` in `match`", at: current.span)
                 advance()
@@ -2260,6 +2339,10 @@ public struct Parser {
             advance() // ':'
         }
         let isInout = match(.amp)
+        if isInout && isContextual("mut") && peek().kind == .ident {
+            diagnostics.error(.syntax, "Vestra has no `&mut`: write `&\(text(of: peek()))`", at: current.span)
+            advance()
+        }
         let saved = allowClosureLiteral
         allowClosureLiteral = true
         let expr = parseExpr()
@@ -2515,5 +2598,118 @@ public struct Parser {
             i += 2
         }
         return peek(i).kind == .lParen
+    }
+}
+
+// MARK: - Spellings from other languages
+
+// Each of these is looked for only where the source is already in error. It is
+// reported once, with what Vestra writes, and read as that where it can be.
+extension Parser {
+    private mutating func adoptForeignDeclaration() {
+        guard current.kind == .ident || current.kind == .kwFn else { return }
+        let next = peek()
+        if next.hasLeadingNewline { return }
+        let word = text(of: current)
+        let named = next.kind == .ident
+        let kind: TokenKind
+        let say: String
+        switch word {
+        case "fn", "fun", "def", "function" where named: (kind, say) = (.kwFunc, "write `func`")
+        case "trait", "interface" where named: (kind, say) = (.kwProtocol, "write `protocol`")
+        case "class" where named: (kind, say) = (.kwStruct, "write `struct`, and its methods inside it")
+        case "impl" where named: (kind, say) = (.kwExtension, "write `extension Type`, or `extension Type: Protocol`")
+        case "pub" where TokenKind.keyword(for: text(of: next)) != nil || ["fn", "trait"].contains(text(of: next)):
+            (kind, say) = (.kwPublic, "write `public`")
+        case "mutating" where next.kind == .kwFunc: (kind, say) = (.kwInout, "write `inout func`")
+        case "unsafe" where next.kind == .kwFunc || text(of: next) == "fn":
+            diagnostics.error(.syntax, "Vestra has no `unsafe func`: a function names what it needs, `func f() using RawMemory`", at: current.span)
+            advance()
+            return adoptForeignDeclaration()
+        default: return
+        }
+        diagnostics.error(.syntax, "Vestra has no `\(word)`: \(say)", at: current.span)
+        // `impl Protocol for Type` is read as `extension Type`.
+        if word == "impl" && index + 3 < tokens.count && tokens[index + 2].kind == .kwFor {
+            tokens.removeSubrange(index + 1 ... index + 2)
+        }
+        tokens[index] = Token(kind: kind, span: current.span, hasLeadingNewline: current.hasLeadingNewline,
+                              leadingSafetyComment: current.leadingSafetyComment)
+    }
+
+    private func isForeignUse() -> Bool {
+        isContextual("use") && peek().kind == .ident && !peek().hasLeadingNewline
+    }
+
+    /// Two `:` with nothing between them.
+    private var isPathSeparator: Bool {
+        current.kind == .colon && peek().kind == .colon && peek().span.start == current.span.end
+    }
+
+    private mutating func rejectPathSeparator() {
+        diagnostics.error(.syntax, "Vestra has no `::`: write `.`", at: current.span.merged(with: peek().span))
+        advance()
+        advance()
+    }
+
+    /// `x++` or `x--` at the end of a statement.
+    private var isIncrement: Bool {
+        guard current.kind == .plus || current.kind == .minus, peek().kind == current.kind,
+              peek().span.start == current.span.end, current.span.start == previous.span.end else { return false }
+        let after = peek(2)
+        return after.hasLeadingNewline || after.kind == .rBrace || after.kind == .semicolon
+            || after.kind == .rParen || index + 2 >= tokens.count
+    }
+
+    private var isTernary: Bool {
+        guard current.kind == .question, current.span.start > previous.span.end, !peek().hasLeadingNewline else { return false }
+        switch peek().kind {
+        case .colon, .rParen, .comma, .lBrace, .rBrace, .semicolon, .dot: return false
+        default: return true
+        }
+    }
+
+    /// Where the body starts of a `for (init; test; step)`.
+    private func threePartForEnd() -> Int? {
+        guard current.kind == .lParen else { return nil }
+        var depth = 0
+        var semicolons = false
+        var i = index
+        while i < tokens.count {
+            switch tokens[i].kind {
+            case .lParen: depth += 1
+            case .rParen:
+                depth -= 1
+                if depth == 0 { return semicolons && i + 1 < tokens.count && tokens[i + 1].kind == .lBrace ? i + 1 : nil }
+            case .semicolon where depth == 1: semicolons = true
+            case .lBrace: return nil
+            default: break
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    private func fatArrowOnThisLine() -> Int? {
+        var i = index
+        while i < tokens.count && (i == index || !tokens[i].hasLeadingNewline) {
+            if tokens[i].kind == .fatArrow { return i }
+            if tokens[i].kind == .lBrace { return nil }
+            i += 1
+        }
+        return nil
+    }
+
+    /// `self`, `&self` or `&mut self` written as a parameter.
+    private mutating func skipDeclaredSelf() -> Bool {
+        var i = index
+        if tokens[i].kind == .amp { i += 1 }
+        if i < tokens.count && text(of: tokens[i]) == "mut" { i += 1 }
+        guard i + 1 < tokens.count, text(of: tokens[i]) == "self",
+              tokens[i + 1].kind == .comma || tokens[i + 1].kind == .rParen else { return false }
+        diagnostics.error(.syntax, "a method has `self` without declaring it: write `func f()`, or `inout func f()` to change `self`", at: current.span)
+        index = i + 1
+        _ = match(.comma)
+        return true
     }
 }

@@ -1133,9 +1133,14 @@ public struct SemaRules {
         }
         if targetOnly { return }
         if srcLayout.size != dstLayout.size {
+            // `as` keeps the bits. Between two numbers, it is the value that was meant.
+            var instead = ""
+            if case .primitive(let from) = types[source], case .primitive(let to) = types[targetTy], from != .bool, to != .bool {
+                instead = ": `as` keeps the bits; to convert the value, write `x.to[\(to.rawValue)]()`, and give a literal its type where it is bound"
+            }
             diagnostics.error(
                 .invalidCast,
-                "cannot bit-cast `\(types.format(source, symbols: symbols))` (size \(srcLayout.size), align \(srcLayout.align)) to `\(types.format(targetTy, symbols: symbols))` (size \(dstLayout.size), align \(dstLayout.align))",
+                "cannot bit-cast `\(types.format(source, symbols: symbols))` (size \(srcLayout.size), align \(srcLayout.align)) to `\(types.format(targetTy, symbols: symbols))` (size \(dstLayout.size), align \(dstLayout.align))\(instead)",
                 at: span
             )
             return

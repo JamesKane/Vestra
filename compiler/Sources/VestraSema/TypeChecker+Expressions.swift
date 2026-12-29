@@ -1028,7 +1028,7 @@ extension TypeChecker {
             resolves(.symbol(sym))
             return valueTypeOfSymbol(sym, exprID: exprID)
         }
-        diagnostics.error(.noMember, "cannot find `\(name)` in scope", at: span)
+        diagnostics.error(.noMember, "cannot find `\(name)` in scope\(ForeignNames.hint(name))", at: span)
         return types.errorType
     }
 

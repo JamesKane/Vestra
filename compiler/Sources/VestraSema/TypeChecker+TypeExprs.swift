@@ -352,7 +352,7 @@ extension TypeChecker {
             } else if let found = symbols[symbols.coreModuleID].members[name] {
                 sym = found
             } else {
-                diagnostics.error(.noMember, "cannot find type `\(name)` in scope", at: span)
+                diagnostics.error(.noMember, "cannot find type `\(name)` in scope\(ForeignNames.hint(name))", at: span)
                 return nil
             }
         } else {
