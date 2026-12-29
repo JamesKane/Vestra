@@ -1369,12 +1369,8 @@ public struct Parser {
 
         // `let` / `var` binding
         if current.kind == .kwLet || current.kind == .kwVar {
-            var isMut = advance().kind == .kwVar
-            if isContextual("mut") && peek().kind == .ident && !peek().hasLeadingNewline {
-                diagnostics.error(.syntax, "Vestra has no `let mut`: write `var`", at: current.span)
-                advance()
-                isMut = true
-            }
+            let keyword = advance().kind
+            let isMut = skipForeignMut() || keyword == .kwVar
             let pat = parsePattern(inCase: false)
             var ty: TypeExprID? = nil
             if match(.colon) {
@@ -1392,10 +1388,7 @@ public struct Parser {
         }
 
         if let elseIndex = guardElse() {
-            diagnostics.error(.syntax, "Vestra has no `guard`: write `if let v = x { ... } else { ... }`, or `if !condition { return }`", at: current.span)
-            index = elseIndex + 1
-            let body = parseBlock()
-            return arena.addStmt(StmtNode(kind: .defer(body), span: start.merged(with: body.span)))
+            return rejectGuard(elseIndex)
         }
 
         // `_ = expr`
@@ -2727,6 +2720,24 @@ extension Parser {
             i += 1
         }
         return nil
+    }
+
+    // Kept out of `parseStatement`: with these written there, the release build
+    // of Swift 6.4 fails in its copy propagation.
+    private mutating func rejectGuard(_ elseIndex: Int) -> StmtID {
+        let start = current.span
+        diagnostics.error(.syntax, "Vestra has no `guard`: write `if let v = x { ... } else { ... }`, or `if !condition { return }`", at: start)
+        index = elseIndex + 1
+        let body = parseBlock()
+        return arena.addStmt(StmtNode(kind: .defer(body), span: start.merged(with: body.span)))
+    }
+
+    /// The `mut` of `let mut x`.
+    private mutating func skipForeignMut() -> Bool {
+        guard isContextual("mut") && peek().kind == .ident && !peek().hasLeadingNewline else { return false }
+        diagnostics.error(.syntax, "Vestra has no `let mut`: write `var`", at: current.span)
+        advance()
+        return true
     }
 
     /// The statements that follow an arm's first, up to the next arm.
