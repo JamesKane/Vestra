@@ -761,9 +761,16 @@ public final class CodeGenerator {
         LLVMBuildRet(builder, returnsStatus ? result : constant(i32, 0))
         let error = LLVMAddGlobal(module.module, pointerType, "vestra_start_error")!
         LLVMSetInitializer(error, LLVMConstPointerNull(pointerType))
-        let entry = LLVMAddFunction(module.module, "main", startType)!
+        // The system's `main` is given the arguments. They are kept where
+        // `std.process` reads them, if the program has it (§13.2).
+        var passed: [LLVMTypeRef?] = [i32, pointerType]
+        let mainType = LLVMFunctionType(i32, &passed, 2, 0)!
+        let entry = LLVMAddFunction(module.module, "main", mainType)!
         decorate(entry)
         LLVMPositionBuilderAtEnd(builder, LLVMAppendBasicBlockInContext(context, entry, "entry"))
+        for (index, name) in ["vestra_argc", "vestra_argv"].enumerated() {
+            if let word = LLVMGetNamedGlobal(module.module, name) { LLVMBuildStore(builder, LLVMGetParam(entry, UInt32(index)), word) }
+        }
         LLVMBuildRet(builder, LLVMBuildCall2(builder, startType, start, nil, 0, ""))
     }
 
@@ -773,11 +780,14 @@ public final class CodeGenerator {
             var values: [LLVMValueRef?] = slice.map { constant(byteType, UInt64($0)) }
             return LLVMConstArray2(byteType, &values, UInt64(values.count))
         }
+        let holdsArguments = one.symbolName == "vestra_argc" || one.symbolName == "vestra_argv"
         let initial: LLVMValueRef?
         let type: LLVMTypeRef
         if one.strings.isEmpty {
             type = LLVMArrayType2(byteType, UInt64(one.size))
-            if one.isExternal {
+            // The words that hold the arguments are the compiler's own, though
+            // `std` declares them as from elsewhere. They are zero until `main`.
+            if one.isExternal && !holdsArguments {
                 initial = nil
             } else {
                 initial = one.bytes.allSatisfy { $0 == 0 } ? LLVMConstNull(type) : bytes(one.bytes[...])
@@ -805,7 +815,8 @@ public final class CodeGenerator {
         } else if one.isWeak {
             LLVMSetLinkage(made, LLVMExternalWeakLinkage)
         }
-        if one.isConstant { LLVMSetGlobalConstant(made, 1) }
+        // `main` writes the words that hold the arguments.
+        if one.isConstant && !holdsArguments { LLVMSetGlobalConstant(made, 1) }
         if one.isThreadLocal { LLVMSetThreadLocal(made, 1) }
         if let section = one.section { LLVMSetSection(made, section) }
         setVisibility(made, one.visibility)

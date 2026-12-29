@@ -174,7 +174,7 @@ struct Build {
             _ = report(0)
             if !run { return 0 }
             fflush(stdout)
-            return try spawn(output, [])
+            return try exec(output, passing: options.programArguments.count)
         } catch {
             fputs("error[build]: \(error)\n", stderr)
             RunLog.shared.found(severity: "error", code: "build", message: "\(error)", file: nil, line: nil)
@@ -399,6 +399,27 @@ struct Build {
         return process.terminationReason == .uncaughtSignal ? 128 + process.terminationStatus : process.terminationStatus
     }
 
+    /// Runs the program that was built with the last `count` arguments of this
+    /// one, byte for byte: `Process` rewrites accented characters, and a Swift
+    /// `String` repairs what is not UTF-8.
+    private func exec(_ path: String, passing count: Int) throws -> Int32 {
+        var arguments: [UnsafeMutablePointer<CChar>?] = [strdup(path)]
+        let all = Int(CommandLine.argc)
+        for i in (all - count)..<all { arguments.append(strdup(CommandLine.unsafeArgv[i]!)) }
+        arguments.append(nil)
+        defer { for one in arguments { free(one) } }
+        var child: pid_t = 0
+        let failed = posix_spawn(&child, path, nil, nil, arguments, environ)
+        if failed != 0 { throw POSIXError(POSIXErrorCode(rawValue: failed) ?? .EIO) }
+        var status: Int32 = 0
+        while waitpid(child, &status, 0) < 0 {
+            if errno != EINTR { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        }
+        // The program's own status, or 128 plus the signal that ended it.
+        let signal = status & 0x7f
+        return signal == 0 ? (status >> 8) & 0xff : 128 + signal
+    }
+
     private func report(_ status: Int32) -> Int32 {
         if !diagnostics.diagnostics.isEmpty { fputs(diagnostics.renderAll(using: sources) + "\n", stderr) }
         return status
@@ -414,8 +435,9 @@ struct Build {
             fail("a build without a manifest takes one file (§13.2)")
             return nil
         }
-        let libASTs = Driver.loadAndParse(paths: options.libFiles, sources: sources, diagnostics: diagnostics)
+        var libASTs = Driver.loadAndParse(paths: options.libFiles, sources: sources, diagnostics: diagnostics)
         let inputASTs = Driver.loadAndParse(paths: options.inputFiles, sources: sources, diagnostics: diagnostics)
+        libASTs += Driver.toolchainImports(of: libASTs + inputASTs, sources: sources, diagnostics: diagnostics)
         if diagnostics.hasErrors { return nil }
         let target = TargetConfig.macOSArm64
         let typed = checkProgram(

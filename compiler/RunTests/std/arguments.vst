@@ -1,0 +1,36 @@
+module arguments
+
+// SPEC §13.2: a program reads what it was started with.
+// args: one héllo
+// stdout: one
+// stdout: héllo
+// stdout: 3 arguments, 0 wrong
+
+import std.process
+import std.text
+
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ bytes: Span[UInt8]) {
+    // Safety: any value.
+    with Extern {
+        for b in bytes { _ = putchar(b.toWrapping[Int32]()) }
+    }
+}
+func line(_ bytes: Span[UInt8]) {
+    put(bytes)
+    put(b"\n".span())
+}
+
+func main() {
+    let args = process.CommandLine.arguments()
+    for i in 1..<args.count { line(args.bytes(i)) }
+    var wrong = 0
+    // The program's name is the first, and reading it again reads the same.
+    if args.bytes(0).count == 0 { wrong += 1 }
+    if !text.equal(process.CommandLine.arguments().bytes(1), args.bytes(1)) { wrong += 1 }
+    put(b"3 arguments, ".span())
+    if args.count != 3 { wrong += 1 }
+    put(if wrong == 0 { b"0".span() } else { b"some".span() })
+    line(b" wrong".span())
+}

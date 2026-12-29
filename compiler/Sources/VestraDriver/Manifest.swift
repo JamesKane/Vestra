@@ -326,6 +326,16 @@ extension PackageGraph {
         }
     }
 
+    /// The files of each module of the toolchain's `std`, for a build of one
+    /// file, which has no manifest to ask for it (§13.2).
+    static func standardModules(sources: SourceManager, diagnostics: DiagnosticEngine) -> [String: [String]] {
+        guard let folder = Toolchain.standardLibrary,
+              let package = readPackage(at: folder, sources: sources, diagnostics: diagnostics) else { return [:] }
+        return Dictionary(uniqueKeysWithValues: package.modules.map { module in
+            (module.name, module.files.map { folder + "/" + $0 })
+        })
+    }
+
     /// The package in `directory` with its dependencies. `requested` is what the
     /// command line asks of that package.
     static func load(

@@ -1,0 +1,48 @@
+// A system this compiler knows passes a program its arguments (§13.2).
+@when(cfg.os == .macos || cfg.os == .linux || cfg.os == .windows)
+module std.process
+
+// What the program was started with. The `main` that the compiler writes keeps
+// what the system passes it in these two words.
+@extern("C") static vestra_argc: Int32
+@extern("C") static vestra_argv: Words
+
+struct Words { let at: Ptr[Ptr[UInt8]]? }
+// Safety: what the system passes is written before any Vestra code runs, and
+// neither it nor the strings it points to change afterwards.
+@asserted extension Words: Shareable {}
+
+// Safety: as for `Words`.
+@asserted extension Arguments: Sendable {}
+// Safety: as for `Words`.
+@asserted extension Arguments: Shareable {}
+
+public struct Arguments {
+    /// The program's name is the first.
+    public let count: Int
+    private let values: Ptr[Ptr[UInt8]]?
+
+    /// An argument, without its zero byte. It is bytes: no system promises
+    /// UTF-8, and `Str.from(utf8:)` says whether it is.
+    @bounded(by: self)
+    public func bytes(_ index: Int) -> Span[UInt8] {
+        if index < 0 || index >= self.count { panic("there is no argument of this index") }
+        // Safety: the system passes `count` pointers to strings that end in a
+        // zero byte, and none of them changes or ends while the program runs.
+        with RawMemory {
+            let start = self.values!.offset(by: index).load()
+            var length = 0
+            while start.offset(by: length).load() != 0 { length += 1 }
+            return Span.raw(start, count: length)
+        }
+    }
+}
+
+public enum CommandLine {
+    public static func arguments() -> Arguments {
+        // Safety: both are written before any Vestra code runs, and never after.
+        with Extern, RawMemory {
+            return Arguments(count: addr(vestra_argc).load().to[Int](), values: addr(vestra_argv).load().at)
+        }
+    }
+}

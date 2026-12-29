@@ -1,11 +1,14 @@
 # The standard library that comes with `vestrac` (docs/13-standard-library.md).
-# It works without an operating system, and lists no `targets`: it is built for
-# those of the package that uses it.
+# It works without an operating system. It is built for the targets of the
+# package that uses it. Those listed here are what its `@when` branches are
+# checked against (SPEC §10), so there is one of each kind.
 
 [package]
 name = "std"
+targets = ["aarch64-macos", "aarch64-linux", "x86_64-windows", "aarch64-freestanding"]
 
 [modules]
 "std.fmt" = ["fmt.vst"]
+"std.process" = ["process.vst"]
 "std.sync" = ["sync.vst"]
 "std.text" = ["text.vst"]

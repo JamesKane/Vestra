@@ -1,6 +1,6 @@
 # RFD 9: a program reads its arguments, as in Swift
 
-State: **accepted** 2026-12-29, not built. Written 2026-12-29, against `vestrac` at `c9fc909`.
+State: **accepted** 2026-12-29, built. Written 2026-12-29, against `vestrac` at `c9fc909`.
 
 ## The problem
 
@@ -32,7 +32,7 @@ Follow Swift: `main` stays as it is, and `std` has the arguments.
 import std.process
 
 func main() -> Int32 {
-    let args = CommandLine.arguments()
+    let args = process.CommandLine.arguments()
     if args.count < 2 { return 2 }
     let name = Str.from(utf8: args.bytes(1)) ?? "?"
     greet(name)

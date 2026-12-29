@@ -2,6 +2,7 @@
 """Build and run every program in this folder and compare what its header says.
 
     // exit: 3              the status, 0 where not given
+    // args: one two        what a program in `std/` is run with, split at spaces
     // stdout: text         one line of output; several lines, several headers
     // trap: 12             ends by a panic reporting line 12
     // probes: large        the frame of this function is touched in steps
@@ -404,6 +405,7 @@ def standard(vestrac: str, source: pathlib.Path, scratch: str) -> list:
     name, text = source.stem, source.read_text()
     target = next((l.split(":", 1)[1].strip() for l in text.splitlines() if l.startswith("// target:")), None)
     lines = [l.split(":", 1)[1].removeprefix(" ") for l in text.splitlines() if l.startswith("// stdout:")]
+    given = [a for l in text.splitlines() if l.startswith("// args:") for a in l.split(":", 1)[1].split()]
     package = pathlib.Path(scratch, f"std-{name}")
     package.mkdir()
     (package / source.name).write_text(text)
@@ -420,9 +422,21 @@ def standard(vestrac: str, source: pathlib.Path, scratch: str) -> list:
             return [f"{' '.join(flags)} does not build\n{built.stderr}{built.stdout}"]
         if target:
             continue
-        ran = subprocess.run([binary], capture_output=True, text=True, timeout=20)
+        ran = subprocess.run([binary, *given], capture_output=True, text=True, timeout=20)
         if ran.returncode != 0 or ran.stdout.splitlines() != lines:
             return [f"{' '.join(flags)} status {ran.returncode}, output {ran.stdout.splitlines()}\n  expected {lines}"]
+    if target:
+        return []
+    # One file without a manifest may import `std` too (SPEC §13.2).
+    built = subprocess.run([vestrac, "build", "-o", binary, str(source)], capture_output=True, text=True)
+    if built.returncode != 0:
+        return [f"does not build as one file\n{built.stderr}{built.stdout}"]
+    ran = subprocess.run([binary, *given], capture_output=True, text=True, timeout=20)
+    if ran.returncode != 0 or ran.stdout.splitlines() != lines:
+        return [f"as one file, status {ran.returncode}, output {ran.stdout.splitlines()}\n  expected {lines}"]
+    ran = subprocess.run([vestrac, "run", str(source), "--", *given], capture_output=True, text=True, timeout=60)
+    if ran.returncode != 0 or ran.stdout.splitlines() != lines:
+        return [f"`run`, status {ran.returncode}, output {ran.stdout.splitlines()}\n  expected {lines}"]
     return []
 
 

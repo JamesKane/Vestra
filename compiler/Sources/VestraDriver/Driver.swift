@@ -41,6 +41,8 @@ public struct DriverOptions: Sendable {
     public var emitObject = false
     /// Print what the compiler may call without the program naming it (§13).
     public var listsRuntimeSymbols = false
+    /// What follows `--` in `run`, for the program.
+    public var programArguments: [String] = []
     /// `-O0` to `-O3` or `-Oz`, over what the profile says.
     public var optimization: String? = nil
     /// What `audit` was asked for; empty asks for everything.
@@ -156,6 +158,7 @@ public enum Driver {
         var listsRuntimeSymbols = false
         let builds = cmd == .build || cmd == .run
         var reports: [AuditReport] = []
+        var programArguments: [String] = []
         var i = 0
         while i < args.count {
             let arg = args[i]
@@ -168,6 +171,9 @@ public enum Driver {
                 }
                 libs.append(args[i + 1])
                 i += 2
+            } else if cmd == .run && arg == "--" {
+                programArguments = Array(args[(i + 1)...])
+                break
             } else if builds && (arg == "-o" || arg == "--panic") {
                 guard i + 1 < args.count, !args[i + 1].hasPrefix("-") else {
                     return DriverOptions(command: .error("`\(arg)` requires an argument"))
@@ -250,6 +256,7 @@ public enum Driver {
         options.emitObject = emitObject
         options.optimization = optimization
         options.listsRuntimeSymbols = listsRuntimeSymbols
+        options.programArguments = programArguments
         options.reports = reports
         if let panic, !["abort", "hang", "reset"].contains(panic) {
             return DriverOptions(command: .error("`--panic` is `abort`, `hang` or `reset`"))
@@ -341,7 +348,8 @@ public enum Driver {
                                                         --emit-asm, --emit-bitcode write .o, .s, .bc)
           build --runtime-symbols [--target <name>]     List what the compiler may call that a program
                                                         does not name
-          run [--panic <choice>] <file.vst>             Build a program and run it
+          run [--panic <choice>] <file.vst> [-- <arg>...]
+                                                Build a program and run it with the arguments
           fmt [--check | --stdout | --stdin] [--indent <N>] [--tabs] <file.vst>...
                                                         Format Vestra source files
           version                                       Print compiler version
@@ -349,7 +357,7 @@ public enum Driver {
         A package, from its `Vestra.toml`:
           check --package <dir> [--target <name> | --all-targets]
           audit --package <dir> [--target <name>]
-          build | run --package <dir> [--target <name>]
+          build | run --package <dir> [--target <name>] (run takes `-- <arg>...` too)
 
         Build inputs, which a manifest may also state:
           --feature <name>     Turn on `cfg.has(name)`
@@ -437,6 +445,26 @@ public enum Driver {
         Attributes.reportUnknown(in: asts, to: diagnostics)
         diagnostics.flushDeferred()
         return finish()
+    }
+
+    /// The modules of `std` that the files import and do not declare themselves,
+    /// and those that these import.
+    static func toolchainImports(
+        of files: [SourceFileAST], sources: SourceManager, diagnostics: DiagnosticEngine
+    ) -> [SourceFileAST] {
+        var seen = Set(files.compactMap { $0.moduleName?.joined })
+        var pending = files, found: [SourceFileAST] = []
+        var modules: [String: [String]]?
+        while let file = pending.popLast() {
+            for one in file.imports where one.path.parts.first == "std" && !seen.contains(one.path.joined) {
+                seen.insert(one.path.joined)
+                if modules == nil { modules = PackageGraph.standardModules(sources: sources, diagnostics: diagnostics) }
+                let loaded = loadAndParse(paths: modules?[one.path.joined] ?? [], sources: sources, diagnostics: diagnostics)
+                found += loaded
+                pending += loaded
+            }
+        }
+        return found
     }
 
     static func loadAndParse(
@@ -570,16 +598,17 @@ public enum Driver {
             return 2
         }
 
-        let libASTs = loadAndParse(
-            paths: options.libFiles,
-            sources: sources,
-            diagnostics: diagnostics
-        )
         let inputASTs = loadAndParse(
             paths: options.inputFiles,
             sources: sources,
             diagnostics: diagnostics
         )
+        var libASTs = loadAndParse(
+            paths: options.libFiles,
+            sources: sources,
+            diagnostics: diagnostics
+        )
+        libASTs += toolchainImports(of: libASTs + inputASTs, sources: sources, diagnostics: diagnostics)
 
         if diagnostics.hasErrors {
             fputs(diagnostics.renderAll(using: sources) + "\n", stderr)

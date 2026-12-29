@@ -14,7 +14,7 @@ language is under a feature freeze, so none is built until the owner accepts it.
 | [6](0006-throw-inside-do.md) | A `do` catches `throw` as well as `try` | accepted, built | one silent bug in a spike, one blind pilot | 1 |
 | [7](0007-asm-labels.md) | An `asm` block defines numeric labels only | accepted, built | one blind pilot | 2 |
 | [8](0008-pie-and-uefi.md) | Position-independent images, and UEFI applications | accepted, not built | one blind pilot | 1 |
-| [9](0009-program-arguments.md) | A program reads its arguments | accepted, not built | one blind pilot, one benchmark | 2 |
+| [9](0009-program-arguments.md) | A program reads its arguments | accepted, built | one blind pilot, one benchmark | 2 |
 
 ## Looked at, and no RFD written
 

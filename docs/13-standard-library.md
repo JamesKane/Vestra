@@ -31,7 +31,7 @@ printing. No library shipped with `vestrac`, although a manifest could already s
   machines build the same bytes.
 - `audit` lists its discharges with everyone else's.
 
-## The first three modules
+## The modules
 
 They build and run in debug and release on `aarch64-macos`, and a program using all
 three builds for `aarch64-freestanding`. It has not been booted, and the lock has
@@ -84,6 +84,25 @@ public func hex[const N: Int](_ out: inout text.FixedText[N], _ value: UInt) -> 
 ```
 
 It writes text and sends it nowhere: where it goes is the caller's.
+
+### `std.process` (RFD 9)
+
+Declared where `cfg.os` is `.macos`, `.linux` or `.windows`. `SPEC.md` §13.2 has
+what it promises.
+
+```vestra
+public enum CommandLine {
+    public static func arguments() -> Arguments
+}
+public struct Arguments {
+    public let count: Int                              // the program's name is the first
+    @bounded(by: self) public func bytes(_ index: Int) -> Span[UInt8]
+}
+```
+
+It is the one module that needs the compiler: the `main` it writes keeps `argc` and
+`argv` in two words that `std.process` declares as `@extern` statics. It discharges
+`Extern` and `RawMemory` to read them.
 
 ## Left for later
 
