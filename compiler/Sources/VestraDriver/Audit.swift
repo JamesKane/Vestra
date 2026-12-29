@@ -140,7 +140,23 @@ struct Audit {
             guard case .function(let f) = decl.kind else { continue }
             if best.map({ decl.span.end - decl.span.start < $0.1.end - $0.1.start }) ?? true { best = (f, decl.span) }
         }
-        return best.map { functionName($0.0, at: $0.1, in: ast) } ?? "(module level)"
+        if let best { return functionName(best.0, at: best.1, in: ast) }
+        return destructor(around: span, in: ast) ?? "(module level)"
+    }
+
+    /// A `deinit` is a member of its type, not a declaration of its own.
+    private func destructor(around span: SourceSpan, in ast: SourceFileAST) -> String? {
+        for decl in ast.arena.decls where contains(decl.span, span) {
+            switch decl.kind {
+            case .struct(let s):
+                for case .deinit(_, _, _, let body) in s.members where contains(body, span) { return "\(s.name).deinit" }
+            case .enum(let e):
+                for case .deinit(_, _, _, let body) in e.members where contains(body, span) { return "\(e.name).deinit" }
+            default:
+                continue
+            }
+        }
+        return nil
     }
 
     // MARK: - `--unsafe`

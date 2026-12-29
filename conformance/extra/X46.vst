@@ -1,0 +1,11 @@
+// X46: nor does a `let` that holds one
+module probe.letpointer
+
+func use(_ a: inout [4]Int) {
+    var view = a.mutSpan() // @ok
+    let view = a.mutSpan() // @bad
+    let pointer: MutPtr[Int] = view.pointer
+    _ = pointer
+}
+
+public func caseBody() {}

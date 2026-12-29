@@ -97,6 +97,40 @@ extension TypeChecker {
         }
     }
 
+    /// Whether an element of the view that `exprID` names could be written: what
+    /// `checkMutableLValue` asks of one, with nothing reported.
+    func isWritableView(_ exprID: ExprID, throughView: Bool = true) -> Bool {
+        switch currentAST.arena[exprID].kind {
+        case .ident(let name):
+            guard let local = lookupLocal(name) else { return true }
+            return local.isMutable || (throughView && local.isOwned)
+        case .selfLower:
+            return currentReceiverMode == .inout || (throughView && currentReceiverMode == .sink)
+        case .member(let base, let name):
+            if case .capability? = tables.names[currentFile]?[exprID] { return true }
+            if let baseTy = exprTypes[currentFile]?[base], case .nominal(let sym, _) = types[baseTy],
+               case .struct(let s) = symbols[sym], let field = s.fields.first(where: { $0.name == name }),
+               !field.isMutable {
+                return false
+            }
+            return isWritableView(base, throughView: throughView)
+        case .bracketApply(let base, _):
+            var isArray = false
+            if let baseTy = exprTypes[currentFile]?[base] {
+                switch types[baseTy] {
+                case .nominal(let sym, _) where sym == symbols.mutSpanSym: return isWritableView(base, throughView: true)
+                case .nominal(let sym, _) where sym == symbols.spanSym: return false
+                case .array: isArray = true
+                default: break
+                }
+            }
+            return isWritableView(base, throughView: throughView && isArray)
+        default:
+            // A view just made is nobody else's.
+            return true
+        }
+    }
+
     private func constInteger(_ value: ConstArgValue) -> Int? {
         switch value {
         case .int(let i): return Int(exactly: i)

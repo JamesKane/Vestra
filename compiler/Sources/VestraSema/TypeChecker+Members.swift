@@ -247,6 +247,15 @@ extension TypeChecker {
             }
             if sym == symbols.spanSym || sym == symbols.mutSpanSym {
                 let elemTy = args.first.flatMap { if case .type(let t) = $0 { return t } else { return nil } } ?? types.errorType
+                // §5.3: reached where it cannot be written, a `MutSpan` is a
+                // `Span`, and what it hands out is a `Span`'s.
+                var sym = sym, baseTy = baseTy
+                if sym == symbols.mutSpanSym && ["pointer", "slice", "split"].contains(name),
+                   case .member(let receiver, _) = currentAST.arena[exprID].kind, !isWritableView(receiver) {
+                    sym = symbols.spanSym
+                    baseTy = types.intern(.nominal(sym, args))
+                    exprTypes[currentFile, default: [:]][receiver] = baseTy
+                }
                 // §4.2: reinterpret bytes of a buffer.
                 if name == "loadAs" && elemTy == types.intern(.primitive(.uint8)) {
                     pendingBuiltinCalls[exprID] = .loadAs

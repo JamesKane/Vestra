@@ -187,6 +187,15 @@ extension CodeGenerator {
                 found = LLVMBuildOr(builder, found, any(bit), "")
             }
             store(boolean(found), destination, alignment(type))
+        case .anyDiffers:
+            var found = constant(LLVMInt1TypeInContext(context), 0)
+            pieces { from, width in
+                let a = read(0, from, width), b = read(1, from, width)
+                let bit: LLVMValueRef = float ? LLVMBuildFCmp(builder, LLVMRealUNE, a, b, "")
+                    : LLVMBuildICmp(builder, LLVMIntNE, a, b, "")
+                found = LLVMBuildOr(builder, found, any(bit), "")
+            }
+            store(boolean(found), destination, alignment(type))
         }
     }
 }

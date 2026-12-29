@@ -1,0 +1,9 @@
+// X45: a `MutSpan` reached through a `read` path gives no writable pointer
+module probe.readpointer
+
+nonescaping struct Holder { var data: MutSpan[Int] }
+
+func ofOne(_ h: inout Holder) -> MutPtr[Int] { h.data.pointer } // @ok
+func ofOne(_ h: Holder) -> MutPtr[Int] { h.data.pointer } // @bad
+
+public func caseBody() {}

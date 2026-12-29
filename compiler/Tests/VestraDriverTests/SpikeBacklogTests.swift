@@ -715,7 +715,7 @@ struct SpikeBacklogTests {
             }
         }
         """,
-        "func f(_ m: MutSpan[Int]) { let _ = m.slice(from: 0, to: 1) }",
+        "func f(_ m: MutSpan[Int]) { if let part = m.slice(from: 0, to: 1) { var x = part; x[0] = 1 } }",
         """
         func f() -> Span[Int]? {
             let a: [3]Int = [1, 2, 3]

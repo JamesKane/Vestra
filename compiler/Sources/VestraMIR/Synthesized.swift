@@ -200,6 +200,16 @@ extension MIRLowering {
         } else if let (element, count) = properties.array(type) {
             // Arrays have `==` and no order (§11).
             guard op == .eq else { throw Unlowered(span: span, what: "ordering arrays") }
+            // A few numbers are compared all at once.
+            if case .primitive(let p) = program.types[element], p != .str, p != .strConst,
+               element != program.types.unitType, count > 0, count <= 64, properties.size(type) <= 64 {
+                let differs = local(boolType), same = local(boolType)
+                emit(.assign(.local(differs), .lanes(.anyDiffers, [.copy(a), .copy(b)])))
+                emit(.assign(.local(same), .binary(.eq, .copy(.local(differs)), .constant(.bool(false)), mode: .wrapping)))
+                answer(.copy(.local(same)))
+                out.functions[id] = f
+                return
+            }
             let word = program.types.intern(.primitive(.uint64))
             let index = local(word), more = local(boolType)
             emit(.assign(.local(index), .use(.constant(.int(0, word)))))

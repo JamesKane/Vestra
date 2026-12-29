@@ -1,0 +1,54 @@
+module arrayequal
+
+// `==` of arrays of numbers: integers, `Bool` and floats of several lengths,
+// with the difference in the first lane, in the last, and nowhere. A NaN is not
+// equal to itself, and -0.0 equals 0.0.
+// stdout: 0
+
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func bytes(_ a: [16]UInt8, _ b: [16]UInt8) -> Bool { a == b }
+func halves(_ a: [8]Int16, _ b: [8]Int16) -> Bool { a != b }
+func odd(_ a: [3]Int, _ b: [3]Int) -> Bool { a == b }
+func flags(_ a: [5]Bool, _ b: [5]Bool) -> Bool { a == b }
+func floats(_ a: [4]Float32, _ b: [4]Float32) -> Bool { a == b }
+func long(_ a: [100]UInt8, _ b: [100]UInt8) -> Bool { a == b }
+func nan(_ zero: Float32) -> Float32 { zero / zero }
+
+func check() -> Int {
+    var x: [16]UInt8 = [7; 16]
+    let y: [16]UInt8 = [7; 16]
+    if !bytes(x, y) { return 1 }
+    x[15] = 8
+    if bytes(x, y) { return 2 }
+    x[15] = 7
+    x[0] = 135
+    if bytes(x, y) { return 3 }
+    var h: [8]Int16 = [-1; 8]
+    let k: [8]Int16 = [-1; 8]
+    if halves(h, k) { return 4 }
+    h[7] = 1
+    if !halves(h, k) { return 5 }
+    if !odd([1, 2, 3], [1, 2, 3]) || odd([1, 2, 3], [1, 2, 4]) || odd([0, 2, 3], [1, 2, 3]) { return 6 }
+    if !flags([true, false, true, false, true], [true, false, true, false, true]) { return 7 }
+    if flags([true, false, true, false, true], [true, false, true, false, false]) { return 8 }
+    if !floats([0.0, 1.0, 2.0, 3.0], [-0.0, 1.0, 2.0, 3.0]) { return 9 }
+    let odd1: [4]Float32 = [nan(0.0), 1.0, 2.0, 3.0]
+    if floats(odd1, odd1) { return 10 }
+    var m: [100]UInt8 = [1; 100]
+    let n: [100]UInt8 = [1; 100]
+    if !long(m, n) { return 11 }
+    m[99] = 2
+    if long(m, n) { return 12 }
+    0
+}
+
+func main() {
+    let failed = check()
+    // Safety: `putchar` takes any value.
+    with Extern {
+        if failed >= 10 { _ = putchar((48 + failed / 10).to[Int32]()) }
+        _ = putchar((48 + failed % 10).to[Int32]())
+        _ = putchar(10)
+    }
+}

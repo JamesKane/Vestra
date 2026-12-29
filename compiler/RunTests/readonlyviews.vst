@@ -1,0 +1,43 @@
+module readonlyviews
+
+// §5.3: a `MutSpan` reached where it cannot be written is a `Span`, which
+// slices and splits. One that can be written still gives writable pieces.
+// stdout: 7
+
+nonescaping struct View {
+    var buf: MutSpan[Int]
+
+    func head() -> Span[Int]? { self.buf.slice(from: 0, to: 2) }
+    func halves() -> (Span[Int], Span[Int]) { self.buf.split(at: 2) }
+    func first() -> Ptr[Int] { self.buf.pointer }
+}
+
+func tail(_ m: MutSpan[Int]) -> Int {
+    if let s = m.slice(from: 3, to: 4) { s[0] } else { 0 }
+}
+
+func clear(_ m: inout MutSpan[Int]) {
+    var (a, _) = m.split(at: 1)
+    a[0] = 0
+}
+
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func main() {
+    var a: [4]Int = [1, 2, 3, 4]
+    var digit = 0
+    if true {
+        let v = View(buf: a.mutSpan())
+        let (l, r) = v.halves()
+        if let h = v.head() { digit = h[1] + l[0] + r.count }
+    }
+    digit += tail(a.mutSpan())
+    var m = a.mutSpan()
+    clear(&m)
+    digit += a[0] - 2
+    // Safety: `putchar` takes any value.
+    with Extern {
+        _ = putchar((48 + digit).to[Int32]())
+        _ = putchar(10)
+    }
+}

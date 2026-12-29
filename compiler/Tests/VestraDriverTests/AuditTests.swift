@@ -54,6 +54,18 @@ struct AuditTests {
         """)
     }
 
+    @Test func aDischargeInADeinitNamesItsType() throws {
+        let source = """
+        @threadbound struct Held { private let n: Int
+            deinit {
+                // Safety: nothing.
+                with RawMemory {}
+            }
+        }
+        """
+        #expect(try audit(source, .unsafe).contains("a.vst:5: with RawMemory in Held.deinit\n"))
+    }
+
     @Test func aThreadboundWrapperIsMarked() throws {
         let source = """
         @threadbound struct Guard {

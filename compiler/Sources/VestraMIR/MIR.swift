@@ -117,6 +117,8 @@ public enum LaneOp: Hashable, Sendable {
     case anyZeroDivisor
     /// Whether any lane divides the least signed value by -1.
     case anyDivisionOverflow
+    /// Whether any lane of the two differs, as `!=` of the lanes has it.
+    case anyDiffers
 }
 
 public enum Rvalue: Sendable {
