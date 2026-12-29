@@ -10,6 +10,7 @@ language is under a feature freeze, so none is built until the owner accepts it.
 | [2](0002-compound-wrapping-assignment.md) | `&+=`, `&-=`, `&*=` | open (declined once) | three pilots, the ring spike, both ports | 2 |
 | [3](0003-bit-operations.md) | Bit counts, byte swap, saturating lanes | open | the bwa port | 3 |
 | [4](0004-str-from-bytes.md) | A `Str` from bytes | open | one pilot's finding, and the workarounds in all three | 4 |
+| [5](0005-conditions-over-many-declarations.md) | One `@when` over a file or a block | open | every declaration of two 900-line files | 3 |
 
 ## Looked at, and no RFD written
 
