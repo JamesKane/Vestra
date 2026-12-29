@@ -531,7 +531,7 @@ public final class VILVerifier {
                 case .borrowedPattern:
                     diagnostics.error(
                         .moveOutOfBorrow,
-                        "cannot move out of borrowed pattern binding `\(rootInfo.name)` (§5.6, §6.2)",
+                        "cannot move out of borrowed pattern binding `\(rootInfo.name)` (§5.6, §6.2): to take what is matched, where it is yours to give up, write `sink` before it, as in `if let x = sink slot`",
                         at: span
                     )
                 case .lent(let what, _):

@@ -1,5 +1,11 @@
 import Foundation
 import Testing
+import VestraComptime
+import VestraCore
+import VestraDiagnostics
+import VestraSema
+import VestraSyntax
+import VestraVIL
 @testable import VestraDriver
 
 /// What the kernel pilot of 2026-12-28 found.
@@ -97,5 +103,24 @@ struct KernelFindingsTests {
             "-o", root.appendingPathComponent("out").path,
         ])
         #expect(status == 0)
+    }
+
+    @Test("Moving out of a borrowed pattern says to write `sink`")
+    func borrowedPatternNamesSink() {
+        let sources = SourceManager()
+        let diagnostics = DiagnosticEngine()
+        let file = sources.addFile(path: "a.vst", content: """
+        module a
+        linear struct Token { let n: Int }
+        func spend(_ t: sink Token) { let Token(n: _) = t }
+        func f(_ slot: sink Token?) {
+            if let t = slot { spend(t) }
+        }
+        """)
+        let ast = Parser.parse(file: sources.file(for: file), diagnostics: diagnostics)
+        let typed = checkProgram(libFiles: [], sourceFiles: [ast], diagnostics: diagnostics)
+        let functions = VILBuilder(program: typed, diagnostics: diagnostics).buildAll()
+        VILVerifier(program: typed, diagnostics: diagnostics).verifyAll(functions)
+        #expect(diagnostics.renderAll(using: sources).contains("write `sink` before it"))
     }
 }
