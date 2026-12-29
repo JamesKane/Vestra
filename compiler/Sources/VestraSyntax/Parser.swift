@@ -1925,6 +1925,11 @@ public struct Parser {
 
             case .dot:
                 advance()
+                if case .intLiteral = current.kind {
+                    diagnostics.error(.syntax, "a tuple has no `.\(text(of: current))`: take it apart, as in `let (a, b) = t`", at: current.span)
+                    advance()
+                    continue
+                }
                 let (name, nameSpan) = expectIdent("expected member name after `.`")
                 expr = arena.addExpr(ExprNode(kind: .member(base: expr, name: name), span: arena[expr].span.merged(with: nameSpan)))
 

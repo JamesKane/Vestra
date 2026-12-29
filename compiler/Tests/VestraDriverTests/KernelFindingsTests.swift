@@ -75,4 +75,27 @@ struct KernelFindingsTests {
             #expect(Driver.run(arguments: ["check", root.appendingPathComponent("a.vst").path]) == 1, "\(call)")
         }
     }
+
+    @Test("A `static` is made from another module's enum case")
+    func comptimeImportedEnumCase() throws {
+        let root = try package(["abi.vst": """
+        module abi
+        public enum Kind: UInt8 { case none = 0
+            case one = 1 }
+        """, "a.vst": """
+        module a
+        import abi
+        struct Ref { var kind: abi.Kind }
+        comptime func made() -> Ref { Ref(kind: abi.Kind.one) }
+        static REF: Ref = made()
+        func main() -> Int32 { match REF.kind { case .one: 0
+            case .none: 1 } }
+        """])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let status = Driver.run(arguments: [
+            "build", "--lib", root.appendingPathComponent("abi.vst").path, root.appendingPathComponent("a.vst").path,
+            "-o", root.appendingPathComponent("out").path,
+        ])
+        #expect(status == 0)
+    }
 }

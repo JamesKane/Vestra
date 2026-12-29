@@ -1491,6 +1491,23 @@ public final class ComptimeEvaluator {
             }
         }
 
+        // The same of another module's type: `mod.Enum.case`, `mod.Struct.CONST`. By
+        // the name, since a type's value has members of its own (§10).
+        if case .member(let owner, let typeName) = frame.ast.arena[baseExpr].kind,
+           case .ident(let module) = frame.ast.arena[owner].kind,
+           let targetMod = program.fileImports[frame.fileID]?[module],
+           let sym = program.symbols[targetMod].members[typeName] {
+            switch program.symbols[sym] {
+            case .enum:
+                let type = program.types.intern(.nominal(sym, []))
+                return made(.enum(typeID: type, caseName: name, payloads: []), of: type)
+            case .struct(let s):
+                if let cSym = s.consts[name], let v = evaluateConst(symID: cSym) { return reading(v) }
+            default:
+                break
+            }
+        }
+
         let baseVal = try evalExpr(baseExpr, frame: frame, expectedType: nil)
         switch baseVal {
         case .struct(_, let fields):
