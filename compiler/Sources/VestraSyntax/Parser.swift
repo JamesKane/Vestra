@@ -1391,6 +1391,13 @@ public struct Parser {
             ))
         }
 
+        if let elseIndex = guardElse() {
+            diagnostics.error(.syntax, "Vestra has no `guard`: write `if let v = x { ... } else { ... }`, or `if !condition { return }`", at: current.span)
+            index = elseIndex + 1
+            let body = parseBlock()
+            return arena.addStmt(StmtNode(kind: .defer(body), span: start.merged(with: body.span)))
+        }
+
         // `_ = expr`
         if isContextual("_") && peek().kind == .eq {
             advance() // '_'
@@ -2000,6 +2007,12 @@ public struct Parser {
             let stmt = parseWithStmt(startSpan: start, safetyComment: current.leadingSafetyComment ?? statementSafetyComment)
             return arena.addExpr(ExprNode(kind: .statement(stmt), span: arena[stmt].span))
 
+        case .dot where peek().kind == .kwSome:
+            diagnostics.error(.syntax, "an optional takes the value itself: write `x`, not `.some(x)`", at: start.merged(with: peek().span))
+            advance()
+            let some = advance()
+            return arena.addExpr(ExprNode(kind: .ident("<error>"), span: start.merged(with: some.span)))
+
         case .dot:
             advance()
             let (name, nameSpan) = expectIdent("expected member name after leading `.`")
@@ -2169,7 +2182,13 @@ public struct Parser {
                 arms.append(MatchArm(patterns: [], isDefault: true, guardExpr: nil, body: body, span: armStart.merged(with: previous.span)))
             } else if match(.kwCase) {
                 var pats: [PatternID] = [parsePattern(inCase: true)]
-                while match(.pipe) {
+                var saidComma = false
+                while current.kind == .pipe || current.kind == .comma {
+                    if current.kind == .comma && !saidComma {
+                        saidComma = true
+                        diagnostics.error(.syntax, "the patterns of one arm are separated by `|`, not `,`", at: current.span)
+                    }
+                    advance()
                     pats.append(parsePattern(inCase: true))
                 }
                 var guardExpr: ExprID? = nil
@@ -2192,6 +2211,9 @@ public struct Parser {
                 index = arrow + 1
                 if current.kind == .lBrace { _ = parseBlock() } else { _ = parseStatement() }
                 _ = match(.comma)
+            } else if !arms.isEmpty && current.kind != .dot && !isContextual("_") {
+                diagnostics.error(.syntax, "an arm of more than one statement takes braces: `case .name: { ... }`", at: current.span)
+                skipToNextArm()
             } else {
                 diagnostics.error(.syntax, "expected `case` or `default` in `match`", at: current.span)
                 advance()
@@ -2457,6 +2479,13 @@ public struct Parser {
             let (name, nameSpan) = expectIdent("expected identifier after `let` in pattern")
             return arena.addPattern(PatternNode(kind: .letBinding(name), span: start.merged(with: nameSpan)))
 
+        case .dot where peek().kind == .kwSome:
+            diagnostics.error(.syntax, "an optional's patterns are `let v?` and `nil`, not `.some` and `.none`", at: start.merged(with: peek().span))
+            advance()
+            advance()
+            skipParenthesized()
+            return arena.addPattern(PatternNode(kind: .nilLiteral, span: start.merged(with: previous.span)))
+
         case .dot:
             advance()
             let (name, _) = expectIdent("expected enum case name after `.`")
@@ -2698,6 +2727,39 @@ extension Parser {
             i += 1
         }
         return nil
+    }
+
+    /// The statements that follow an arm's first, up to the next arm.
+    private mutating func skipToNextArm() {
+        while !isAtEnd && current.kind != .kwCase && current.kind != .kwDefault && current.kind != .rBrace {
+            let before = index
+            _ = parseStatement()
+            consumeOptionalSemicolons()
+            if index == before { advance() }
+        }
+    }
+
+    /// The `else` of a `guard ... else {` written on one line. A name `guard`
+    /// is followed by no such thing.
+    private func guardElse() -> Int? {
+        guard isContextual("guard"), !peek().hasLeadingNewline, peek().kind != .dot, peek().kind != .eq else { return nil }
+        var i = index + 1
+        while i + 1 < tokens.count && !tokens[i].hasLeadingNewline {
+            if tokens[i].kind == .kwElse && tokens[i + 1].kind == .lBrace { return i }
+            if tokens[i].kind == .lBrace { return nil }
+            i += 1
+        }
+        return nil
+    }
+
+    private mutating func skipParenthesized() {
+        guard current.kind == .lParen else { return }
+        var depth = 0
+        repeat {
+            if current.kind == .lParen { depth += 1 }
+            if current.kind == .rParen { depth -= 1 }
+            advance()
+        } while depth > 0 && !isAtEnd
     }
 
     /// `self`, `&self` or `&mut self` written as a parameter.

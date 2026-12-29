@@ -73,6 +73,17 @@ struct ForeignSpellingTests {
               "enum E { case a; case b }\nfunc f(_ e: E) {\n    match e {\n        case .a: {}\n        default: {}\n    }\n}"),
         Habit("enum E { case a }\nfunc f(_ e: E) {\n    match e {\n        case .a => {}\n    }\n}", "ends with `:`",
               "enum E { case a }\nfunc f(_ e: E) {\n    match e {\n        case .a: {}\n    }\n}"),
+        Habit("enum E { case a; case b; case c }\nfunc f(_ e: E) {\n    match e {\n        case .a, .b, .c: {}\n    }\n}", "separated by `|`",
+              "enum E { case a; case b; case c }\nfunc f(_ e: E) {\n    match e {\n        case .a | .b | .c: {}\n    }\n}"),
+        Habit("enum E { case a; case b; case c }\nfunc f(_ e: E) {\n    var n = 0\n    match e {\n        case .a: n = 1\n            if n > 0 { n = 2 }\n            n += 1\n        case .b: n = 3\n        case .c: n = 4\n    }\n}", "takes braces",
+              "enum E { case a; case b; case c }\nfunc f(_ e: E) {\n    var n = 0\n    match e {\n        case .a: {\n            n = 1\n            if n > 0 { n = 2 }\n            n += 1\n        }\n        case .b: n = 3\n        case .c: n = 4\n    }\n}"),
+        Habit("func f(_ x: Int?) -> Int {\n    guard let v = x else { return 0 }\n    v\n}", "no `guard`",
+              "func f(_ x: Int?) -> Int {\n    if let v = x { return v } else { return 0 }\n}"),
+        Habit("func f(_ x: Int) -> Int {\n    guard x > 0 else { return 0 }\n    x\n}", "no `guard`",
+              "func f(_ x: Int) -> Int {\n    if !(x > 0) { return 0 }\n    x\n}"),
+        Habit("func f() -> Int? { return .some(1) }", "takes the value itself", "func f() -> Int? { return 1 }"),
+        Habit("func f(_ x: Int?) -> Int {\n    match x {\n        case .some(let v): return v\n        case nil: return 0\n    }\n}", "`let v?` and `nil`",
+              "func f(_ x: Int?) -> Int {\n    match x {\n        case let v?: return v\n        case nil: return 0\n    }\n}"),
         Habit("func f(_ x: i32) {}", "write `Int32`", "func f(_ x: Int32) {}"),
         Habit("func f(_ x: u8) {}", "write `UInt8`", "func f(_ x: UInt8) {}"),
         Habit("func f(_ x: usize) {}", "write `UInt`", "func f(_ x: UInt) {}"),
@@ -113,6 +124,8 @@ struct ForeignSpellingTests {
         "func f(_ a: Int) -> Int { a - -1 }",
         "func f(_ a: Int) -> Int { a + +1 }",
         "func f(_ g: fn(Int) -> Int) -> Int { g(1) }",
+        "func f(_ guard: Int) -> Int { guard }",
+        "func f(_ guard: Bool) -> Int { if guard { 1 } else { 2 } }",
     ])
     func notAHabit(_ source: String) {
         let found = errors(source)
