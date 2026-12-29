@@ -171,7 +171,7 @@ def booted(vestrac: str, here: pathlib.Path, scratch: str, arch: str) -> list:
     return []
 
 
-PIE = ["two", "dyn 911", "fiber 1366", "applied 1", "second", "fn 42",
+PIE = ["two", "dyn 911", "fiber 1366", "kept 5", "cfn 42", "kakbkckdpapb", "applied 1", "second", "kept 6", "fn 42",
        "zero one two three four five six many ", "first", "bounds 6", "panic pie/pie.vst"]
 # Where each machine is given the flat image, which was linked at 0.
 LOADED = {"aarch64": "0x40350000", "riscv64": "0x80350000"}
@@ -233,7 +233,7 @@ def pie_refused(vestrac: str, here: pathlib.Path, scratch: str) -> list:
     return problems
 
 
-UEFI = ["two", "dyn 911", "fiber 1366", "second", "fn 42", "deep 41", "cabi 0", "first", "bounds 6",
+UEFI = ["two", "dyn 911", "fiber 1366", "second", "fn 42", "deep 41", "wide 1", "cabi 0", "first", "bounds 6",
         "panic uefi/uefi.vst"]
 # The machine, its firmware and where on the disk the firmware looks.
 FIRMWARE = {
@@ -248,6 +248,21 @@ UEFI_REFUSED = {
     "script": ("", "linker-script = \"uefi.ld\"\n", "takes no `linker-script`"),
     "pie": ("", "pie = true\n", "`pie` is not for a `uefi` target"),
     "section": ("@section(\".much_too_long\") static WORD: Int = 1\n", "", "at most 8 bytes"),
+    "entry-convention": (
+        "@extern(\"C\") @symbol(\"other\") func start(_ a: Int) -> Int { a }\n",
+        "[[image]]\nname = \"o\"\nkind = \"program\"\ntargets = [\"x86_64-uefi\"]\nentry = \"other\"\n",
+        "the entry of a UEFI application"),
+    "entry-static": (
+        "@symbol(\"blob\") static BLOB: Int = 1\n",
+        "[[image]]\nname = \"o\"\nkind = \"program\"\ntargets = [\"x86_64-uefi\"]\nentry = \"blob\"\n",
+        "is a `static`"),
+    "os": ("", "[[target]]\nname = \"mine\"\nbase = \"x86_64-uefi\"\nos = \"freestanding\"\n", "keeps its `os`"),
+}
+# Refused on `aarch64` alone.
+UEFI_REFUSED_ARM = {
+    "weak": ("@extern(\"C\") @weak static gone: UInt8\n", "", "not built for `aarch64-uefi`"),
+    "addr32": ("// Safety: a word that cannot be applied, to be refused.\n"
+               "asm { \".data\\nshort: .long efi_main\\n.text\" }\n", "", "32-bit address"),
 }
 
 
@@ -321,16 +336,17 @@ def uefi(vestrac: str, here: pathlib.Path, scratch: str, arch: str) -> list:
 
 def uefi_refused(vestrac: str, here: pathlib.Path, scratch: str) -> list:
     problems = []
-    for name, (source, image, message) in UEFI_REFUSED.items():
-        package = pathlib.Path(scratch, "uefi-" + name)
-        uefi_package(here, package, "x86_64")
+    cases = [("x86_64", one) for one in UEFI_REFUSED.items()] + [("aarch64", one) for one in UEFI_REFUSED_ARM.items()]
+    for arch, (name, (source, image, message)) in cases:
+        package = pathlib.Path(scratch, "uefi-refused-" + name)
+        uefi_package(here, package, arch)
         with (package / "uefi.vst").open("a") as out:
             out.write(source)
         with (package / "Vestra.toml").open("a") as out:
             out.write(image)
         (package / "uefi.ld").write_text("SECTIONS { }\n")
         built = subprocess.run(
-            [vestrac, "build", "--package", str(package), "--target", "x86_64-uefi", "-o", str(package / "image")],
+            [vestrac, "build", "--package", str(package), "--target", f"{arch}-uefi", "-o", str(package / "image")],
             capture_output=True, text=True)
         if built.returncode == 0 or message not in built.stderr + built.stdout:
             problems.append(f"{name}: expected {message!r}, got status {built.returncode}\n{built.stderr}{built.stdout}")

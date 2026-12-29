@@ -76,6 +76,7 @@ struct Build {
         guard let plan, !diagnostics.hasErrors else { return report(1) }
 
         let lowering = MIRLowering(program: plan.typed, diagnostics: diagnostics)
+        lowering.positionIndependent = plan.positionIndependent
         var program = lowering.lower(files: plan.files, main: plan.main)
         if diagnostics.hasErrors { return report(1) }
         if plan.target.isUEFI {
@@ -84,6 +85,14 @@ struct Build {
             for name in sections where name.prefix(while: { $0 != "$" }).utf8.count > 8 {
                 diagnostics.error(
                     .typeMismatch, "the section `\(name)`: a `uefi` image has names of at most 8 bytes before any `$` (§13.2)")
+                return report(1)
+            }
+        }
+        if plan.target.isUEFI {
+            // On `aarch64` LLVM reads the word at a missing symbol for its
+            // address.
+            if plan.target.archName == "aarch64", let weak = program.statics.first(where: { $0.isWeak && $0.isExternal }) {
+                diagnostics.error(.unimplemented, "`@weak` on the `@extern static` `\(weak.symbolName)` is not built for `aarch64-uefi` yet")
                 return report(1)
             }
         }
@@ -168,6 +177,16 @@ struct Build {
                 if plan.target.isUEFI {
                     let output = options.output ?? "\(plan.name).efi"
                     // `/Brepro`: the same program is the same bytes.
+                    // The linker writes no base relocation for a 32-bit
+                    // address on `aarch64`, so the objects are read for one.
+                    if plan.target.archName == "aarch64" {
+                        for object in objects + plan.objects {
+                            do { try PEImage.checkARM64(object: object) } catch let refused as PEImage.Refused {
+                                diagnostics.error(.typeMismatch, "image `\(plan.name)`: \(refused.message) (§13.2)")
+                                return report(1)
+                            }
+                        }
+                    }
                     let linked = try spawn(
                         "/usr/bin/env",
                         ["lld-link", "/subsystem:efi_application", "/entry:\(entry)", "/nodefaultlib", "/Brepro",

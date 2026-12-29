@@ -186,6 +186,35 @@ func pingPong() -> Int {
     seen * 10 + TURNS.load()
 }
 
+/// What is exported is reached as directly as what is not.
+@section(".data.kept") static KEPT: Atomic[Int] = Atomic(5)
+
+@extern("C") func cdouble(_ n: Int) -> Int { n * 2 }
+@extern("C") func ctriple(_ n: Int) -> Int { n * 3 }
+
+/// A function value chosen when the program runs.
+@inline(.never) func chosen(_ n: Int) -> @extern("C") fn(Int) -> Int {
+    if n > 0 { cdouble } else { ctriple }
+}
+
+/// Copies of a `const` hold what they need without being relocated.
+const WORDS: [4]StrConst = ["ka", "kb", "kc", "kd"]
+
+struct Both { let a: StrConst; let b: StrConst }
+const BOTH: Both = Both(a: "pa", b: "pb")
+
+@inline(.never) func word(_ i: Int) -> StrConst { WORDS[i] }
+
+func before() {
+    line("kept", KEPT.fetchAdd(1))
+    line("cfn", chosen(TURNS.load() + 1)(21))
+    for i in 0..<4 { text(word(i).str()) }
+    let both = BOTH
+    text(both.a.str())
+    text(both.b.str())
+    put(10)
+}
+
 /// A word that holds addresses: read only once the records are applied.
 static NAMES: [2]StrConst = ["first", "second"]
 
@@ -195,9 +224,11 @@ static NAMES: [2]StrConst = ["first", "second"]
     put(10)
     line("dyn", measure(Square(side: 3)) + measure(Line(length: 7)))
     line("fiber", pingPong())
+    before()
     line("applied", if relocate() > 0 { 1 } else { 0 })
     text(NAMES[1].str())
     put(10)
+    line("kept", KEPT.load())
     // The address of a function, taken from where the code is.
     let twice: fn(Int) -> Int = { n => n * 2 }
     line("fn", twice(21))

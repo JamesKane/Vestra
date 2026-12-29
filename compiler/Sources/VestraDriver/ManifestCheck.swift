@@ -320,22 +320,18 @@ struct ManifestCheck {
         _ image: Image, _ program: TypedProgram, _ error: (String) -> Void, into diagnostics: DiagnosticEngine
     ) {
         if image.linkerScript != nil { error("a `uefi` target takes no `linker-script` (§13.2)") }
+        // The functions that are linked as the entry, and those of that name
+        // that are not linked by it.
+        var entries: [FuncSymbol] = [], unmarked: [FuncSymbol] = []
         for symbol in program.symbols.symbols {
             switch symbol {
             case .func(let f):
-                guard f.name == image.entry, let external = f.attributes.first(where: { $0.name == "extern" }) else { continue }
-                let pointers = f.params.count == 2 && f.params.allSatisfy {
-                    if case .nominal(let sym, _) = program.types[$0.type] {
-                        return sym == program.symbols.ptrSym || sym == program.symbols.mutPtrSym
-                    }
-                    return false
-                }
-                let status: Bool = if case .primitive(.uint) = program.types[f.returnType] { true } else { false }
-                if written(external, in: f.declFileID) != "efiapi" || !pointers || !status {
-                    diagnostics.error(
-                        .typeMismatch,
-                        "the entry of a UEFI application is `@extern(\"efiapi\")`, takes two pointers and returns a `UInt` (§13.2)",
-                        at: f.span)
+                let renamed = f.attributes.first { $0.name == "symbol" }.flatMap { written($0, in: f.declFileID) }
+                let external = f.attributes.contains { $0.name == "extern" }
+                if (renamed ?? f.name) == image.entry && (external || renamed != nil) {
+                    entries.append(f)
+                } else if f.name == image.entry && f.ownerType == nil {
+                    unmarked.append(f)
                 }
             case .staticVar(let s):
                 if s.isThreadLocal {
@@ -343,6 +339,31 @@ struct ManifestCheck {
                 }
             default: break
             }
+        }
+        // The linker would take any symbol of the name, data included.
+        for ast in asts {
+            for node in ast.arena.decls {
+                guard case .static(let d) = node.kind, let renamed = d.attributes.first(where: { $0.name == "symbol" }),
+                      written(renamed, in: ast.fileID) == image.entry else { continue }
+                diagnostics.error(
+                    .typeMismatch, "the entry of a UEFI application is a function, and `\(d.name)` is a `static` (§13.2)", at: node.span)
+            }
+        }
+        for f in entries.isEmpty ? unmarked : entries {
+                let external = f.attributes.first { $0.name == "extern" }
+                let pointers = f.params.count == 2 && f.params.allSatisfy {
+                    if case .nominal(let sym, _) = program.types[$0.type] {
+                        return sym == program.symbols.ptrSym || sym == program.symbols.mutPtrSym
+                    }
+                    return false
+                }
+                let status: Bool = if case .primitive(.uint) = program.types[f.returnType] { true } else { false }
+                if external.flatMap({ written($0, in: f.declFileID) }) != "efiapi" || !pointers || !status {
+                    diagnostics.error(
+                        .typeMismatch,
+                        "the entry of a UEFI application is `@extern(\"efiapi\")`, takes two pointers and returns a `UInt` (§13.2)",
+                        at: f.span)
+                }
         }
     }
 

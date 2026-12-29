@@ -36,7 +36,7 @@ extension FunctionBuilder {
             if let destination { emit(.assign(destination, .use(.constant(constant))), span) }
             return
         }
-        let id = try lowering.constantStorage(symbol, type, value, span: span)
+        let id = try lowering.constantStorage(symbol, type, value, copied: true, span: span)
         let address = newLocal(.address(type, writable: false), .temporary, span)
         emit(.assign(.local(address), .staticAddress(id)), span)
         if let destination { emit(.assign(destination, .use(consumption(MIRPlace(.pointee(address))))), span) }

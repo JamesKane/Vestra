@@ -85,8 +85,29 @@ func line(_ label: Str, _ n: Int) {
 /// A frame of several pages, each of which is touched on the way down.
 @inline(.never) func deep(_ seed: Int) -> Int {
     var page = [seed; 2000]
-    page[1999] = seed + 1
-    page[0] + page[1999]
+    page[seed &+ 1979] = seed + 1
+    // Which element is read is not known when the program is built.
+    page[0] + page[TURNS.load() &+ 1993]
+}
+
+/// A suspending function whose frame is more than a page, which no probe is
+/// called for.
+func wide(_ seed: Int) using Suspend {
+    var page = [seed; 700]
+    page[TURNS.load() &+ 600] = seed + 1
+    Fiber.pause()
+    _ = TURNS.fetchAdd(page[0] + page[600 &+ TURNS.load()] - 2 * seed - 1)
+}
+
+func widePing(_ seed: Int) -> Int {
+    let body = { wide(seed) }
+    if stackSize(of: body) > 16384 { return 0 }
+    // Safety: the stack is `stackSize` bytes, and this is its only use.
+    with RawMemory {
+        var next: Fiber? = Fiber.start(addr(FIBER[0]).cast[UInt8](), body)
+        while let fiber = sink next.take() { next = fiber.resume() }
+    }
+    1
 }
 
 protocol Shape {
@@ -175,6 +196,7 @@ static NAMES: [2]StrConst = ["first", "second"]
     let twice: fn(Int) -> Int = { n => n * 2 }
     line("fn", twice(21))
     line("deep", deep(20))
+    line("wide", widePing(3))
     line("cabi", checks.wrong())
     let turns = TURNS.load()
     text(NAMES[turns % 2].str())

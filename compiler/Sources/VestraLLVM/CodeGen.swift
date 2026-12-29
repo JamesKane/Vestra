@@ -394,6 +394,8 @@ public final class CodeGenerator {
             attribute(function, functionIndex, "disable-tail-calls", "true")
             attribute(function, functionIndex, "no-builtins", "")
             attribute(function, functionIndex, "nooutline", "")
+            // LLVM probes a large frame on `x86_64` UEFI unless told not to.
+            if target.isUEFI { attribute(function, functionIndex, "no-stack-arg-probe", "") }
             // What lies below the stack pointer is not part of the need (§12.7).
             attribute(function, functionIndex, "noredzone")
         } else {
@@ -427,6 +429,15 @@ public final class CodeGenerator {
         if !targetFeatures.isEmpty { attribute(function, functionIndex, "target-features", targetFeatures) }
     }
 
+    /// What is not local to the object is hidden, which has it reached without a
+    /// table of addresses, whether it is defined here or elsewhere.
+    private func hide(_ value: LLVMValueRef) {
+        let linkage = LLVMGetLinkage(value)
+        if linkage != LLVMInternalLinkage && linkage != LLVMPrivateLinkage && linkage != LLVMAppendingLinkage {
+            LLVMSetVisibility(value, LLVMHiddenVisibility)
+        }
+    }
+
     /// What a `pie` image reaches, it reaches from where the code is: no entry
     /// of a global offset table, no table of addresses for a `match`, and no
     /// thread-local offset that a loader writes (§13.2).
@@ -438,16 +449,15 @@ public final class CodeGenerator {
         }
         var function = LLVMGetFirstFunction(module.module)
         while let one = function {
-            if LLVMIsDeclaration(one) != 0 {
-                if LLVMGetIntrinsicID(one) == 0 { LLVMSetVisibility(one, LLVMHiddenVisibility) }
-            } else {
+            if LLVMGetIntrinsicID(one) == 0 { hide(one) }
+            if LLVMIsDeclaration(one) == 0 {
                 attribute(one, functionIndex, "no-jump-tables", "true")
             }
             function = LLVMGetNextFunction(one)
         }
         var global = LLVMGetFirstGlobal(module.module)
         while let one = global {
-            if LLVMIsDeclaration(one) != 0 { LLVMSetVisibility(one, LLVMHiddenVisibility) }
+            hide(one)
             if LLVMIsThreadLocal(one) != 0 { LLVMSetThreadLocalMode(one, LLVMLocalExecTLSModel) }
             global = LLVMGetNextGlobal(one)
         }
@@ -794,6 +804,19 @@ public final class CodeGenerator {
         store(boolean(result), destination, 1)
     }
 
+    /// The address of a `static`, or of a copy made here of a `const` whose
+    /// data holds no address (§13.2).
+    private func addressOfStatic(_ id: Int) -> LLVMValueRef {
+        let one = program.statics[id]
+        guard one.isCopiedWithoutAddresses else { return staticPointer(id) }
+        let room = alloca(one.size, one.alignment)
+        memcpy(room, UInt32(one.alignment), staticPointer(id), UInt32(one.alignment), constant(wordType, UInt64(one.size)))
+        for string in one.strings {
+            store(global(string.bytes.isEmpty ? [0] : string.bytes), gep(room, string.offset), pointerBytes)
+        }
+        return room
+    }
+
     /// `vestra_start` runs `main` and returns its status (§13.1).
     func defineStart(_ main: InstanceID) {
         let i32 = intType(32)
@@ -828,7 +851,7 @@ public final class CodeGenerator {
         let holdsArguments = one.symbolName == "vestra_argc" || one.symbolName == "vestra_argv"
         let initial: LLVMValueRef?
         let type: LLVMTypeRef
-        if one.strings.isEmpty {
+        if one.strings.isEmpty || one.isCopiedWithoutAddresses {
             type = LLVMArrayType2(byteType, UInt64(one.size))
             // The words that hold the arguments are the compiler's own, though
             // `std` declares them as from elsewhere. They are zero until `main`.
@@ -1301,7 +1324,7 @@ public final class CodeGenerator {
                 if case .addressOf(let source) = rvalue {
                     store(address(of: source, frame).0, frame.slots[place.localID], pointerBytes)
                 } else if case .staticAddress(let id) = rvalue {
-                    store(staticPointer(id), frame.slots[place.localID], pointerBytes)
+                    store(addressOfStatic(id), frame.slots[place.localID], pointerBytes)
                 } else if case .reinterpret(let pointer, _) = rvalue {
                     store(load(pointerType, location(pointer, frame), pointerBytes), frame.slots[place.localID], pointerBytes)
                 } else if case .spanData(let source) = rvalue {
@@ -1740,7 +1763,7 @@ public final class CodeGenerator {
                 memcpy(destination, UInt32(alignment(loaded)), source, 1, constant(wordType, UInt64(size)))
             }
         case .staticAddress(let id):
-            store(staticPointer(id), destination, pointerBytes)
+            store(addressOfStatic(id), destination, pointerBytes)
         case .functionAddress(let id):
             store(functions[id], destination, pointerBytes)
         case .spanData(let place):

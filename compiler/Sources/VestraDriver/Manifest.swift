@@ -455,7 +455,11 @@ extension PackageGraph {
                 continue
             }
             var config = targets[definition.base]!
-            if let os = definition.os { config.osOverride = os }
+            if let os = definition.os, config.isUEFI, os != "uefi" {
+                diagnostics.error(.typeMismatch, "a target whose base is a `uefi` one keeps its `os` (§13.2)", at: definition.span)
+            } else if let os = definition.os {
+                config.osOverride = os
+            }
             if let cpu = definition.cpu { config.cpu = cpu }
             targets[definition.name] = config
         }

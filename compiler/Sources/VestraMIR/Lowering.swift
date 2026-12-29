@@ -47,6 +47,9 @@ public final class MIRLowering {
         case deinitBody(SymbolID)
     }
     var staticIDs: [SymbolID: Int] = [:]
+    var copiedIDs: [SymbolID: Int] = [:]
+    /// The image can be loaded at any address (§13.2).
+    public var positionIndependent = false
     /// Where each closure type's literal is.
     lazy var closureLiterals: [TypeID: (file: FileID, expr: ExprID)] = findClosureLiterals()
     /// What a closure type made for an instance was made from.
