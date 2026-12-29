@@ -2,7 +2,19 @@
 
 *A plain-English guide to Vestra for programmers coming from C, C++, Go, Swift, or Rust. No type-theory jargon — just what the language does, why it works that way, and how to read and write it.*
 
-> **Note on status:** Vestra is a language specification under active development. The authoritative rules live in [SPEC.md](SPEC.md), and the compiler in `compiler/` does not yet implement everything shown here. It checks programs, but does not produce runnable code yet.
+> **Note on status:** The authoritative rules live in [SPEC.md](SPEC.md). The compiler, `vestrac` in `compiler/`, checks and builds programs for macOS (`aarch64` and `x86_64`) and for bare-metal `aarch64` and `riscv64`; Linux programs link, but none has been run. What it does not build yet is listed in [docs/09-backend.md](docs/09-backend.md) §9.12, chiefly dynamic libraries. No standard library ships with it yet: where this primer names `Vec`, `Box`, `String` or `Mutex`, it means code a library would hold.
+
+To try it:
+
+```sh
+cd compiler && swift build          # the compiler is .build/debug/vestrac
+vestrac run hello.vst               # build one file and run it
+vestrac check --package <dir>       # check a package without building it
+vestrac explain <code>              # what an error code means and how to fix it
+vestrac fmt hello.vst
+```
+
+`--message-format short` prints each error on one line, which suits scripts and coding agents.
 
 ---
 
@@ -576,7 +588,7 @@ module driver.net
 forbid RawMemory, Mmio, Asm, Extern
 ```
 
-In a `forbid` module, you can neither open a `with RawMemory` block nor even accept `RawMemory` from a caller — and `vestra audit --unsafe` lists every discharge across the whole codebase.
+In a `forbid` module, you can neither open a `with RawMemory` block nor even accept `RawMemory` from a caller — and `vestrac audit --unsafe` lists every discharge across the whole codebase.
 
 ### Your Own Capabilities & Mutable Capabilities
 
@@ -689,7 +701,7 @@ The compiler checks two thread-safety properties automatically from a type's fie
 - **`Sendable`** — safe to **move** sole ownership to another thread or CPU core.
 - **`Shareable`** — safe to **read concurrently** from multiple cores at once (required for `static` globals and shared `Arc[T]`).
 
-Why split them? A single-threaded arena or `RawCell[T]` is safe to hand off to one other core (`Sendable`), even though two cores must never read it at the same time (not `Shareable`). Raw pointers (`Ptr`, `MutPtr`) are neither unless a library author explicitly writes `@asserted extension ...` with a `// Safety:` comment (audited by `vestra audit --unsafe`).
+Why split them? A single-threaded arena or `RawCell[T]` is safe to hand off to one other core (`Sendable`), even though two cores must never read it at the same time (not `Shareable`). Raw pointers (`Ptr`, `MutPtr`) are neither unless a library author explicitly writes `@asserted extension ...` with a `// Safety:` comment (audited by `vestrac audit --unsafe`).
 
 Cross-core shared mutation always goes through `Atomic[T]` (using the standard C++20 memory orders: `.relaxed`, `.acquire`, `.release`, `.acqRel`, `.seqCst`) or a library lock built on `Atomic[T]` and `RawCell[T]`.
 
@@ -742,7 +754,7 @@ const PAGE_ALIGNED: Int = alignUp(5000, to: 4096)
       x86Flush()
   }
   ```
-  Unlike C's `#ifdef` or Rust's `#[cfg]`, **every branch is parsed and type-checked** against a matching target configuration from your manifest, so code for other architectures doesn't silently break while you work on your own machine. A normal build checks the names and types in such code. Run `vestra check --all-targets` in CI to get every check, borrows and moves included, for each target you list.
+  Unlike C's `#ifdef` or Rust's `#[cfg]`, **every branch is parsed and type-checked** against a matching target configuration from your manifest, so code for other architectures doesn't silently break while you work on your own machine. A normal build checks the names and types in such code. Run `vestrac check --all-targets` in CI to get every check, borrows and moves included, for each target you list.
 - **Embedding binary assets:** `static FONT: [embedSize("font.bin")]UInt8 = embedBytes("font.bin")`.
 
 ### Hardware Layout, SIMD, MMIO, Assembly, and C FFI
@@ -772,7 +784,7 @@ const PAGE_ALIGNED: Int = alignUp(5000, to: 4096)
 
 ## 12. Packages, Programs, and Libraries
 
-> These rules are new and in [SPEC.md](SPEC.md) §13. The compiler cannot build programs or libraries yet, and reading the manifest is still being worked on.
+> These rules are in [SPEC.md](SPEC.md) §13. `vestrac` reads the manifest and builds programs, with the packages they depend on compiled in. Library images, C libraries, and the loading and replacement of libraries described below are specified but **not built yet**.
 
 ### The Manifest: `Vestra.toml`
 
@@ -802,7 +814,7 @@ panic = "abort"
 
 - **Every source file is listed by name.** No wildcards, so nobody can slip a file into your module. Forget one, and the compiler tells you.
 - **A module's name starts with its package's name,** so every `import` shows where it leads.
-- **A build never runs code from a package.** There are no build scripts. If you generate source files, do it before you call `vestra build`.
+- **A build never runs code from a package.** There are no build scripts. If you generate source files, do it before you call `vestrac build`.
 - **No version numbers for now.** A dependency is a folder, or comes with the compiler. A program contains exactly one build of each package.
 - **`main` is an ordinary function that you name here.** It takes nothing and returns nothing or an `Int32` exit status. A kernel gives an `entry` symbol instead.
 
@@ -833,7 +845,30 @@ If you are writing your own operating system, a target can name the image that s
 
 ---
 
-## 13. Quick Map: Coming from Another Language
+## 13. Things That Catch Newcomers
+
+Most habits from another language get an error that names the Vestra spelling. These are the ones worth knowing before you start:
+
+| You might write | What Vestra wants |
+|---|---|
+| `guard let x = f() else { ... }` | There is no `guard`: `let x = if let y = f() { y } else { return nil }` |
+| `if let a = f(), let b = g()` | One binding for each `if let`: nest them |
+| `case .a, .b:` | `case .a \| .b:` |
+| Two statements in a `match` arm | Braces: `case .a: { ... }` |
+| `.done` alone on a line after another statement | A leading `.` continues the line above: write `;.done` or `return .done` |
+| `t.0` on a tuple | Take it apart: `let (a, b) = t` |
+| `self.put(self.count)` in an `inout` method | An argument is borrowed until the call returns: `let n = self.count`, then `self.put(n)` |
+| `if let x = slot { consume(x) }` | To take it out, `slot.take()`; in a consuming loop, `if let x = sink slot` |
+| `try f() == 3` | `try` covers the comparison too: `(try f()) == 3` |
+| `some`, `with`, `copy` or `protocol` as a name | They are keywords |
+
+`forbid` covers a whole module, though one file's header writes it: code that needs an unsafe capability goes in another module.
+
+Ownership only helps where a resource is a type. A handle kept as a `UInt` can be leaked or used twice without a word from the compiler. Wrap it in a `unique struct` with `private` fields, or a `linear struct` if forgetting it must not compile, and let nothing else make one.
+
+---
+
+## 14. Quick Map: Coming from Another Language
 
 | Concept | C / C++ | Rust | Swift | Vestra |
 |---|---|---|---|---|
@@ -848,7 +883,7 @@ If you are writing your own operating system, a target can name the image that s
 | Unsafe boundary | none | `unsafe { ... }` | `UnsafePointer` | `with RawMemory` / `Mmio` / `Asm` / `Extern` + `forbid` |
 | Conditional compile | `#ifdef` | `#[cfg(...)]` | `#if` | `comptime if cfg...` (all branches checked) |
 | Package manifest | CMake, make, ... | `Cargo.toml` | `Package.swift` | `Vestra.toml` (no build scripts) |
-| Audit trail | external tools | `grep unsafe` | manual | `vestra audit --unsafe / --asm / --capabilities / --stack` |
+| Audit trail | external tools | `grep unsafe` | manual | `vestrac audit --unsafe / --asm / --capabilities / --stack` |
 
 ---
 
