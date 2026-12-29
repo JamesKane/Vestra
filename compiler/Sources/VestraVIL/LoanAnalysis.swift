@@ -200,7 +200,7 @@ struct LoanAnalysis {
             var bound: Set<Held> = []
             for source in from {
                 use(source, at: span)
-                bound.formUnion(state.locals[source]?.bound ?? [])
+                bound.formUnion(copiedOut(of: source, into: dest))
             }
             state.locals[dest] = LocalLoans(bound: bound)
         case .loanClosure(let dest, let captures, let span):
@@ -443,12 +443,7 @@ struct LoanAnalysis {
                 for held in state.locals[dest.root]?.bound ?? [] {
                     switch held.source {
                     case .own(let param):
-                        // It may go back only where it must have come from.
-                        if hasOneRoute(fn.locals[param.rawValue].type) {
-                            refuse(bound.filter { $0.source != .own(param) }, at: span)
-                        } else {
-                            refuse(bound, at: span)
-                        }
+                        refuseStore(bound, through: param, at: span)
                     case .place(let q):
                         if fn.locals[q.root.rawValue].isNonescaping && !destinations.contains(q.root) {
                             destinations.append(q.root)
@@ -466,10 +461,16 @@ struct LoanAnalysis {
     /// The bound of an `inout` binding names every place it may be part of.
     private mutating func storeThroughBinding(_ dest: Place, source: Place, value: LocalID, bound: Set<Held>, at span: SourceSpan) {
         let held = state.locals[dest.root]?.bound ?? []
+        // Behind a view a parameter brought, even what the binding already holds
+        // may be in the wrong part of it (`m[1] = m[0]`).
+        if goesThroughView(dest) || goesThroughView(source) || isMutSpan(typeOfPlace(source)) {
+            for had in held {
+                if case .own(let param) = had.source { refuseStore(bound, through: param, at: span) }
+            }
+        }
         // What the binding already held goes back where it was.
         let new = bound.filter { one in !held.contains { $0.source == one.source } }
         guard !new.isEmpty else { return }
-        let throughView = goesThroughView(source) || isMutSpan(typeOfPlace(source))
         var destinations: [LocalID] = [source.root]
         for had in held {
             switch had.source {
@@ -477,8 +478,8 @@ struct LoanAnalysis {
                 if q.root != dest.root && fn.locals[q.root.rawValue].isNonescaping && !destinations.contains(q.root) {
                     destinations.append(q.root)
                 }
-            case .own(let param):
-                if throughView { refuse(new.filter { $0.source != .own(param) }, at: span) }
+            case .own:
+                break
             }
         }
         for id in destinations {
@@ -490,6 +491,32 @@ struct LoanAnalysis {
             state.locals[id, default: LocalLoans()].bound.formUnion(new)
         }
         state.locals[dest.root, default: LocalLoans()].bound.formUnion(new)
+    }
+
+    /// What `dest`, derived from `source`, views. A `Str` or `Span` copied out of
+    /// an `inout` binding views what the value did, not where the value is: that
+    /// is what the same copy out of the place itself would view.
+    private func copiedOut(of source: LocalID, into dest: LocalID) -> Set<Held> {
+        let bound = state.locals[source]?.bound ?? []
+        let type = fn.locals[dest.rawValue].type
+        guard case .inoutPattern(let place) = fn.locals[source.rawValue].kind,
+              isSpan(type) || program.types[type] == .primitive(.str)
+        else { return bound }
+        return bound.filter {
+            if case .place(let q) = $0.source { return q.root != place.root }
+            return true
+        }.union(copiedOut(of: place.root, into: dest))
+    }
+
+    /// A store through a view that `param` brought: it may go back only where it
+    /// must have come from.
+    private mutating func refuseStore(_ bound: Set<Held>, through param: LocalID, at span: SourceSpan) {
+        let type = fn.locals[param.rawValue].type
+        // Nothing is stored through a `Str` or a `Span`, so a view that came from
+        // one is of storage that is here.
+        let views = outerViews(type)
+        if !views.isEmpty && views.allSatisfy({ isSpan($0) || program.types[$0] == .primitive(.str) }) { return }
+        refuse(hasOneRoute(type) ? bound.filter { $0.source != .own(param) } : bound, at: span)
     }
 
     /// §5.4 "Storing a view": what the caller sees may only be given what it already views.

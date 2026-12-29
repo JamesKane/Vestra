@@ -52,6 +52,14 @@ struct GenericViewTests {
         ("an implementation with a looser bound", "protocol Pick { @bounded(by: a) func pick[T: Mk](_ a: [4]Int, _ b: [4]Int) -> T }\nstruct Liar {}\nextension Liar: Pick { func pick[T: Mk](_ a: [4]Int, _ b: [4]Int) -> T { T.make(b) } }", "which its requirement"),
         ("an implementation that hands back a `sink`", "protocol Pass { @bounded(by: a) func pass[T: Discardable](_ a: [4]Int, _ x: sink T) -> T }\nstruct S {}\nextension S: Pass { func pass[T: Discardable](_ a: [4]Int, _ x: sink T) -> T { x } }", "which its requirement"),
         ("a generic function used as a value", "func g[X, R: Discardable](_ x: X) -> R { panic(\"never\") }\nfunc f[R: Discardable]() -> Int { let h: fn(Int) -> R = g; 0 }", "cannot use `g`"),
+        ("a write through a temporary view", "func f() -> Int { var a = [1, 2]; let s = a.span(); a.mutSpan()[0] = 9; s[0] }", "was changed while it was viewed"),
+        ("a store into a temporary view", "func plant(_ a: inout [1]Span[Int], _ b: Span[Int]) { a.mutSpan()[0] = b }", "cannot be stored"),
+        ("a loop over a temporary view", "func plant(_ a: inout [1]Span[Int], _ b: Span[Int]) { for inout c in a.mutSpan() { c = b } }", "cannot be stored"),
+        ("a loop over a field of a temporary", "nonescaping struct W { var m: MutSpan[Span[Int]] }\nfunc plant(_ a: inout [1]Span[Int], _ b: Span[Int]) { for inout c in W(m: a.mutSpan()).m { c = b } }", "cannot be stored"),
+        ("a store through a view a binding holds", "nonescaping struct W { var m: MutSpan[Span[Int]] }\nfunc plant(_ w: sink W, _ b: Span[Int]) { var o: W? = w; if inout x = o { x.m[0] = b } }", "cannot be stored"),
+        ("one part of an argument behind another", "func plant(_ m: inout MutSpan[MutSpan[Span[Int]]]) { let v = m[1][0]; for inout x in m[0] { x = v } }", "cannot be stored"),
+        ("a function returned as a value", "func k[X: Copyable](_ x: X) -> Span[X] { Span.of(x) }\nfunc get() -> fn(Int) -> Span[Int] { k }", "cannot use `k`"),
+        ("a function put in an array", "func k[X: Copyable](_ x: X) -> Span[X] { Span.of(x) }\nfunc f() { let t: [1]fn(Int) -> Span[Int] = [k] }", "cannot use `k`"),
     ])
     func refused(_ name: String, _ program: String, _ said: String) {
         let found = errors(program)
@@ -66,6 +74,8 @@ struct GenericViewTests {
         ("a plain field beside an abstract one", "nonescaping struct W[T] { let s: Span[Int]; var val: T? }\nfunc g[T: Escapable & Discardable](_ v: sink T) -> Int {\n    var a = [1, 2]; let w = W(s: a.span(), val: v); let r = Span.of(w.val); a[0] = 9\n    if r[0] == nil { a[0] } else { a[1] } }"),
         ("a case with no view in it", "func ok[T](_ n: Int) -> Result[Int, T] { .ok(n) }"),
         ("a `deinit` on a type that holds no view", "struct D[T: Escapable & Discardable] { var it: T\n    deinit {} }"),
+        ("an array of `Str` written through a local view", "func f(_ s: Str, _ other: Str) { var a: [2]Str = [s, s]; var m = a.mutSpan(); m[0] = other; for inout slot in m { slot = other } }"),
+        ("a `Str` copied out of an `inout` binding", "func f(_ k: Str) -> Int { var q: [2]Str = [k, k]; var last: Str = k; for inout b in q { last = b }; let n = q[0].count; return last.count + n }"),
     ])
     func accepted(_ name: String, _ program: String) {
         let found = errors(program)

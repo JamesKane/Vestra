@@ -1097,10 +1097,10 @@ private final class FnLowerCtx {
             let targetPlace = lowerLValuePlace(targetExpr)
             // `p op= e` is `p = p op e`: what is not copied is borrowed until then (§5.6).
             var held: LocalID? = nil
-            if op != .assign, let place = targetPlace,
+            if op != .assign,
                !builder.isImplicitlyCopyable(exprType(targetExpr), typeParamBounds: typeParamBounds) {
                 let borrow = makeTemp(type: exprType(targetExpr), span: ast.arena[targetExpr].span)
-                emit(.loanBorrow(dest: borrow, place: place, mode: .read, span: ast.arena[targetExpr].span))
+                emit(.loanBorrow(dest: borrow, place: targetPlace, mode: .read, span: ast.arena[targetExpr].span))
                 held = borrow
             }
             let rhsVal = lowerExpr(valueExpr, mode: .sink)
@@ -1117,7 +1117,8 @@ private final class FnLowerCtx {
                     emitCheckedAssignOp(op, span: node.span)
                 }
             }
-            if let place = targetPlace {
+            do {
+                let place = targetPlace
                 let rootInfo = fn.locals[place.root.rawValue]
                 recordOuterCaptureAccess(localID: place.root, mode: .inoutMut, isMoved: false, span: node.span)
                 let isThroughView = rootInfo.isWritableView || rootInfo.isNonescaping
@@ -1258,15 +1259,11 @@ private final class FnLowerCtx {
                 case .inout(let ops):
                     for op in ops {
                         _ = lowerExpr(op.expr, mode: .read)
-                        if let place = lowerLValuePlace(op.expr) {
-                            emit(.assignPlace(place, value: .constant("asm"), isNilAssign: false, span: op.span))
-                        }
+                        emit(.assignPlace(lowerLValuePlace(op.expr), value: .constant("asm"), isNilAssign: false, span: op.span))
                     }
                 case .output(let ops), .lateOutput(let ops):
                     for op in ops {
-                        if let place = lowerLValuePlace(op.expr) {
-                            emit(.assignPlace(place, value: .constant("asm"), isNilAssign: false, span: op.span))
-                        }
+                        emit(.assignPlace(lowerLValuePlace(op.expr), value: .constant("asm"), isNilAssign: false, span: op.span))
                     }
                 default:
                     break
@@ -1367,7 +1364,11 @@ private final class FnLowerCtx {
         }
 
         var sequence: LocalID? = nil
-        if !isSink, let p = iterVal.place {
+        var source = iterVal.place
+        if !isSink, source == nil, yielded == nil, isInoutBinding(patID) {
+            source = lowerToLocal(iterVal, span: ast.arena[iterExpr].span)
+        }
+        if !isSink, let p = source {
             let held = makeTemp(type: iterVal.type, span: span)
             emit(.loanBorrow(dest: held, place: p, mode: yielded != nil || isInoutBinding(patID) ? .inoutMut : .read, span: ast.arena[iterExpr].span))
             sequence = held
@@ -1393,7 +1394,7 @@ private final class FnLowerCtx {
         let elemLocal = makeTemp(type: elemTy, span: span)
         let elemVal = LoweredValue(operand: .local(elemLocal), type: elemTy, localID: elemLocal)
         derive(elemLocal, from: [iterVal], span: span)
-        bindPattern(patID, value: elemVal, isMutable: false, isBorrowed: !isSink && yielded == nil, borrowSource: yielded == nil ? iterVal.place : nil, span: span,
+        bindPattern(patID, value: elemVal, isMutable: false, isBorrowed: !isSink && yielded == nil, borrowSource: yielded == nil ? source : nil, span: span,
                     holder: isInoutBinding(patID) ? sequence : nil)
         loopStack.append(LoopTargets(label: label, headerBlock: headerBB, exitBlock: exitBB, scopeDepth: scopeDepth,
                                      // Only linear elements must all be taken (§7.5).
@@ -1968,12 +1969,40 @@ private final class FnLowerCtx {
         return tryBuildPlace(base)?.appending(.field(name: "$reflected", index: -1))
     }
 
-    private func lowerLValuePlace(_ exprID: ExprID) -> Place? {
-        if case .bracketApply(let baseExpr, let args) = ast.arena[exprID].kind {
-            for a in args { if case .arg(let ca) = a.kind { _ = lowerExpr(ca.expr, mode: .read) } }
-            emitBoundsCheck(baseExpr, args, span: ast.arena[exprID].span)
+    /// The place a write goes to. There always is one, so that no write is left
+    /// unchecked: a root that is a temporary (`a.mutSpan()[0] = v`) is a local.
+    private func lowerLValuePlace(_ exprID: ExprID) -> Place {
+        if let place = staticPlace(exprID) { return place }
+        switch ast.arena[exprID].kind {
+        case .ident, .selfLower:
+            if let place = tryBuildPlace(exprID) { return place }
+        case .member(let baseExpr, let name):
+            if let local = qualifiedCapability(exprID) { return Place(root: local) }
+            let index = fieldIndex(of: name, on: exprType(baseExpr))
+            return lowerLValuePlace(baseExpr).appending(.field(name: name, index: index))
+        case .forceUnwrap(let inner):
+            return lowerLValuePlace(inner)
+        case .bracketApply(let baseExpr, let args):
+            if case .arg(let first)? = args.first?.kind {
+                let base = lowerLValuePlace(baseExpr)
+                for a in args { if case .arg(let ca) = a.kind { _ = lowerExpr(ca.expr, mode: .read) } }
+                emitBoundsCheck(baseExpr, args, span: ast.arena[exprID].span)
+                return base.appending(extractConstInt(first.expr).map { .constIndex($0) } ?? .dynIndex)
+            }
+        default:
+            break
         }
-        return tryBuildPlace(exprID)
+        let value = lowerExpr(exprID, mode: .read)
+        if let place = value.place { return place }
+        return lowerToLocal(value, span: ast.arena[exprID].span)
+    }
+
+    /// A temporary that is written to is a local, which views what the value did.
+    private func lowerToLocal(_ value: LoweredValue, span: SourceSpan) -> Place {
+        let local = makeTemp(type: value.type, span: span)
+        emit(.initPlace(Place(root: local), value: value.operand, isNilInit: false, span: span))
+        derive(local, from: [value], span: span)
+        return Place(root: local)
     }
 
     /// §6.3: a field that may be misaligned is read as a copy, so using one that
@@ -2227,34 +2256,28 @@ private final class FnLowerCtx {
                 if mName == "take" {
                     let place = lowerLValuePlace(recvExpr)
                     let dst = makeTemp(type: resultType, span: span)
-                    if let p = place {
-                        emit(.optTake(p, dest: dst, span: span))
-                    }
+                    emit(.optTake(place, dest: dst, span: span))
                     if builder.isNonescapingType(resultType, typeParamBounds: typeParamBounds) {
-                        if let p = place { emit(.loanDerive(dest: dst, from: [p.root], span: span)) }
+                        emit(.loanDerive(dest: dst, from: [place.root], span: span))
                     }
                     return LoweredValue(operand: .local(dst), type: resultType, localID: dst)
                 }
                 if mName == "put", let a0 = args.first {
                     let place = lowerLValuePlace(recvExpr)
                     let val = lowerExpr(a0.expr, mode: .sink)
-                    if let p = place {
-                        emit(.optPut(p, value: val.operand, span: span))
-                        emit(.loanStore(dest: p, value: val.loanFrom.first, span: span))
-                    }
+                    emit(.optPut(place, value: val.operand, span: span))
+                    emit(.loanStore(dest: place, value: val.loanFrom.first, span: span))
                     return LoweredValue(operand: .unit, type: resultType)
                 }
                 if mName == "replace", let a0 = args.first {
                     let place = lowerLValuePlace(recvExpr)
                     let val = lowerExpr(a0.expr, mode: .sink)
                     let dst = makeTemp(type: resultType, span: span)
-                    if let p = place {
-                        emit(.optReplace(p, value: val.operand, dest: dst, span: span))
-                        if builder.isNonescapingType(resultType, typeParamBounds: typeParamBounds) {
-                            emit(.loanDerive(dest: dst, from: [p.root], span: span))
-                        }
-                        emit(.loanStore(dest: p, value: val.loanFrom.first, span: span))
+                    emit(.optReplace(place, value: val.operand, dest: dst, span: span))
+                    if builder.isNonescapingType(resultType, typeParamBounds: typeParamBounds) {
+                        emit(.loanDerive(dest: dst, from: [place.root], span: span))
                     }
+                    emit(.loanStore(dest: place, value: val.loanFrom.first, span: span))
                     return LoweredValue(operand: .local(dst), type: resultType, localID: dst)
                 }
             }

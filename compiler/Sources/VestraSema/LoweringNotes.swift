@@ -6,6 +6,13 @@ import VestraSyntax
 extension TypeChecker {
     /// `from` is used where `to` is expected.
     func noteConversion(_ expr: ExprID, from source: TypeID, to target: TypeID) {
+        // Wherever a named function becomes a value: a call argument, a binding,
+        // a `return`, a field, an element (§5.4).
+        var function = target
+        if case .optional(let inner) = types[target] { function = inner }
+        if case .function = types[function], source != target {
+            checkFunctionValueViewBounds(exprID: expr, targetType: function, at: currentAST.arena[expr].span)
+        }
         let isLiteral = source == types.intLiteralType || source == types.floatLiteralType
         let steps = conversionSteps(from: source, to: target)
         guard !steps.isEmpty || isLiteral && target != source && target != types.errorType else { return }

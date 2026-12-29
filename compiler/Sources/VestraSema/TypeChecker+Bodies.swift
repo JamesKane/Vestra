@@ -906,7 +906,6 @@ extension TypeChecker {
             }
             if let annotated = bound ?? annotated {
                 checkAssignable(from: rawValTy, to: annotated, at: currentAST.arena[valExpr].span)
-                checkFunctionValueViewBounds(exprID: valExpr, targetType: annotated, at: currentAST.arena[valExpr].span)
             }
             if !localSlots.isEmpty, let owner = opaqueOwner {
                 let reported = diagnostics.diagnostics.count
