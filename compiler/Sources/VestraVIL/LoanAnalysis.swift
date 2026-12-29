@@ -377,7 +377,7 @@ struct LoanAnalysis {
         }
         // A field that can hold no view is borrowed without what its struct views (§5.4).
         let plainField = !p.projections.isEmpty && !goesThroughView(p)
-            && program.rules.conforms(typeOfPlace(p), to: program.symbols.escapableProtoSym)
+            && !mayBeView(typeOfPlace(p))
         if (root.isNonescaping && !plainField) || p.projections.contains(.deref) || isInoutPattern(p.root) {
             bound.formUnion(state.locals[p.root]?.bound ?? [])
         }
@@ -408,6 +408,12 @@ struct LoanAnalysis {
         if let value {
             use(value, at: span)
             bound = state.locals[value]?.bound ?? []
+        }
+        // An `inout` binding is another name for part of a place: what is stored
+        // through it is stored there.
+        if case .inoutPattern(let source) = fn.locals[dest.root.rawValue].kind {
+            if let value { storeThroughBinding(dest, source: source, value: value, bound: bound, at: span) }
+            return
         }
         if whole {
             checkStore(bound, into: dest.root, at: span, direct: true)
@@ -455,6 +461,35 @@ struct LoanAnalysis {
                 state.locals[id, default: LocalLoans()].bound.formUnion(bound)
             }
         }
+    }
+
+    /// The bound of an `inout` binding names every place it may be part of.
+    private mutating func storeThroughBinding(_ dest: Place, source: Place, value: LocalID, bound: Set<Held>, at span: SourceSpan) {
+        let held = state.locals[dest.root]?.bound ?? []
+        // What the binding already held goes back where it was.
+        let new = bound.filter { one in !held.contains { $0.source == one.source } }
+        guard !new.isEmpty else { return }
+        let throughView = goesThroughView(source) || isMutSpan(typeOfPlace(source))
+        var destinations: [LocalID] = [source.root]
+        for had in held {
+            switch had.source {
+            case .place(let q):
+                if q.root != dest.root && fn.locals[q.root.rawValue].isNonescaping && !destinations.contains(q.root) {
+                    destinations.append(q.root)
+                }
+            case .own(let param):
+                if throughView { refuse(new.filter { $0.source != .own(param) }, at: span) }
+            }
+        }
+        for id in destinations {
+            if case .inoutPattern(let outer) = fn.locals[id.rawValue].kind, id != dest.root {
+                storeThroughBinding(Place(root: id), source: outer, value: value, bound: bound, at: span)
+                continue
+            }
+            checkStore(new, into: id, at: span)
+            state.locals[id, default: LocalLoans()].bound.formUnion(new)
+        }
+        state.locals[dest.root, default: LocalLoans()].bound.formUnion(new)
     }
 
     /// §5.4 "Storing a view": what the caller sees may only be given what it already views.
@@ -614,6 +649,19 @@ struct LoanAnalysis {
         return viewed != element
     }
 
+    /// Whether a value of this type may view: an abstract type does unless its
+    /// bounds say `Escapable` (§5.4).
+    private func mayBeView(_ type: TypeID) -> Bool {
+        !program.rules.conforms(type, to: program.symbols.escapableProtoSym, typeParamBounds: fn.typeParamBounds)
+    }
+
+    private func isAbstract(_ type: TypeID) -> Bool {
+        switch program.types[type] {
+        case .typeParam, .assocType, .someBound: return true
+        default: return false
+        }
+    }
+
     private func isInoutPattern(_ id: LocalID) -> Bool {
         if case .inoutPattern = fn.locals[id.rawValue].kind { return true }
         return false
@@ -636,6 +684,7 @@ struct LoanAnalysis {
         case .function, .closure, .dynBound, .primitive(.str): return [type]
         default: break
         }
+        if isAbstract(type) { return mayBeView(type) ? [type] : [] }
         if seen.contains(type) { return [type, type] }
         let inner = program.rules.directHeldTypes(of: type).flatMap { outerViews($0, seen.union([type])) }
         if case .array = program.types[type] { return inner + inner }
@@ -647,7 +696,7 @@ struct LoanAnalysis {
         if seen.contains(type) { return true }
         return outerViews(type).contains { view in
             guard case .nominal(_, let args) = program.types[view], case .type(let element) = args.first else { return false }
-            if isMutSpan(view) && !program.rules.isEscapable(element) { return true }
+            if isMutSpan(view) && mayBeView(element) { return true }
             // Nothing is stored through what is reached through a `Span` (§5.3 rule 3).
             return isMutSpan(view) && plants(element, seen.union([type]))
         }
@@ -707,7 +756,7 @@ struct LoanAnalysis {
             use(local.id, at: span)
         }
         guard let type,
-            !program.rules.conforms(type, to: program.symbols.escapableProtoSym, typeParamBounds: fn.typeParamBounds),
+            mayBeView(type),
             case .local(let result) = value
         else { return }
         // A result that is already spoiled outlived what it views, unless it is a raw
@@ -768,11 +817,13 @@ struct LoanAnalysis {
     private func viewsAView(_ ty: TypeID, _ seen: Set<TypeID> = []) -> Bool {
         if seen.contains(ty) { return false }
         let next = seen.union([ty])
+        // An abstract type may hold a view of anything.
+        if isAbstract(ty) { return mayBeView(ty) }
         if case .nominal(let sym, let args) = program.types[ty],
            sym == program.symbols.spanSym || sym == program.symbols.mutSpanSym || sym == program.symbols.mutChunksSym,
            case .type(let element) = args.first
         {
-            return !program.rules.isEscapable(element) || viewsAView(element, next)
+            return mayBeView(element) || viewsAView(element, next)
         }
         return program.rules.directHeldTypes(of: ty).contains { viewsAView($0, next) }
     }

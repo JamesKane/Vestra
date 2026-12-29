@@ -2114,8 +2114,23 @@ extension TypeChecker {
     private func checkViewBoundNoWider(
         reqFn: FuncSymbol, implFn: FuncSymbol, protoSelf: TypeID, targetTy: TypeID, protoName: String
     ) {
+        /// What the bounds in force for `f` say of its type parameters.
+        func bounds(_ f: FuncSymbol) -> [SymbolID: [TypeID]] {
+            var bounds = typeParamBounds
+            for param in f.genericParams {
+                switch param.kind {
+                case .type(let own), .capabilityRow(let own), .errorSet(let own): bounds[param.symbol, default: []] += own
+                case .constant: break
+                }
+            }
+            for (param, own) in f.extensionBounds { bounds[param, default: []] += own }
+            return bounds
+        }
+        func mayView(_ type: TypeID, _ f: FuncSymbol) -> Bool {
+            !rules.conforms(type, to: symbols.escapableProtoSym, typeParamBounds: bounds(f))
+        }
         let results = [implFn.returnType] + (implFn.throwsType.map { [$0] } ?? [])
-        if results.allSatisfy({ rules.isEscapable($0) }) { return }
+        if !results.contains(where: { mayView($0, implFn) }) { return }
 
         /// The sources of a signature, `self` being at -1, and whether each is `through:`.
         func sources(of f: FuncSymbol) -> [Int: Bool] {
@@ -2133,7 +2148,7 @@ extension TypeChecker {
             func add(_ position: Int, _ mode: ParamMode, _ type: TypeID) {
                 switch mode {
                 case .inout: break
-                case .sink: if rules.isEscapable(type) { return }
+                case .sink: if !mayView(type, f) { return }
                 case .read: if isExemptFromViewBound(type) { return }
                 }
                 found[position] = false

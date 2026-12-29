@@ -389,8 +389,9 @@ extension TypeChecker {
         guard case .function(_, _, _, _, let targetParams, _, let targetThrows, let targetRet) = types[targetType] else {
             return
         }
-        let resultOrErrorMayBeNonescaping = !rules.isEscapable(targetRet)
-            || (targetThrows.map { !rules.isEscapable($0) } ?? false)
+        let resultOrErrorMayBeNonescaping = ([targetRet] + (targetThrows.map { [$0] } ?? [])).contains {
+            !rules.conforms($0, to: symbols.escapableProtoSym, typeParamBounds: typeParamBounds)
+        }
         guard resultOrErrorMayBeNonescaping else { return }
 
         guard let fnSym = calleeFuncSymbol[exprID], case .func(let f) = symbols[fnSym] else { return }

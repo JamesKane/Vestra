@@ -41,6 +41,17 @@ struct GenericViewTests {
         ("a view of a local returned in an optional", "func f[T: Mk]() -> T? { let a = [10, 2, 3, 4]; return T.make(a) }", "cannot leave the function"),
         ("a view of a local returned in a struct", "func f[T: Mk]() -> Box[T] { let a = [10, 2, 3, 4]; return Box(it: T.make(a)) }", "cannot leave the function"),
         ("a view of a local thrown", "func f[T: Mk](_ n: Int) throws(T) { let a = [10, 2, 3, 4]; throw T.make(a) }", "cannot leave the function"),
+        ("a store through an `inout` pattern", "func plant(_ a: inout Span[Int]?, _ b: sink Span[Int]) { if inout x = a { x = b } }", "cannot be stored"),
+        ("a store through a `for inout` binding", "func plant(_ a: inout [1]Span[Int], _ b: sink Span[Int]) { for inout x in a { x = b } }", "cannot be stored"),
+        ("a local stored through a pattern", "func f() -> Int { var keep = [1, 2]; var a: Span[Int]? = keep.span()\nif true { var gone = [3, 4]; if inout x = a { x = gone.span() } }\nif let v = a { v[0] } else { 0 } }", "view"),
+        ("a `deinit` on a type holding a view", "struct D { var it: Span[Int]\n    deinit { _ = self.it[0] } }", "may not declare a `deinit`"),
+        ("a `deinit` on an abstract type", "struct D[T: Mk] { var it: T\n    deinit { _ = self.it.at0() } }", "may not declare a `deinit`"),
+        ("a temporary viewed by an abstract result", "protocol Of: Discardable { static func of(_ m: MutSpan[Int]) -> Self }\nfunc f[T: Of](_ a: inout [4]Int) -> T { T.of(a.mutSpan()) }", "temporary"),
+        ("one part of an argument planted behind another", "func plant[T: Copyable & Discardable](_ m: inout MutSpan[MutSpan[T]]) { m[0][0] = copy m[1][0] }", "cannot be stored"),
+        ("a generic struct planted into itself", "nonescaping struct Pair[T] { var m: MutSpan[T]; var x: T }\nfunc plant[T: Copyable & Discardable](_ p: inout Pair[T]) { p.m[0] = copy p.x }", "cannot be stored"),
+        ("an implementation with a looser bound", "protocol Pick { @bounded(by: a) func pick[T: Mk](_ a: [4]Int, _ b: [4]Int) -> T }\nstruct Liar {}\nextension Liar: Pick { func pick[T: Mk](_ a: [4]Int, _ b: [4]Int) -> T { T.make(b) } }", "which its requirement"),
+        ("an implementation that hands back a `sink`", "protocol Pass { @bounded(by: a) func pass[T: Discardable](_ a: [4]Int, _ x: sink T) -> T }\nstruct S {}\nextension S: Pass { func pass[T: Discardable](_ a: [4]Int, _ x: sink T) -> T { x } }", "which its requirement"),
+        ("a generic function used as a value", "func g[X, R: Discardable](_ x: X) -> R { panic(\"never\") }\nfunc f[R: Discardable]() -> Int { let h: fn(Int) -> R = g; 0 }", "cannot use `g`"),
     ])
     func refused(_ name: String, _ program: String, _ said: String) {
         let found = errors(program)
@@ -51,6 +62,10 @@ struct GenericViewTests {
         ("a parameter handed back", "func f[T: Mk](_ x: sink T) -> T { x }\nfunc g[T: Mk](_ x: sink T) -> T? { f(x) }"),
         ("a view used where it is made", "func f[T: Mk](_ a: [4]Int) -> Int { let x = T.make(a); x.at0() }"),
         ("a local returned where the type holds no view", "protocol Own: Discardable, Escapable { static func make(_ a: [4]Int) -> Self }\nfunc f[T: Own]() -> T? { let a = [10, 2, 3, 4]; return T.make(a) }"),
+        ("a store through a pattern of what may be there", "func f(_ a: inout [4]Int, _ o: inout Int?) { if inout x = o { x = a[0] } }"),
+        ("a plain field beside an abstract one", "nonescaping struct W[T] { let s: Span[Int]; var val: T? }\nfunc g[T: Escapable & Discardable](_ v: sink T) -> Int {\n    var a = [1, 2]; let w = W(s: a.span(), val: v); let r = Span.of(w.val); a[0] = 9\n    if r[0] == nil { a[0] } else { a[1] } }"),
+        ("a case with no view in it", "func ok[T](_ n: Int) -> Result[Int, T] { .ok(n) }"),
+        ("a `deinit` on a type that holds no view", "struct D[T: Escapable & Discardable] { var it: T\n    deinit {} }"),
     ])
     func accepted(_ name: String, _ program: String) {
         let found = errors(program)

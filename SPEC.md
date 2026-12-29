@@ -217,7 +217,7 @@ Every view has a **bound**: the set of *sources* it depends on. A source is a pl
 | A view of static data (a `StrConst`'s `str()`, a span of an immutable `static`) | empty: it may go anywhere |
 | A copy, a move, a view field read, a pattern binding | the bound of the original |
 | `nil`, and any enum case without a payload | empty: there is nothing in it to point anywhere |
-| Any other initializer, tuple, array or enum case | every source of every view put into it; if no view was put in, it is **unattached**, tied to the scope that built it |
+| Any other initializer, tuple, array or enum case | every source of every view put into it; if no view was put in, it is **unattached**, tied to the scope that built it, except a case of an `enum` not declared `nonescaping`, which views nothing |
 | A raw mint (`Span.raw`, `MutSpan.raw`, §12.1) inside a `with` discharge | unattached, tied to that discharge block |
 | The result or thrown error of a call | given by the signature, below |
 
@@ -278,7 +278,7 @@ An allocator written this way holds a pointer, not a `MutSpan`: behind a `read` 
 - A view goes in a `static` only if it is static data, and is never captured by an escaping closure. No view is written to heap storage or through a pointer: that requires the stored type to be `Escapable`, so a container such as `Box[T, A]` that keeps its elements behind a pointer requires `T: Escapable`.
 
 - Any type that holds a `nonescaping` value (§5.8) is itself `nonescaping`.
-- A `nonescaping` type may not declare a `deinit`, so shortening its life to its last use is never observable. It may be `linear`, either declared `linear nonescaping` or because it holds both kinds (§5.8). A linear view lives until it is consumed, so its sources are held until then.
+- A `nonescaping` type may not declare a `deinit`, so shortening its life to its last use is never observable. Nor may any type that may hold a view, since a `deinit` could run after what it views is gone: a type parameter that such a type holds needs `: Escapable`. It may be `linear`, either declared `linear nonescaping` or because it holds both kinds (§5.8). A linear view lives until it is consumed, so its sources are held until then.
 - **A live view holds its sources.** While a view is live, no place in its bound can be moved, consumed or assigned. A view taken through a `read` borrow leaves the source readable; one taken through an `inout` borrow gives the view exclusive use of it (§5.3).
 - **Clean release of the source:** Once all `nonescaping` views derived from a binding `x` are no longer live (their scope ends or after their last use), `x` is unborrowed and may be mutated or consumed (`sink`).
 

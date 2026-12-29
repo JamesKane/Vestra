@@ -42,10 +42,25 @@ extension TypeChecker {
            !rules.conforms(selfType, to: symbols.discardableProtoSym, typeParamBounds: typeParamBounds) {
             diagnostics.error(.linearNotConsumed, "`\(owner)` holds a `linear` value, so it may not declare a `deinit` (§5.5)", at: span)
         }
+        // What it views may be gone by the time it runs (§5.4). One declared
+        // `nonescaping` is reported where it is declared.
+        if let selfType = currentSelfType, !declaredNonescaping(selfType),
+           !rules.conforms(selfType, to: symbols.escapableProtoSym, typeParamBounds: typeParamBounds) {
+            diagnostics.error(.typeMismatch, "`\(owner)` may hold a view, so it may not declare a `deinit`: what it views may be gone when it runs. A type parameter it holds needs `: Escapable` (§5.4)", at: span)
+        }
         let savedMode = currentReceiverMode
         currentReceiverMode = .inout
         checkBlockInFreshScope(body, expected: types.unitType)
         currentReceiverMode = savedMode
+    }
+
+    private func declaredNonescaping(_ type: TypeID) -> Bool {
+        guard case .nominal(let sym, _) = types[type] else { return false }
+        switch symbols[sym] {
+        case .struct(let s): return s.modifiers.contains(.nonescaping)
+        case .enum(let e): return e.modifiers.contains(.nonescaping)
+        default: return false
+        }
     }
 
     /// The name of a member; `@when` has already removed what it leaves out.

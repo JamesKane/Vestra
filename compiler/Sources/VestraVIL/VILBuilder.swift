@@ -970,10 +970,18 @@ private final class FnLowerCtx {
         guard fn.locals[dest.rawValue].isNonescaping else { return }
         if values.contains(where: { builder.isNonescapingType($0.type, typeParamBounds: typeParamBounds) }) {
             derive(dest, from: values, span: span)
-        } else {
+        } else if !isEnumThatMayNotView(fn.locals[dest.rawValue].type) {
             let scope = anchor("$unattached", depth: scopeDepth, span: span)
             emit(.loanBorrow(dest: dest, place: Place(root: scope), mode: .read, span: span))
         }
+    }
+
+    /// An enum not declared `nonescaping`: a case of it with no view in it
+    /// views nothing, whatever another case might hold (§5.4).
+    private func isEnumThatMayNotView(_ type: TypeID) -> Bool {
+        guard case .nominal(let sym, _) = builder.program.types[type],
+              case .enum(let e) = builder.program.symbols[sym] else { return false }
+        return !e.modifiers.contains(.nonescaping)
     }
 
     func lookupLocal(_ name: String) -> LocalID? {
