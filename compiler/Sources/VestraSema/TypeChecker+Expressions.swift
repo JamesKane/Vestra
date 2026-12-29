@@ -316,6 +316,12 @@ extension TypeChecker {
                     checkAssignable(from: thenTy, to: elseTy, at: thenBlock.span)
                     return elseTy
                 }
+                // What `cfg` leaves out may name what this target has not, and
+                // says nothing about the type (§10).
+                if thenTy == types.errorType || elseTy == types.errorType,
+                   let taken = tables.cfgChoices[currentFile]?[exprID] {
+                    return taken == 0 ? thenTy : elseTy
+                }
                 if thenTy == types.neverType { return elseTy }
                 if elseTy == types.neverType { return thenTy }
                 checkAssignable(from: elseTy, to: expected ?? thenTy, at: node.span)
@@ -329,6 +335,7 @@ extension TypeChecker {
             let isInout = currentAST.arena.inoutMatches.contains(exprID)
             if isInout { checkInoutScrutinee(scrut) }
             let only = decidedArms.removeValue(forKey: exprID)
+            var armTypes: [TypeID] = []
             for (index, arm) in arms.enumerated() where only == nil || only == index {
                 pushScope()
                 let savedInout = inInoutPattern
@@ -346,6 +353,7 @@ extension TypeChecker {
                 case .block(let b): armTy = checkBlock(b, expected: resultTy)
                 }
                 popScope()
+                armTypes.append(armTy)
                 if resultTy == nil && armTy != types.neverType && armTy != types.errorType {
                     resultTy = types.defaultLiteralType(armTy)
                 } else if let rt = resultTy, armTy != types.neverType {
@@ -353,6 +361,11 @@ extension TypeChecker {
                 }
             }
             checkMatchExhaustiveness(scrutineeType: scrutTy, arms: arms, at: node.span)
+            // Where no arm that says anything comes back, neither does the `match`.
+            if resultTy == nil && armTypes.contains(types.neverType)
+                && armTypes.allSatisfy({ $0 == types.neverType || $0 == types.errorType }) {
+                return types.neverType
+            }
             return resultTy ?? types.unitType
 
         case .statement(let stmt):
@@ -1194,11 +1207,13 @@ extension TypeChecker {
                 continue
             }
             let name = types.format(error, symbols: symbols)
+            // Who comes from Swift expects the `catch` to take it.
+            let note = verb.hasPrefix("`throw`") && doErrors != nil ? "; a `catch` takes what a `try` raises, not a `throw` (§9)" : ""
             diagnostics.error(
                 .typeMismatch,
-                declared.isEmpty
+                (declared.isEmpty
                     ? "\(verb) error `\(name)` in a function that does not declare `throws(...)`"
-                    : "\(verb) error `\(name)`, which `throws(\(types.format(currentThrowsType!, symbols: symbols)))` does not contain",
+                    : "\(verb) error `\(name)`, which `throws(\(types.format(currentThrowsType!, symbols: symbols)))` does not contain") + note,
                 at: span
             )
         }

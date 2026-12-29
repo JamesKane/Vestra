@@ -268,7 +268,7 @@ extension TypeChecker {
             if let prim = PrimitiveKind(rawValue: name) { return types.primitive(prim) }
             if let gpSym = genericScope[name] { return types.intern(.typeParam(gpSym)) }
             if let sym = symbols[currentModule].members[name] ?? symbols[symbols.coreModuleID].members[name] {
-                return types.intern(.nominal(sym, []))
+                return namedType(sym, [], at: node.span)
             }
             return types.errorType
         case .member(let base, let name):
@@ -276,7 +276,7 @@ extension TypeChecker {
                let modID = importedModule(modName, at: node.span),
                let sym = symbols[modID].members[name] {
                 checkVisibility(of: sym, name: name, at: node.span)
-                return types.intern(.nominal(sym, []))
+                return namedType(sym, [], at: node.span)
             }
             return types.errorType
         case .binary(.bitOr, let lhs, let rhs):
@@ -286,10 +286,34 @@ extension TypeChecker {
             return types.errorSet(members) ?? types.errorType
         case .bracketApply(let base, let args):
             // A generic type written with its arguments inside brackets.
+            if let sym = namedAlias(base), case .typeAlias(let alias) = symbols[sym] {
+                return expandAlias(sym, resolveBracketArgs(args, for: alias.genericParams), at: node.span)
+            }
             guard case .nominal(let sym, _) = types[resolveExprAsType(base)] else { return types.errorType }
             return types.intern(.nominal(sym, resolveBracketArgs(args, for: declaredParams(of: sym))))
         default:
             return types.errorType
         }
+    }
+
+    /// What `sym` stands for: a `typealias` is transparent wherever it is named (§6.1).
+    private func namedType(_ sym: SymbolID, _ arguments: [TypeArg], at span: SourceSpan) -> TypeID {
+        if case .typeAlias = symbols[sym] { return expandAlias(sym, arguments, at: span) }
+        return types.intern(.nominal(sym, arguments))
+    }
+
+    /// The `typealias` that `exprID` names, if it names one.
+    private func namedAlias(_ exprID: ExprID) -> SymbolID? {
+        let node = currentAST.arena[exprID]
+        var found: SymbolID? = nil
+        if case .ident(let name) = node.kind, genericScope[name] == nil {
+            found = symbols[currentModule].members[name]
+        } else if case .member(let base, let name) = node.kind, case .ident(let module) = currentAST.arena[base].kind,
+                  let id = importedModule(module, at: node.span) {
+            found = symbols[id].members[name]
+            if let found { checkVisibility(of: found, name: name, at: node.span) }
+        }
+        guard let found, case .typeAlias = symbols[found] else { return nil }
+        return found
     }
 }

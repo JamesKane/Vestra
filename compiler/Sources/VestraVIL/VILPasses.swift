@@ -1009,7 +1009,7 @@ public final class VILVerifier {
                     case .checkedCast(let span):
                         diagnostics.error(.noPanicViolation, "trapping `.to[T]()` is forbidden in `@nopanic` function `\(fn.name)`; use `.toWrapping[T]()` (§9.1)", at: span)
                     case .boundsCheck(let span):
-                        diagnostics.error(.noPanicViolation, "bounds-checked indexing is forbidden in `@nopanic` function `\(fn.name)`; use `.get(i)` (§9.1)", at: span)
+                        diagnostics.error(.noPanicViolation, "bounds-checked indexing is forbidden in `@nopanic` function `\(fn.name)`; read with `.get(i)`, write with `.withMutElement(at:)` (§9.1)", at: span)
                     case .forceUnwrap(let span):
                         diagnostics.error(.noPanicViolation, "force-unwrap `!` is forbidden in `@nopanic` function `\(fn.name)` (§9.1)", at: span)
                     case .tryForce(let span):

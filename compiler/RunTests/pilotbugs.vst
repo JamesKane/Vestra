@@ -1,0 +1,48 @@
+module pilotbugs
+
+// What the second blind kernel pilot hit (2026-12-29).
+// stdout: 0
+
+typealias Op = @extern("C") fn(Int32) using Extern -> Int32
+typealias Wide = UInt64
+typealias Pair[T] = [2]T
+
+// An endless loop as the value of a branch or an arm.
+func branch(_ x: Int) -> Int { if x > 0 { x } else { while true {} } }
+func arms(_ x: Int) -> Int {
+    let y: Int = match x {
+        case 0: { while true {} }
+        case _: x
+    }
+    y
+}
+func both(_ x: Int) -> Int {
+    if x > 0 {
+        x
+    } else {
+        match x {
+            case 0: { while true {} }
+            case _: { while true {} }
+        }
+    }
+}
+
+@extern("C") func abs(_ n: Int32) -> Int32
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func main() {
+    var failed = 0
+    if branch(3) != 3 || arms(4) != 4 || both(5) != 5 { failed = 2 }
+    let n: Wide = 300
+    if n.to[Wide]() != 300 || n.toWrapping[UInt8]() != 44 { failed = 3 }
+    let two: Pair[Int] = [1, 2]
+    if two[1] != 2 { failed = 4 }
+    let pointer = addr(abs).address
+    // Safety: the address is that of `abs`, whose type this is, and `putchar` takes any value.
+    with RawMemory, Extern {
+        let f = Ptr[UInt8].fromAddress(pointer).asFunction[Op]()
+        if f(-7) != 7 { failed = 5 }
+        _ = putchar((48 &+ failed).to[Int32]())
+        _ = putchar(10)
+    }
+}

@@ -774,6 +774,8 @@ extension TypeChecker {
             if reachable { reachable = completes(stmtID) }
         }
         popScope()
+        // A block that ends in an endless loop gives no `Unit`: it gives nothing.
+        if !reachable && lastTy == types.unitType { return types.neverType }
         return lastTy
     }
 
