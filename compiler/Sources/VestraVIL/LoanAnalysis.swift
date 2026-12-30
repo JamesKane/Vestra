@@ -828,7 +828,11 @@ struct LoanAnalysis {
                 continue
             }
             if !allowed && reporting && !diagnostics.diagnostics.contains(where: { $0.primarySpan == span }) {
-                diagnostics.error(.viewEscapes, "the result views something that `\(fn.name)`'s signature does not let it (§5.4)", at: span)
+                // A closure has no name of its own to say, and no `@bounded` to write.
+                let message = fn.name.contains(".$closure")
+                    ? "the closure returns a view of something that it may not: return an index or a copy (§5.4)"
+                    : "the result views something that `\(fn.name)`'s signature does not let it (§5.4)"
+                diagnostics.error(.viewEscapes, message, at: span)
             }
         }
     }

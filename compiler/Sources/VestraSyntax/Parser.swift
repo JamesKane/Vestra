@@ -2491,6 +2491,11 @@ public struct Parser {
 
         case .kwLet:
             advance()
+            // `_` alone is the pattern that binds nothing.
+            if current.kind == .ident && isContextual("_") {
+                diagnostics.error(.syntax, "`let _` names nothing: to bind nothing write `_` alone, or for any error `catch {`", at: start.merged(with: current.span))
+                return arena.addPattern(PatternNode(kind: .wildcard, span: start.merged(with: advance().span)))
+            }
             let (name, nameSpan) = expectIdent("expected identifier after `let` in pattern")
             return arena.addPattern(PatternNode(kind: .letBinding(name), span: start.merged(with: nameSpan)))
 

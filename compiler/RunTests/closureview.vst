@@ -1,0 +1,9 @@
+// error: the closure returns a view of something that it may not: return an index or a copy
+module closureview
+
+func first(_ get: nonescaping (Int) -> Span[UInt8]) -> Int { get(0).count }
+
+func main() {
+    let data = b"abc"
+    let _ = first({ _ => data.span() })
+}

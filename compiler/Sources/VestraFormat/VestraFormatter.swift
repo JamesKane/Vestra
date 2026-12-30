@@ -730,7 +730,8 @@ public enum VestraFormatter {
                 // Comma/colon outside `(`/`[` (e.g., `forbid A,\n    B` or `where A: X,\n    B: Y`)
                 return true
             }
-            if prev.kind.continuesLineAtEnd {
+            // A closure's `=>` ends its head: the brace indents the body.
+            if prev.kind.continuesLineAtEnd && prev.kind != .fatArrow {
                 return true
             }
         }

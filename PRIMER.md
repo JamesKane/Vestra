@@ -545,6 +545,8 @@ do {
 }
 ```
 
+To catch any error and ignore which it was, write `catch {` with no pattern.
+
 ### Recoverable Errors vs. Panics (`@nopanic`)
 
 Bugs like integer overflow, out-of-bounds indexing, or `opt!` trigger a **trap** (`panic`), which immediately stops the program (calling your `@panic_handler` on bare metal) without unwinding.
@@ -655,7 +657,17 @@ You can also pass compile-time constants as generic parameters (`struct Ring[T, 
 
 ### Closures
 
-Closures are written `{ params => body }`. How they capture outer variables is decided automatically by how they are used:
+Closures are written `{ params => body }`. A body of several lines goes below the `=>`, and its last line is the value:
+
+```vestra
+let order = pick(3, { a, b =>
+    let x = weights[a]
+    let y = weights[b]
+    if x != y { x > y } else { a < b }
+})
+```
+
+A closure can't return a view of what it captured; return an index, or a copy. How closures capture outer variables is decided automatically by how they are used:
 
 - **Non-escaping closures** (passed to a `nonescaping` parameter, like `forEach` or `withLock`): capture local variables by borrow — read-only if only read, `inout` if modified — with zero heap allocation:
   ```vestra
@@ -835,6 +847,7 @@ panic = "abort"
 - **Every source file is listed by name.** No wildcards, so nobody can slip a file into your module. Forget one, and the compiler tells you.
 - **A module's name starts with its package's name,** so every `import` shows where it leads.
 - **A build never runs code from a package.** There are no build scripts. If you generate source files, do it before you call `vestrac build`.
+- **To build it,** run `vestrac build --package . --release` in that folder, which leaves a program named after the image there. `vestrac run --package . -- args` builds and runs it.
 - **No version numbers for now.** A dependency is a folder, or comes with the compiler. A program contains exactly one build of each package.
 - **`main` is an ordinary function that you name here.** It takes nothing and returns nothing or an `Int32` exit status. A kernel gives an `entry` symbol instead.
 
@@ -857,7 +870,7 @@ func main() -> Int32 {
 ```
 
 - **An argument is bytes** (`Span[UInt8]`), because no system promises UTF-8. `Str.from(utf8:)` turns it into text, or tells you it isn't.
-- **You name it through the module,** `process.CommandLine`, as with anything you import.
+- **You name it through the module,** `process.CommandLine`, as with anything you import. To pass the arguments to a function, their type is `process.Arguments`.
 - **It exists on macOS, Linux and Windows.** A freestanding program has no arguments, and there `std.process` declares nothing.
 
 Files come from `std.fs`, on macOS and Linux:
@@ -919,6 +932,7 @@ func main() {
 - **`io.print` writes a `Str` and a newline,** and `io.write` writes bytes as they are. `printError` and `writeError` go to standard error.
 - **A line is built, then written.** There is no format string: `fmt.decimal`, `fmt.signed` and `fmt.hex` append to a `FixedText`.
 - **Nothing is buffered,** so each call writes to the system.
+- **`std.text`** works on bytes: `text.equal(a, b)`, `text.startsWith(line, prefix)`, `text.nextWord(line, from: i)` for the next word's two ends, and `text.decimal(word)`, which gives a `UInt?` and takes no sign.
 - **`std.mem`** fills a span and copies into one: `mem.fill(buffer.mutSpan(), repeating: 0)`, `mem.copyInto(buffer.mutSpan(), from: data)`.
 - **`std.endian`** reads and writes integers in a named byte order at any offset: `endian.readU32LE(data, at: 8)`.
 
@@ -947,6 +961,8 @@ func main() {
 }
 ```
 
+- **The rest of it:** `count()`, `capacity()`, `pop()` (a `T?`) and `clear()`. To shorten the type's name, write `typealias Numbers = vec.Vec[Int, heap.Heap]`, which also works to call `Numbers.make(...)`.
+- **There's no map or sort in the library yet,** and no way to append a whole span: write those yourself.
 - **The allocator is part of the type.** `heap.Heap` is the C library's memory, on macOS and Linux. Without an operating system you write your own `alloc.Allocator`.
 - **You reach elements through a view:** `span()`, or `mutSpan()` to change them. While a view lives, the compiler won't let you `push`.
 - **`push` panics when there is no memory.** Code that must carry on calls `reserve(n)` first, which says `false`.
