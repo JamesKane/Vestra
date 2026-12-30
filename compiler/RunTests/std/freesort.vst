@@ -1,0 +1,14 @@
+module freesort
+
+// `std.sort` needs no system.
+// target: aarch64-freestanding
+
+import std.sort
+import std.text
+
+@extern("C") @symbol("_start") public func start() -> Never {
+    var a: [8]UInt32 = [5, 3, 8, 1, 9, 2, 7, 4]
+    sort.ascending(a.mutSpan())
+    _ = text.compare(b"a".span(), b"b".span())
+    while true {}
+}

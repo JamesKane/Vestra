@@ -1,0 +1,64 @@
+// Ordering the elements of a span (docs/13-standard-library.md).
+module std.sort
+
+forbid Mmio, Asm, Extern
+
+/// Smallest first. Equal elements may change places.
+public func ascending[T: Ord & Escapable & Discardable](_ items: sink MutSpan[T]) {
+    by(items, { a, b => a < b })
+}
+
+/// In the order `before` gives: `before(a, b)` says that `a` goes first. Equal
+/// elements may change places. A heapsort: no more than a multiple of n log n
+/// comparisons, and a stack of a fixed size.
+public func by[T: Escapable & Discardable](
+    _ items: sink MutSpan[T], _ before: nonescaping (T, T) -> Bool
+) {
+    var all = items
+    let count = all.count
+    // A heap with the last of the order on top, built from the bottom.
+    var root = count / 2
+    while root > 0 {
+        root -= 1
+        sift(&all, from: root, to: count, before)
+    }
+    // The top goes to the end, which the heap then leaves.
+    var end = count
+    while end > 1 {
+        end -= 1
+        swap(&all, 0, end)
+        sift(&all, from: 0, to: end, before)
+    }
+}
+
+/// Exchanges two elements. Panics where there is no such element.
+public func swap[T: Escapable & Discardable](_ items: inout MutSpan[T], _ i: Int, _ j: Int) {
+    if i < 0 || j < 0 || i >= items.count || j >= items.count { panic("swap: no such element") }
+    if i == j { return }
+    // Safety: two different slots of a span that is held exclusively. Each
+    // value is taken out of one and put into the other, with nothing between
+    // that could stop.
+    with RawMemory {
+        let base = MutPtr[UInt8].fromAddress(items.baseAddress).cast[T]()
+        let first = base.offset(by: i).take()
+        let second = base.offset(by: j).take()
+        base.offset(by: i).initialize(second)
+        base.offset(by: j).initialize(first)
+    }
+}
+
+/// Moves `items[from]` down the heap below `end` until neither child goes
+/// after it.
+func sift[T: Escapable & Discardable](
+    _ items: inout MutSpan[T], from: Int, to end: Int, _ before: nonescaping (T, T) -> Bool
+) {
+    var at = from
+    // `at < end / 2` says that it has a child, and cannot overflow.
+    while at < end / 2 {
+        var child = 2 * at + 1
+        if child + 1 < end && before(items[child], items[child + 1]) { child += 1 }
+        if !before(items[at], items[child]) { return }
+        swap(&items, at, child)
+        at = child
+    }
+}

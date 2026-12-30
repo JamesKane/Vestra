@@ -16,6 +16,7 @@ targets = ["aarch64-macos", "aarch64-linux", "x86_64-windows", "aarch64-freestan
 "std.io" = ["io.vst"]
 "std.mem" = ["mem.vst"]
 "std.process" = ["process.vst"]
+"std.sort" = ["sort.vst"]
 "std.sync" = ["sync.vst"]
 "std.text" = ["text.vst"]
 "std.time" = ["time.vst"]

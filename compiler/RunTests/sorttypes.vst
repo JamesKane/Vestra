@@ -1,0 +1,21 @@
+// error: type `Token` does not conform to protocol `Discardable`
+// error: type `Unordered` does not conform to protocol `Ord`
+// error: `append` needs `Owned` to be `Trivial`
+module sorttypes
+
+import std.heap
+import std.sort
+import std.vec
+
+linear struct Token { var n: Int }
+struct Unordered { var n: Int }
+unique struct Owned { var n: Int }
+
+func linearElements(_ s: sink MutSpan[Token]) { sort.by(s, { a, b => a.n < b.n }) }
+func noOrder(_ s: sink MutSpan[Unordered]) { sort.ascending(s) }
+func ownedAppended(_ s: Span[Owned]) {
+    var v = vec.Vec[Owned, heap.Heap].make(heap.Heap.make())
+    v.append(s)
+}
+
+func main() {}

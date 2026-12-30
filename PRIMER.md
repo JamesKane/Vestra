@@ -932,7 +932,7 @@ func main() {
 - **`io.print` writes a `Str` and a newline,** and `io.write` writes bytes as they are. `printError` and `writeError` go to standard error.
 - **A line is built, then written.** There is no format string: `fmt.decimal`, `fmt.signed` and `fmt.hex` append to a `FixedText`.
 - **Nothing is buffered,** so each call writes to the system.
-- **`std.text`** works on bytes: `text.equal(a, b)`, `text.startsWith(line, prefix)`, `text.nextWord(line, from: i)` for the next word's two ends, and `text.decimal(word)`, which gives a `UInt?` and takes no sign.
+- **`std.text`** works on bytes: `text.equal(a, b)`, `text.startsWith(line, prefix)`, `text.compare(a, b)` for byte order (an `Ordering`), `text.nextWord(line, from: i)` for the next word's two ends, and `text.decimal(word)`, which gives a `UInt?` and takes no sign.
 - **`std.mem`** fills a span and copies into one: `mem.fill(buffer.mutSpan(), repeating: 0)`, `mem.copyInto(buffer.mutSpan(), from: data)`.
 - **`std.endian`** reads and writes integers in a named byte order at any offset: `endian.readU32LE(data, at: 8)`.
 
@@ -945,6 +945,7 @@ module squares
 
 import std.heap
 import std.io
+import std.sort
 import std.vec
 
 func total(_ values: Span[Int]) -> Int {
@@ -957,12 +958,14 @@ func main() {
     var squares = vec.Vec[Int, heap.Heap].make(heap.Heap.make())
     for i in 0..<10 { squares.push(i * i) }
     squares.mutSpan()[0] = 100
+    sort.ascending(squares.mutSpan())
     if total(squares.span()) == 385 { io.print("385") }
 }
 ```
 
 - **The rest of it:** `count()`, `capacity()`, `pop()` (a `T?`) and `clear()`. To shorten the type's name, write `typealias Numbers = vec.Vec[Int, heap.Heap]`, which also works to call `Numbers.make(...)`.
-- **There's no map or sort in the library yet,** and no way to append a whole span: write those yourself.
+- **Appending and sorting:** `v.append(span)` pushes all of a span of plain values. `sort.ascending(v.mutSpan())` puts them smallest first, and `sort.by(v.mutSpan(), { a, b => a > b })` in the order you say. The sort isn't stable, and `sort.swap(&s, i, j)` exchanges two elements.
+- **There's no map in the library yet:** write that yourself.
 - **The allocator is part of the type.** `heap.Heap` is the C library's memory, on macOS and Linux. Without an operating system you write your own `alloc.Allocator`.
 - **You reach elements through a view:** `span()`, or `mutSpan()` to change them. While a view lives, the compiler won't let you `push`.
 - **`push` panics when there is no memory.** Code that must carry on calls `reserve(n)` first, which says `false`.
