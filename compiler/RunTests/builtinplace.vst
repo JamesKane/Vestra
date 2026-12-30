@@ -47,6 +47,31 @@ func twice(_ n: Int) -> Two {
 
 func sum(_ p: Part) -> Int { p.a + p.b + p.c }
 
+// A `return` inside a part starts another result while the first is half built.
+func failingEarly(_ n: Int) -> Two {
+    Two(x: part(1), y: do { return Two(x: part(8), y: try failing(n)) } catch { part(3) })
+}
+func broken(_ n: Int) -> Two {
+    Two(x: part(1), y: if n >= 0 {
+        var i = 0
+        while i < 2 {
+            return Two(x: part(8), y: if i == n { break } else { part(9) })
+        }
+        part(3)
+    } else { part(4) })
+}
+func restarted() -> Int {
+    let thrown = failingEarly(5)
+    if thrown.x.a != 1 || thrown.y.a != 3 { return 12 }
+    let not = failingEarly(0)
+    if not.x.a != 8 || not.y.a != 0 { return 13 }
+    let left = broken(0)
+    if left.x.a != 1 || left.y.a != 3 { return 14 }
+    let kept = broken(5)
+    if kept.x.a != 8 || kept.y.a != 9 { return 15 }
+    0
+}
+
 func built() -> Int {
     var n = 0
     let w = whole(&n)
@@ -102,5 +127,6 @@ func main() -> Int32 {
     if failed == 0 { failed = arrays() }
     if failed == 0 { failed = optionals() }
     if failed == 0 { failed = loops() }
+    if failed == 0 { failed = restarted() }
     failed.to[Int32]()
 }

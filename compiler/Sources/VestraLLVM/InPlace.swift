@@ -50,11 +50,10 @@ extension CodeGenerator {
             for next in block.terminator.successors { predecessors[next].append(b) }
         }
 
-        /// Whether any of `locals` is named on a way from `from` to `to`.
-        func isNamed(_ locals: Set<LocalID>, from: (block: Int, index: Int), to: (block: Int, index: Int)) -> Bool {
-            func holds(_ block: Int, _ range: Range<Int>) -> Bool {
-                range.contains { !named[block][$0].isDisjoint(with: locals) }
-            }
+        /// Whether `holds` is so of any statements on a way from `from` to `to`.
+        func isBetween(
+            _ from: (block: Int, index: Int), _ to: (block: Int, index: Int), _ holds: (Int, Range<Int>) -> Bool
+        ) -> Bool {
             if from.block == to.block && from.index < to.index { return holds(from.block, (from.index + 1)..<to.index) }
             func reached(_ start: [Int], _ next: (Int) -> [Int]) -> Set<Int> {
                 var found: Set<Int> = [], work = start
@@ -98,17 +97,33 @@ extension CodeGenerator {
 
         // What `t` goes into may go further. None of those is named while `t`
         // is already there, by what makes it included.
+        var spots: [LocalID: (root: LocalID, bytes: Range<Int>)] = [:]
+        var chains: [LocalID: Set<LocalID>] = [:]
+        search: for t in found.keys {
+            var one = t, offset = 0, chain: Set<LocalID> = []
+            while let next = found[one] {
+                offset += next.offset
+                one = next.parent
+                guard one != t, chain.insert(one).inserted else { continue search }
+            }
+            guard case .value(let type) = f.locals[t].type else { continue }
+            spots[t] = (one, offset..<(offset + properties.size(type)))
+            chains[t] = chain
+        }
         return found.filter { t, _ in
-            let made = definitions[t]!
-            var seen: Set<LocalID> = [t], chain: Set<LocalID> = []
-            var one = t
-            while let next = found[one]?.parent {
-                guard seen.insert(next).inserted else { return false }
-                chain.insert(next)
-                one = next
+            guard let spot = spots[t], let chain = chains[t] else { return false }
+            let made = definitions[t]!, used = uses[t]!
+            // Local 0 is written on more than one way out, and one may start
+            // while another is half built: `return` inside a part. What makes
+            // the second writes the same bytes without naming local 0.
+            let others = spots.compactMap { u, other in
+                u != t && other.root == spot.root && other.bytes.overlaps(spot.bytes) ? definitions[u] : nil
             }
             return named[made.block][made.index].isDisjoint(with: chain)
-                && !isNamed(chain, from: made, to: uses[t]!)
+                && !isBetween(made, used) { block, range in
+                    range.contains { !named[block][$0].isDisjoint(with: chain) }
+                        || others.contains { $0.block == block && range.contains($0.index) }
+                }
         }
     }
 
