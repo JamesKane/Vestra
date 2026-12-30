@@ -184,7 +184,32 @@ extension TypeChecker {
 
     /// Whether `src` is `dst` as it is stored, with no conversion. A literal has
     /// yet to take its type, so it is that of any type it can take.
+    /// `src` with its own brands named as `dst` names its: each written
+    /// `[Brand]` is a symbol of its own, and two signatures that differ in
+    /// those alone are the same (§7.4).
+    private func brandedAs(_ dst: TypeID, _ src: TypeID) -> TypeID {
+        guard case .function(let traits, let noPanic, let nonescaping, let own, let params, let row, let thrown, let result) = types[src],
+              case .function(_, _, _, let theirs, let otherParams, _, _, let otherResult) = types[dst],
+              !own.isEmpty, own.count == theirs.count else { return src }
+        let mine = collectBrandSymbols(in: params.map(\.type) + [result])
+        let wanted = collectBrandSymbols(in: otherParams.map(\.type) + [otherResult])
+        var renamed: [SymbolID: TypeArg] = [:]
+        for (ownName, theirName) in zip(own, theirs) {
+            guard let to = wanted.first(where: { symbols.name(of: $0) == theirName }) else { continue }
+            for from in mine where symbols.name(of: from) == ownName && from != to {
+                renamed[from] = .type(types.intern(.typeParam(to)))
+            }
+        }
+        if renamed.isEmpty { return src }
+        return types.function(
+            traits: traits, isNoPanic: noPanic, isNonescaping: nonescaping, brands: theirs,
+            params: params.map { FnParamType(mode: $0.mode, type: rules.substitute($0.type, with: renamed)) },
+            capabilities: row.map { CapEntry(cap: rules.substitute($0.cap, with: renamed), isInout: $0.isInout) },
+            throwsType: thrown.map { rules.substitute($0, with: renamed) }, returnType: rules.substitute(result, with: renamed))
+    }
+
     func isSameType(_ src: TypeID, _ dst: TypeID) -> Bool {
+        let src = brandedAs(dst, src)
         if src == dst || src == types.errorType || dst == types.errorType || src == types.neverType {
             return true
         }
@@ -231,6 +256,7 @@ extension TypeChecker {
     }
 
     func isAssignable(from src: TypeID, to dst: TypeID) -> Bool {
+        let src = brandedAs(dst, src)
         if src == dst || src == types.errorType || dst == types.errorType || src == types.neverType {
             return true
         }
