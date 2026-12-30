@@ -1,0 +1,33 @@
+module freemap
+
+// `std.map` needs no system: an allocator of the program's own.
+// target: aarch64-freestanding
+
+import std.alloc
+import std.map
+
+@noinit @repr(align(16)) static POOL: [8192]UInt8
+static NEXT: Atomic[Int] = Atomic(0)
+
+struct Bump {}
+extension Bump: alloc.Allocator {
+    func allocate(size: Int, alignment: Int) -> alloc.Block? {
+        if alignment > 16 || size > 8192 { return nil }
+        let at = NEXT.fetchAdd((size + 15) & ~15)
+        if at + size > 8192 { return nil }
+        // Safety: `NEXT` hands out each byte of the pool once.
+        with RawMemory {
+            return alloc.Block.over(addr(POOL).cast[UInt8]().offset(by: at), size: size)
+        }
+    }
+    func release(_ block: sink alloc.Block, alignment: Int) using RawMemory {}
+}
+
+@extern("C") @symbol("_start") public func start() -> Never {
+    var m = map.Map[UInt32, UInt32, Bump].make(Bump(), seed: 0)
+    m.set(1, 2)
+    m.remove(at: 0)
+    var names = map.BytesMap[UInt32, Bump].make(Bump(), seed: 0)
+    names.set(b"init".span(), 1)
+    while true {}
+}

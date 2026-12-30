@@ -1,0 +1,12 @@
+module maptrap
+
+// trap: std/map.vst:231
+
+import std.heap
+import std.map
+
+func main() {
+    var m = map.Map[Int, Int, heap.Heap].make(heap.Heap.make(), seed: 0)
+    m.set(1, 2)
+    m.remove(at: 1)
+}

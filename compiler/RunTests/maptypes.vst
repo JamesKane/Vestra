@@ -1,0 +1,13 @@
+// error: does not conform to protocol `Escapable`
+// error: does not conform to protocol `Discardable`
+module maptypes
+
+import std.heap
+import std.map
+
+linear struct Token { var n: Int }
+
+func viewKeys() { let _ = map.Map[Span[UInt8], Int, heap.Heap].make(heap.Heap.make(), seed: 0) }
+func linearValues() { let _ = map.BytesMap[Token, heap.Heap].make(heap.Heap.make(), seed: 0) }
+
+func main() {}

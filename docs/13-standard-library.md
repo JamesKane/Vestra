@@ -428,6 +428,87 @@ design. The questions:
 Also left out: `min` and `max` (one line each), option parsing, and a stable
 sort.
 
+## `std.map`
+
+**Added** on 2026-12-29, with no change to the language. The application pilot
+had written a hash map from byte keys in 80 lines. In a copy of that program,
+`BytesMap` in its place passed every check at the same speed.
+
+A container cannot hold a view, so `Span[UInt8]` and `Str` cannot be keys, and
+`std` has no owned string. So there are two maps: `Map[K, V]`, and `BytesMap[V]`,
+which copies byte keys into itself. An owned string with lookup by another type
+may later make one map of them.
+
+### The calls
+
+```vestra
+public unique struct Map[K: Hash & Escapable & Discardable,
+                         V: Escapable & Discardable, A: Allocator & Trivial] {
+    public static func make(_ allocator: A, seed: UInt64) -> Map[K, V, A]
+    public func count() -> Int
+    public func find(_ key: K) -> Int?
+    /// By a view of a key: `hash` is what `hasher()` gives for it.
+    public func findWhere(hash: UInt64, _ same: nonescaping (K) -> Bool) -> Int?
+    public func hasher() -> SipHasher
+    /// Puts, or replaces the value that was there, keeping its key.
+    @discardable public inout func set(_ key: sink K, _ value: sink V) -> Int
+    /// The entry's number, putting `value` where there was none.
+    public inout func index(of key: sink K, orPut value: sink V) -> Int
+    @discardable public inout func remove(at index: Int) -> (K, V)
+    public inout func clear()
+    @bounded(by: self) public func keys() -> Span[K]
+    @bounded(by: self) public func values() -> Span[V]
+    @bounded(by: self) public inout func mutValues() -> MutSpan[V]
+    /// The keys and the values at once.
+    @bounded(by: self) public inout func parts() -> (Span[K], MutSpan[V])
+}
+```
+
+`BytesMap[V, A]` has the same calls with `Span[UInt8]` for the key, `key(at:)`
+in place of `keys()`, and `entry(at:)`, one entry's key with its value to change,
+in place of `parts()`. It has no `findWhere`, and no `remove` yet. Both are safe
+code over one private table of hashes and entry numbers, which never sees a key.
+
+Counting, then, is
+`let i = counts.index(of: path, orPut: 0); counts.mutValues()[i] += 1`. It takes
+two statements: the compiler refuses the two calls in one. Where the key is there
+already, the key and value passed are destroyed.
+
+- **Entries are numbered,** from 0, in the order they were put. There are no
+  references, so a number is how a caller comes back to an entry, and `values()`
+  and `mutValues()` are how it reaches what is there. Iteration is the same on
+  every run, whatever the seed.
+- **`remove` moves the last entry into the gap.** A number kept for the last
+  entry then names another, and the order is no longer that of insertion. Only
+  `remove` and `clear` change numbers.
+- **`parts()` is needed** because `keys()` holds the whole map: without it, no
+  program could change a value while it reads a key.
+- **A key that owns memory** has to be made for `index(of:orPut:)` even when it
+  is there. `findWhere` looks first without making one.
+- **The allocator is `Trivial`,** since a map holds three or four vectors.
+  `heap.Heap` is. An allocator with state of its own reaches it through a handle.
+- **Out of memory panics,** as `Vec.push` does. A `reserve` that reports it can
+  follow.
+
+### Hashing
+
+The keys of a program that reads other people's input can be chosen to collide,
+which makes a map take time that grows with the square of the number of keys.
+FNV-1a is small and fast and does not resist this, seeded or not. SipHash-1-3
+with a secret seed does, and is proposed as the only hasher. It must give one
+result however its input is divided among calls of `write` (`SPEC.md` §7.3). The
+seed has no default, so that a program which takes `seed: 0` says so. `std` has
+no source of randomness; one over the system's would be a proposal of its own.
+
+The hasher is public, as `map.SipHasher`. A review measured a trial of it at
+about 2.6 ns for an `Int` key and 13 ns for a 27-byte one in a release build.
+
+**Tests.** In `compiler/RunTests/`: `std/mapping.vst` (the hash against a
+reference that agrees with CPython's, however the input is cut; random puts,
+lookups and removals against two lists; struct and `StrConst` keys; `BytesMap`
+through its growth), `std/freemap.vst` (without a system), `std/maptrap.vst`, and
+`maptypes.vst` and `mapviews.vst` for what is refused.
+
 ## Left for later
 
 | Item | Why it waits |

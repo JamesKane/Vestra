@@ -1,0 +1,352 @@
+// Hash maps (docs/13-standard-library.md).
+module std.map
+
+forbid RawMemory, Mmio, Asm, Extern
+
+import std.alloc
+import std.sort
+import std.vec
+
+/// SipHash-1-3 of the bytes written to it, however they are divided among the
+/// calls. The key is `seed` and zero.
+public struct SipHasher {
+    private var v0: UInt64
+    private var v1: UInt64
+    private var v2: UInt64
+    private var v3: UInt64
+    /// The bytes not yet made into a word, the first lowest.
+    private var tail: UInt64
+    private var length: Int
+
+    public static func make(seed: UInt64) -> SipHasher {
+        SipHasher(
+            v0: seed ^ 0x736f_6d65_7073_6575, v1: 0x646f_7261_6e64_6f6d,
+            v2: seed ^ 0x6c79_6765_6e65_7261, v3: 0x7465_6462_7974_6573,
+            tail: 0, length: 0)
+    }
+
+    private inout func round() {
+        self.v0 = self.v0 &+ self.v1
+        self.v1 = turned(self.v1, 13) ^ self.v0
+        self.v0 = turned(self.v0, 32)
+        self.v2 = self.v2 &+ self.v3
+        self.v3 = turned(self.v3, 16) ^ self.v2
+        self.v0 = self.v0 &+ self.v3
+        self.v3 = turned(self.v3, 21) ^ self.v0
+        self.v2 = self.v2 &+ self.v1
+        self.v1 = turned(self.v1, 17) ^ self.v2
+        self.v2 = turned(self.v2, 32)
+    }
+
+    private inout func mix(_ word: UInt64) {
+        self.v3 ^= word
+        self.round()
+        self.v0 ^= word
+    }
+}
+
+extension SipHasher: Hasher {
+    public inout func write(_ bytes: Span[UInt8]) {
+        for byte in bytes {
+            self.tail |= byte.to[UInt64]().shiftedWrapping(left: (self.length & 7) * 8)
+            self.length &+= 1
+            if self.length & 7 == 0 {
+                self.mix(self.tail)
+                self.tail = 0
+            }
+        }
+    }
+
+    public func finish() -> UInt64 {
+        var last = self
+        last.mix(last.tail | last.length.toWrapping[UInt64]().shiftedWrapping(left: 56))
+        last.v2 ^= 0xff
+        last.round()
+        last.round()
+        last.round()
+        last.v0 ^ last.v1 ^ last.v2 ^ last.v3
+    }
+}
+
+func turned(_ x: UInt64, _ n: Int) -> UInt64 {
+    x.shiftedWrapping(left: n) | x.shiftedWrapping(right: 64 - n)
+}
+
+/// Where the entry of each hash is, by number. It never sees a key.
+unique struct Index[A: alloc.Allocator & Trivial] {
+    /// The hash of each entry.
+    private var hashes: vec.Vec[UInt64, A]
+    /// One more than an entry's number, or 0. None, or a power of two of them,
+    /// and at most half in use.
+    private var slots: vec.Vec[Int, A]
+
+    static func make(_ allocator: A) -> Index[A] {
+        Index[A](
+            hashes: vec.Vec[UInt64, A].make(copy allocator), slots: vec.Vec[Int, A].make(copy allocator))
+    }
+
+    func count() -> Int { self.hashes.count() }
+
+    private func home(_ hash: UInt64) -> Int {
+        (hash & (self.slots.count() - 1).toWrapping[UInt64]()).toWrapping[Int]()
+    }
+
+    private func next(_ at: Int) -> Int { (at &+ 1) & (self.slots.count() - 1) }
+
+    func find(_ hash: UInt64, _ same: nonescaping (Int) -> Bool) -> Int? {
+        if self.slots.count() == 0 { return nil }
+        var at = self.home(hash)
+        while true {
+            let held = self.slots.span()[at]
+            if held == 0 { return nil }
+            if self.hashes.span()[held - 1] == hash && same(held - 1) { return held - 1 }
+            at = self.next(at)
+        }
+    }
+
+    private inout func place(_ entry: Int) {
+        var at = self.home(self.hashes.span()[entry])
+        while self.slots.span()[at] != 0 { at = self.next(at) }
+        self.slots.mutSpan()[at] = entry + 1
+    }
+
+    /// The slot that holds `entry`, which one does.
+    private func slot(of entry: Int) -> Int {
+        var at = self.home(self.hashes.span()[entry])
+        while self.slots.span()[at] != entry + 1 { at = self.next(at) }
+        at
+    }
+
+    /// A new entry under `hash`, whose key is not there. Gives its number.
+    inout func add(_ hash: UInt64) -> Int {
+        let entry = self.hashes.count()
+        self.hashes.push(hash)
+        if (entry + 1) * 2 > self.slots.count() {
+            let size = if self.slots.count() == 0 { 8 } else { self.slots.count() * 2 }
+            self.slots.clear()
+            for _ in 0..<size { self.slots.push(0) }
+            for i in 0..<entry { self.place(i) }
+        }
+        self.place(entry)
+        entry
+    }
+
+    /// Forgets `entry`; the last takes its number.
+    inout func remove(_ entry: Int) {
+        // Close the gap, so that no search stops short of what lies past it.
+        var gap = self.slot(of: entry)
+        var at = gap
+        while true {
+            at = self.next(at)
+            let held = self.slots.span()[at]
+            if held == 0 { break }
+            let mask = self.slots.count() - 1
+            let home = self.home(self.hashes.span()[held - 1])
+            // It may move back where the gap is no earlier than its home.
+            if ((at - home) & mask) >= ((at - gap) & mask) {
+                self.slots.mutSpan()[gap] = held
+                gap = at
+            }
+        }
+        self.slots.mutSpan()[gap] = 0
+        let last = self.hashes.count() - 1
+        if entry != last {
+            let at = self.slot(of: last)
+            self.slots.mutSpan()[at] = entry + 1
+            let hash = self.hashes.span()[last]
+            self.hashes.mutSpan()[entry] = hash
+        }
+        _ = self.hashes.pop()
+    }
+
+    inout func clear() {
+        self.hashes.clear()
+        self.slots.clear()
+    }
+}
+
+/// Values by key. Entries are numbered from 0, in the order they were put until
+/// one is removed.
+public unique struct Map[
+    K: Hash & Escapable & Discardable, V: Escapable & Discardable, A: alloc.Allocator & Trivial
+] {
+    private var names: vec.Vec[K, A]
+    private var held: vec.Vec[V, A]
+    private var table: Index[A]
+    private let seed: UInt64
+
+    public static func make(_ allocator: A, seed: UInt64) -> Map[K, V, A] {
+        Map[K, V, A](
+            names: vec.Vec[K, A].make(copy allocator), held: vec.Vec[V, A].make(copy allocator),
+            table: Index[A].make(allocator), seed: seed)
+    }
+
+    public func count() -> Int { self.table.count() }
+
+    /// What `findWhere` is given the hash of.
+    public func hasher() -> SipHasher { SipHasher.make(seed: self.seed) }
+
+    private func hashOf(_ key: K) -> UInt64 {
+        var hasher = self.hasher()
+        key.hash(into: &hasher)
+        hasher.finish()
+    }
+
+    public func find(_ key: K) -> Int? {
+        self.table.find(self.hashOf(key), { i => self.names.span()[i] == key })
+    }
+
+    /// The entry whose key `same` accepts, among those whose key has `hash`.
+    public func findWhere(hash: UInt64, _ same: nonescaping (K) -> Bool) -> Int? {
+        self.table.find(hash, { i => same(self.names.span()[i]) })
+    }
+
+    private inout func add(_ hash: UInt64, _ key: sink K, _ value: sink V) -> Int {
+        self.names.push(key)
+        self.held.push(value)
+        self.table.add(hash)
+    }
+
+    /// Puts, or replaces the value that was there, keeping its key.
+    @discardable
+    public inout func set(_ key: sink K, _ value: sink V) -> Int {
+        let hash = self.hashOf(key)
+        if let i = self.table.find(hash, { i => self.names.span()[i] == key }) {
+            self.held.mutSpan()[i] = value
+            return i
+        }
+        self.add(hash, key, value)
+    }
+
+    /// The entry's number, putting `value` where there was none.
+    public inout func index(of key: sink K, orPut value: sink V) -> Int {
+        let hash = self.hashOf(key)
+        if let i = self.table.find(hash, { i => self.names.span()[i] == key }) { return i }
+        self.add(hash, key, value)
+    }
+
+    /// Takes an entry out; the last takes its number.
+    @discardable
+    public inout func remove(at index: Int) -> (K, V) {
+        if index < 0 || index >= self.count() { panic("map: no such entry") }
+        let last = self.count() - 1
+        var names = self.names.mutSpan()
+        sort.swap(&names, index, last)
+        var held = self.held.mutSpan()
+        sort.swap(&held, index, last)
+        self.table.remove(index)
+        (self.names.pop()!, self.held.pop()!)
+    }
+
+    public inout func clear() {
+        self.table.clear()
+        self.names.clear()
+        self.held.clear()
+    }
+
+    @bounded(by: self)
+    public func keys() -> Span[K] { self.names.span() }
+
+    @bounded(by: self)
+    public func values() -> Span[V] { self.held.span() }
+
+    @bounded(by: self)
+    public inout func mutValues() -> MutSpan[V] { self.held.mutSpan() }
+
+    /// The keys and the values at once.
+    @bounded(by: self)
+    public inout func parts() -> (Span[K], MutSpan[V]) { (self.names.span(), self.held.mutSpan()) }
+}
+
+struct Extent {
+    let start: Int
+    let length: Int
+}
+
+/// Values by a key that is any bytes, which the map copies into itself.
+public unique struct BytesMap[V: Escapable & Discardable, A: alloc.Allocator & Trivial] {
+    private var bytes: vec.Vec[UInt8, A]
+    private var extents: vec.Vec[Extent, A]
+    private var held: vec.Vec[V, A]
+    private var table: Index[A]
+    private let seed: UInt64
+
+    public static func make(_ allocator: A, seed: UInt64) -> BytesMap[V, A] {
+        BytesMap[V, A](
+            bytes: vec.Vec[UInt8, A].make(copy allocator), extents: vec.Vec[Extent, A].make(copy allocator),
+            held: vec.Vec[V, A].make(copy allocator), table: Index[A].make(allocator), seed: seed)
+    }
+
+    public func count() -> Int { self.table.count() }
+
+    @bounded(by: self)
+    public func key(at index: Int) -> Span[UInt8] {
+        let extent = self.extents.span()[index]
+        self.bytes.span().slice(from: extent.start, to: extent.start + extent.length)!
+    }
+
+    private func hashOf(_ key: Span[UInt8]) -> UInt64 {
+        var hasher = SipHasher.make(seed: self.seed)
+        hasher.write(key)
+        hasher.finish()
+    }
+
+    private func isKey(_ index: Int, _ key: Span[UInt8]) -> Bool {
+        let held = self.key(at: index)
+        if held.count != key.count { return false }
+        for i in 0..<key.count {
+            if held[i] != key[i] { return false }
+        }
+        true
+    }
+
+    public func find(_ key: Span[UInt8]) -> Int? {
+        self.table.find(self.hashOf(key), { i => self.isKey(i, key) })
+    }
+
+    private inout func add(_ hash: UInt64, _ key: Span[UInt8], _ value: sink V) -> Int {
+        self.extents.push(Extent(start: self.bytes.count(), length: key.count))
+        self.bytes.append(key)
+        self.held.push(value)
+        self.table.add(hash)
+    }
+
+    /// Puts, or replaces the value that was there.
+    @discardable
+    public inout func set(_ key: Span[UInt8], _ value: sink V) -> Int {
+        let hash = self.hashOf(key)
+        if let i = self.table.find(hash, { i => self.isKey(i, key) }) {
+            self.held.mutSpan()[i] = value
+            return i
+        }
+        self.add(hash, key, value)
+    }
+
+    /// The entry's number, putting `value` where there was none.
+    public inout func index(of key: Span[UInt8], orPut value: sink V) -> Int {
+        let hash = self.hashOf(key)
+        if let i = self.table.find(hash, { i => self.isKey(i, key) }) { return i }
+        self.add(hash, key, value)
+    }
+
+    public inout func clear() {
+        self.table.clear()
+        self.extents.clear()
+        self.bytes.clear()
+        self.held.clear()
+    }
+
+    @bounded(by: self)
+    public func values() -> Span[V] { self.held.span() }
+
+    @bounded(by: self)
+    public inout func mutValues() -> MutSpan[V] { self.held.mutSpan() }
+
+    /// One entry's key, and its value to change, as a span of that one.
+    @bounded(by: self)
+    public inout func entry(at index: Int) -> (Span[UInt8], MutSpan[V]) {
+        let extent = self.extents.span()[index]
+        (self.bytes.span().slice(from: extent.start, to: extent.start + extent.length)!,
+         self.held.mutSpan().slice(from: index, to: index + 1)!)
+    }
+}

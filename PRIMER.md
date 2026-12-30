@@ -2,7 +2,7 @@
 
 *A plain-English guide to Vestra for programmers coming from C, C++, Go, Swift, or Rust. No type-theory jargon — just what the language does, why it works that way, and how to read and write it.*
 
-> **Note on status:** The authoritative rules live in [SPEC.md](SPEC.md). The compiler, `vestrac` in `compiler/`, checks and builds programs for macOS (`aarch64` and `x86_64`), for bare-metal `aarch64` and `riscv64`, and UEFI applications; Linux programs link, but none has been run. What it does not build yet is listed in [docs/09-backend.md](docs/09-backend.md) §9.12, chiefly dynamic libraries. Its standard library is small so far (synchronization, text and number formatting, spans and byte order, arguments, files, output, a clock and a growable array, in [`std/`](std/)): where this primer names `Box`, `String` or `Mutex`, it means code a library would hold. A package that uses it says `std = { toolchain = true }` under `[dependencies]`; a single file just imports the module ([docs/13-standard-library.md](docs/13-standard-library.md)).
+> **Note on status:** The authoritative rules live in [SPEC.md](SPEC.md). The compiler, `vestrac` in `compiler/`, checks and builds programs for macOS (`aarch64` and `x86_64`), for bare-metal `aarch64` and `riscv64`, and UEFI applications; Linux programs link, but none has been run. What it does not build yet is listed in [docs/09-backend.md](docs/09-backend.md) §9.12, chiefly dynamic libraries. Its standard library is small so far (synchronization, text and number formatting, spans and byte order, arguments, files, output, a clock, a growable array, sorting and maps, in [`std/`](std/)): where this primer names `Box`, `String` or `Mutex`, it means code a library would hold. A package that uses it says `std = { toolchain = true }` under `[dependencies]`; a single file just imports the module ([docs/13-standard-library.md](docs/13-standard-library.md)).
 
 To try it:
 
@@ -965,12 +965,38 @@ func main() {
 
 - **The rest of it:** `count()`, `capacity()`, `pop()` (a `T?`) and `clear()`. To shorten the type's name, write `typealias Numbers = vec.Vec[Int, heap.Heap]`, which also works to call `Numbers.make(...)`.
 - **Appending and sorting:** `v.append(span)` pushes all of a span of plain values. `sort.ascending(v.mutSpan())` puts them smallest first, and `sort.by(v.mutSpan(), { a, b => a > b })` in the order you say. The sort isn't stable, and `sort.swap(&s, i, j)` exchanges two elements.
-- **There's no map in the library yet:** write that yourself.
+- **For a map,** see below.
 - **The allocator is part of the type.** `heap.Heap` is the C library's memory, on macOS and Linux. Without an operating system you write your own `alloc.Allocator`.
 - **You reach elements through a view:** `span()`, or `mutSpan()` to change them. While a view lives, the compiler won't let you `push`.
 - **`push` panics when there is no memory.** Code that must carry on calls `reserve(n)` first, which says `false`.
 - **Elements are destroyed with the array.** They can't be views or `linear` values.
 - **Writing an allocator takes `RawMemory`:** making an `alloc.Block` says the memory is yours to give, and `release` says it came from you.
+
+### Maps
+
+```vestra
+module words
+
+import std.heap
+import std.io
+import std.map
+
+func main() {
+    var counts = map.BytesMap[Int, heap.Heap].make(heap.Heap.make(), seed: 0)
+    let text: [3]StrConst = ["tea", "milk", "tea"]
+    for word in text {
+        let i = counts.index(of: word.bytes(), orPut: 0)
+        counts.mutValues()[i] += 1
+    }
+    if counts.values()[counts.find(b"tea".span())!] == 2 { io.print("2") }
+}
+```
+
+- **Two maps.** `map.BytesMap[V, A]` is keyed by bytes, which it copies into itself; use it for text. `map.Map[K, V, A]` is keyed by any `Hash` type it can own, such as a number or a small struct.
+- **Entries are numbered,** in the order they were put. `find` and `index(of:orPut:)` give you the number, and `values()` or `mutValues()` reach the value.
+- **It takes two statements to count:** the compiler won't let `index(of:orPut:)` run inside `mutValues()[...]`.
+- **The other calls:** `set(key, value)`, `count()`, `clear()`, `key(at:)` on a `BytesMap`, and `keys()` and `remove(at:)` on a `Map`. To change a value while reading its key, use `parts()`, or `entry(at:)` on a `BytesMap`. Removing moves the last entry into the gap, so its number changes.
+- **The seed guards against chosen keys.** `0` is fine for input you trust; otherwise pass a secret number.
 
 Environment variables are not in the standard library yet; call C for those (`Extern`).
 
