@@ -1,0 +1,67 @@
+// stdout: 0 wrong
+module leavingbranch
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+// An `if` one branch of which does not come back still converts the other's
+// value to what is wanted: a `T` where a `T?` is.
+enum E { case bad }
+
+func returns(_ c: Bool) -> Int? {
+    let x: Int? = if c { 5 } else { return nil }
+    x
+}
+func throwing(_ c: Bool) throws(E) -> Int {
+    let x: Int? = if c { 6 } else { throw E.bad }
+    x ?? 0
+}
+func twice(_ c: Bool) -> Int {
+    let x: Int?? = if c { 7 } else { panic("no") }
+    if let inner = x { inner ?? 0 } else { 0 }
+}
+func given() -> Int? { 8 }
+
+func thrown() -> Bool {
+    if (try? throwing(true)) == nil { return false }
+    (try? throwing(false)) == nil
+}
+func first(_ c: Bool) -> Int {
+    let x: Int? = if c { 5 } else { panic("no") }
+    x ?? 0
+}
+func second(_ c: Bool) -> Int {
+    let x: Int? = if !c { panic("no") } else { 6 }
+    x ?? 0
+}
+func nested(_ c: Bool) -> Int {
+    let x: Int? = if c { if c { 7 } else { panic("a") } } else { panic("b") }
+    x ?? 0
+}
+func assigned() -> Int {
+    var held: Int? = nil
+    held = if let v = given() { v } else { panic("no") }
+    held ?? 0
+}
+func looped() -> Bool {
+    var rounds = 0
+    while rounds < 3 {
+        rounds += 1
+        let x: Int? = if rounds < 3 { rounds } else { break }
+        if (x ?? 0) != rounds { return false }
+    }
+    rounds == 3
+}
+func wrong() -> Bool {
+    if (returns(true) ?? 0) != 5 || returns(false) != nil { return true }
+    if !thrown() || twice(true) != 7 || !looped() { return true }
+    first(true) + second(true) + nested(true) + assigned() != 26
+}
+
+func main() {
+    let said = if wrong() { b"some wrong\n".span() } else { b"0 wrong\n".span() }
+    // Safety: putchar only writes a byte.
+    with Extern {
+        for b in said { _ = putchar(b.to[Int32]()) }
+    }
+}
