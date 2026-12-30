@@ -1,0 +1,226 @@
+// Files, by name, under a system this compiler knows the C library of
+// (docs/13-standard-library.md).
+@when(cfg.os == .macos || cfg.os == .linux)
+module std.fs
+
+forbid Mmio, Asm
+
+// The C library, under names of this module's own.
+@extern("C") @symbol("open") func cOpen(_ path: Ptr[UInt8], _ flags: Int32, ...) -> Int32
+@extern("C") @symbol("close") func cClose(_ fd: Int32) -> Int32
+@extern("C") @symbol("read") func cRead(_ fd: Int32, _ into: MutPtr[UInt8], _ count: UInt) -> Int
+@extern("C") @symbol("write") func cWrite(_ fd: Int32, _ from: Ptr[UInt8], _ count: UInt) -> Int
+@extern("C") @symbol("malloc") func cMalloc(_ size: UInt) -> MutPtr[UInt8]?
+@extern("C") @symbol("realloc") func cRealloc(_ old: MutPtr[UInt8], _ size: UInt) -> MutPtr[UInt8]?
+@extern("C") @symbol("free") func cFree(_ old: MutPtr[UInt8])
+
+// Where the thread's `errno` is, and the numbers that differ between systems.
+@when(cfg.os == .macos)
+@extern("C") @symbol("__error") func cErrno() -> Ptr[Int32]
+@when(cfg.os == .linux)
+@extern("C") @symbol("__errno_location") func cErrno() -> Ptr[Int32]
+
+@when(cfg.os == .macos) const makes: Int32 = 0x200
+@when(cfg.os == .macos) const empties: Int32 = 0x400
+@when(cfg.os == .macos) const appends: Int32 = 0x8
+@when(cfg.os == .macos) const closesOnExec: Int32 = 0x100_0000
+@when(cfg.os == .macos) const nameTooLong: Int32 = 63
+
+@when(cfg.os == .linux) const makes: Int32 = 0x40
+@when(cfg.os == .linux) const empties: Int32 = 0x200
+@when(cfg.os == .linux) const appends: Int32 = 0x400
+@when(cfg.os == .linux) const closesOnExec: Int32 = 0x8_0000
+@when(cfg.os == .linux) const nameTooLong: Int32 = 36
+
+const reads: Int32 = 0
+const writes: Int32 = 1
+const interrupted: Int32 = 4
+const outOfMemory: Int32 = 12
+/// What a new file may be opened for, before the process's mask takes from it.
+const anyone: UInt32 = 0o666
+/// Room for the longest path either system takes, and its zero byte.
+const pathRoom = 4096
+
+/// The authority to open a file by name.
+public capability struct Files {
+    private let token: Unit
+
+    public static func system() -> Files { Files(token: ()) }
+}
+
+public enum Error {
+    case notFound
+    case denied
+    case exists
+    case isDirectory
+    case noSpace
+    /// Too long, or it holds a zero byte.
+    case badPath
+    /// The system's `errno`.
+    case other(Int32)
+}
+
+func errno() -> Int32 {
+    // Safety: the C library gives the address of this thread's `errno`.
+    with Extern, RawMemory {
+        return cErrno().load()
+    }
+}
+
+func failure(_ code: Int32) -> Error {
+    if code == 2 { return Error.notFound }
+    if code == 1 || code == 13 || code == 30 { return Error.denied }
+    if code == 17 { return Error.exists }
+    if code == 21 { return Error.isDirectory }
+    if code == 28 { return Error.noSpace }
+    if code == nameTooLong { return Error.badPath }
+    Error.other(code)
+}
+
+func openAt(_ path: Span[UInt8], _ flags: Int32) throws(Error) -> Int32 {
+    if path.count >= pathRoom { throw Error.badPath }
+    var ended: [pathRoom]UInt8 = [0; pathRoom]
+    for i in 0..<path.count {
+        if path[i] == 0 { throw Error.badPath }
+        ended[i] = path[i]
+    }
+    while true {
+        // Safety: `ended` holds the path and a zero byte after it.
+        let fd = with Extern, RawMemory {
+            cOpen(ended.span().pointer, flags | closesOnExec, anyone)
+        }
+        if fd >= 0 { return fd }
+        let code = errno()
+        if code != interrupted { throw failure(code) }
+    }
+}
+
+/// An open file. It holds the authority to use it, so nothing else is asked for.
+public unique struct File {
+    private let fd: Int32
+
+    /// To read.
+    public static func open(_ path: Span[UInt8]) using Files throws(Error) -> File {
+        File(fd: try openAt(path, reads))
+    }
+
+    /// To write: a new file, or one that is emptied.
+    public static func create(_ path: Span[UInt8]) using Files throws(Error) -> File {
+        File(fd: try openAt(path, writes | makes | empties))
+    }
+
+    /// To write after what a file holds, which is made if it is not there.
+    public static func append(_ path: Span[UInt8]) using Files throws(Error) -> File {
+        File(fd: try openAt(path, writes | makes | appends))
+    }
+
+    /// How many bytes were read into the front of `buffer`: 0 at the end, or
+    /// for an empty buffer.
+    public inout func read(into buffer: inout MutSpan[UInt8]) throws(Error) -> Int {
+        if buffer.count == 0 { return 0 }
+        while true {
+            // Safety: `buffer` is `count` bytes that only this call may write.
+            let got = with Extern, RawMemory {
+                cRead(self.fd, buffer.pointer, buffer.count.toWrapping[UInt]())
+            }
+            if got >= 0 { return got }
+            let code = errno()
+            if code != interrupted { throw failure(code) }
+        }
+    }
+
+    /// All of `bytes`.
+    public inout func write(_ bytes: Span[UInt8]) throws(Error) {
+        var done = 0
+        while done < bytes.count {
+            // Safety: from `done` on, `bytes` has `count - done` bytes.
+            let wrote = with Extern, RawMemory {
+                cWrite(self.fd, bytes.pointer.offset(by: done), (bytes.count - done).toWrapping[UInt]())
+            }
+            if wrote > 0 {
+                done += wrote
+            } else {
+                let code = errno()
+                if code != interrupted { throw failure(code) }
+            }
+        }
+    }
+
+    /// Closes it, and says whether the system reported a failure in doing so.
+    public sink func close() throws(Error) {
+        let File(fd: fd) = self
+        // Safety: this value owned the descriptor, and is gone.
+        let status = with Extern {
+            cClose(fd)
+        }
+        // It is closed whatever was said, so it is not tried again.
+        if status != 0 { throw failure(errno()) }
+    }
+
+    deinit {
+        // Safety: this value owns the descriptor.
+        with Extern {
+            _ = cClose(self.fd)
+        }
+    }
+}
+
+/// A whole file, in memory of its own.
+public unique struct Contents {
+    private var base: MutPtr[UInt8]
+    private var used: Int
+
+    @bounded(by: self)
+    public func bytes() -> Span[UInt8] {
+        // Safety: the first `used` bytes of the memory were read into it, and
+        // it is freed only when this value is destroyed.
+        with RawMemory {
+            return Span.raw(Ptr[UInt8].fromAddress(self.base.address), count: self.used)
+        }
+    }
+
+    deinit {
+        // Safety: from `malloc` or `realloc`, and freed once.
+        with Extern {
+            cFree(self.base)
+        }
+    }
+}
+
+public func read(_ path: Span[UInt8]) using Files throws(Error) -> Contents {
+    var file = try File.open(path)
+    var room = 4096
+    // Safety: any size may be asked for.
+    let first = with Extern {
+        cMalloc(room.toWrapping[UInt]())
+    }
+    let base = if let memory = first { memory } else { throw Error.other(outOfMemory) }
+    var contents = Contents(base: base, used: 0)
+    // What a file says its size is, is not asked: a pipe has none.
+    while true {
+        if contents.used == room {
+            room *= 2
+            // Safety: `base` is from `malloc` or `realloc`, and no view of it lives.
+            let grown = with Extern {
+                cRealloc(contents.base, room.toWrapping[UInt]())
+            }
+            contents.base = if let next = grown { next } else { throw Error.other(outOfMemory) }
+        }
+        // Safety: the memory is `room` bytes, of which `used` are taken.
+        let got = with RawMemory {
+            let next = contents.base.offset(by: contents.used)
+            var free = MutSpan.raw(next, count: room - contents.used)
+            try file.read(into: &free)
+        }
+        if got == 0 { break }
+        contents.used += got
+    }
+    contents
+}
+
+/// Makes the file hold `bytes` and nothing else.
+public func write(_ path: Span[UInt8], _ bytes: Span[UInt8]) using Files throws(Error) {
+    var file = try File.create(path)
+    try file.write(bytes)
+    try file.close()
+}

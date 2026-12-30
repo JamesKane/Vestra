@@ -9,6 +9,7 @@ targets = ["aarch64-macos", "aarch64-linux", "x86_64-windows", "aarch64-freestan
 
 [modules]
 "std.fmt" = ["fmt.vst"]
+"std.fs" = ["fs.vst"]
 "std.process" = ["process.vst"]
 "std.sync" = ["sync.vst"]
 "std.text" = ["text.vst"]

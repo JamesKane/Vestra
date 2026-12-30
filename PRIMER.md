@@ -2,7 +2,7 @@
 
 *A plain-English guide to Vestra for programmers coming from C, C++, Go, Swift, or Rust. No type-theory jargon — just what the language does, why it works that way, and how to read and write it.*
 
-> **Note on status:** The authoritative rules live in [SPEC.md](SPEC.md). The compiler, `vestrac` in `compiler/`, checks and builds programs for macOS (`aarch64` and `x86_64`), for bare-metal `aarch64` and `riscv64`, and UEFI applications; Linux programs link, but none has been run. What it does not build yet is listed in [docs/09-backend.md](docs/09-backend.md) §9.12, chiefly dynamic libraries. Its standard library is small so far (`std.sync`, `std.text`, `std.fmt` and `std.process`, in [`std/`](std/)): where this primer names `Vec`, `Box`, `String` or `Mutex`, it means code a library would hold. A package that uses it says `std = { toolchain = true }` under `[dependencies]`; a single file just imports the module ([docs/13-standard-library.md](docs/13-standard-library.md)).
+> **Note on status:** The authoritative rules live in [SPEC.md](SPEC.md). The compiler, `vestrac` in `compiler/`, checks and builds programs for macOS (`aarch64` and `x86_64`), for bare-metal `aarch64` and `riscv64`, and UEFI applications; Linux programs link, but none has been run. What it does not build yet is listed in [docs/09-backend.md](docs/09-backend.md) §9.12, chiefly dynamic libraries. Its standard library is small so far (`std.sync`, `std.text`, `std.fmt`, `std.process` and `std.fs`, in [`std/`](std/)): where this primer names `Vec`, `Box`, `String` or `Mutex`, it means code a library would hold. A package that uses it says `std = { toolchain = true }` under `[dependencies]`; a single file just imports the module ([docs/13-standard-library.md](docs/13-standard-library.md)).
 
 To try it:
 
@@ -860,7 +860,39 @@ func main() -> Int32 {
 - **You name it through the module,** `process.CommandLine`, as with anything you import.
 - **It exists on macOS, Linux and Windows.** A freestanding program has no arguments, and there `std.process` declares nothing.
 
-Environment variables and files are not in the standard library yet; call C for those (`Extern`).
+Files come from `std.fs`, on macOS and Linux:
+
+```vestra
+module duplicate
+
+import std.fs
+import std.process
+
+func duplicate(_ from: Span[UInt8], _ to: Span[UInt8]) using fs.Files throws(fs.Error) {
+    let contents = try fs.read(from)
+    try fs.write(to, contents.bytes())
+}
+
+func main() -> Int32 {
+    let args = process.CommandLine.arguments()
+    if args.count != 3 { return 2 }
+    with fs.Files = fs.Files.system() {
+        do {
+            try duplicate(args.bytes(1), args.bytes(2))
+            0
+        } catch let e {
+            match e { case .notFound: 3; case _: 1 }
+        }
+    }
+}
+```
+
+- **Opening a file by name takes `fs.Files`,** so a signature says which functions do. `main` makes one with `fs.Files.system()`, and a module can rule files out with `forbid fs.Files`.
+- **An open `fs.File` needs nothing more.** It reads into a buffer of yours, writes, and closes itself; `close()` reports the failure that `deinit` would drop.
+- **`fs.read` gives a `Contents`,** which owns the memory and frees it. `bytes()` views it.
+- **A path is bytes,** as an argument is: `"notes.txt".bytes()`.
+
+Environment variables are not in the standard library yet; call C for those (`Extern`).
 
 ### Dynamic Libraries
 

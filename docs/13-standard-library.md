@@ -14,6 +14,7 @@ printing. No library shipped with `vestrac`, although a manifest could already s
 ## Rules for anything in it
 
 - It works without an operating system: no allocation, no system call, no `@extern`.
+  Modules declared only under one, `std.process` and `std.fs`, are the exception.
 - It needs no language change.
 - A module forbids every unsafe capability that it does not need.
 - Nothing is in it because it might be useful: each item has been written by hand at
@@ -104,6 +105,71 @@ public struct Arguments {
 It is the one module that needs the compiler: the `main` it writes keeps `argc` and
 `argv` in two words that `std.process` declares as `@extern` statics. It discharges
 `Extern` and `RawMemory` to read them.
+
+### `std.fs` (forbids `Mmio`, `Asm`)
+
+**Added** on 2026-12-29, after the rest.
+
+Two projects wrote file access by hand: the kernel pilot's image tool and the
+`bwa` port. Both terminate paths, read a whole file into a `malloc` buffer and
+free it in a `deinit`. The tool's open flags are those of macOS, so on Linux it
+would open files wrongly, and it cuts a file over 4 MiB short without saying so.
+
+Declared where `cfg.os` is `.macos` or `.linux`. It forbids `Mmio` and `Asm`.
+
+```vestra
+/// The authority to open a file by name.
+public capability struct Files {
+    private let token: Unit
+    public static func system() -> Files
+}
+
+public enum Error {
+    case notFound; case denied; case exists; case isDirectory; case noSpace
+    case badPath                        // too long, or holds a zero byte
+    case other(Int32)                   // the system's `errno`
+}
+
+public unique struct File {
+    public static func open(_ path: Span[UInt8]) using Files throws(Error) -> File    // to read
+    public static func create(_ path: Span[UInt8]) using Files throws(Error) -> File  // made, or emptied
+    public static func append(_ path: Span[UInt8]) using Files throws(Error) -> File
+    public inout func read(into buffer: inout MutSpan[UInt8]) throws(Error) -> Int    // 0 at the end
+    public inout func write(_ bytes: Span[UInt8]) throws(Error)                      // all of it
+    public sink func close() throws(Error)
+    // `deinit` closes and drops the error.
+}
+
+/// A whole file, in memory of its own that its `deinit` frees.
+public unique struct Contents {
+    @bounded(by: self) public func bytes() -> Span[UInt8]
+}
+
+public func read(_ path: Span[UInt8]) using Files throws(Error) -> Contents
+public func write(_ path: Span[UInt8], _ bytes: Span[UInt8]) using Files throws(Error)
+```
+
+- A path is bytes, as `std.process` gives an argument: `"a.txt".bytes()`.
+- A program writes `with fs.Files = fs.Files.system() { ... }` once. An open
+  `File` needs no capability: it holds its own authority (`SPEC.md` §8.3).
+- Anyone can make a `Files`. It records which functions open files, and lets
+  `forbid` and `@without` rule it out. It does not stop a module that has not
+  forbidden it, and a test cannot put a false file system in its place.
+- `read` grows its buffer as it goes, so a pipe works and nothing is cut short.
+
+**It departs from two of the rules above.** It calls the C library, as
+`std.process` does, and `Contents` allocates, which nothing else in `std` does.
+Both are in modules declared only under an operating system.
+
+**Left out:** seeking, directories, removing and renaming, file metadata,
+Windows, and reads that suspend a fiber (they block the thread). Mapping a file
+is left out because another process can change what a `Span` over it views.
+
+**Tests.** `compiler/RunTests/std/files.vst`: writing, reading back, appending,
+the failures that can be brought about, and a file larger than the first buffer.
+It runs on `aarch64-macos` and `x86_64-macos`. For Linux it is only linked, where
+`zig` is installed, so the Linux constants are checked by reading and not by
+running.
 
 ## Left for later
 
