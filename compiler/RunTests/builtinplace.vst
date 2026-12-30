@@ -1,0 +1,106 @@
+// exit: 0
+// also: x86_64-macos aarch64-linux x86_64-linux
+module builtinplace
+
+// The parts of a large value are built where they go (docs/14-large-values.md).
+
+struct Part { var a: Int
+    var b: Int
+    var c: Int }
+struct Whole { var small: UInt8
+    var left: Part
+    var right: Part
+    var many: [3]Part
+    var maybe: Part? }
+struct Odd { var code: Int }
+struct Two { var x: Part
+    var y: Part }
+
+func part(_ n: Int) -> Part { Part(a: n, b: n + 1, c: n + 2) }
+func bumped(_ n: inout Int) -> Part {
+    n += 1
+    part(n)
+}
+func whole(_ n: inout Int) -> Whole {
+    Whole(small: 7, left: bumped(&n), right: bumped(&n), many: [bumped(&n); 3], maybe: bumped(&n))
+}
+func failing(_ n: Int) throws(Odd) -> Part {
+    if n > 1 { throw Odd(code: n) }
+    part(n)
+}
+func pair(_ n: Int) throws(Odd) -> Two { Two(x: part(n), y: try failing(n)) }
+func early(_ stop: Bool) -> Two {
+    Two(x: part(1), y: if stop { return Two(x: part(8), y: part(9)) } else { part(2) })
+}
+func nested(_ n: Int) -> [2][2]Part { [[part(n), part(n + 10)], [part(n + 20); 2]] }
+func chosen(_ n: Int) -> Two? {
+    match n {
+    case 0: nil
+    case 1: Two(x: part(1), y: part(2))
+    default: Two(x: part(n), y: part(n))
+    }
+}
+func twice(_ n: Int) -> Two {
+    let one = part(n)
+    Two(x: one, y: one)
+}
+
+func sum(_ p: Part) -> Int { p.a + p.b + p.c }
+
+func built() -> Int {
+    var n = 0
+    let w = whole(&n)
+    if n != 4 || w.small != 7 || w.left.a != 1 || w.right.a != 2 { return 1 }
+    if w.many[0].a != 3 || w.many[2].c != 5 { return 2 }
+    let last = w.maybe?.a ?? 0
+    if last != 4 { return 2 }
+    0
+}
+func thrown() -> Int {
+    var kept = Two(x: part(50), y: part(60))
+    do {
+        kept = try pair(5)
+    } catch let e {
+        if e.code != 5 { return 3 }
+    }
+    if kept.x.a != 50 || kept.y.a != 60 { return 4 }
+    0
+}
+func returned() -> Int {
+    let stopped = early(true)
+    let passed = early(false)
+    if stopped.x.a != 8 || passed.y.a != 2 || passed.x.a != 1 { return 5 }
+    0
+}
+func arrays() -> Int {
+    let grid = nested(0)
+    if grid[0][0].a != 0 || grid[0][1].a != 10 { return 6 }
+    if grid[1][0].a != 20 || grid[1][1].c != 22 { return 6 }
+    0
+}
+func optionals() -> Int {
+    if let c = chosen(3) { if c.y.b != 4 { return 7 } } else { return 8 }
+    if chosen(0) != nil { return 9 }
+    0
+}
+func loops() -> Int {
+    for i in 0..<3 {
+        let again = Two(x: part(i), y: part(sum(part(i))))
+        if again.x.a != i || again.y.a != 3 * i + 3 { return 10 }
+    }
+    var swap = Two(x: part(1), y: part(2))
+    swap = Two(x: swap.y, y: swap.x)
+    let same = twice(4)
+    if swap.x.a != 2 || swap.y.a != 1 || same.y.a != 4 { return 11 }
+    0
+}
+
+func main() -> Int32 {
+    var failed = built()
+    if failed == 0 { failed = thrown() }
+    if failed == 0 { failed = returned() }
+    if failed == 0 { failed = arrays() }
+    if failed == 0 { failed = optionals() }
+    if failed == 0 { failed = loops() }
+    failed.to[Int32]()
+}

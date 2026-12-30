@@ -1,6 +1,6 @@
 # 14. Building large values where they go
 
-Status: **stage 1 built, stages 2 to 4a not.** Measured 2026-12-30 at `3034155`.
+Status: **stages 1 and 2 built, 3 and 4a not.** Measured 2026-12-30 at `3034155`.
 
 ## 14.1 The problem
 
@@ -72,17 +72,24 @@ today. The first element of `[x; n]` is built in place and the rest copied from
 it. An enum's tag is written last, with care where a niche puts it in the
 payload.
 
-MIR cannot express this today: initialization analysis ignores a write to part
-of a leaf, so a value built that way never counts as initialized, and a partial
-write to a local after it has ended is refused. It needs a statement such as
-`dest = aggregateInPlace(type, case, [Operand?])`, where an absent operand means
-"already there". That statement is the one initializing write as far as
-initialization, drop elaboration and liveness are concerned, and the writes
-before it are marked as parts being built.
+MIR is left as it is, since its initialization analysis cannot express a value
+built part by part. Code generation instead gives a temporary the storage it is
+going to (`VestraLLVM/InPlace.swift`), so what makes it writes there. That is
+done where all of these hold:
 
-A part that needs destruction, or is `linear`, keeps its temporary. An early
-exit (`try`, `return`, `break`) from a later part must destroy the earlier ones
-(§5.5), and an abandoned linear part would escape the leak check.
+- the temporary is written once and read once, by the assignment that stores it
+  whole, and is named nowhere else;
+- the target is local 0 or a local written once, and neither it, nor what it
+  goes into in turn, is named between those two points, on any path;
+- the type is larger than two words, needs no destruction and is not `linear`;
+- the place is aligned for it: not a `@bits` field, a union, or an
+  under-aligned field of a `@repr(packed)` struct;
+- the function does not suspend, since a suspending one places its own slots.
+
+An assignment of one temporary to another is stored whole too, so the chains
+that wrapping makes (`.ok`, an optional) go straight through. The other elements
+of `[x; n]` are copied from the first. An enum's tag is written after the
+payload, which it does not overlap.
 
 **3. A returned local is the result.** A local `t` is built in the result slot
 when all of these hold:
@@ -107,9 +114,10 @@ It applies to aggregates and `[x; n]` of types that need no destruction. An
 operand that is a place overlapping the target (`p = Pair(a: p.b, b: p.a)`) is
 copied out first.
 
-Expected, not measured: the rows of §14.1 returning a value go to 0, and
-`PushStaging.make` goes from about two copies of itself and an element to nearly
-nothing.
+Measured after stages 1 and 2, on the `Table` of §14.1: a returned literal 16
+bytes, `Table.make` 48, `Table?` 32. In the pilot, `PushStaging.make` 64 bytes,
+`Kernel.makeEmpty` 640, and `NetStack.make` 1.1 MB, which is the local that it
+builds and then returns (stage 3).
 
 ## 14.4 Assigning a call's result into a place
 
