@@ -1,0 +1,46 @@
+module printing
+
+// docs/13-standard-library.md, `std.io` and `fmt.signed`. `std.fs` declares the
+// same C function as `std.io`, and both are imported.
+// also: x86_64-macos aarch64-linux x86_64-linux
+// stdout: a line
+// stdout:
+// stdout: two bytes
+// stdout: -9223372036854775808 -1 0 9223372036854775807
+// stdout: 600
+// stdout: after
+
+import std.io
+import std.fmt
+import std.text
+import std.fs
+
+func main() {
+    io.print("a line")
+    io.print("")
+    let first = io.write(b"two ".span())
+    let second = io.write(b"bytes\n".span())
+    var numbers = text.FixedText[64].empty()
+    _ = fmt.signed(&numbers, Int.min)
+    _ = numbers.push(b' ')
+    _ = fmt.signed(&numbers, -1)
+    _ = numbers.push(b' ')
+    _ = fmt.signed(&numbers, 0)
+    _ = numbers.push(b' ')
+    _ = fmt.signed(&numbers, Int.max)
+    _ = io.write(numbers.bytes())
+    io.print("")
+
+    // One that does not fit is not written in part.
+    var short = text.FixedText[2].empty()
+    let fitted = fmt.signed(&short, -10)
+    // Longer than a line that goes out in one call.
+    let long: [600]UInt8 = [b'x'; 600]
+    let all = io.write(long.span().slice(from: 0, to: 0)!)
+    var count = text.FixedText[8].empty()
+    _ = fmt.signed(&count, long.span().count)
+    _ = io.write(count.bytes())
+    io.print("")
+    if first && second && all && !fitted && short.count() == 0 { io.print("after") }
+    io.printError("to standard error")
+}

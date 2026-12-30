@@ -1,0 +1,56 @@
+module filling
+
+// docs/13-standard-library.md, `std.mem`, `std.endian` and `std.time`.
+// stdout: 0 wrong
+
+import std.mem
+import std.endian
+import std.time
+import std.io
+
+struct Pair { var a: UInt32; var b: Bool }
+
+func main() {
+    var wrong = 0
+    var bytes: [8]UInt8 = [0; 8]
+    mem.fill(bytes.mutSpan(), repeating: 7)
+    if bytes[0] != 7 || bytes[7] != 7 { wrong += 1 }
+    var held = bytes.mutSpan()
+    mem.fill(held.slice(from: 6, to: 8)!, repeating: 1)
+    if bytes[5] != 7 || bytes[6] != 1 { wrong += 1 }
+    if !mem.copyInto(bytes.mutSpan(), from: b"xy".span()) { wrong += 1 }
+    if bytes[0] != b'x' || bytes[1] != b'y' || bytes[2] != 7 { wrong += 1 }
+    // What does not fit is not written in part.
+    if mem.copyInto(bytes.mutSpan(), from: b"123456789".span()) { wrong += 1 }
+    if bytes[0] != b'x' { wrong += 1 }
+    var pairs: [3]Pair = [Pair(a: 1, b: false); 3]
+    mem.fill(pairs.mutSpan(), repeating: Pair(a: 9, b: true))
+    if pairs[2].a != 9 || !pairs[2].b { wrong += 1 }
+
+    var at: [10]UInt8 = [0; 10]
+    if !endian.writeU16LE(at.mutSpan(), at: 0, 0x0102) { wrong += 1 }
+    if at[0] != 2 || at[1] != 1 { wrong += 1 }
+    if !endian.writeU32BE(at.mutSpan(), at: 6, 0x01020304) { wrong += 1 }
+    if at[6] != 1 || at[9] != 4 { wrong += 1 }
+    if (endian.readU32BE(at.span(), at: 6) ?? 0) != 0x01020304 { wrong += 1 }
+    if (endian.readU32LE(at.span(), at: 6) ?? 0) != 0x04030201 { wrong += 1 }
+    if (endian.readU16BE(at.span(), at: 0) ?? 0) != 0x0201 { wrong += 1 }
+    if !endian.writeU64LE(at.mutSpan(), at: 1, 0x0807060504030201) { wrong += 1 }
+    if at[1] != 1 || at[8] != 8 { wrong += 1 }
+    if (endian.readU64LE(at.span(), at: 1) ?? 0) != 0x0807060504030201 { wrong += 1 }
+    if (endian.readU64BE(at.span(), at: 1) ?? 0) != 0x0102030405060708 { wrong += 1 }
+    if !endian.writeU64BE(at.mutSpan(), at: 2, 1) { wrong += 1 }
+    // Past either end, and at an offset that cannot be added to.
+    if endian.readU32LE(at.span(), at: 7) != nil { wrong += 1 }
+    if endian.readU16LE(at.span(), at: -1) != nil { wrong += 1 }
+    if endian.readU16LE(at.span(), at: Int.max) != nil { wrong += 1 }
+    if endian.writeU32LE(at.mutSpan(), at: 7, 5) { wrong += 1 }
+    if endian.writeU16BE(at.mutSpan(), at: Int.min, 5) { wrong += 1 }
+    if at[9] != 1 { wrong += 1 }
+
+    let before = time.monotonicNanos()
+    var after = time.monotonicNanos()
+    while after == before { after = time.monotonicNanos() }
+    if after < before { wrong += 1 }
+    io.print(if wrong == 0 { "0 wrong" } else { "some wrong" })
+}
