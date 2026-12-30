@@ -1,0 +1,97 @@
+// The methods of an integer give at compile time what they give at run time,
+// and a 128-bit constant keeps its high half (SPEC §4.1, §10).
+// stdout: unsigned
+// stdout: signed
+// stdout: convert
+// stdout: wide
+module comptimeints
+
+import std.io
+
+comptime func mix(_ h: UInt64, _ v: UInt64) -> UInt64 { (h ^ v) &* 0x100000001b3 }
+
+comptime func unsigned(_ a: UInt64, _ b: UInt64) -> UInt64 {
+    var h: UInt64 = 1
+    let (x, over) = a.addingChecked(b)
+    let (y, under) = a.subtractingChecked(b)
+    let (z, big) = a.multiplyingChecked(b)
+    h = mix(mix(mix(h, x), y), z)
+    if over { h = mix(h, 2) }
+    if under { h = mix(h, 3) }
+    if big { h = mix(h, 4) }
+    h = mix(mix(mix(h, a.addingSaturating(b)), a.subtractingSaturating(b)), a.multiplyingSaturating(b))
+    h = mix(h, a.dividingChecked(b) ?? 5)
+    h = mix(h, a.remainderChecked(b) ?? 6)
+    let n = b.toWrapping[Int]()
+    mix(mix(h, a.shiftedWrapping(left: n)), a.shiftedWrapping(right: n))
+}
+
+comptime func signed(_ a: Int8, _ b: Int8) -> UInt64 {
+    var h: UInt64 = 1
+    let (x, over) = a.addingChecked(b)
+    let (y, under) = a.subtractingChecked(b)
+    let (z, big) = a.multiplyingChecked(b)
+    h = mix(mix(mix(h, x.toWrapping[UInt64]()), y.toWrapping[UInt64]()), z.toWrapping[UInt64]())
+    if over { h = mix(h, 2) }
+    if under { h = mix(h, 3) }
+    if big { h = mix(h, 4) }
+    h = mix(h, a.addingSaturating(b).toWrapping[UInt64]())
+    h = mix(h, a.subtractingSaturating(b).toWrapping[UInt64]())
+    h = mix(h, a.multiplyingSaturating(b).toWrapping[UInt64]())
+    h = mix(h, (a.dividingChecked(b) ?? 5).toWrapping[UInt64]())
+    h = mix(h, (a.remainderChecked(b) ?? 6).toWrapping[UInt64]())
+    let n = b.toWrapping[Int]()
+    h = mix(h, a.shiftedWrapping(left: n).toWrapping[UInt64]())
+    mix(h, a.shiftedWrapping(right: n).toWrapping[UInt64]())
+}
+
+comptime func convert(_ a: Int64) -> UInt64 {
+    var h: UInt64 = 1
+    if let v = a.toChecked[UInt8]() { h = mix(h, v.toWrapping[UInt64]()) } else { h = mix(h, 2) }
+    if let v = a.toChecked[Int32]() { h = mix(h, v.toWrapping[UInt64]()) } else { h = mix(h, 3) }
+    h = mix(h, a.toSaturating[UInt8]().toWrapping[UInt64]())
+    h = mix(h, a.toSaturating[Int8]().toWrapping[UInt64]())
+    mix(h, a.toSaturating[UInt64]())
+}
+
+// What run time is given, so that nothing of it is known where it is compiled.
+@inline(.never) func word(_ v: UInt64) -> UInt64 { v }
+@inline(.never) func byte(_ v: Int8) -> Int8 { v }
+@inline(.never) func long(_ v: Int64) -> Int64 { v }
+@inline(.never) func wide(_ v: UInt128) -> UInt128 { v }
+
+const U1: UInt64 = unsigned(UInt64.max, 3)
+const U2: UInt64 = unsigned(5, 0)
+const U3: UInt64 = unsigned(2, 65)
+const S1: UInt64 = signed(-128, -1)
+const S2: UInt64 = signed(127, 2)
+const S3: UInt64 = signed(-100, 100)
+const S4: UInt64 = signed(100, -100)
+const S5: UInt64 = signed(7, 0)
+const C1: UInt64 = convert(-1)
+const C2: UInt64 = convert(300)
+const C3: UInt64 = convert(Int64.min)
+
+const ALL: UInt128 = UInt128.max
+const NEXT: UInt128 = UInt128.max - 1
+const LOW: Int128 = Int128.min
+const BELOW: Int128 = -0x8000_0000_0000_0000
+
+func wideHolds() -> Bool {
+    if wide(ALL) != UInt128.max || wide(ALL) >> 64 != 0xffff_ffff_ffff_ffff { return false }
+    if wide(NEXT) >> 64 != 0xffff_ffff_ffff_ffff { return false }
+    LOW < 0 && BELOW >> 64 == -1
+}
+
+func main() -> Int32 {
+    if unsigned(word(UInt64.max), 3) != U1 || unsigned(word(5), 0) != U2 || unsigned(word(2), 65) != U3 { return 1 }
+    io.print("unsigned")
+    if signed(byte(-128), -1) != S1 || signed(byte(127), 2) != S2 || signed(byte(-100), 100) != S3 { return 2 }
+    if signed(byte(100), -100) != S4 || signed(byte(7), 0) != S5 { return 3 }
+    io.print("signed")
+    if convert(long(-1)) != C1 || convert(long(300)) != C2 || convert(long(Int64.min)) != C3 { return 4 }
+    io.print("convert")
+    if !wideHolds() { return 5 }
+    io.print("wide")
+    0
+}

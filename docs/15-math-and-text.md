@@ -1,7 +1,7 @@
 # Integer helpers and more text in `std`
 
-**Status:** proposed on 2026-12-30. Nothing here is built. It needs no language or
-`SPEC.md` change, but it needs the compiler work in the first section.
+**Status:** proposed on 2026-12-30. The library is not built. It needs no language
+or `SPEC.md` change. Compiler items 1 and 2 below are built on this branch.
 
 ## Why
 
@@ -42,17 +42,27 @@ Found while trying the signatures (2026-12-30, `main` at `941ec0b`).
    `dividingChecked`, `remainderChecked`, `shiftedWrapping`, `toChecked` and
    `toSaturating`. `to`, `byteSwapped`, the bit counts, `&-` and the shifts work.
    Without these, no helper here can be used in a `const` or a `static`.
-   **Needed.**
+   **Built.**
 2. **A second declaration of an extension method is accepted.** A module that
    declares `extension UInt64 { func alignedDown... }`, when another module of
    the build already declares it, gets no error, and its own is the one called.
    `SPEC.md` §7.1 says an extension cannot redeclare a member. Without this, a
    program with its own `alignedUp` would silently replace the library's where
-   it can see it. Whether `std`'s own calls could be replaced is not tested.
-   **Needed.**
+   it can see it. The same went for the methods an integer has of its own, such
+   as `dividingChecked`, where the program's was accepted and never called.
+   **Built:** both are errors.
 3. **A `static` member added by `extension` to a built-in type is not found**,
    even in the same file (`UInt64.two()`: "has no static member"). On a `struct`
    it works. This design does not use one. **Separate fix.**
+
+Testing item 1 found a miscompile that was there before: a `UInt128` constant
+with a value near its maximum lost its high 64 bits at run time, and an `Int128`
+literal of 2^63 or more became negative. **Fixed** for constants. Such a literal
+is now refused as "integers of more than 64 bits", until a constant operand can
+carry 128.
+
+Not done: the lane operations of `[N]T` (`&+` included) do not evaluate at compile
+time, although `SPEC.md` §11 says the saturating ones may. Nothing here uses them.
 
 Also seen: an extension method is visible to a module that does not import the
 module declaring it. `SPEC.md` does not say which it should be. This design
@@ -152,10 +162,9 @@ caller has asked for either.
 
 ## Order of work
 
-1. Compiler: compile-time integer methods, with a run test that gets each both
-   at compile time and at run time and compares.
-2. Compiler: refuse the second extension method, with a conformance case.
-3. `std.math`, then the `std.text` and `std.fmt` additions.
+1. Compiler: items 1 and 2 (`RunTests/std/comptimeints.vst`, conformance A143 and
+   A144).
+2. `std.math`, then the `std.text` and `std.fmt` additions.
 
 Tests go in `compiler/RunTests/std/`: each edge (zero, the largest value, an
 alignment that is not a power of two, `Int.min`), each in a `const` as well, and

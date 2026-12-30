@@ -1,0 +1,9 @@
+// A144: replace a method that an integer has of its own
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+struct Unused {}
+extension UInt32 { func halved() -> UInt32 { self >> 1 } } // @ok
+extension UInt32 { func dividingChecked(_ other: UInt32) -> UInt32? { nil } } // @bad
+
+public func caseBody() {}

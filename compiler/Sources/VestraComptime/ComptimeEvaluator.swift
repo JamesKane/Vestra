@@ -1922,6 +1922,12 @@ public final class ComptimeEvaluator {
             return .optional(innerType: inner, value: nil)
         }
 
+        // The checked, saturating and wrapping methods of an integer, and the
+        // two conversions that do not trap (§4.1, §4.2).
+        if let value = try evalIntegerMethod(calleeExpr: calleeExpr, args: args, frame: frame, span: span) {
+            return value
+        }
+
         // 4. `.to[T]()` / `.toWrapping[T]()` numeric conversions
         if case .bracketApply(let innerCallee, let bArgs) = frame.ast.arena[calleeExpr].kind,
            case .member(let recvExpr, let mName) = frame.ast.arena[innerCallee].kind,
@@ -2047,6 +2053,88 @@ public final class ComptimeEvaluator {
         }
 
         throw EvalSignal.fail(tag: .comptimeAssert, message: "unsupported call in `comptime` evaluation", span: span)
+    }
+
+    /// `nil` where the callee is not one of these methods of an integer.
+    private func evalIntegerMethod(
+        calleeExpr: ExprID, args: [CallArg], frame: EvalFrame, span: SourceSpan
+    ) throws -> ComptimeValue? {
+        func isInteger(_ type: TypeID) -> Bool {
+            if case .primitive(let p) = program.types[type] { return p.isInteger }
+            return false
+        }
+        let bits = layout.target.pointerBits
+
+        if case .bracketApply(let inner, let typeArgs) = frame.ast.arena[calleeExpr].kind,
+           case .member(let receiver, let name) = frame.ast.arena[inner].kind,
+           name == "toChecked" || name == "toSaturating", let first = typeArgs.first,
+           let receiverType = staticType(of: receiver, frame: frame), isInteger(receiverType) {
+            let target = resolveBracketArgAsType(first, frame: frame)
+            guard case .primitive(let kind) = program.types[target], kind.isInteger,
+                  case .int(let value) = try evalExpr(receiver, frame: frame, expectedType: receiverType) else {
+                throw unsupported("this `.\(name)` conversion", at: span)
+            }
+            let converted = value.converted(to: kind, wrapping: false, pointerBits: bits)
+            if name == "toChecked" {
+                return .optional(innerType: target, value: converted.map { Box(.int($0)) })
+            }
+            let limit = value.isNegative
+                ? TargetInt.minValue(kind: kind, pointerBits: bits) : TargetInt.maxValue(kind: kind, pointerBits: bits)
+            return .int(converted ?? limit)
+        }
+
+        let names: Set<String> = [
+            "addingChecked", "subtractingChecked", "multiplyingChecked",
+            "addingSaturating", "subtractingSaturating", "multiplyingSaturating",
+            "dividingChecked", "remainderChecked", "shiftedWrapping",
+        ]
+        guard case .member(let receiver, let name) = frame.ast.arena[calleeExpr].kind, names.contains(name),
+              args.count == 1, let type = staticType(of: receiver, frame: frame), isInteger(type) else { return nil }
+        guard case .int(let a) = try evalExpr(receiver, frame: frame, expectedType: type),
+              case .int(let b) = try evalExpr(
+                  args[0].expr, frame: frame,
+                  expectedType: name == "shiftedWrapping" ? program.types.intType : type) else {
+            throw unsupported("this `.\(name)`", at: span)
+        }
+
+        if name == "shiftedWrapping" {
+            // The amount is taken modulo the width, which is a power of two.
+            let amount = TargetInt(unsigned: b.lo & UInt64(a.bitWidth - 1), kind: .int, pointerBits: bits)
+            let shifted = args[0].label == "right"
+                ? a.shiftedRight(by: amount, pointerBits: bits) : a.shiftedLeft(by: amount, pointerBits: bits)
+            guard let shifted else { throw unsupported("this shift", at: span) }
+            return .int(shifted)
+        }
+        if name == "dividingChecked" || name == "remainderChecked" {
+            let result = name == "dividingChecked"
+                ? a.divided(by: b, pointerBits: bits) : a.remainder(dividingBy: b, pointerBits: bits)
+            return .optional(innerType: type, value: result.map { Box(.int($0)) })
+        }
+
+        func applied(wrapping: Bool) -> TargetInt? {
+            if name.hasPrefix("adding") { return a.adding(b, wrapping: wrapping, pointerBits: bits) }
+            if name.hasPrefix("subtracting") { return a.subtracting(b, wrapping: wrapping, pointerBits: bits) }
+            return a.multiplying(b, wrapping: wrapping, pointerBits: bits)
+        }
+        let exact = applied(wrapping: false)
+        if name.hasSuffix("Checked") {
+            guard let wrapped = applied(wrapping: true) else { throw unsupported("this `.\(name)`", at: span) }
+            return .tuple([.int(exact ?? wrapped), .bool(exact == nil)])
+        }
+        if let exact { return .int(exact) }
+        // Which end the true result is past.
+        let below: Bool
+        if !a.isSigned {
+            below = name.hasPrefix("subtracting")
+        } else if name.hasPrefix("adding") {
+            below = b.isNegative
+        } else if name.hasPrefix("subtracting") {
+            below = !b.isNegative
+        } else {
+            below = a.isNegative != b.isNegative
+        }
+        return .int(below
+            ? TargetInt.minValue(kind: a.kind, pointerBits: bits) : TargetInt.maxValue(kind: a.kind, pointerBits: bits))
     }
 
     /// The function a callee names, and the expression its receiver is.

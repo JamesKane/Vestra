@@ -1,0 +1,9 @@
+// A143: declare a method of an integer a second time
+module probe.driver
+forbid RawMemory, Mmio, Asm, Extern
+
+extension UInt64 { func pages() -> UInt64 { self / 4096 } }
+extension UInt64 { func halfPages() -> UInt64 { self / 2048 } } // @ok
+extension UInt64 { func pages() -> UInt64 { self / 512 } } // @bad
+
+public func caseBody() {}
