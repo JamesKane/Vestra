@@ -1,0 +1,42 @@
+// `??` where an Optional is expected, which must not wrap its left side again.
+// stdout: 6
+module coalesce
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func opt(_ n: UInt32) -> UInt32? {
+    if n == 0 { return nil }
+    n
+}
+
+func tail(_ n: UInt32) -> UInt32? { opt(n) ?? 7 }
+
+func masked(_ n: UInt32) -> UInt32? { (opt(n) ?? 0x107) & 0xFF }
+
+func chosen(_ n: UInt32, _ c: Bool) -> UInt32? { (if c { opt(n) } else { nil }) ?? 3 }
+
+func twice(_ n: UInt32) -> UInt32?? { opt(n) ?? 9 }
+
+func generic[D](_ d: D, _ n: UInt32) -> UInt32? { return (opt(n) ?? 0) + 1 }
+
+func value(_ o: UInt32?) -> UInt32 {
+    if let x = o { return x }
+    99
+}
+
+func main() {
+    var passed: Int32 = 0
+    if value(tail(0)) == 7 && value(tail(5)) == 5 { passed += 1 }
+    if value(masked(0)) == 7 && value(masked(5)) == 5 { passed += 1 }
+    if value(chosen(5, false)) == 3 && value(chosen(5, true)) == 5 { passed += 1 }
+    if let a = twice(0) { if value(a) == 9 { passed += 1 } }
+    if value(generic(0, 4)) == 5 { passed += 1 }
+    let held: UInt32? = opt(0) ?? 2
+    if value(held) == 2 { passed += 1 }
+    // Safety: only writes bytes.
+    with Extern {
+        _ = putchar(48 + passed)
+        _ = putchar(10)
+    }
+}
