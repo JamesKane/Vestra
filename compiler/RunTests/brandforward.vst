@@ -1,0 +1,56 @@
+// Brands are placeholders: two signatures that differ in them alone are the same.
+// stdout: 5
+module brandforward
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+struct Dev[Brand] {
+    let id: UInt32
+}
+
+func inner[R: Escapable](_ id: UInt32, _ body: sink nonescaping linear [Brand](Dev[Brand]) -> R) -> R {
+    body(Dev(id: id))
+}
+
+func outer[R: Escapable](_ id: UInt32, _ body: sink nonescaping linear [Brand](Dev[Brand]) -> R) -> R {
+    inner(id, body)
+}
+
+/// The same under another name.
+func renamed[R: Escapable](_ id: UInt32, _ body: sink nonescaping linear [B](Dev[B]) -> R) -> R {
+    inner(id, body)
+}
+
+func two(_ body: nonescaping [A, B](Dev[A], Dev[B]) -> UInt32) -> UInt32 {
+    body(Dev(id: 1), Dev(id: 2))
+}
+
+func forwardTwo(_ body: nonescaping [X, Y](Dev[X], Dev[Y]) -> UInt32) -> UInt32 { two(body) }
+
+protocol Opens {
+    func open(_ body: nonescaping [Brand](Dev[Brand]) -> UInt32) -> UInt32
+}
+
+struct Bus {
+    let id: UInt32
+}
+
+extension Bus: Opens {
+    func open(_ body: nonescaping [Mine](Dev[Mine]) -> UInt32) -> UInt32 { body(Dev(id: self.id)) }
+}
+
+func main() {
+    var passed: Int32 = 0
+    if outer(3, { [B] d => d.id }) == 3 { passed += 1 }
+    if renamed(4, { [B] d => d.id }) == 4 { passed += 1 }
+    if forwardTwo({ [P, Q] p, q => p.id * 10 + q.id }) == 12 { passed += 1 }
+    if Bus(id: 7).open({ [Z] d => d.id }) == 7 { passed += 1 }
+    let held: nonescaping [K](Dev[K]) -> UInt32 = { [K] d => d.id }
+    if Bus(id: 9).open(held) == 9 { passed += 1 }
+    // Safety: only writes bytes.
+    with Extern {
+        _ = putchar(48 + passed)
+        _ = putchar(10)
+    }
+}
