@@ -1044,6 +1044,7 @@ Most habits from another language get an error that names the Vestra spelling. T
 | Changing `o` inside `if let v = o`, then using `v` | Copy what you need out of `v` first |
 | `if let x = slot { consume(x) }` | To take it out, `slot.take()`; in a consuming loop, `if let x = sink slot` |
 | `try f() == 3` | `try` covers the comparison too: `(try f()) == 3` |
+| A call through a function pointer to keep a function from being inlined | `@inline(.never)` on the function (it has no effect on one that can suspend) |
 | `some`, `with`, `copy` or `protocol` as a name | They are keywords |
 | `1:` and `jmp 1b` in `x86_64` assembly | Other digits: `2:` and `jmp 2b`. A number made of 0s and 1s reads as binary there |
 | A named label, `.Lhalt:`, in an `asm` block | A numbered one. Names are for module-level `asm` and `@naked` functions |
