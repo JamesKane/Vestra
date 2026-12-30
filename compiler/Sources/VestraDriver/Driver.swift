@@ -299,11 +299,11 @@ public enum Driver {
             print(usageText)
             return 0
         case .error(let message):
-            fputs("error[cli]: \(message)\n\n\(usageText)\n", stderr)
+            writeStderr("error[cli]: \(message)\n\n\(usageText)\n")
             return 2
         case .log(let path):
             guard let contents = try? String(contentsOfFile: path, encoding: .utf8) else {
-                fputs("error[cli]: cannot read `\(path)`\n", stderr)
+                writeStderr("error[cli]: cannot read `\(path)`\n")
                 return 2
             }
             print(LogReport.summary(of: contents), terminator: "")
@@ -315,7 +315,7 @@ public enum Driver {
                 print(tag.explanationText, terminator: "")
             } else {
                 let codes = DiagnosticTag.allCases.map(\.rawValue).sorted().joined(separator: ", ")
-                fputs("error[cli]: no code `\(code)`. The codes are: \(codes)\n", stderr)
+                writeStderr("error[cli]: no code `\(code)`. The codes are: \(codes)\n")
                 return 2
             }
             return 0
@@ -390,11 +390,11 @@ public enum Driver {
                 targetOnly: options.target != nil
             ).render(reports)
             print(text, terminator: "")
-            for problem in problems { fputs("error[audit]: \(problem)\n", stderr) }
+            for problem in problems { writeStderr("error[audit]: \(problem)\n") }
             if !problems.isEmpty { found = 1 }
         }
         if reports.contains(.stack) {
-            fflush(stdout)
+            fflush(nil)
             var build = Build(options: options)
             build.reportsStack = true
             found = max(found, build.execute(run: false))
@@ -406,7 +406,7 @@ public enum Driver {
         let sources = SourceManager()
         let diagnostics = DiagnosticEngine()
         func finish() -> Int32 {
-            if !diagnostics.diagnostics.isEmpty { fputs(diagnostics.renderAll(using: sources) + "\n", stderr) }
+            if !diagnostics.diagnostics.isEmpty { writeStderr(diagnostics.renderAll(using: sources) + "\n") }
             return diagnostics.hasErrors ? 1 : 0
         }
         guard let graph = PackageGraph.load(
@@ -432,7 +432,7 @@ public enum Driver {
         let check = ManifestCheck(
             graph: graph, asts: asts, libraries: libraries, packageOfFile: packageOfFile, profile: options.build.profile)
         // The host, unless one is named.
-        var targets = [options.target ?? "aarch64-macos"]
+        var targets = [options.target ?? TargetConfig.hostName]
         if options.allTargets {
             targets = graph.root.targets
             if targets.isEmpty { diagnostics.error(.typeMismatch, "the package lists no `targets` (§13.2)") }
@@ -508,7 +508,7 @@ public enum Driver {
                 sources.addFile(path: "<stdin>", content: source)
                 let engine = DiagnosticEngine()
                 for d in diags { engine.emit(d) }
-                fputs(engine.renderAll(using: sources) + "\n", stderr)
+                writeStderr(engine.renderAll(using: sources) + "\n")
                 return 1
             case .formatted(let formatted):
                 if options.fmtCheck {
@@ -520,7 +520,7 @@ public enum Driver {
         }
 
         if options.inputFiles.isEmpty {
-            fputs("error[cli]: no input files provided to `vestrac fmt` (pass file paths or `--stdin`)\n", stderr)
+            writeStderr("error[cli]: no input files provided to `vestrac fmt` (pass file paths or `--stdin`)\n")
             return 2
         }
 
@@ -533,7 +533,7 @@ public enum Driver {
             do {
                 source = try String(contentsOfFile: normalized, encoding: .utf8)
             } catch {
-                fputs("error[io-error]: could not read file '\(path)': \(error.localizedDescription)\n", stderr)
+                writeStderr("error[io-error]: could not read file '\(path)': \(error.localizedDescription)\n")
                 hadError = true
                 continue
             }
@@ -544,7 +544,7 @@ public enum Driver {
                 sources.addFile(path: normalized, content: source)
                 let engine = DiagnosticEngine()
                 for d in diags { engine.emit(d) }
-                fputs(engine.renderAll(using: sources) + "\n", stderr)
+                writeStderr(engine.renderAll(using: sources) + "\n")
                 hadError = true
 
             case .formatted(let formatted):
@@ -559,7 +559,7 @@ public enum Driver {
                     do {
                         try formatted.write(toFile: normalized, atomically: true, encoding: .utf8)
                     } catch {
-                        fputs("error[io-error]: could not write file '\(path)': \(error.localizedDescription)\n", stderr)
+                        writeStderr("error[io-error]: could not write file '\(path)': \(error.localizedDescription)\n")
                         hadError = true
                     }
                 }
@@ -576,13 +576,13 @@ public enum Driver {
         let paths = options.libFiles + options.inputFiles
         if paths.isEmpty {
             diagnostics.error(.ioError, "no input files provided to `vestrac dump-ast`")
-            fputs(diagnostics.renderAll(using: sources) + "\n", stderr)
+            writeStderr(diagnostics.renderAll(using: sources) + "\n")
             return 2
         }
 
         let asts = loadAndParse(paths: paths, sources: sources, diagnostics: diagnostics)
         if diagnostics.hasErrors {
-            fputs(diagnostics.renderAll(using: sources) + "\n", stderr)
+            writeStderr(diagnostics.renderAll(using: sources) + "\n")
             return 1
         }
 
@@ -601,7 +601,7 @@ public enum Driver {
 
         if options.inputFiles.isEmpty {
             diagnostics.error(.ioError, "no input files provided to `vestrac check`")
-            fputs(diagnostics.renderAll(using: sources) + "\n", stderr)
+            writeStderr(diagnostics.renderAll(using: sources) + "\n")
             return 2
         }
 
@@ -618,7 +618,7 @@ public enum Driver {
         libASTs += toolchainImports(of: libASTs + inputASTs, sources: sources, diagnostics: diagnostics)
 
         if diagnostics.hasErrors {
-            fputs(diagnostics.renderAll(using: sources) + "\n", stderr)
+            writeStderr(diagnostics.renderAll(using: sources) + "\n")
             return 1
         }
 
@@ -626,12 +626,12 @@ public enum Driver {
         if let name = options.target {
             guard let resolved = TargetConfig.known[name] else {
                 diagnostics.error(.noMember, "`\(name)` is not a target that is known (§13.2)")
-                fputs(diagnostics.renderAll(using: sources) + "\n", stderr)
+                writeStderr(diagnostics.renderAll(using: sources) + "\n")
                 return 1
             }
             target = resolved
         } else {
-            target = .macOSArm64
+            target = .host
         }
 
         let (status, typed) = analyze(libASTs: libASTs, inputASTs: inputASTs, target: target, build: options.build, diagnostics: diagnostics)
@@ -639,20 +639,20 @@ public enum Driver {
         diagnostics.flushDeferred()
 
         if diagnostics.hasErrors {
-            fputs(diagnostics.renderAll(using: sources) + "\n", stderr)
+            writeStderr(diagnostics.renderAll(using: sources) + "\n")
             return 1
         }
 
         // Warnings, which do not fail the check.
         if !diagnostics.diagnostics.isEmpty {
-            fputs(diagnostics.renderAll(using: sources) + "\n", stderr)
+            writeStderr(diagnostics.renderAll(using: sources) + "\n")
         }
         if status == 0, let typed { then((libASTs + inputASTs, sources, typed)) }
         return status
     }
 
     /// The passes after parsing. Each runs only if the ones before it found no error.
-    private static func analyze(libASTs: [SourceFileAST], inputASTs: [SourceFileAST], target: TargetConfig = .macOSArm64, build: BuildInputs, diagnostics: DiagnosticEngine) -> (Int32, TypedProgram?) {
+    private static func analyze(libASTs: [SourceFileAST], inputASTs: [SourceFileAST], target: TargetConfig = .host, build: BuildInputs, diagnostics: DiagnosticEngine) -> (Int32, TypedProgram?) {
         let typed = checkProgram(libFiles: libASTs, sourceFiles: inputASTs, diagnostics: diagnostics, target: target, build: build)
         if diagnostics.hasErrors { return (1, nil) }
 
@@ -673,20 +673,20 @@ public enum Driver {
 
         if options.inputFiles.isEmpty {
             diagnostics.error(.ioError, "no input files provided to `vestrac dump-vil`")
-            fputs(diagnostics.renderAll(using: sources) + "\n", stderr)
+            writeStderr(diagnostics.renderAll(using: sources) + "\n")
             return 2
         }
 
         let libASTs = loadAndParse(paths: options.libFiles, sources: sources, diagnostics: diagnostics)
         let inputASTs = loadAndParse(paths: options.inputFiles, sources: sources, diagnostics: diagnostics)
         if diagnostics.hasErrors {
-            fputs(diagnostics.renderAll(using: sources) + "\n", stderr)
+            writeStderr(diagnostics.renderAll(using: sources) + "\n")
             return 1
         }
 
-        let typed = checkProgram(libFiles: libASTs, sourceFiles: inputASTs, diagnostics: diagnostics, build: options.build)
+        let typed = checkProgram(libFiles: libASTs, sourceFiles: inputASTs, diagnostics: diagnostics, target: .host, build: options.build)
         if diagnostics.hasErrors {
-            fputs(diagnostics.renderAll(using: sources) + "\n", stderr)
+            writeStderr(diagnostics.renderAll(using: sources) + "\n")
             return 1
         }
 
@@ -700,4 +700,8 @@ public enum Driver {
         }
         return diagnostics.hasErrors ? 1 : 0
     }
+}
+
+func writeStderr(_ text: String) {
+    FileHandle.standardError.write(Data(text.utf8))
 }

@@ -13,16 +13,21 @@ let llvmPrefix: String = {
         }
     }
     #else
-    // Linux CI fallback: probe versioned LLVM installations (e.g. /usr/lib/llvm-20, /usr/lib/llvm-19)
-    // and standard prefixes.
-    if let entries = try? FileManager.default.contentsOfDirectory(atPath: "/usr/lib") {
-        let llvmDirs = entries
-            .filter { $0.hasPrefix("llvm-") }
-            .sorted(by: >)
-            .map { "/usr/lib/\($0)" }
-        for candidate in llvmDirs {
-            if FileManager.default.fileExists(atPath: candidate + "/include/llvm-c/Core.h") {
-                return candidate
+    // Linux fallback: probe versioned LLVM installations (Fedora `/usr/lib64/llvm*`,
+    // Debian/Ubuntu `/usr/lib/llvm-*`) and standard prefixes.
+    func versionNumber(_ name: String) -> Int {
+        Int(name.drop(while: { !$0.isNumber }).prefix(while: { $0.isNumber })) ?? 0
+    }
+    for (dir, prefix) in [("/usr/lib64", "llvm"), ("/usr/lib", "llvm-")] {
+        if let entries = try? FileManager.default.contentsOfDirectory(atPath: dir) {
+            let llvmDirs = entries
+                .filter { $0.hasPrefix(prefix) }
+                .sorted { (versionNumber($0), $0) > (versionNumber($1), $1) }
+                .map { "\(dir)/\($0)" }
+            for candidate in llvmDirs {
+                if FileManager.default.fileExists(atPath: candidate + "/include/llvm-c/Core.h") {
+                    return candidate
+                }
             }
         }
     }
@@ -36,7 +41,19 @@ let llvmPrefix: String = {
 }()
 
 let llvmInclude = llvmPrefix + "/include"
-let llvmLib = llvmPrefix + "/lib"
+let llvmLib: String = {
+    let lib64 = llvmPrefix + "/lib64"
+    let lib = llvmPrefix + "/lib"
+    #if !os(macOS)
+    if FileManager.default.fileExists(atPath: lib64 + "/libLLVM.so")
+        || (!FileManager.default.fileExists(atPath: lib + "/libLLVM.so")
+            && FileManager.default.fileExists(atPath: lib64))
+    {
+        return lib64
+    }
+    #endif
+    return lib
+}()
 
 let llvmCSettings: [CSetting] = [
     .unsafeFlags(["-I\(llvmInclude)"])

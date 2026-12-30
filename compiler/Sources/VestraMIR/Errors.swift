@@ -144,7 +144,7 @@ extension FunctionBuilder {
             succeed(into: destination, &self)
         case .propagate:
             let bad = newBlock(span), good = newBlock(span)
-            terminate(.switchInt(.copy(.local(tag)), [(1, bad)], otherwise: good))
+            terminate(.switchInt(.copy(.local(tag)), [(1 as UInt64, bad)], otherwise: good))
             current = bad
             if parts.error == types.neverType {
                 terminate(.unreachable)
@@ -160,7 +160,7 @@ extension FunctionBuilder {
             let wanted = self.type(of: expr)
             let target = destination ?? .local(temporary(wanted, span))
             let bad = newBlock(span), good = newBlock(span), after = newBlock(span)
-            terminate(.switchInt(.copy(.local(tag)), [(1, bad)], otherwise: good))
+            terminate(.switchInt(.copy(.local(tag)), [(1 as UInt64, bad)], otherwise: good))
             current = good
             if properties.needsDrop(whole) || properties.isLinear(whole) { emit(.dissolve(.local(result)), span) }
             let value: Operand

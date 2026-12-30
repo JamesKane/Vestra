@@ -50,7 +50,7 @@ public final class FrameSizes {
             } else if LLVMGetDiagInfoSeverity(info) == LLVMDSError {
                 sizes.errors.append(message)
             } else if LLVMGetDiagInfoSeverity(info) != LLVMDSNote {
-                fputs("llvm: \(message)\n", stderr)
+                FileHandle.standardError.write(Data("llvm: \(message)\n".utf8))
             }
         }, Unmanaged.passUnretained(self).toOpaque())
     }

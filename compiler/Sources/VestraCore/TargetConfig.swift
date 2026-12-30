@@ -56,6 +56,38 @@ public struct TargetConfig: Hashable, Sendable {
         pointerBits: 32,
         endianness: .little
     )
+
+    /// The name of the host target in `TargetConfig.known`.
+    public static var hostName: String {
+        #if os(macOS)
+        #if arch(x86_64)
+        return "x86_64-macos"
+        #else
+        return "aarch64-macos"
+        #endif
+        #elseif os(Linux)
+        #if arch(arm64)
+        return "aarch64-linux"
+        #elseif arch(riscv64)
+        return "riscv64-linux"
+        #else
+        return "x86_64-linux"
+        #endif
+        #elseif os(Windows)
+        #if arch(arm64)
+        return "aarch64-windows"
+        #else
+        return "x86_64-windows"
+        #endif
+        #else
+        return "aarch64-macos"
+        #endif
+    }
+
+    /// The target configuration of the host machine.
+    public static var host: TargetConfig {
+        known[hostName] ?? .macOSArm64
+    }
 }
 
 extension TargetConfig {

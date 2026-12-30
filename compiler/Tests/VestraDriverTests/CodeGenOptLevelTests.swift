@@ -10,6 +10,21 @@ struct CodeGenOptLevelTests {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
+        try """
+        [package]
+        name = "opt"
+
+        [modules]
+        "opt" = ["fib.vst"]
+
+        [[image]]
+        name = "opt"
+        kind = "program"
+        targets = ["aarch64-macos"]
+        main = "opt.main"
+        panic = "abort"
+        """.write(to: dir.appendingPathComponent("Vestra.toml"), atomically: true, encoding: .utf8)
+
         let src = dir.appendingPathComponent("fib.vst")
         try """
         module opt
@@ -27,8 +42,8 @@ struct CodeGenOptLevelTests {
 
         let outO2 = dir.appendingPathComponent("fib_o2")
         let outO3 = dir.appendingPathComponent("fib_o3")
-        #expect(Driver.run(arguments: ["build", "-O2", "--emit-object", "--emit-asm", "-o", outO2.path, src.path]) == 0)
-        #expect(Driver.run(arguments: ["build", "-O3", "--emit-object", "--emit-asm", "-o", outO3.path, src.path]) == 0)
+        #expect(Driver.run(arguments: ["build", "-O2", "--package", dir.path, "--target", "aarch64-macos", "--emit-object", "--emit-asm", "-o", outO2.path]) == 0)
+        #expect(Driver.run(arguments: ["build", "-O3", "--package", dir.path, "--target", "aarch64-macos", "--emit-object", "--emit-asm", "-o", outO3.path]) == 0)
 
         let asmO3 = try String(contentsOfFile: outO3.path + ".s", encoding: .utf8)
         // Extract `_Vopt.fib` function body and verify -O3 tail-duplicates the

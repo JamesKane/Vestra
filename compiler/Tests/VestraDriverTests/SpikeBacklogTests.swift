@@ -485,6 +485,12 @@ struct SpikeBacklogTests {
         ("lib.HIDDEN", false), ("lib.nothing", false),
     ])
     func moduleQualifiedSymbolOperands(_ name: String, accepted: Bool) throws {
+        let asmInsn: String
+        switch (TargetConfig.host.archName, TargetConfig.host.osName) {
+        case ("aarch64", "macos"): asmInsn = "adrp {r}, {f}@PAGE"
+        case ("aarch64", _): asmInsn = "adrp {r}, {f}"
+        default: asmInsn = "lea {r}, [rip + {f}]"
+        }
         let dir = try makeTempPackage(
             manifest: """
             [package]
@@ -514,7 +520,7 @@ struct SpikeBacklogTests {
                 public func main() -> Int32 {
                     var a: UInt64 = 0
                     // Safety: computes an address.
-                    with Asm { asm(out: [r: &a], sym: [f: \(name)]) { "adrp {r}, {f}@PAGE" } }
+                    with Asm { asm(out: [r: &a], sym: [f: \(name)]) { "\(asmInsn)" } }
                     0
                 }
                 """,

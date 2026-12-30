@@ -668,7 +668,7 @@ extension FunctionBuilder {
         let tag = scratch(types.intType, span)
         emit(.assign(.local(tag), .discriminant(.local(subject))), span)
         let ok = newBlock(span), bad = newBlock(span), after = newBlock(span)
-        terminate(.switchInt(.copy(.local(tag)), [(0, ok)], otherwise: bad))
+        terminate(.switchInt(.copy(.local(tag)), [(0 as UInt64, ok)], otherwise: bad))
         func take(_ builder: inout FunctionBuilder, _ index: Int) -> Operand {
             if builder.properties.needsDrop(from) { builder.emit(.dissolve(.local(subject)), span) }
             return builder.consumption(MIRPlace(.local(subject), [.payload(case: index, field: 0)]))
@@ -746,7 +746,7 @@ extension FunctionBuilder {
                 let tag = b.scratch(b.types.intType, span)
                 b.emit(.assign(.local(tag), .discriminant(.local(raw))), span)
                 let okBlock = b.newBlock(span), errBlock = b.newBlock(span), merge = b.newBlock(span)
-                b.terminate(.switchInt(.copy(.local(tag)), [(0, okBlock)], otherwise: errBlock))
+                b.terminate(.switchInt(.copy(.local(tag)), [(0 as UInt64, okBlock)], otherwise: errBlock))
                 let innerParts = b.properties.result(header.result)
                 let dissolveRaw = b.properties.needsDrop(header.result) || b.properties.isLinear(header.result)
                 b.current = okBlock
@@ -1026,7 +1026,7 @@ extension FunctionBuilder {
             let tag = scratch(types.intType, span)
             emit(.assign(.local(tag), .discriminant(.local(made))), span)
             let ok = newBlock(span), bad = newBlock(span), after = newBlock(span)
-            terminate(.switchInt(.copy(.local(tag)), [(0, ok)], otherwise: bad))
+            terminate(.switchInt(.copy(.local(tag)), [(0 as UInt64, ok)], otherwise: bad))
             current = ok
             if properties.needsDrop(callee.result) || properties.isLinear(callee.result) { emit(.dissolve(.local(made)), span) }
             let value: Operand = had.ok == types.unitType ? .constant(.unit)

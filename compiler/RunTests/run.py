@@ -37,6 +37,7 @@ Set VESTRAC to the compiler; names given as arguments select the tests.
 """
 import os
 import pathlib
+import platform
 import re
 import shutil
 import subprocess
@@ -44,7 +45,28 @@ import sys
 import tempfile
 
 
-LLVM = pathlib.Path(os.environ.get("LLVM_BIN", "/opt/homebrew/opt/llvm/bin"))
+def _find_llvm() -> pathlib.Path:
+    if env := os.environ.get("LLVM_BIN"):
+        return pathlib.Path(env)
+    candidates = [
+        pathlib.Path("/opt/homebrew/opt/llvm/bin"),
+        pathlib.Path("/usr/local/opt/llvm/bin"),
+    ]
+    for tool in ("llvm-size", "llvm-objdump"):
+        if found := shutil.which(tool):
+            candidates.append(pathlib.Path(found).resolve().parent)
+    candidates.append(pathlib.Path("/usr/bin"))
+    for candidate in candidates:
+        if all((candidate / t).exists() for t in ("llvm-objdump", "llvm-size", "llvm-nm")):
+            return candidate
+    return pathlib.Path("/usr/bin")
+
+
+LLVM = _find_llvm()
+HOST_OS = "macos" if sys.platform == "darwin" else "linux" if sys.platform.startswith("linux") else sys.platform
+HOST_ARCH = {"arm64": "aarch64", "aarch64": "aarch64", "x86_64": "x86_64", "amd64": "x86_64"}.get(
+    platform.machine(), platform.machine())
+HOST_TARGET = f"{HOST_ARCH}-{HOST_OS}"
 RUNTIME = {"memcpy", "memmove", "memset", "memcmp"}
 MANIFEST = """[package]
 name = "{name}"
@@ -119,15 +141,18 @@ def rolled(vestrac: str, source: pathlib.Path, scratch: str, most: int) -> list:
 def expanded(disassembly: str) -> list:
     """A `@nofp` function named `nf_`, and the comparisons made for it, copy and
     compare by themselves, in the integer registers (SPEC §12.3)."""
-    listed = re.split(r'^(_\S+):\n', disassembly, flags=re.M)
+    if HOST_OS == "macos":
+        listed = re.split(r'^(_\S+):\n', disassembly, flags=re.M)
+    else:
+        listed = re.split(r'^[0-9a-f]+ <(\S+)>:\n', disassembly, flags=re.M)
     problems, seen = [], 0
     for name, text in zip(listed[1::2], listed[2::2]):
         if ".nf_" not in name and not name.lstrip("_").startswith("Vcmp."):
             continue
         seen += 1
-        if re.search(r'stub for: _mem(cpy|cmp|set|move)', text):
+        if re.search(r'(?:stub for: _|<_?)mem(cpy|cmp|set|move)(?:@plt)?', text):
             problems.append(f"`{name}` calls a memory routine")
-        if re.search(r'\t(ldr|str|ldp|stp|ldur|stur|movi)\t[qdv]\d', text):
+        if re.search(r'\t(ldr|str|ldp|stp|ldur|stur|movi)\t[qdv]\d|%[xyz]mm\d', text):
             problems.append(f"`{name}` uses a vector register")
     return problems if seen else ["no `nf_` function is in the disassembly"]
 
@@ -152,13 +177,27 @@ FREESTANDING_C = {
     "riscv64": ["--target=riscv64-unknown-none-elf", "-march=rv64gc", "-mabi=lp64d", "-mcmodel=medany"],
 }
 # The host's triples, and how to tell that a program of one can run here.
-HOSTED = {"aarch64-macos": "arm64-apple-macosx14.0", "x86_64-macos": "x86_64-apple-macosx14.0"}
+HOSTED = (
+    {"aarch64-macos": "arm64-apple-macosx14.0", "x86_64-macos": "x86_64-apple-macosx14.0"}
+    if HOST_OS == "macos"
+    else {HOST_TARGET: f"{HOST_ARCH}-unknown-linux-gnu"}
+)
+
+
+def can_run(target: str) -> bool:
+    if HOST_OS == "macos":
+        return target.endswith("-macos") and subprocess.run(
+            ["arch", "-" + target.split("-")[0], "/usr/bin/true"], capture_output=True).returncode == 0
+    return target == HOST_TARGET
 
 
 def crossed(vestrac: str, package: pathlib.Path, scratch: str, target: str, triple: str) -> list:
     stage = pathlib.Path(scratch, "cabi-" + target)
     shutil.copytree(package, stage)
-    subprocess.run(["cc", "-target", triple, "-O1", "-c", stage / "checks.c", "-o", stage / "checks.o"], check=True)
+    if HOST_OS == "macos":
+        subprocess.run(["cc", "-target", triple, "-O1", "-c", stage / "checks.c", "-o", stage / "checks.o"], check=True)
+    else:
+        subprocess.run(["cc", "-O1", "-c", stage / "checks.c", "-o", stage / "checks.o"], check=True)
     binary = str(stage / "cabi")
     built = subprocess.run(
         [vestrac, "build", "--package", str(stage), "--target", target, "-o", binary], capture_output=True, text=True)
@@ -290,11 +329,34 @@ UEFI_REFUSED_ARM = {
 }
 
 
+FIRMWARE_FALLBACKS = {
+    "edk2-aarch64-code.fd": [
+        "/usr/share/AAVMF/AAVMF_CODE.fd",
+        "/usr/share/edk2/aarch64/QEMU_EFI-silent-pflash.raw",
+        "/usr/share/edk2/aarch64/QEMU_EFI-pflash.raw",
+        "/usr/share/qemu-efi-aarch64/QEMU_EFI.fd",
+    ],
+    "edk2-x86_64-code.fd": [
+        "/usr/share/edk2/ovmf/OVMF_CODE.fd",
+        "/usr/share/OVMF/OVMF_CODE.fd",
+        "/usr/share/ovmf/OVMF.fd",
+    ],
+}
+
+
 def firmware(machine: str, name: str):
     """The UEFI firmware that QEMU is installed with, or `None`."""
     found = shutil.which(machine)
-    path = found and pathlib.Path(found).resolve().parent.parent / "share" / "qemu" / name
-    return path if path and path.exists() else None
+    if not found:
+        return None
+    path = pathlib.Path(found).resolve().parent.parent / "share" / "qemu" / name
+    if path.exists():
+        return path
+    for fallback in FIRMWARE_FALLBACKS.get(name, []):
+        candidate = pathlib.Path(fallback)
+        if candidate.exists():
+            return candidate
+    return None
 
 
 def uefi_package(here: pathlib.Path, package: pathlib.Path, arch: str) -> None:
@@ -477,8 +539,11 @@ def probed(binary: str, name: str) -> list:
     listed = subprocess.run(
         [LLVM / "llvm-objdump", "-d", "--no-show-raw-insn", binary], capture_output=True, text=True, check=True)
     body = re.search(rf"<[^>]*\.{name}>:\n(.*?)\n\n", listed.stdout + "\n\n", re.S)
-    # Each step down is followed by a load before anything else.
-    if body and re.search(r"sub\s+sp, sp, [^\n]*\n[^\n]*ldr\s+xzr, \[sp\]", body.group(1)):
+    # Each step down is followed by a load or store before anything else.
+    if body and (
+        re.search(r"sub\s+sp, sp, [^\n]*\n[^\n]*ldr\s+xzr, \[sp\]", body.group(1))
+        or re.search(r"subq\s+\$0x[0-9a-f]+,\s+%rsp[^\n]*\n[^\n]*movq\s+\$0x0,\s+\(%rsp\)", body.group(1))
+    ):
         return []
     return [f"the frame of `{name}` is not probed"]
 
@@ -502,7 +567,7 @@ def factored(vestrac: str, source: pathlib.Path, scratch: str, factor: int, line
     (package / source.name).write_text(source.read_text())
     (package / "Vestra.toml").write_text(
         f'[package]\nname = "{name}"\n\n[modules]\n"{name}" = ["{source.name}"]\n\n[[image]]\nname = "{name}"\n'
-        f'kind = "program"\ntargets = ["aarch64-macos"]\nmain = "{name}.main"\npanic = "abort"\n\n'
+        f'kind = "program"\ntargets = ["{HOST_TARGET}"]\nmain = "{name}.main"\npanic = "abort"\n\n'
         f'[profile.debug]\nstack-factor = {factor}\n')
     binary = str(package / "out")
     built = subprocess.run([vestrac, "build", "--package", str(package), "-o", binary], capture_output=True, text=True)
@@ -532,7 +597,7 @@ def linux(vestrac: str, here: pathlib.Path, scratch: str, target: str) -> list:
             return [f"{package.name} is not an ELF file for {target}"]
         return []
 
-    stage = pathlib.Path(scratch, "cabi-" + target)
+    stage = pathlib.Path(scratch, "linux-cabi-" + target)
     shutil.copytree(here / "cabi", stage)
     subprocess.run(
         ["zig", "cc", "-target", target + "-gnu", "-O1",
@@ -589,13 +654,13 @@ def effects(vestrac: str, here: pathlib.Path, scratch: str, driver: pathlib.Path
     shutil.copy(conformance / "lib" / "fx.vst", package / "fx.vst")
     (package / "Vestra.toml").write_text(
         '[package]\nname = "probe"\n\n[modules]\n"probe.fx" = ["fx.vst"]\n"probe.driver" = ["driver.vst"]\n\n'
-        f'[[image]]\nname = "probe"\nkind = "program"\ntargets = ["{arch}-macos"]\nmain = "probe.driver.main"\n'
+        f'[[image]]\nname = "probe"\nkind = "program"\ntargets = ["{arch}-{HOST_OS}"]\nmain = "probe.driver.main"\n'
         'panic = "abort"\n\n[profile.debug]\nstack-factor = 4\n')
     binary = str(package / "out")
     lines = [one.split(":", 1)[1].removeprefix(" ") for one in body.splitlines() if one.startswith("// stdout:")]
     for flags in [(), ("--release",)]:
         built = subprocess.run(
-            [vestrac, "build", "--package", str(package), "--target", f"{arch}-macos", "-o", binary, *flags],
+            [vestrac, "build", "--package", str(package), "--target", f"{arch}-{HOST_OS}", "-o", binary, *flags],
             capture_output=True, text=True)
         if built.returncode != 0:
             return [f"{' '.join(flags)} does not build\n{built.stderr}{built.stdout}"]
@@ -619,7 +684,7 @@ def standard(vestrac: str, source: pathlib.Path, scratch: str) -> list:
     (package / source.name).write_text(text)
     start = f'entry = "_start"\npanic = "hang"' if target else f'main = "{name}.main"\npanic = "abort"'
     (package / "Vestra.toml").write_text(
-        f'[package]\nname = "{name}"\ntargets = ["{target or "aarch64-macos"}"]\n\n[modules]\n"{name}" = ["{source.name}"]\n\n'
+        f'[package]\nname = "{name}"\ntargets = ["{target or HOST_TARGET}"]\n\n[modules]\n"{name}" = ["{source.name}"]\n\n'
         f'[dependencies]\nstd = {{ toolchain = true }}\n\n[[image]]\nname = "{name}"\nkind = "program"\n{start}\n')
     for flags in ([], ["--release"]):
         binary = str(package / "out")
@@ -643,7 +708,11 @@ def standard(vestrac: str, source: pathlib.Path, scratch: str) -> list:
     # Other systems a header names: run where this machine can, else only linked.
     also = [t for l in text.splitlines() if l.startswith("// also:") for t in l.split(":", 1)[1].split()]
     for other in also:
-        if other.endswith("-linux") and not shutil.which("zig"):
+        if other == HOST_TARGET:
+            continue
+        if other.endswith("-macos") and HOST_OS != "macos":
+            continue
+        if other.endswith("-linux") and other != HOST_TARGET and not shutil.which("zig"):
             print(f"std-{name}: {other} skipped, zig is not installed")
             continue
         manifest = package / "Vestra.toml"
@@ -653,9 +722,7 @@ def standard(vestrac: str, source: pathlib.Path, scratch: str) -> list:
             [vestrac, "build", "--package", str(package), "--target", other, "-o", binary], capture_output=True, text=True)
         if built.returncode != 0:
             return [f"{other} does not build\n{built.stderr}{built.stdout}"]
-        runs = other.endswith("-macos") and subprocess.run(
-            ["arch", "-" + other.split("-")[0], "/usr/bin/true"], capture_output=True).returncode == 0
-        if runs:
+        if can_run(other):
             ran = subprocess.run([binary, *given], capture_output=True, text=True, timeout=20, cwd=package)
             if ran.returncode != 0 or ran.stdout.splitlines() != lines:
                 return [f"{other} status {ran.returncode}, output {ran.stdout.splitlines()}\n  expected {lines}"]
@@ -675,10 +742,12 @@ def standard(vestrac: str, source: pathlib.Path, scratch: str) -> list:
 def main() -> int:
     here = pathlib.Path(__file__).resolve().parent
     vestrac = os.environ.get("VESTRAC", str(here.parent / ".build/debug/vestrac"))
+    if "/" in vestrac:
+        vestrac = str(pathlib.Path(vestrac).resolve())
     wanted = sys.argv[1:]
     failed = total = 0
-    rosetta = subprocess.run(["arch", "-x86_64", "/usr/bin/true"], capture_output=True).returncode == 0
-    if not rosetta:
+    rosetta = HOST_OS == "macos" and HOST_ARCH == "aarch64" and can_run("x86_64-macos")
+    if HOST_OS == "macos" and not rosetta:
         print("x86_64: skipped, this machine cannot run it")
     with tempfile.TemporaryDirectory() as scratch:
         for source in sorted(here.glob("std/*.vst")):
@@ -734,6 +803,14 @@ def main() -> int:
             profiles = [()] if "// debug-only" in text else [(), ("--release",)]
             if "// floor\n" in text:
                 profiles.append(("-O1",))
+            if HOST_ARCH == "x86_64" and "// no-x86_64:" in text:
+                for flags in [()] if "// debug-only" in text else [(), ("--release",)]:
+                    found = freestanding(vestrac, source, scratch, "aarch64", flags=flags, factor=factor)
+                    problems += [f"{' '.join(flags)} {one}" if flags else one for one in found]
+                if problems:
+                    failed += 1
+                    print(f"{source.stem}: " + "\n  ".join(problems))
+                continue
             for flags in profiles:
                 built = subprocess.run(
                     [vestrac, "build", "-o", binary, str(source), *flags], capture_output=True, text=True)
@@ -758,9 +835,11 @@ def main() -> int:
                     problems += [f"-O1 {one}" for one in found]
                     continue
                 found += freestanding(vestrac, source, scratch, flags=flags)
+                if HOST_ARCH == "x86_64":
+                    found += freestanding(vestrac, source, scratch, "x86_64", flags=flags, factor=factor)
                 if "func nf_" in text:
-                    # `--macho` names what a stub leads to.
-                    found += expanded(disassemble(binary, "--macho"))
+                    # `--macho` names what a stub leads to on macOS.
+                    found += expanded(disassemble(binary, *(["--macho"] if HOST_OS == "macos" else [])))
                 if "using Suspend" in text:
                     found += freestanding(vestrac, source, scratch, "riscv64", flags)
                 problems += [f"{' '.join(flags)} {one}" if flags else one for one in found]
@@ -770,7 +849,7 @@ def main() -> int:
         for driver in sorted((here / "effects").glob("F*.vst")):
             if wanted and driver.stem not in wanted and "effects" not in wanted:
                 continue
-            for arch in ["aarch64"] + (["x86_64"] if rosetta else []):
+            for arch in [HOST_ARCH] + (["x86_64"] if rosetta else []):
                 total += 1
                 problems = effects(vestrac, here, scratch, driver, arch)
                 if problems:
@@ -779,8 +858,7 @@ def main() -> int:
         for target, triple in HOSTED.items():
             if wanted and "cabi" not in wanted:
                 continue
-            runs = subprocess.run(["arch", "-" + triple.split("-")[0], "/usr/bin/true"], capture_output=True)
-            if runs.returncode != 0:
+            if not can_run(target):
                 print(f"cabi-{target}: skipped, this machine cannot run it")
                 continue
             total += 1

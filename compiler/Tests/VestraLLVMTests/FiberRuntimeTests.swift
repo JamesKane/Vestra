@@ -7,7 +7,13 @@ import VestraLLVM
 /// (docs/10-fibers.md §3).
 @Suite("Fiber switch routines")
 struct FiberRuntimeTests {
-    private static let llvm = ProcessInfo.processInfo.environment["LLVM_BIN"] ?? "/opt/homebrew/opt/llvm/bin"
+    private static let llvm: String = {
+        if let env = ProcessInfo.processInfo.environment["LLVM_BIN"], !env.isEmpty { return env }
+        for candidate in ["/opt/homebrew/opt/llvm/bin", "/usr/local/opt/llvm/bin", "/usr/bin"] {
+            if FileManager.default.isExecutableFile(atPath: candidate + "/clang") { return candidate }
+        }
+        return "/usr/bin"
+    }()
 
     /// `probe(arg, f, seed, &result, floats)` sets every register that a callee
     /// saves, calls `f(arg)` and counts those that came back changed.
@@ -240,6 +246,8 @@ struct FiberRuntimeTests {
         guard FileManager.default.fileExists(atPath: clang) else { return }
         for (target, flags) in [
             (TargetConfig.macOSArm64, ["--target=arm64-apple-macosx14.0.0"]),
+            (.x86_64Linux, ["--target=x86_64-unknown-linux-gnu"]),
+            (.aarch64Linux, ["--target=aarch64-unknown-linux-gnu"]),
             (.aarch64BareMetal, ["--target=aarch64-unknown-none-elf"]),
             (.riscv64BareMetal, ["--target=riscv64-unknown-none-elf", "-march=rv64gc", "-mabi=lp64d"]),
         ] {

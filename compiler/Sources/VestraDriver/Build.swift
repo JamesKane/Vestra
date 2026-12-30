@@ -99,7 +99,7 @@ struct Build {
         let properties = lowering.properties
         let violations = MIRVerifier(properties: properties).verify(program)
         if !violations.isEmpty {
-            for one in violations { fputs("internal error: MIR rule \(one.rule) in \(one.function): \(one.message)\n", stderr) }
+            for one in violations { writeStderr("internal error: MIR rule \(one.rule) in \(one.function): \(one.message)\n") }
             return report(70)
         }
         let elaboration = DropElaboration(properties: properties)
@@ -125,7 +125,7 @@ struct Build {
             generator.noFloat = plan.noFloat
             generator.positionIndependent = plan.positionIndependent
             if options.listsRelocations && !plan.positionIndependent {
-                fputs("error[cli]: `--relocations` lists the records of a `pie` image\n", stderr)
+                writeStderr("error[cli]: `--relocations` lists the records of a `pie` image\n")
                 return 2
             }
             let (passes, codeGen) = optimization(plan)
@@ -149,8 +149,8 @@ struct Build {
                 guard let data = try needs(of: generator, frames, program, plan, scratch) else { return report(1) }
                 objects += data
             }
-            if run && (plan.main == nil || plan.target.osName != "macos") {
-                fputs("error[cli]: a program for another system cannot be run here\n", stderr)
+            if run && (plan.main == nil || !Self.canRunOnHost(plan.target)) {
+                writeStderr("error[cli]: a program for another system cannot be run here\n")
                 return 2
             }
             if options.emitObject {
@@ -161,7 +161,7 @@ struct Build {
                     return report(0)
                 }
                 if plan.target.isUEFI {
-                    fputs("error[cli]: this program needs more than one object, which `--emit-object` cannot join for a `uefi` target\n", stderr)
+                    writeStderr("error[cli]: this program needs more than one object, which `--emit-object` cannot join for a `uefi` target\n")
                     return 2
                 }
                 let linker = plan.target.triple.contains("apple")
@@ -171,7 +171,7 @@ struct Build {
             }
             guard plan.main != nil else {
                 guard let entry = plan.entry else {
-                    fputs("error[cli]: the image has no `entry`\n", stderr)
+                    writeStderr("error[cli]: the image has no `entry`\n")
                     return 1
                 }
                 if plan.target.isUEFI {
@@ -235,30 +235,53 @@ struct Build {
             var inputs = objects + plan.objects + plan.libraries.map { "-l\($0)" }
             let linked: Int32
             if plan.target.osName == "linux" {
-                // The system's C compiler cannot link for Linux here; `zig`
-                // brings a linker and a C library, where it is installed.
-                guard Self.isOnPath("zig") else {
-                    fputs("error[build]: linking for Linux needs `zig`, which is not on the PATH; `--emit-object` writes the object\n", stderr)
-                    return 1
-                }
                 if let script = plan.linkerScript { inputs += ["-T", script] }
-                // Every symbol is bound before the program starts (§13).
-                linked = try spawn(
-                    "/usr/bin/env",
-                    ["zig", "cc", "-target", "\(plan.target.archName)-linux-gnu", "-Wl,-z,now"] + inputs + ["-o", output])
+                if Self.isNativeLinux(plan.target) {
+                    // Every symbol is bound before the program starts (§13).
+                    linked = try spawn("/usr/bin/cc", ["-Wl,-z,now"] + inputs + ["-lm", "-o", output])
+                } else {
+                    // The system's C compiler cannot cross-link for this Linux target;
+                    // `zig` brings a linker and a C library, where it is installed.
+                    guard Self.isOnPath("zig") else {
+                        writeStderr("error[build]: linking for Linux needs `zig`, which is not on the PATH; `--emit-object` writes the object\n")
+                        return 1
+                    }
+                    // Every symbol is bound before the program starts (§13).
+                    linked = try spawn(
+                        "/usr/bin/env",
+                        ["zig", "cc", "-target", "\(plan.target.archName)-linux-gnu", "-Wl,-z,now"] + inputs + ["-o", output])
+                }
             } else {
                 linked = try spawn("/usr/bin/cc", ["-target", plan.target.triple] + inputs + ["-o", output])
             }
             if linked != 0 { return report(1) }
             _ = report(0)
             if !run { return 0 }
-            fflush(stdout)
+            fflush(nil)
             return try exec(output, passing: options.programArguments.count)
         } catch {
-            fputs("error[build]: \(error)\n", stderr)
+            writeStderr("error[build]: \(error)\n")
             RunLog.shared.found(severity: "error", code: "build", message: "\(error)", file: nil, line: nil)
             return 1
         }
+    }
+
+    private static func canRunOnHost(_ target: TargetConfig) -> Bool {
+        #if os(macOS)
+        return target.osName == "macos"
+        #elseif os(Linux)
+        return target.osName == "linux" && target.archName == TargetConfig.host.archName
+        #else
+        return target.osName == TargetConfig.host.osName && target.archName == TargetConfig.host.archName
+        #endif
+    }
+
+    private static func isNativeLinux(_ target: TargetConfig) -> Bool {
+        #if os(Linux)
+        return target.osName == "linux" && target.archName == TargetConfig.host.archName
+        #else
+        return false
+        #endif
     }
 
     private static func isOnPath(_ program: String) -> Bool {
@@ -269,7 +292,7 @@ struct Build {
 
     /// `build --runtime-symbols`: the exact list for a target (§13).
     private func listRuntimeSymbols() -> Int32 {
-        let name = options.target ?? "aarch64-macos"
+        let name = options.target ?? TargetConfig.hostName
         var target = TargetConfig.known[name]
         var noFloat = false
         if let directory = options.package {
@@ -309,7 +332,7 @@ struct Build {
                 at: generator.summaries[chain[0]]?.span)
             return nil
         } catch StackNeeds.Failure.noFrame(let name) {
-            fputs("internal error: no frame size was reported for `\(name)`\n", stderr)
+            writeStderr("internal error: no frame size was reported for `\(name)`\n")
             return nil
         }
         guard checkBudgets(program, generator, solver, found) else { return nil }
@@ -318,7 +341,7 @@ struct Build {
         var needs: [(NeedSymbol, Int)] = []
         for symbol in generator.needRequests.sorted(by: { ($0.instance, $0.term) < ($1.instance, $1.term) }) {
             guard let need = found[symbol.instance] else {
-                fputs("internal error: no stack need for instance \(symbol.instance)\n", stderr)
+                writeStderr("internal error: no stack need for instance \(symbol.instance)\n")
                 return nil
             }
             needs.append((symbol, need[symbol.term]))
@@ -500,7 +523,7 @@ struct Build {
     }
 
     private func report(_ status: Int32) -> Int32 {
-        if !diagnostics.diagnostics.isEmpty { fputs(diagnostics.renderAll(using: sources) + "\n", stderr) }
+        if !diagnostics.diagnostics.isEmpty { writeStderr(diagnostics.renderAll(using: sources) + "\n") }
         return status
     }
 
@@ -518,7 +541,7 @@ struct Build {
         let inputASTs = Driver.loadAndParse(paths: options.inputFiles, sources: sources, diagnostics: diagnostics)
         libASTs += Driver.toolchainImports(of: libASTs + inputASTs, sources: sources, diagnostics: diagnostics)
         if diagnostics.hasErrors { return nil }
-        let target = TargetConfig.macOSArm64
+        let target = TargetConfig.host
         let typed = checkProgram(
             libFiles: libASTs, sourceFiles: inputASTs, diagnostics: diagnostics, target: target, build: options.build)
         if diagnostics.hasErrors { return nil }
@@ -584,7 +607,7 @@ struct Build {
             }
         }
         if diagnostics.hasErrors { return nil }
-        let name = options.target ?? "aarch64-macos"
+        let name = options.target ?? TargetConfig.hostName
         guard let target = graph.targets[name] else {
             fail("`\(name)` is not a target that is known (§13.2)")
             return nil

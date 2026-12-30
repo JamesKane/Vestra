@@ -157,7 +157,7 @@ extension FunctionBuilder {
         let tag = scratch(types.intType, span)
         emit(.assign(.local(tag), .discriminant(optional)), span)
         let some = newBlock(span), none = newBlock(span)
-        terminate(.switchInt(.copy(.local(tag)), [(1, some)], otherwise: none))
+        terminate(.switchInt(.copy(.local(tag)), [(1 as UInt64, some)], otherwise: none))
         return (some, none)
     }
 

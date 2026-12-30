@@ -572,6 +572,10 @@ public final class CodeGenerator {
         if let handler = program.panicHandler {
             LLVMBuildCall2(builder, functionTypes[handler], functions[handler], &arguments, 3, "")
         } else if choice == .abort {
+            let fflushType = functionType(intType(32), [pointerType])
+            let fflushFn = LLVMGetNamedFunction(module.module, "fflush") ?? LLVMAddFunction(module.module, "fflush", fflushType)!
+            var nullStream: [LLVMValueRef?] = [LLVMConstNull(pointerType)]
+            LLVMBuildCall2(builder, fflushType, fflushFn, &nullStream, 1, "")
             let dprintfType = functionType(intType(32), [intType(32), pointerType], variadic: true)
             let dprintf = LLVMGetNamedFunction(module.module, "dprintf") ?? LLVMAddFunction(module.module, "dprintf", dprintfType)!
             let format = global(Array("panic at %.*s:%u\n".utf8) + [0])

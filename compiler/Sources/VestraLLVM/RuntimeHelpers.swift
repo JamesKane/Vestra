@@ -36,7 +36,7 @@ extension CodeGenerator {
         if !noFloat && target.archName == "x86_64" { text += Self.fusedHelpers }
         if target.isUEFI && target.archName == "x86_64" { text += Self.stackProbe }
         let buffer = text.withCString {
-            LLVMCreateMemoryBufferWithMemoryRangeCopy($0, strlen($0), "runtime")
+            LLVMCreateMemoryBufferWithMemoryRangeCopy($0, text.utf8.count, "runtime")
         }
         var made: LLVMModuleRef? = nil
         var message: UnsafeMutablePointer<CChar>? = nil
