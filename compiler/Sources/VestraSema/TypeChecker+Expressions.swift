@@ -1129,8 +1129,10 @@ extension TypeChecker {
             guard case .const(let c) = symbols[sym] else { return types.errorType }
             if case .int(let value) = c.value { constantNames[currentFile, default: [:]][exprID] = value }
             return c.type
-        case .typeAlias(let a) where a.genericParams.isEmpty:
-            return types.intern(.metatype(expandAlias(sym, [], at: currentAST.arena[exprID].span)))
+        case .typeAlias:
+            // A generic one named without its arguments is refused here.
+            let aliased = expandAlias(sym, [], at: currentAST.arena[exprID].span)
+            return aliased == types.errorType ? aliased : types.metatype(aliased)
         case .staticVar(let s):
             staticNames[currentFile, default: []].insert(exprID)
             if isInStaticInitializer {

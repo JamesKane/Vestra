@@ -1,0 +1,20 @@
+// exit: 111
+module cfgvalues
+
+// `cfg` read where an ordinary value is wanted (§10), not only in a guard.
+func bit(_ holds: Bool, _ value: Int) -> Int { if holds { value } else { 0 } }
+
+func main() -> Int32 {
+    let os = cfg.os
+    let hosted = match os { case .macos: true; case .linux: true; default: false }
+    let debug = cfg.profile == .debug
+    let release = cfg.profile == .release
+    let all = cfg
+    var sum = bit(hosted, 1)
+    sum += bit(cfg.arch == .aarch64 || cfg.arch == .x86_64, 2)
+    sum += bit(cfg.endian == .little, 4)
+    sum += bit(debug != release, 8)
+    sum += bit(all.pointerBits == 64, 32)
+    sum += bit(all.os == os, 64)
+    sum.to[Int32]()
+}

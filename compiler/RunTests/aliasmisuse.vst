@@ -1,0 +1,24 @@
+// error: cannot assign value of type `StrConst` to expected type `Int`
+// error: expected 1 argument(s), found 3
+// error: type `Boxed` has no static member `nothing`
+// error: `Held` takes 1 argument(s), found 2
+// error: `Held` takes 1 argument(s), found 0
+// error: `Number` takes 0 argument(s), found 1
+module aliasmisuse
+
+struct Boxed[T] {
+    var x: T
+    static func make(_ x: sink T) -> Boxed[T] { Boxed[T](x: x) }
+}
+
+typealias Held[T] = Boxed[T]
+typealias Number = Boxed[Int]
+
+func wrongType() { let _ = Held[Int].make("wrong") }
+func wrongCount() { let _ = Held[Int].make(1, 2, 3) }
+func missing() { let _ = Held[Int].nothing() }
+func tooMany() { let _ = Held[Int, Int].make(1) }
+func tooFew() { let _ = Held.make(1) }
+func already() { let _ = Number[Bool].make(true) }
+
+func main() {}
