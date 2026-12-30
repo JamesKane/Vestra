@@ -19,6 +19,25 @@ extension FunctionBuilder {
         try store(value, of: type, as: nil, into: destination, span)
     }
 
+    func isConfiguration(_ expr: ExprID) -> Bool {
+        if case .nominal(let sym, _) = types[type(of: expr)] { return sym == program.symbols.cfgSym }
+        return false
+    }
+
+    /// `cfg.name` read as a value: what this build is, written here (§10).
+    mutating func lowerConfigured(_ name: String, of type: TypeID, into destination: MIRPlace?, _ span: SourceSpan) throws {
+        guard let value = lowering.evaluator.configured(name) else { throw Unlowered(span: span, what: "this part of `cfg`") }
+        guard case .enum(_, let wanted, _) = value else {
+            return try store(value, of: type, as: nil, into: destination, span)
+        }
+        guard case .nominal(let sym, _) = types[type], case .enum(let e) = program.symbols[sym],
+              let index = e.cases.firstIndex(where: { $0.name == wanted }) else {
+            // An `os` of the program's own has no case here (§13.2).
+            throw Unlowered(span: span, what: "`cfg.\(name)` as a value where it is `\(wanted)`: ask about it in `comptime if`")
+        }
+        if let destination { emit(.assign(destination, .aggregate(type, case: index, [])), span) }
+    }
+
     /// Writes a value worked out at compile time. Each use of a `const`, which
     /// `symbol` names, is a fresh copy of its value (§4.3).
     mutating func store(

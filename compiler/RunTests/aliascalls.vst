@@ -1,0 +1,24 @@
+// exit: 31
+module aliascalls
+
+// A `typealias` that names a generic type is used as that type is, with its own
+// arguments where it has parameters (§6.1).
+struct Boxed[T] {
+    var x: T
+    static func make(_ x: sink T) -> Boxed[T] { Boxed[T](x: x) }
+    static func one() -> Int { 1 }
+}
+
+typealias Held[T] = Boxed[T]
+typealias Number = Boxed[Int]
+
+func through[T](_ x: sink T) -> Boxed[T] { Held[T].make(x) }
+
+func main() -> Int32 {
+    let a = Held[Int].make(1)
+    let b = Held[Int](x: 2)
+    let c = Number.make(4)
+    let d = through(8)
+    let e = Held[Held[Int]].make(Held[Int].make(15))
+    (a.x + b.x + c.x + d.x + e.x.x + Held[Int].one()).to[Int32]()
+}

@@ -1685,6 +1685,12 @@ public final class ComptimeEvaluator {
         program.symbols.reflectionKind(of: typeID, in: program.types)
     }
 
+    /// What `cfg.name` is in the configuration being built, for code that
+    /// reads it when it runs.
+    public func configured(_ name: String) -> ComptimeValue? {
+        try? evalCfgMember(name: name, span: SourceSpan(fileID: FileID(0), start: 0, end: 0))
+    }
+
     private func evalCfgMember(name: String, span: SourceSpan) throws -> ComptimeValue {
         switch name {
         case "arch":

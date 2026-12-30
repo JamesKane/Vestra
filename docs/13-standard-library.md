@@ -323,9 +323,7 @@ public unique struct Vec[T: Escapable & Discardable, A: Allocator] {
 - **Threads.** It is `Sendable` or `Shareable` where `T` and `A` are.
 - **The name of the type** carries the allocator, as `SPEC.md` §8.3 has it:
   `vec.Vec[Name, heap.Heap]`. A program may shorten it with
-  `typealias List[T: Escapable & Discardable] = vec.Vec[T, heap.Heap]`, for use
-  where a type is written. `List[Int].make(...)` does not build yet: the
-  compiler does not handle a static method called through an alias.
+  `typealias List[T: Escapable & Discardable] = vec.Vec[T, heap.Heap]`.
 
 **The rule it does not meet.** Nothing here has been written by hand twice: the
 surveyed programs are mostly kernels, which use fixed arrays. It is proposed for

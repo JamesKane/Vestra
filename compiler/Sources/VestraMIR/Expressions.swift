@@ -516,6 +516,10 @@ extension FunctionBuilder {
         let node = ast.arena[expr]
         let type = type(of: expr)
         var symbol: SymbolID? = nil
+        if case .member(let base, let name) = node.kind, isConfiguration(base) {
+            try lowerConfigured(name, of: type, into: destination, node.span)
+            return
+        }
         switch program.lowering.members[file]?[expr] {
         // What a type takes, which the instance settles (§10).
         case .builtin(.size), .builtin(.alignment):
@@ -789,6 +793,13 @@ extension FunctionBuilder {
     private mutating func lowerCall(_ expr: ExprID, callee: ExprID, args: [CallArg], into destination: MIRPlace?) throws {
         let span = ast.arena[expr].span
         if try lowerMake(callee, args, into: destination) { return }
+        // `cfg.has` and `cfg.option` are settled by the build (§10).
+        if case .member(let base, "has") = ast.arena[callee].kind, isConfiguration(base) {
+            return try lowerComptimeValue(expr, into: destination)
+        }
+        if case .member(let base, "option") = ast.arena[callee].kind, isConfiguration(base) {
+            return try lowerComptimeValue(expr, into: destination)
+        }
         guard let info = program.lowering.calls[file]?[callee] else { throw Unlowered(span: span, what: "this call") }
         var named = callee
         if case .bracketApply(let inner, _) = ast.arena[callee].kind { named = inner }

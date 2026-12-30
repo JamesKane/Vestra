@@ -8,6 +8,11 @@ extension TypeChecker {
 
     func checkBracketApply(exprID: ExprID, baseExpr: ExprID, args: [BracketArg], at span: SourceSpan) -> TypeID {
         callTargets.insert(baseExpr)
+        // `List[Int]` where `List` is a generic `typealias` names a type (§6.1).
+        if let sym = namedAlias(baseExpr), case .typeAlias(let alias) = symbols[sym] {
+            let aliased = expandAlias(sym, resolveBracketArgs(args, for: alias.genericParams), at: span)
+            return aliased == types.errorType ? aliased : types.metatype(aliased)
+        }
         let baseTy = checkExpr(baseExpr, expected: nil)
         if baseTy == types.errorType { return types.errorType }
 
