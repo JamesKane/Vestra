@@ -19,6 +19,51 @@ extension FunctionBuilder {
         try store(value, of: type, as: nil, into: destination, span)
     }
 
+    /// A large value that the compiler can work out is copied to its place from
+    /// read-only data. Built at run time it would be made on the stack first,
+    /// since what builds it might read what it is replacing.
+    mutating func lowerConstantAssign(_ value: ExprID, of type: TypeID, to found: LazyPlace, _ span: SourceSpan) throws -> Bool {
+        let type = concrete(type)
+        guard properties.size(type) > 128, concrete(self.type(of: value)) == type, writesConstant(value),
+              let made = lowering.trialEvaluator.evaluateValue(value, in: file, expected: type, typeSubst: arguments),
+              let id = try? lowering.constantStorage(nil, type, made, copied: true, span: span) else { return false }
+        // The place is found at the store (§5.6).
+        let place = try found(&self)
+        try drop(place, span)
+        let address = newLocal(.address(type, writable: false), .temporary, span)
+        emit(.assign(.local(address), .staticAddress(id)), span)
+        emit(.assign(place, .use(.copy(MIRPlace(.pointee(address))))), span)
+        return true
+    }
+
+    /// Whether what is written reads nothing that the program could change:
+    /// literals, constants, and what `comptime func`s make of them.
+    private func writesConstant(_ expr: ExprID) -> Bool {
+        switch ast.arena[expr].kind {
+        case .intLiteral, .floatLiteral, .stringLiteral, .byteStringLiteral, .byteCharLiteral, .boolLiteral, .nilLiteral:
+            return true
+        case .unary(_, let operand):
+            return writesConstant(operand)
+        case .arrayLiteral(let elements):
+            return elements.allSatisfy(writesConstant)
+        case .arrayRepeat(let element, _):
+            return writesConstant(element)
+        case .call(let callee, let args):
+            guard args.allSatisfy({ writesConstant($0.expr) }), let info = program.lowering.calls[file]?[callee] else { return false }
+            switch info.callee {
+            case .construction, .enumCase:
+                return true
+            case .function(let symbol), .method(let symbol):
+                guard case .func(let function) = symbols[symbol], function.isComptime, !function.isBuiltin else { return false }
+                return function.isStatic || function.ownerType == nil
+            default:
+                return false
+            }
+        default:
+            return false
+        }
+    }
+
     func isConfiguration(_ expr: ExprID) -> Bool {
         if case .nominal(let sym, _) = types[type(of: expr)] { return sym == program.symbols.cfgSym }
         return false

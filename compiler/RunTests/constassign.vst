@@ -1,0 +1,106 @@
+// A large value that the compiler can work out, assigned over another, is
+// copied from read-only data. It reads as one built where it is written would.
+// stdout: d1
+// stdout: d2
+// stdout: yes
+// stdout: d3
+module constassign
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+struct Plain {
+    var words: [64]UInt64
+    var name: StrConst
+
+    comptime static func made(_ seed: UInt64) -> Plain { Plain(words: [seed &+ 1; 64], name: "made") }
+}
+
+struct Pair {
+    var one: Plain
+}
+
+struct Owned {
+    var id: UInt64
+    var words: [64]UInt64
+
+    comptime static func numbered(_ id: UInt64) -> Owned { Owned(id: id, words: [id; 64]) }
+
+    deinit { say("d", self.id) }
+}
+
+struct Sized[const N: Int] {
+    var words: [N]UInt64
+
+    comptime static func filled() -> Sized[N] { Sized[N](words: [5; N]) }
+}
+
+struct Halves {
+    var words: [64]UInt64
+
+    // Cannot be worked out: the call stays, and so does its panic.
+    comptime static func divided(by d: UInt64) -> Halves { Halves(words: [100 / d; 64]) }
+}
+
+func say(_ letter: StrConst, _ n: UInt64) {
+    // Safety: only writes bytes.
+    with Extern {
+        for b in letter.bytes() { _ = putchar(b.to[Int32]()) }
+        if n != 0 { _ = putchar(48 + n.toWrapping[Int32]()) }
+        _ = putchar(10)
+    }
+}
+
+@inline(.never) func overwrite(_ x: inout Plain) { x = Plain.made(2) }
+
+@inline(.never) func literal(_ x: inout Plain) { x = Plain(words: [4; 64], name: "literal") }
+
+@inline(.never) func refill[const N: Int](_ x: inout Sized[N]) { x = Sized[N].filled() }
+
+func arguments() -> Bool {
+    var x = Plain.made(0)
+    overwrite(&x)
+    let made = x.words[0] == 3 && x.words[63] == 3 && x.name == "made"
+    literal(&x)
+    let written = x.words[63] == 4 && x.name == "literal"
+    x.words = [9; 64]
+    return made && written && x.words[0] == 9 && x.words[63] == 9
+}
+
+func places() -> Bool {
+    var all: [3]Plain = [Plain.made(0), Plain.made(0), Plain.made(0)]
+    var i = 1
+    all[i] = Plain.made(6)
+    i = 2
+    var pair = Pair(one: Plain.made(0))
+    pair.one = Plain.made(10)
+    let first = pair.one.words[5] == 11
+    pair.one.words[5] = 1
+    pair.one = Plain.made(10)
+    return all[1].words[10] == 7 && all[0].words[10] == 1 && all[i].words[10] == 1 && first && pair.one.words[5] == 11
+}
+
+func others() -> Bool {
+    var s = Sized[20](words: [0; 20])
+    refill(&s)
+    var h = Halves(words: [0; 64])
+    h = Halves.divided(by: 4)
+    return s.words[0] == 5 && s.words[19] == 5 && h.words[63] == 25
+}
+
+// The old value is destroyed once, and the new one once.
+func owned() -> Bool {
+    var owned = Owned(id: 1, words: [0; 64])
+    owned = Owned.numbered(2)
+    return owned.id == 2 && owned.words[63] == 2
+}
+
+func main() {
+    let first = arguments()
+    let second = places()
+    let third = others()
+    let fourth = owned()
+    say(if first && second && third && fourth { "yes" } else { "no" }, 0)
+    var last = Owned(id: 3, words: [0; 64])
+    last.words = [1; 64]
+}

@@ -613,6 +613,7 @@ struct FunctionBuilder {
         guard let found = try lazyPlace(target) else { throw Unlowered(span: span, what: "this assignment target") }
         let type = self.type(of: target)
         if op == .assign {
+            if try lowerConstantAssign(value, of: type, to: found, span) { return }
             let local = temporary(type, span)
             try lower(value, into: .local(local))
             // The place is found at the store (§5.6).
