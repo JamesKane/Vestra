@@ -480,14 +480,29 @@ extension TypeChecker {
     /// is a number, which may be defined again.
     private func checkAsmLabels(_ templates: [String], at span: SourceSpan) {
         let x86 = target.triple.hasPrefix("x86_64")
+        // A template starts in Intel syntax and may switch to AT&T and back, where
+        // `1b` is a label's use and not a number.
+        var isATT = false
+        var binaryInATT: Set<String> = [], intelWords: Set<String> = []
+        defer {
+            for label in binaryInATT.sorted() where intelWords.contains("\(label)b") || intelWords.contains("\(label)f") {
+                diagnostics.error(.typeMismatch, "on `x86_64` a use of the label `\(label)` in Intel syntax reads as a binary number: write `2:` (§12.3)", at: span)
+            }
+        }
         for line in templates.map(templateText).joined(separator: "\n").split(whereSeparator: { $0 == "\n" || $0 == ";" }) {
+            let directive = line.drop { $0 == " " || $0 == "\t" }.prefix { $0 != " " && $0 != "\t" }
+            if directive == ".att_syntax" { isATT = true }
+            if directive == ".intel_syntax" { isATT = false }
+            if x86 && !isATT {
+                intelWords.formUnion(line.split { !($0.isLetter || $0.isNumber || $0 == "_") }.map(String.init))
+            }
             var rest = line.drop { $0 == " " || $0 == "\t" }
             while true {
                 let label = rest.prefix { $0.isLetter || $0.isNumber || "_.$".contains($0) }
                 guard !label.isEmpty, rest.dropFirst(label.count).first == ":" else { break }
                 if label.allSatisfy(\.isNumber) {
                     if x86 && label.allSatisfy({ $0 == "0" || $0 == "1" }) {
-                        diagnostics.error(.typeMismatch, "on `x86_64` the label `\(label)` reads as a binary number where it is used: write `2:` (§12.3)", at: span)
+                        if isATT { binaryInATT.insert(String(label)) } else { diagnostics.error(.typeMismatch, "on `x86_64` the label `\(label)` reads as a binary number where it is used: write `2:` (§12.3)", at: span) }
                     }
                 } else if !namedAsmLabels {
                     diagnostics.error(.typeMismatch, "an `asm` block defines numbered labels only: write `2:` for `\(label):`, and `2b` or `2f` to reach it (§12.3)", at: span)

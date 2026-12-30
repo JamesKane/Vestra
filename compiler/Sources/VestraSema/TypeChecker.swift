@@ -536,6 +536,11 @@ public final class TypeChecker {
         )
         program.build = build
         program.prunedDecls = prunedDecls
+        for ast in sourceFiles + libFiles {
+            for branch in CfgBranch.collect(ast) where !takes(branch, in: ast) {
+                program.untakenBranches[ast.fileID, default: []].append(branch.span)
+            }
+        }
         program.lowering = tables
         program.reflectiveCopies = reflectiveCopies
         program.predicateObligations = predicateObligations
