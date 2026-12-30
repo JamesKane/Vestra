@@ -316,7 +316,8 @@ extension TypeChecker {
                 // A literal in the first branch takes its type from the second.
                 if expected == nil && (thenTy == types.intLiteralType || thenTy == types.floatLiteralType)
                     && elseTy != types.neverType && elseTy != thenTy {
-                    checkAssignable(from: thenTy, to: elseTy, at: thenBlock.span)
+                    let settled = settleTail(thenBlock, thenTy, as: elseTy)
+                    checkAssignable(from: settled, to: elseTy, at: thenBlock.span)
                     return elseTy
                 }
                 // What `cfg` leaves out may name what this target has not, and
@@ -960,6 +961,20 @@ extension TypeChecker {
     private func unwrapped(_ type: TypeID) -> TypeID {
         if case .optional(let inner) = types[type] { return unwrapped(inner) }
         return type
+    }
+
+    /// The value of a block that was checked before its type was known: a
+    /// literal there is checked again against the type, as one written where it
+    /// is expected is. So what is lowered has that type, wrapped where it is an
+    /// optional, and a literal out of range is refused.
+    private func settleTail(_ block: Block, _ literal: TypeID, as wanted: TypeID) -> TypeID {
+        guard let last = block.statements.last, case .expr(let tail) = currentAST.arena[last].kind else { return literal }
+        var number = wanted
+        while case .optional(let inner) = types[number] { number = inner }
+        let takes = literal == types.intLiteralType
+            ? types.isInteger(number) && number != types.intLiteralType || types.isFloat(number)
+            : types.isFloat(number)
+        return takes ? checkExpr(tail, expected: wanted) : literal
     }
 
     /// An array or tuple literal written where the type was still to be inferred

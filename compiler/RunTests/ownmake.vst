@@ -1,0 +1,15 @@
+// exit: 6
+module ownmake
+
+// A type's own `make` is called from inside it like any static method.
+struct T {
+    var n: Int
+    static func make(_ n: Int) -> T { T(n: n) }
+    static func two() -> T { T.make(2) }
+    static func again() -> T { Self.make(1) }
+    func three() -> T { T.make(3) }
+}
+
+func main() -> Int32 {
+    (T.two().n + T.again().n + T.two().three().n).to[Int32]()
+}
