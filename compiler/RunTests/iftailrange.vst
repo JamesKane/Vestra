@@ -1,0 +1,9 @@
+// error: does not fit
+module iftailrange
+
+func f(_ x: UInt8) -> UInt8 {
+    let y = if x == 0 { 300 } else { x }
+    y
+}
+
+func main() {}

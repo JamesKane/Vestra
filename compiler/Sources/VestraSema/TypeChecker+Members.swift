@@ -549,7 +549,14 @@ extension TypeChecker {
                 pendingBuiltinCalls[exprID] = .typeOf
                 return types.function(returnType: types.intern(.nominal(symbols.typeSym, [])))
             }
-            if name == "make" && inner == currentSelfType {
+            // A `make` that the type declares is that one; a reflective default
+            // means the one the compiler writes (§10).
+            let declaresMake = switch symbols[sym] {
+            case .struct(let s): s.staticMethods["make"] != nil
+            case .enum(let e): e.staticMethods["make"] != nil || e.cases.contains { $0.name == "make" }
+            default: false
+            }
+            if name == "make" && inner == currentSelfType && (isInReflectiveDefault || !declaresMake) {
                 if !isInReflectiveDefault {
                     diagnostics.error(
                         .typeMismatch,
