@@ -1933,7 +1933,7 @@ public final class CodeGenerator {
         let bits = properties.size(target) * 8, signed = isSigned(target)
         if types.isFloat(source) {
             let real = LLVMTypeOf(v)
-            let limit = pow(2.0, Double(signed ? bits - 1 : bits))
+            let limit = Double(sign: .plus, exponent: signed ? bits - 1 : bits, significand: 1.0)
             let least = signed ? -limit : 0
             // Truncation toward zero takes what is within one below the least.
             // Both bounds as the source holds them: `Float32` has no -2^31 - 1.
