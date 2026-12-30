@@ -1,0 +1,31 @@
+// error: `v` was changed while it was viewed
+// error: use of moved value `w`
+// error: cannot move out of an indexed element
+module vecviews
+
+import std.vec
+import std.heap
+
+unique struct Owned { var n: Int }
+func take(_ one: sink Owned) {}
+
+func pushedWhileViewed() {
+    var v = vec.Vec[Int, heap.Heap].make(heap.Heap.make())
+    v.push(1)
+    let s = v.span()
+    v.push(2)
+    _ = s[0]
+}
+func usedAfterAMove() {
+    var w = vec.Vec[Int, heap.Heap].make(heap.Heap.make())
+    let x = w
+    _ = w.count()
+    _ = x.count()
+}
+func takenOut() {
+    var v = vec.Vec[Owned, heap.Heap].make(heap.Heap.make())
+    v.push(Owned(n: 1))
+    take(v.span()[0])
+}
+
+func main() {}

@@ -612,6 +612,8 @@ def standard(vestrac: str, source: pathlib.Path, scratch: str) -> list:
     target = next((l.split(":", 1)[1].strip() for l in text.splitlines() if l.startswith("// target:")), None)
     lines = [l.split(":", 1)[1].removeprefix(" ") for l in text.splitlines() if l.startswith("// stdout:")]
     given = [a for l in text.splitlines() if l.startswith("// args:") for a in l.split(":", 1)[1].split()]
+    # A program that ends by a panic, at the file and line it reports.
+    trap = next((l.split(":", 1)[1].strip() for l in text.splitlines() if l.startswith("// trap:")), None)
     package = pathlib.Path(scratch, f"std-{name}")
     package.mkdir()
     (package / source.name).write_text(text)
@@ -629,9 +631,14 @@ def standard(vestrac: str, source: pathlib.Path, scratch: str) -> list:
         if target:
             continue
         ran = subprocess.run([binary, *given], capture_output=True, text=True, timeout=20, cwd=package)
+        if trap:
+            said = f"panic at {trap}\n"
+            if ran.returncode != -6 or ran.stderr != said:
+                return [f"{' '.join(flags)} status {ran.returncode} and {ran.stderr!r}, expected an abort and {said!r}"]
+            continue
         if ran.returncode != 0 or ran.stdout.splitlines() != lines:
             return [f"{' '.join(flags)} status {ran.returncode}, output {ran.stdout.splitlines()}\n  expected {lines}"]
-    if target:
+    if target or trap:
         return []
     # Other systems a header names: run where this machine can, else only linked.
     also = [t for l in text.splitlines() if l.startswith("// also:") for t in l.split(":", 1)[1].split()]

@@ -1,0 +1,18 @@
+// error: call requires capability `RawMemory`
+module vecblock
+
+import std.alloc
+import std.heap
+
+@noinit static TINY: UInt8
+
+// An allocator cannot say that memory is its to give without `RawMemory`.
+func lied() { let b = alloc.Block.over(addr(TINY), size: 64) }
+
+// Nor give memory back to an allocator that it did not come from.
+func released() {
+    let found = heap.Heap.make().allocate(size: 8, alignment: 8)
+    if let block = sink found { heap.Heap.make().release(block, alignment: 8) }
+}
+
+func main() {}

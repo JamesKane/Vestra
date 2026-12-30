@@ -1,0 +1,126 @@
+module growing
+
+// docs/13-standard-library.md, `std.vec`, `std.heap` and `std.alloc`: each
+// element destroyed once, however it leaves, and all memory given back.
+// also: x86_64-macos aarch64-linux x86_64-linux
+// stdout: 0 wrong
+
+import std.vec
+import std.heap
+import std.alloc
+import std.io
+
+static DESTROYED: Atomic[Int] = Atomic(0)
+static HELD: Atomic[Int] = Atomic(0)
+
+func destroyed() -> Int { DESTROYED.load(order: MemoryOrder.seqCst) }
+func held() -> Int { HELD.load(order: MemoryOrder.seqCst) }
+
+unique struct Noisy {
+    var tag: Int
+    deinit { _ = DESTROYED.fetchAdd(1) }
+}
+
+/// The heap, counting what is out, and giving nothing larger than `most`.
+struct Counted { let most: Int }
+extension Counted: alloc.Allocator {
+    func allocate(size: Int, alignment: Int) -> alloc.Block? {
+        if size > self.most { return nil }
+        let found = heap.Heap.make().allocate(size: size, alignment: alignment)
+        if found != nil { _ = HELD.fetchAdd(1) }
+        found
+    }
+    func release(_ block: sink alloc.Block, alignment: Int) using RawMemory {
+        _ = HELD.fetchAdd(-1)
+        heap.Heap.make().release(block, alignment: alignment)
+    }
+}
+
+typealias List[T: Escapable & Discardable] = vec.Vec[T, Counted]
+
+func filled(_ count: Int) -> List[Noisy] {
+    var v = vec.Vec[Noisy, Counted].make(Counted(most: Int.max))
+    for i in 0..<count { v.push(Noisy(tag: i)) }
+    v
+}
+
+/// The number of the first thing that is not as it should be, or 0.
+func leaving() -> Int {
+    var v = filled(100)
+    if v.count() != 100 || v.capacity() < 100 || destroyed() != 0 { return 1 }
+    var sum = 0
+    for one in v.span() { sum += one.tag }
+    if sum != 4950 { return 2 }
+    v.mutSpan()[0].tag = 1000
+    if v.span()[0].tag != 1000 || destroyed() != 0 { return 3 }
+    // Replaced.
+    v.mutSpan()[1] = Noisy(tag: 2000)
+    if destroyed() != 1 { return 4 }
+    // Given back, and destroyed by whoever takes it.
+    if true {
+        let last = v.pop()
+        if let one = last { if one.tag != 99 { return 5 } } else { return 6 }
+    }
+    if destroyed() != 2 || v.count() != 99 { return 7 }
+    v.clear()
+    if destroyed() != 101 || v.count() != 0 || v.pop() != nil { return 8 }
+    v.push(Noisy(tag: 1))
+    0
+}
+
+func nested() -> Int {
+    var outer = vec.Vec[List[Noisy], Counted].make(Counted(most: Int.max))
+    for _ in 0..<10 { outer.push(filled(5)) }
+    if outer.span()[9].count() != 5 { return 10 }
+    0
+}
+
+@repr(align(64)) struct Wide { var n: Int }
+struct Nothing {}
+
+func shapes() -> Int {
+    var wide = vec.Vec[Wide, Counted].make(Counted(most: Int.max))
+    for i in 0..<200 {
+        wide.push(Wide(n: i))
+        if wide.span().baseAddress % 64 != 0 { return 20 }
+    }
+    if wide.span()[199].n != 199 { return 21 }
+    var none = vec.Vec[Nothing, Counted].make(Counted(most: 0))
+    for _ in 0..<1000 { none.push(Nothing()) }
+    if none.count() != 1000 || none.span().count != 1000 { return 22 }
+    if none.pop() == nil { return 23 }
+    var empty = vec.Vec[Int, Counted].make(Counted(most: 0))
+    if empty.span().count != 0 || empty.mutSpan().count != 0 || empty.pop() != nil { return 24 }
+    0
+}
+
+func running() -> Int {
+    var v = vec.Vec[Int, Counted].make(Counted(most: 1024))
+    if !v.reserve(100) || v.capacity() < 100 || v.count() != 0 { return 30 }
+    let room = v.capacity()
+    for i in 0..<room { v.push(i) }
+    if v.capacity() != room { return 31 }
+    // More than there is, and more than can be counted: nothing changes.
+    if v.reserve(1000) || v.reserve(Int.max) || v.reserve(Int.max / 4) { return 32 }
+    if v.count() != room || v.capacity() != room || v.span()[room - 1] != room - 1 { return 33 }
+    if !v.reserve(0) || !v.reserve(-1) { return 34 }
+    0
+}
+
+func main() {
+    var wrong = leaving()
+    // What `leaving` still held is destroyed with it.
+    if wrong == 0 && destroyed() != 102 { wrong = 9 }
+    if wrong == 0 { wrong = nested() }
+    if wrong == 0 && destroyed() != 152 { wrong = 11 }
+    if wrong == 0 { wrong = shapes() }
+    if wrong == 0 { wrong = running() }
+    if wrong == 0 && held() != 0 { wrong = 40 }
+    if wrong == 0 { io.print("0 wrong") } else { _ = io.write(b"wrong at ".span()); number(wrong) }
+}
+
+func number(_ n: Int) {
+    var digits: [2]UInt8 = [b'0' &+ (n / 10).toWrapping[UInt8](), b'0' &+ (n % 10).toWrapping[UInt8]()]
+    _ = io.write(digits.span())
+    io.print("")
+}

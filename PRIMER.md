@@ -2,7 +2,7 @@
 
 *A plain-English guide to Vestra for programmers coming from C, C++, Go, Swift, or Rust. No type-theory jargon — just what the language does, why it works that way, and how to read and write it.*
 
-> **Note on status:** The authoritative rules live in [SPEC.md](SPEC.md). The compiler, `vestrac` in `compiler/`, checks and builds programs for macOS (`aarch64` and `x86_64`), for bare-metal `aarch64` and `riscv64`, and UEFI applications; Linux programs link, but none has been run. What it does not build yet is listed in [docs/09-backend.md](docs/09-backend.md) §9.12, chiefly dynamic libraries. Its standard library is small so far (synchronization, text and number formatting, spans and byte order, arguments, files, output and a clock, in [`std/`](std/)): where this primer names `Vec`, `Box`, `String` or `Mutex`, it means code a library would hold. A package that uses it says `std = { toolchain = true }` under `[dependencies]`; a single file just imports the module ([docs/13-standard-library.md](docs/13-standard-library.md)).
+> **Note on status:** The authoritative rules live in [SPEC.md](SPEC.md). The compiler, `vestrac` in `compiler/`, checks and builds programs for macOS (`aarch64` and `x86_64`), for bare-metal `aarch64` and `riscv64`, and UEFI applications; Linux programs link, but none has been run. What it does not build yet is listed in [docs/09-backend.md](docs/09-backend.md) §9.12, chiefly dynamic libraries. Its standard library is small so far (synchronization, text and number formatting, spans and byte order, arguments, files, output, a clock and a growable array, in [`std/`](std/)): where this primer names `Box`, `String` or `Mutex`, it means code a library would hold. A package that uses it says `std = { toolchain = true }` under `[dependencies]`; a single file just imports the module ([docs/13-standard-library.md](docs/13-standard-library.md)).
 
 To try it:
 
@@ -923,6 +923,35 @@ func main() {
 - **`std.endian`** reads and writes integers in a named byte order at any offset: `endian.readU32LE(data, at: 8)`.
 
 `std.io` and `std.time` exist on macOS and Linux; `std.mem`, `std.endian` and the formatting work without an operating system.
+
+### A Growable Array
+
+```vestra
+module squares
+
+import std.heap
+import std.io
+import std.vec
+
+func total(_ values: Span[Int]) -> Int {
+    var sum = 0
+    for value in values { sum += value }
+    sum
+}
+
+func main() {
+    var squares = vec.Vec[Int, heap.Heap].make(heap.Heap.make())
+    for i in 0..<10 { squares.push(i * i) }
+    squares.mutSpan()[0] = 100
+    if total(squares.span()) == 385 { io.print("385") }
+}
+```
+
+- **The allocator is part of the type.** `heap.Heap` is the C library's memory, on macOS and Linux. Without an operating system you write your own `alloc.Allocator`.
+- **You reach elements through a view:** `span()`, or `mutSpan()` to change them. While a view lives, the compiler won't let you `push`.
+- **`push` panics when there is no memory.** Code that must carry on calls `reserve(n)` first, which says `false`.
+- **Elements are destroyed with the array.** They can't be views or `linear` values.
+- **Writing an allocator takes `RawMemory`:** making an `alloc.Block` says the memory is yours to give, and `release` says it came from you.
 
 Environment variables are not in the standard library yet; call C for those (`Extern`).
 
