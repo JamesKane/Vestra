@@ -338,6 +338,96 @@ allocator that runs out), `std/freevec.vst` (without a system),
 `std/vecaligned.vst`, and `vectypes.vst`, `vecviews.vst` and `vecblock.vst` for
 what is refused.
 
+## Sorting, comparing and appending
+
+**Added** on 2026-12-29. The application pilot (a log summarizer in about 500
+lines) had written a sort, a byte-order comparison and a loop to append a span
+by hand. None of the three needed a change to the language.
+This departs from the rule above that a thing is written twice first: it has
+been written once.
+
+### `std.sort`
+
+Everywhere, with no allocation. It forbids `Mmio`, `Asm` and `Extern`.
+
+```vestra
+/// Smallest first.
+public func ascending[T: Ord & Escapable & Discardable](_ items: sink MutSpan[T])
+
+/// In the order `before` gives: `before(a, b)` says that `a` goes first.
+public func by[T: Escapable & Discardable](
+    _ items: sink MutSpan[T], _ before: nonescaping (T, T) -> Bool)
+
+/// Exchanges two elements. Panics where there is no such element.
+public func swap[T: Escapable & Discardable](_ items: inout MutSpan[T], _ i: Int, _ j: Int)
+```
+
+So a program writes `sort.ascending(numbers.mutSpan())`, or
+`sort.by(people.mutSpan(), { a, b => a.age < b.age })`.
+
+- **Not stable.** Equal elements may change places. A program that needs their
+  order kept makes it part of `before`, as the pilot did with an index. A stable
+  sort needs memory, and is left for later.
+- **Never worse than n log n comparisons,** with no recursion, so the stack it
+  needs is fixed: a heapsort. The algorithm is not promised.
+- **A `before` that is no order** (not transitive, say) leaves the elements in
+  some order. It cannot touch memory it should not.
+- **Any element that can be moved,** `unique` ones too: nothing is copied or
+  destroyed. Views and `linear` values are left out, as in `std.vec`.
+
+**Unsafe code.** Only `swap`, which takes two values out of two slots and puts
+each in the other. Safe code has no way to do that for an element that cannot be
+copied. Everything else calls it.
+
+**Why `swap` is here** and not a method, `items.swap(i, j)`: a method on
+`MutSpan` would be one the compiler knows, which changes `SPEC.md`.
+
+### `std.text.compare`
+
+```vestra
+/// Byte order, a shorter text before a longer one that starts with it.
+@nopanic public func compare(_ a: Span[UInt8], _ b: Span[UInt8]) -> Ordering
+```
+
+`Span[UInt8]` is not `Ord`, and making it so is a language change.
+
+### `Vec.append`
+
+```vestra
+extension[T: Trivial, A: alloc.Allocator] Vec[T, A] {
+    /// Pushes each of `values`. Panics where there is no memory.
+    public inout func append(_ values: Span[T])
+}
+```
+
+It reserves first, so the vector gets all of them or none. Only `Trivial`
+elements: others are never duplicated silently. Appending a vector's own span is
+refused by the compiler, as any change to what is viewed is.
+
+With this, formatting into a `Vec[UInt8]` needs no code of its own:
+`fmt.decimal` into a `FixedText`, then `append` of its bytes.
+
+**Tests.** In `compiler/RunTests/`: `std/sorting.vst` (every length to 200,
+`unique` elements, the number of comparisons, `compare` and `append`),
+`std/freesort.vst` (without a system), `std/sorttrap.vst`, and `sorttypes.vst`
+and `sortviews.vst` for what is refused.
+
+### Not here: a map
+
+A map is the largest thing the pilot wrote (80 lines) and it needs its own
+design. The questions:
+
+- **What are the keys?** The pilot's were byte spans out of a file, and a
+  container cannot hold views. A map over keys it owns would need an owned
+  string, which the library does not have. A map over byte strings could copy
+  them into itself, as the pilot did, and serve no other key.
+- **Looking up by a view** of an owned key, without allocating.
+- **Hashing.** `Hash` and `Hasher` are in the language; which hasher the library
+  gives, and whether it must resist chosen keys.
+
+Also left out: `min` and `max` (one line each), option parsing, and a stable
+sort.
+
 ## Left for later
 
 | Item | Why it waits |

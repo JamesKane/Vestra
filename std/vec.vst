@@ -132,6 +132,15 @@ public unique struct Vec[T: Escapable & Discardable, A: alloc.Allocator] {
     }
 }
 
+extension[T: Trivial, A: alloc.Allocator] Vec[T, A] {
+    /// Pushes each of `values`: all of them, or a panic where there is no
+    /// memory and none.
+    public inout func append(_ values: Span[T]) {
+        if !self.reserve(values.count) { panic("out of memory") }
+        for value in values { self.push(copy value) }
+    }
+}
+
 // Safety: the memory is the vector's own, reached only through it.
 @asserted extension[T: Sendable, A: Sendable] Vec[T, A]: Sendable {}
 // Safety: as above, and a `read` of it writes nothing.

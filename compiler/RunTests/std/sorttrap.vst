@@ -1,0 +1,11 @@
+module sorttrap
+
+// trap: std/sort.vst:36
+
+import std.sort
+
+func main() {
+    var a: [2]Int = [1, 2]
+    var s = a.mutSpan()
+    sort.swap(&s, 0, 2)
+}

@@ -17,6 +17,21 @@ forbid RawMemory, Mmio, Asm, Extern
     false
 }
 
+/// Byte order, a shorter text before a longer one that starts with it.
+@nopanic public func compare(_ a: Span[UInt8], _ b: Span[UInt8]) -> Ordering {
+    for i in 0..<a.count {
+        // Past the end of `b`, which is less than every byte.
+        let (x, y) = (a.get(i) ?? 0, b.get(i))
+        if let y = y {
+            if x < y { return .less }
+            if x > y { return .greater }
+        } else {
+            return .greater
+        }
+    }
+    if a.count < b.count { .less } else { .equal }
+}
+
 /// The word that starts at or after `from`, as its two ends.
 @nopanic public func nextWord(_ text: Span[UInt8], from: Int, separator: UInt8 = 32) -> (Int, Int)? {
     var start = from

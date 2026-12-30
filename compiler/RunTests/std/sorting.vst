@@ -1,0 +1,133 @@
+module sorting
+
+// docs/13-standard-library.md, `std.sort`, `std.text.compare` and `Vec.append`.
+// also: x86_64-macos aarch64-linux x86_64-linux
+// stdout: 0 wrong
+
+// The raw memory is the library's: a program that forbids it sorts all the same.
+forbid RawMemory, Mmio, Asm, Extern
+
+import std.heap
+import std.io
+import std.sort
+import std.text
+import std.vec
+
+static DESTROYED: Atomic[Int] = Atomic(0)
+static ASKED: Atomic[Int] = Atomic(0)
+
+unique struct Item {
+    var key: Int
+    var tag: Int
+    deinit { _ = DESTROYED.fetchAdd(1) }
+}
+
+typealias Numbers = vec.Vec[Int, heap.Heap]
+
+/// Every length to 200, from orders that are kind and unkind to a heapsort.
+func every() -> Bool {
+    for count in 0..<200 {
+        for shape in 0..<5 {
+            var v = Numbers.make(heap.Heap.make())
+            var seed: UInt64 = 0x9e37_79b9_7f4a_7c15
+            var sum = 0
+            for i in 0..<count {
+                seed = seed &* 0x5851_f42d_4c95_7f2d &+ 1
+                let value = match shape {
+                    case 0: i
+                    case 1: count - i
+                    case 2: 7
+                    case 3: (seed.shiftedWrapping(right: 33) % 5).to[Int]()
+                    default: (seed.shiftedWrapping(right: 33) % 1000).to[Int]()
+                }
+                v.push(value)
+                sum += value
+            }
+            sort.ascending(v.mutSpan())
+            var after = 0
+            var last = Int.min
+            for value in v.span() {
+                if value < last { return false }
+                last = value
+                after += value
+            }
+            if after != sum { return false }
+        }
+    }
+    true
+}
+
+/// Elements that cannot be copied are moved, and none is destroyed.
+func moving() -> Bool {
+    var v = vec.Vec[Item, heap.Heap].make(heap.Heap.make())
+    for i in 0..<1000 { v.push(Item(key: (i * 7919) % 1000, tag: i)) }
+    sort.by(v.mutSpan(), { a, b =>
+        _ = ASKED.fetchAdd(1)
+        a.key > b.key
+    })
+    for i in 0..<1000 {
+        // 7919 and 1000 share no factor, so each key is there once, and each
+        // element kept its tag.
+        if v.span()[i].key != 999 - i || (v.span()[i].tag * 7919) % 1000 != 999 - i { return false }
+    }
+    // Twice n log n, for n of 1000.
+    DESTROYED.load(order: MemoryOrder.seqCst) == 0 && ASKED.load(order: MemoryOrder.seqCst) <= 20_000
+}
+
+func exchanging() -> Bool {
+    var a: [4]Int = [1, 2, 3, 4]
+    var s = a.mutSpan()
+    sort.swap(&s, 0, 3)
+    sort.swap(&s, 1, 1)
+    a[0] == 4 && a[1] == 2 && a[2] == 3 && a[3] == 1
+}
+
+struct Nothing {}
+
+func empty() -> Bool {
+    var n: [5]Nothing = [Nothing(); 5]
+    sort.by(n.mutSpan(), { a, b => true })
+    var none: [0]Int = []
+    sort.ascending(none.mutSpan())
+    true
+}
+
+func comparing(_ a: StrConst, _ b: StrConst) -> Int {
+    match text.compare(a.bytes(), b.bytes()) {
+        case .less: -1
+        case .equal: 0
+        case .greater: 1
+    }
+}
+
+func compared() -> Bool {
+    comparing("", "") == 0 && comparing("", "a") == -1 && comparing("a", "") == 1
+        && comparing("ab", "b") == -1 && comparing("ab", "abc") == -1 && comparing("abc", "ab") == 1
+        && comparing("same", "same") == 0 && comparing("é", "z") == 1
+}
+
+func appending() -> Bool {
+    var v = vec.Vec[UInt8, heap.Heap].make(heap.Heap.make())
+    v.append(b"".span())
+    if v.count() != 0 { return false }
+    v.append(b"hello, ".span())
+    for _ in 0..<100 { v.append(b"world".span()) }
+    v.count() == 507 && text.startsWith(v.span(), b"hello, world".span())
+}
+
+func main() {
+    var wrong = 0
+    if !every() { wrong = 1 }
+    if wrong == 0 && !moving() { wrong = 2 }
+    if wrong == 0 && DESTROYED.load(order: MemoryOrder.seqCst) != 1000 { wrong = 3 }
+    if wrong == 0 && (!exchanging() || !empty()) { wrong = 4 }
+    if wrong == 0 && !compared() { wrong = 5 }
+    if wrong == 0 && !appending() { wrong = 6 }
+    if wrong == 0 {
+        io.print("0 wrong")
+    } else {
+        var digit: [1]UInt8 = [b'0' &+ wrong.toWrapping[UInt8]()]
+        _ = io.write(digit.span())
+        io.print(" is wrong")
+    }
+}

@@ -1,0 +1,22 @@
+// error: one argument of this call views `v` while another changes it
+// error: `v` was changed while it was viewed
+module sortviews
+
+import std.heap
+import std.sort
+import std.vec
+
+typealias Numbers = vec.Vec[Int, heap.Heap]
+
+func ownSpan() {
+    var v = Numbers.make(heap.Heap.make())
+    v.append(v.span())
+}
+func pushedWhileSorted() {
+    var v = Numbers.make(heap.Heap.make())
+    let seen = v.span()
+    sort.ascending(v.mutSpan())
+    _ = seen.count
+}
+
+func main() {}
