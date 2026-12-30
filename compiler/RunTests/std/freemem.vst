@@ -12,7 +12,12 @@ import std.text
     var bytes: [8]UInt8 = [0; 8]
     mem.fill(bytes.mutSpan(), repeating: 1)
     _ = mem.copyInto(bytes.mutSpan(), from: b"ab".span())
-    _ = endian.writeU32LE(bytes.mutSpan(), at: 4, 5)
+    if true {
+        var out = bytes.mutSpan()
+        _ = endian.writeU32LE(&out, at: 4, 5)
+        // The span is still the caller's, for the next field.
+        _ = endian.writeU16LE(&out, at: 8, 6)
+    }
     var out = text.FixedText[24].empty()
     _ = fmt.signed(&out, -(endian.readU32LE(bytes.span(), at: 4) ?? 0).to[Int]())
     while true {}

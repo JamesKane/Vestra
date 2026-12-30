@@ -1,0 +1,6 @@
+// error: which is not `Escapable`, cannot be one: write `StrConst`
+module conststr
+
+const NAME: Str = "x"
+
+func main() {}

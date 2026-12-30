@@ -234,7 +234,7 @@ extension TypeChecker {
             isInComptimeContext = savedComptime
             for proto in [symbols.copyableProtoSym, symbols.discardableProtoSym, symbols.escapableProtoSym]
             where !rules.conforms(valTy, to: proto, typeParamBounds: typeParamBounds) {
-                diagnostics.error(.typeMismatch, "each use of a `const` writes its value out, so `\(types.format(valTy, symbols: symbols))`, which is not `\(symbols.name(of: proto))`, cannot be one (§4.3)", at: c.span)
+                diagnostics.error(.typeMismatch, "each use of a `const` writes its value out, so `\(types.format(valTy, symbols: symbols))`, which is not `\(symbols.name(of: proto))`, cannot be one\(valTy == types.strType ? ": write `StrConst`" : "") (§4.3)", at: c.span)
                 break
             }
             if let capName = rules.firstHeldStructCapability(in: valTy) {

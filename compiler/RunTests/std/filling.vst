@@ -28,24 +28,42 @@ func main() {
     if pairs[2].a != 9 || !pairs[2].b { wrong += 1 }
 
     var at: [10]UInt8 = [0; 10]
-    if !endian.writeU16LE(at.mutSpan(), at: 0, 0x0102) { wrong += 1 }
+    if true {
+        var out = at.mutSpan()
+        if !endian.writeU16LE(&out, at: 0, 0x0102) { wrong += 1 }
+    }
     if at[0] != 2 || at[1] != 1 { wrong += 1 }
-    if !endian.writeU32BE(at.mutSpan(), at: 6, 0x01020304) { wrong += 1 }
+    if true {
+        var out = at.mutSpan()
+        if !endian.writeU32BE(&out, at: 6, 0x01020304) { wrong += 1 }
+    }
     if at[6] != 1 || at[9] != 4 { wrong += 1 }
     if (endian.readU32BE(at.span(), at: 6) ?? 0) != 0x01020304 { wrong += 1 }
     if (endian.readU32LE(at.span(), at: 6) ?? 0) != 0x04030201 { wrong += 1 }
     if (endian.readU16BE(at.span(), at: 0) ?? 0) != 0x0201 { wrong += 1 }
-    if !endian.writeU64LE(at.mutSpan(), at: 1, 0x0807060504030201) { wrong += 1 }
+    if true {
+        var out = at.mutSpan()
+        if !endian.writeU64LE(&out, at: 1, 0x0807060504030201) { wrong += 1 }
+    }
     if at[1] != 1 || at[8] != 8 { wrong += 1 }
     if (endian.readU64LE(at.span(), at: 1) ?? 0) != 0x0807060504030201 { wrong += 1 }
     if (endian.readU64BE(at.span(), at: 1) ?? 0) != 0x0102030405060708 { wrong += 1 }
-    if !endian.writeU64BE(at.mutSpan(), at: 2, 1) { wrong += 1 }
+    if true {
+        var out = at.mutSpan()
+        if !endian.writeU64BE(&out, at: 2, 1) { wrong += 1 }
+    }
     // Past either end, and at an offset that cannot be added to.
     if endian.readU32LE(at.span(), at: 7) != nil { wrong += 1 }
     if endian.readU16LE(at.span(), at: -1) != nil { wrong += 1 }
     if endian.readU16LE(at.span(), at: Int.max) != nil { wrong += 1 }
-    if endian.writeU32LE(at.mutSpan(), at: 7, 5) { wrong += 1 }
-    if endian.writeU16BE(at.mutSpan(), at: Int.min, 5) { wrong += 1 }
+    if true {
+        var out = at.mutSpan()
+        if endian.writeU32LE(&out, at: 7, 5) { wrong += 1 }
+    }
+    if true {
+        var out = at.mutSpan()
+        if endian.writeU16BE(&out, at: Int.min, 5) { wrong += 1 }
+    }
     if at[9] != 1 { wrong += 1 }
 
     let before = time.monotonicNanos()
