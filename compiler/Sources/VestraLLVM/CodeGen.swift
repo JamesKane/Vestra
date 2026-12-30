@@ -423,6 +423,9 @@ public final class CodeGenerator {
             // Without a system, no loop or comparison becomes a call of a
             // library routine that is not there.
             if target.isBare || noFloat { attribute(function, functionIndex, "no-builtins", "") }
+            // Stacks are small without a system, and a callee's large arrays,
+            // once inlined, stay on the caller's while it calls others.
+            if target.isBare { attribute(function, functionIndex, "inline-max-stacksize", "1024") }
         }
         if noFloat { attribute(function, functionIndex, "noimplicitfloat") }
         if !targetFeatures.isEmpty { attribute(function, functionIndex, "target-features", targetFeatures) }
