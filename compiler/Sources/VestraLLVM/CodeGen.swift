@@ -1015,6 +1015,18 @@ public final class CodeGenerator {
         offset == 0 ? alignment : min(alignment, offset & -offset)
     }
 
+    /// Marks the branch back of a loop as that of one not to be unrolled.
+    private func keepRolled(_ branch: LLVMValueRef) {
+        let name = "llvm.loop.unroll.disable"
+        var text: [LLVMMetadataRef?] = [LLVMMDStringInContext2(context, name, name.utf8.count)]
+        // A loop's node is its own first operand.
+        let itself = LLVMTemporaryMDNode(context, nil, 0)!
+        var operands: [LLVMMetadataRef?] = [itself, LLVMMDNodeInContext2(context, &text, 1)]
+        let node = LLVMMDNodeInContext2(context, &operands, 2)!
+        LLVMMetadataReplaceAllUsesWith(itself, node)
+        LLVMSetMetadata(branch, LLVMGetMDKindIDInContext(context, "llvm.loop", 9), LLVMMetadataAsValue(context, node))
+    }
+
     func copy(_ source: LLVMValueRef, to destination: LLVMValueRef, _ type: TypeID) {
         let size = properties.size(type)
         guard size > 0 else { return }
@@ -1744,7 +1756,10 @@ public final class CodeGenerator {
             var values: [LLVMValueRef?] = [constant(wordType, 1), next]
             var blocks: [LLVMBasicBlockRef?] = [head, loop]
             LLVMAddIncoming(index, &values, &blocks, 2)
-            LLVMBuildCondBr(builder, LLVMBuildICmp(builder, LLVMIntULT, next, constant(wordType, UInt64(count)), ""), loop, done)
+            let again = LLVMBuildCondBr(builder, LLVMBuildICmp(builder, LLVMIntULT, next, constant(wordType, UInt64(count)), ""), loop, done)!
+            // Where no loop becomes a `memset`, one that is unrolled writes the
+            // element out field by field for each of its copies.
+            if (target.isBare || noFloat) && count * stride > 128 { keepRolled(again) }
             LLVMPositionBuilderAtEnd(builder, done)
         case .reinterpret(let operand, _):
             let size = properties.size(type)

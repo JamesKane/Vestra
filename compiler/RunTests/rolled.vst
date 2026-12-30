@@ -1,0 +1,40 @@
+// stdout: 1
+// stdout: 1
+// rolled: 8192
+module rolled
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func line(_ ok: Bool) {
+    // Safety: putchar only writes a byte.
+    with Extern {
+        _ = putchar(if ok { 49 } else { 48 })
+        _ = putchar(10)
+    }
+}
+
+// A table of tables, large enough that unrolling the loops that fill it would
+// write every field of every element out by itself.
+struct Entry { var len: Int; var name: [32]UInt8; var at: Int }
+struct Image { var on: Bool; var entries: [16]Entry }
+struct Loader { var images: [16]Image }
+
+comptime func entry() -> Entry { Entry(len: 3, name: [0; 32], at: -1) }
+comptime func image() -> Image { Image(on: false, entries: [entry(); 16]) }
+
+@inline(.never) func make() -> Loader { Loader(images: [image(); 16]) }
+
+@inline(.never) func sum(_ t: Loader) -> Int {
+    var s = 0
+    for i in 0..<16 {
+        for j in 0..<16 { s = s &+ t.images[i].entries[j].len &+ t.images[i].entries[j].at }
+    }
+    s
+}
+
+func main() {
+    let t = make()
+    line(sum(t) == 512)
+    line(t.images[15].entries[15].name[31] == 0)
+}
