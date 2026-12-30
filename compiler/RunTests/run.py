@@ -92,6 +92,30 @@ def freestanding(
     return [f"{arch}: undefined without a system: {', '.join(extra)}"] if extra else []
 
 
+def rolled(vestrac: str, source: pathlib.Path, scratch: str, most: int) -> list:
+    """With no `memset` to make of them and no vector register, the loops that
+    fill a repeat literal stay loops: the whole object is small."""
+    problems = []
+    for arch in ["aarch64", "x86_64"]:
+        package = pathlib.Path(scratch, f"rolled-{arch}-{source.stem}")
+        package.mkdir()
+        text = source.read_text() + '\n@symbol("_start") func vestraTestStart() { _ = main() }\n'
+        manifest = MANIFEST.format(name=source.stem).replace("aarch64", arch) + "\n[build]\nnofp = true\n"
+        (package / "Vestra.toml").write_text(manifest)
+        (package / source.name).write_text(text)
+        made = package / "out.o"
+        built = subprocess.run(
+            [vestrac, "build", "--package", str(package), "--target", f"{arch}-freestanding", "--release",
+             "--emit-object", "-o", str(made)], capture_output=True, text=True)
+        if built.returncode != 0:
+            return [f"{arch}: does not build with `nofp`\n{built.stderr}{built.stdout}"]
+        sized = subprocess.run([LLVM / "llvm-size", made], capture_output=True, text=True, check=True)
+        size = int(sized.stdout.splitlines()[1].split()[0])
+        if size > most:
+            problems.append(f"{arch}: {size} bytes of code with `nofp`, expected at most {most}")
+    return problems
+
+
 def expanded(disassembly: str) -> list:
     """A `@nofp` function named `nf_`, and the comparisons made for it, copy and
     compare by themselves, in the integer registers (SPEC §12.3)."""
@@ -644,7 +668,7 @@ def main() -> int:
                 continue
             total += 1
             status, lines, trap, probes = 0, [], None, []
-            errors, factor = [], None
+            errors, factor, most = [], None, None
             for line in source.read_text().splitlines():
                 if line.startswith("// exit:"):
                     status = int(line.split(":", 1)[1])
@@ -656,6 +680,8 @@ def main() -> int:
                     trap = int(line.split(":", 1)[1])
                 elif line.startswith("// error:"):
                     errors.append(line.split(":", 1)[1].strip())
+                elif line.startswith("// rolled:"):
+                    most = int(line.split(":", 1)[1])
                 elif line.startswith("// factor:"):
                     factor = int(line.split(":", 1)[1])
             binary = os.path.join(scratch, source.stem)
@@ -677,7 +703,7 @@ def main() -> int:
                     failed += 1
                     print(f"{source.stem}: " + "\n  ".join(problems))
                 continue
-            problems = []
+            problems = rolled(vestrac, source, scratch, most) if most else []
             text = source.read_text()
             profiles = [()] if "// debug-only" in text else [(), ("--release",)]
             if "// floor\n" in text:

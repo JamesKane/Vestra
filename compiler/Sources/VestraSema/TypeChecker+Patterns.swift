@@ -146,6 +146,11 @@ extension TypeChecker {
                     diagnostics.error(.noMember, "enum `\(e.name)` has no case `.\(caseName)`", at: node.span)
                 }
             } else {
+                if type != types.errorType && type != types.neverType {
+                    var hint = ""
+                    if case .optional = types[type] { hint = ": an optional's patterns are `let v?` and `nil`" }
+                    diagnostics.error(.typeMismatch, "`.\(caseName)` is a case of an enum, and cannot match type `\(types.format(type, symbols: symbols))`\(hint) (§5.6)", at: node.span)
+                }
                 for p in subpats { bindPattern(p, type: types.errorType, isMutable: isMutable) }
             }
         case .structPattern(let path, let fields, let hasRest):

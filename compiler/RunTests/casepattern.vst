@@ -1,0 +1,15 @@
+// error: `.none` is a case of an enum, and cannot match type `Step`
+// error: `.none` is a case of an enum, and cannot match type `Int`
+// error: `.ring` is a case of an enum, and cannot match type `Step`
+// error: an optional's patterns are `let v?` and `nil`
+module casepattern
+
+struct Step { var ring: Bool }
+enum Way { case left; case right }
+
+func f(_ s: Step) -> Int { match s { case .none: 1; case _: 0 } }
+func g(_ n: (Int, Int)) -> Int { match n { case (.none, _): 1; case _: 0 } }
+func h(_ s: Step) -> Int { match s { case .ring(let x): 1; case _: 0 } }
+func k(_ w: Way?) -> Int { match w { case .left: 1; case _: 0 } }
+
+func main() {}
