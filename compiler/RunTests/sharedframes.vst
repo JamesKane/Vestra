@@ -1,0 +1,90 @@
+// Optimized builds give variables that never exist together the same room
+// (ScopeStorage.swift). What the compiler makes for itself can be pointed at
+// after MIR's `scopeEnd`, so it keeps its own: the environment of a closure, a
+// `const` passed to a call that returns a view of it, a temporary right of `??`.
+// stdout: 4321
+// stdout: 5
+// stdout: 11
+// stdout: 15
+// stdout: 14
+module sharedframes
+
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) {
+    digits(n)
+    put(10)
+}
+
+@inline(.never)
+func smash(_ n: Int) -> Int {
+    var a: [16]Int = [n; 16]
+    a[n % 16] = 3
+    a[(n &+ 1) % 16] &+ a[n % 16]
+}
+
+const C: [4]Int = [1, 2, 3, 4]
+
+@inline(.never) func view(_ a: [4]Int) -> Span[Int] { a.span() }
+@inline(.never) func sumi(_ s: Span[Int], _ n: Int) -> Int { s[0] + s[3] + n }
+@inline(.never) func fill(_ a: inout [32]Int, _ n: Int) { a[n % 32] = n }
+
+func closureKeeps() {
+    var a = 1
+    var b = 2
+    var c = 3
+    var d = 4
+    let h: nonescaping () -> Int = { => a + b * 10 + c * 100 + d * 1000 }
+    _ = smash(7)
+    line(h())
+}
+
+func constantKeeps() {
+    let s = view(C)
+    _ = smash(1)
+    line(s[0] + s[3])
+}
+
+func temporaryKeeps() {
+    let none: Span[Int]? = nil
+    line(sumi(none ?? [1, 2, 3, 4].span(), smash(1) + 2))
+}
+
+/// Arms that share room, and a loop that begins its variable each turn.
+@inline(.never)
+func shared(_ n: Int) -> Int {
+    var total = 0
+    var i = 0
+    while i < 3 {
+        if n == 0 {
+            var one: [32]Int = [1; 32]
+            fill(&one, i)
+            total += one[0] + one[31]
+        } else {
+            var two: [32]Int = [n; 32]
+            fill(&two, i)
+            total += two[i] + two[31]
+        }
+        i += 1
+    }
+    total
+}
+
+func main() {
+    closureKeeps()
+    constantKeeps()
+    temporaryKeeps()
+    line(shared(4))
+    line(shared(0) + 9)
+}

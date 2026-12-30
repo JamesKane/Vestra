@@ -1,5 +1,4 @@
 import CLLVM
-import Foundation
 import VestraCore
 import VestraMIR
 import VestraSema
@@ -1199,6 +1198,7 @@ public final class CodeGenerator {
             frame.storage = FrameStorage(function: f, program: program, keeps: keepsSome)
         }
         frame.inPlace = inPlaceTemporaries(f)
+        let scopes = f.suspendLocal == nil && optimizing ? scopeStorage(f, frame.inPlace) : ScopeStorage()
         for (id, local) in f.locals.enumerated()
         where frame.storage?.pinned.contains(id) != true && !(inPlace && id == 0) && frame.inPlace[id] == nil {
             switch local.type {
@@ -1265,7 +1265,9 @@ public final class CodeGenerator {
             for (index, (statement, span)) in block.statements.enumerated() {
                 currentSpan = span
                 for local in frame.storage?.starts[id]?[index] ?? [] { mark("start", local, frame) }
+                for local in scopes.starts[id]?[index] ?? [] { mark("start", local, frame) }
                 emit(statement, frame)
+                for local in scopes.ends[id]?[index] ?? [] { mark("end", local, frame) }
                 for local in frame.storage?.ends[id]?[index] ?? [] { mark("end", local, frame) }
             }
             emit(block.terminator, block.span, frame)
@@ -1326,7 +1328,7 @@ public final class CodeGenerator {
 
     /// Whether what an assignment writes leaves some of what was there: a case
     /// of a `@repr(union)`, or `@bits` fields, which are merged into words.
-    private func keepsSome(_ rvalue: Rvalue) -> Bool {
+    func keepsSome(_ rvalue: Rvalue) -> Bool {
         guard case .aggregate(let whole, let index, let parts) = rvalue,
               case .nominal(let symbol, _) = types[whole], case .struct(let s) = symbols[symbol] else { return false }
         if s.isUnion && index != nil { return true }

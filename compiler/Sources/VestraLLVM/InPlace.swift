@@ -159,7 +159,7 @@ extension CodeGenerator {
     }
 
     /// Every place a statement names.
-    private func places(of statement: Statement) -> [MIRPlace] {
+    func places(of statement: Statement) -> [MIRPlace] {
         var found = statement.operands.compactMap(\.place)
         switch statement {
         case .assign(let p, let r):
