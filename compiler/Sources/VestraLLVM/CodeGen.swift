@@ -1179,22 +1179,27 @@ public final class CodeGenerator {
         var frame = Frame(
             function: f, llvm: function, slots: Array(repeating: LLVMConstNull(pointerType), count: f.locals.count),
             blocks: [], result: indirect ? LLVMGetParam(function, 0) : nil)
+        // §9.7: the result is built where the caller wants it. Not behind the C
+        // ABI, where nothing says that the pointer aliases nothing.
+        let inPlace = indirect && f.foreign == nil
         var argument: UInt32 = indirect ? 1 : 0
         if f.suspendLocal != nil {
             summary.counted = FrameFloor.locals(of: f, program: program, keeps: keepsSome)
+                .filter { !(inPlace && $0 == 0) }
             summary.floor = summary.counted.reduce(0) { $0 + properties.size(f.locals[$1].type.type) }
             summary.keepsAll = !optimizing
         }
         if f.suspendLocal != nil && optimizing {
             frame.storage = FrameStorage(function: f, program: program, keeps: keepsSome)
         }
-        for (id, local) in f.locals.enumerated() where frame.storage?.pinned.contains(id) != true {
+        for (id, local) in f.locals.enumerated() where frame.storage?.pinned.contains(id) != true && !(inPlace && id == 0) {
             switch local.type {
             case .value(let t): frame.slots[id] = alloca(properties.size(t), alignment(t))
             case .address: frame.slots[id] = alloca(pointerBytes, pointerBytes)
             }
         }
-        if let storage = frame.storage { pin(storage.pinned.sorted(), &frame) }
+        if let storage = frame.storage { pin(storage.pinned.sorted().filter { !(inPlace && $0 == 0) }, &frame) }
+        if inPlace { frame.slots[0] = frame.result! }
         let foreign = f.foreign != nil ? foreignValues(of: f).parameters : nil
         frame.suspending = f.suspendLocal != nil
         if frame.suspending { frame.needs = SuspendingValues(f, in: program, properties: properties) }
@@ -1606,7 +1611,7 @@ public final class CodeGenerator {
             if f.returnsNever {
                 LLVMBuildUnreachable(builder)
             } else if let indirect = frame.result {
-                copy(frame.slots[0], to: indirect, f.result)
+                if f.foreign != nil { copy(frame.slots[0], to: indirect, f.result) }
                 LLVMBuildRetVoid(builder)
             } else if size == 0 {
                 LLVMBuildRetVoid(builder)

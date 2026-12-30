@@ -1,0 +1,69 @@
+// exit: 0
+// also: x86_64-macos aarch64-linux x86_64-linux
+module bigresults
+
+// A result too large for registers is built where the caller wants it
+// (docs/14-large-values.md). None of this may see it early.
+
+struct Big { var a: Int
+    var b: Int
+    var c: Int
+    var d: Int }
+struct Bad { var code: Int }
+
+func make(_ n: Int) -> Big { Big(a: n, b: n + 1, c: n + 2, d: n + 3) }
+func forward(_ n: Int) -> Big { make(n) }
+func swapped(_ p: Big) -> Big { Big(a: p.d, b: p.c, c: p.b, d: p.a) }
+func changed(_ p: Big) -> Big {
+    var t = make(0)
+    t.a = p.b
+    t.b = p.a
+    return t
+}
+func checked(_ n: Int) throws(Bad) -> Big {
+    if n < 0 { throw Bad(code: 7) }
+    make(n)
+}
+func deferred(_ count: inout Int) -> Big {
+    var t = make(5)
+    defer { t = make(100)
+        count += t.a }
+    return t
+}
+func apply(_ f: fn(Int) -> Big, _ n: Int) -> Big { f(n) }
+protocol Source { func big() -> Big }
+struct Seed { var n: Int }
+extension Seed: Source { func big() -> Big { make(self.n) } }
+func through(_ s: dyn Source) -> Big { s.big() }
+
+func sum(_ p: Big) -> Int { p.a + p.b + p.c + p.d }
+
+func main() -> Int32 {
+    var x = make(1)
+    x = swapped(x)
+    if x.a != 4 || x.d != 1 { return 1 }
+    x = changed(x)
+    if x.a != 3 || x.b != 4 { return 2 }
+    for i in 0..<3 {
+        let y = forward(i)
+        x = make(sum(y))
+    }
+    if x.a != 14 { return 3 }
+    var kept = make(9)
+    do {
+        kept = try checked(-1)
+    } catch let e {
+        if e.code != 7 { return 4 }
+    }
+    if kept.a != 9 { return 5 }
+    var count = 0
+    let d = deferred(&count)
+    if d.a != 5 || count != 100 { return 6 }
+    if apply(make, 2).d != 5 || through(Seed(n: 3)).b != 4 { return 7 }
+    var all = [make(0); 3]
+    all[1] = forward(10)
+    var span = all.mutSpan()
+    span[2] = swapped(span[1])
+    if span[2].a != 13 || span[1].a != 10 || span[0].d != 3 { return 8 }
+    0
+}
