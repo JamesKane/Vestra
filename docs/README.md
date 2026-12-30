@@ -18,6 +18,7 @@ This directory contains the architecture, high-level component design, and imple
 | [10-fibers.md](10-fibers.md) | Fibers in code generation: the stack layout, the context switch, calls from suspending functions, stack needs and budgets, and the run tests. |
 | [11-spike-backlog.md](11-spike-backlog.md) | The prioritized backlog from the VectraOS spikes of 2026-12-28: compiler bugs, diagnostics, and the requests that need the owner's decision. |
 | [12-benchmarks.md](12-benchmarks.md) | Pointers to the ported `bddicken/languages` benchmarks, baseline results vs C on Apple Silicon, and codegen/profiling leads. |
+| [15-math-and-text.md](15-math-and-text.md) | A proposal for integer helpers (`std.math`) and additions to `std.text` and `std.fmt`, with the compiler work they need first. |
 
 ## Reference Specifications
 
