@@ -5,7 +5,15 @@ import VestraSyntax
 // §12.3: a `@nofp` function uses no floating-point register.
 extension TypeChecker {
     /// Whether a value of `type` holds a float anywhere.
-    func holdsFloat(_ type: TypeID, seen: Set<TypeID> = []) -> Bool {
+    func holdsFloat(_ type: TypeID) -> Bool {
+        let keeps = canKeepFacts()
+        if keeps, let known = facts.holdsFloat[type] { return known }
+        let found = holdsFloat(type, seen: [])
+        if keeps { facts.holdsFloat[type] = found }
+        return found
+    }
+
+    private func holdsFloat(_ type: TypeID, seen: Set<TypeID>) -> Bool {
         if seen.contains(type) { return false }
         let next = seen.union([type])
         switch types[type] {

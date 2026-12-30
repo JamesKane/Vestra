@@ -27,9 +27,17 @@ extension TypeChecker {
         return rules.directHeldTypes(of: type).reduce(.no) { max($0, keptDirectly($1), keptWithin($1, next)) }
     }
 
+    private func keptAnywhereWithin(_ type: TypeID) -> Suspends {
+        let keeps = canKeepFacts()
+        if keeps, let known = facts.keptWithin[type].flatMap(Suspends.init(rawValue:)) { return known }
+        let found = keptWithin(type)
+        if keeps { facts.keptWithin[type] = found.rawValue }
+        return found
+    }
+
     /// An expression whose value holds one, or a call that gives one back (§7.4).
     func requireKeptInPlace(_ type: TypeID, isCall: Bool, at span: SourceSpan) {
-        let found = max(keptWithin(type), isCall ? keptDirectly(type) : .no)
+        let found = max(keptAnywhereWithin(type), isCall ? keptDirectly(type) : .no)
         switch found {
         case .no: break
         case .yes: reportKept(at: span)
@@ -82,25 +90,35 @@ extension TypeChecker {
 
     /// An `fn` that suspends has a budget, and a suspending function type takes no
     /// suspending `nonescaping` function, also where a row was filled in (§12.7).
-    func requireWellFormedRows(_ type: TypeID, at span: SourceSpan, _ seen: Set<TypeID> = []) {
+    func requireWellFormedRows(_ type: TypeID, at span: SourceSpan) {
+        let keeps = canKeepFacts()
+        if keeps && facts.soundRows.contains(type) { return }
+        let before = rowProblems
+        checkRows(type, at: span, [])
+        if keeps && rowProblems == before { facts.soundRows.insert(type) }
+    }
+
+    private func checkRows(_ type: TypeID, at span: SourceSpan, _ seen: Set<TypeID>) {
         if seen.contains(type) || seen.count > 32 { return }
         let next = seen.union([type])
         guard case .function(let traits, _, _, _, let params, let row, _, let result) = types[type] else {
             if case .closure = types[type] { return }
-            for held in rules.directHeldTypes(of: type) { requireWellFormedRows(held, at: span, next) }
+            for held in rules.directHeldTypes(of: type) { checkRows(held, at: span, next) }
             return
         }
         if row.contains(where: { isSuspend($0.cap) }) {
             if traits.contains(.pointer) && traits.budget == nil && !traits.contains(.named) {
+                rowProblems += 1
                 if reportedKept.insert(span).inserted {
                     diagnostics.error(.stackBudget, "this fills `Suspend` into an `fn` type that states no `@stack(max: N)` (§12.7)", at: span)
                 }
             }
-            if params.contains(where: { keptDirectly($0.type) == .yes }) && reportedKept.insert(span).inserted {
-                diagnostics.error(.typeMismatch, "a suspending function type may not take a suspending `nonescaping` function (§12.7)", at: span)
+            if params.contains(where: { keptDirectly($0.type) == .yes }) {
+                rowProblems += 1
+                if reportedKept.insert(span).inserted { diagnostics.error(.typeMismatch, "a suspending function type may not take a suspending `nonescaping` function (§12.7)", at: span) }
             }
         }
-        for p in params { requireWellFormedRows(p.type, at: span, next) }
-        requireWellFormedRows(result, at: span, next)
+        for p in params { checkRows(p.type, at: span, next) }
+        checkRows(result, at: span, next)
     }
 }

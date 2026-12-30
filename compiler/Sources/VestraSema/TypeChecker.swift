@@ -221,6 +221,9 @@ public final class TypeChecker {
     /// suspend (§7.4), and what has been said.
     var conditionalHolds: [SuspendNode: SourceSpan] = [:]
     var reportedKept: Set<SourceSpan> = []
+    var facts = TypeFacts()
+    /// What the walk over rows has found wrong, whether or not it was said again.
+    var rowProblems = 0
     var whereRequirements: [SymbolID: [WhereRequirement]] = [:]
     var elementAccessors: [ElementAccessorKey: SymbolID] = [:]
     /// Inside a `defer` block: how many loops enclose it (§5.5).
