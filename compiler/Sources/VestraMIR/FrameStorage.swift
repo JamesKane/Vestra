@@ -104,7 +104,7 @@ public struct FrameStorage: Sendable {
         }
     }
 
-    static func locals(_ place: MIRPlace) -> [LocalID] {
+    public static func locals(_ place: MIRPlace) -> [LocalID] {
         [place.localID] + place.path.compactMap {
             switch $0 {
             case .index(let l), .element(let l): return l

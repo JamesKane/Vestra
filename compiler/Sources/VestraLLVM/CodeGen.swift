@@ -936,6 +936,8 @@ public final class CodeGenerator {
         var storage: FrameStorage? = nil
         /// The slots that stand for the `@bits` fields a statement writes.
         var fieldSlots: [MIRPlace: LLVMValueRef] = [:]
+        /// The temporaries that live where they go (InPlace.swift).
+        var inPlace: [LocalID: InPlace] = [:]
     }
 
     /// Room in the frame. It is made in the first block, whatever asks: made
@@ -1196,7 +1198,9 @@ public final class CodeGenerator {
         if f.suspendLocal != nil && optimizing {
             frame.storage = FrameStorage(function: f, program: program, keeps: keepsSome)
         }
-        for (id, local) in f.locals.enumerated() where frame.storage?.pinned.contains(id) != true && !(inPlace && id == 0) {
+        frame.inPlace = inPlaceTemporaries(f)
+        for (id, local) in f.locals.enumerated()
+        where frame.storage?.pinned.contains(id) != true && !(inPlace && id == 0) && frame.inPlace[id] == nil {
             switch local.type {
             case .value(let t): frame.slots[id] = alloca(properties.size(t), alignment(t))
             case .address: frame.slots[id] = alloca(pointerBytes, pointerBytes)
@@ -1204,6 +1208,14 @@ public final class CodeGenerator {
         }
         if let storage = frame.storage { pin(storage.pinned.sorted().filter { !(inPlace && $0 == 0) }, &frame) }
         if inPlace { frame.slots[0] = frame.result! }
+        // Each after what it goes into, which may go further itself.
+        var placed: Set<LocalID> = []
+        func place(_ id: LocalID) {
+            guard let into = frame.inPlace[id], placed.insert(id).inserted else { return }
+            place(into.parent)
+            frame.slots[id] = gep(frame.slots[into.parent], into.offset)
+        }
+        for id in frame.inPlace.keys.sorted() { place(id) }
         let foreign = f.foreign != nil ? foreignValues(of: f).parameters : nil
         frame.suspending = f.suspendLocal != nil
         if frame.suspending { frame.needs = SuspendingValues(f, in: program, properties: properties) }
@@ -1679,6 +1691,8 @@ public final class CodeGenerator {
         func put(_ value: LLVMValueRef) { store(value, destination, alignment(type)) }
         switch rvalue {
         case .use(let operand):
+            // What was built where it goes is there.
+            if let place = operand.place, place.isLocal, frame.inPlace[place.localID] != nil { return }
             if let place = operand.place {
                 copy(address(of: place, frame).0, to: destination, type)
             } else if case .constant(let c) = operand {

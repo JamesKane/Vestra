@@ -121,7 +121,7 @@ struct MoveTree {
 }
 
 extension Statement {
-    var operands: [Operand] {
+    public var operands: [Operand] {
         switch self {
         case .assign(_, let rvalue): return rvalue.operands
         case .call(let call, _):
@@ -136,7 +136,7 @@ extension Statement {
 }
 
 extension Rvalue {
-    var operands: [Operand] {
+    public var operands: [Operand] {
         switch self {
         case .use(let a), .unary(_, let a), .fits(let a, _), .convert(let a, _, _): return [a]
         case .binary(_, let a, let b, _), .overflows(_, let a, let b): return [a, b]
@@ -157,7 +157,7 @@ extension Rvalue {
 }
 
 extension Terminator {
-    var operands: [Operand] {
+    public var operands: [Operand] {
         switch self {
         case .branch(let a, _, _), .switchInt(let a, _, _), .check(let a, _, _, _): return [a]
         default: return []
