@@ -186,8 +186,9 @@ HOSTED = (
 
 def can_run(target: str) -> bool:
     if HOST_OS == "macos":
+        arch = target.split("-")[0].replace("aarch64", "arm64")  # what `arch` calls it
         return target.endswith("-macos") and subprocess.run(
-            ["arch", "-" + target.split("-")[0], "/usr/bin/true"], capture_output=True).returncode == 0
+            ["arch", "-" + arch, "/usr/bin/true"], capture_output=True).returncode == 0
     return target == HOST_TARGET
 
 
