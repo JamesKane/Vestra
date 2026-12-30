@@ -14,8 +14,8 @@ printing. No library shipped with `vestrac`, although a manifest could already s
 ## Rules for anything in it
 
 - It works without an operating system: no allocation, no system call, no `@extern`.
-  Modules declared only under one, `std.process`, `std.fs`, `std.io` and
-  `std.time`, are the exception.
+  Modules declared only under one, `std.process`, `std.fs`, `std.io`,
+  `std.time` and `std.heap`, are the exception.
 - It needs no language change.
 - A module forbids every unsafe capability that it does not need.
 - Nothing is in it because it might be useful: each item has been written by hand at
@@ -247,6 +247,98 @@ It takes no capability, for the reason `std.io` takes none.
 **Tests.** In `compiler/RunTests/std/`: `printing.vst`, `filling.vst`, and
 `freemem.vst`, which builds `std.mem`, `std.endian` and `fmt.signed` without a
 system.
+
+## `std.vec`
+
+**Added** on 2026-12-29, with `std.alloc` and `std.heap`. It needed no change to
+the language.
+
+### `std.alloc`: where memory comes from
+
+Everywhere. It forbids `Mmio` and `Asm`.
+
+```vestra
+/// Memory an allocator hands out.
+public unique struct Block {
+    private let at: MutPtr[UInt8]
+    private let size: Int
+    public static func over(_ at: MutPtr[UInt8], size: Int) using RawMemory -> Block
+    public func start() -> MutPtr[UInt8]
+    public func count() -> Int
+}
+
+public protocol Allocator: Escapable & Discardable {
+    func allocate(size: Int, alignment: Int) -> Block?      // nil when there is none
+    func release(_ block: sink Block, alignment: Int) using RawMemory
+}
+```
+
+**Why `Block`.** A container writes into what its allocator returns, so an
+allocator that returns the wrong memory breaks safety. Were `allocate` to return
+a pointer, a module that forbids `RawMemory` could write one and hand back the
+address of a single byte of a `static`. `over` takes `RawMemory`, so making a
+`Block` is a discharge with a `// Safety:` comment, and `audit` lists it. Its
+author says that the memory is `size` bytes, aligned as asked, and used by
+nothing else until it is released.
+
+**Why `release` takes `RawMemory`.** It frees what it is given, so calling it
+says that the block is one this allocator gave. Without that, safe code could
+take a block from one allocator and have another free it. A module that forbids
+`RawMemory` can still write a conformance, whose `release` then leaves the
+memory where it is, and can get `allocate` wrong by asking another allocator for
+less. So `Vec` checks the size and alignment of what it is given, and panics.
+
+### `std.heap`: the C library's memory
+
+Declared where `cfg.os` is `.macos` or `.linux`. `public struct Heap` conforms to
+`Allocator`, and honours any alignment.
+
+### `std.vec`: a growable array
+
+Everywhere. It forbids `Mmio`, `Asm` and `Extern`.
+
+```vestra
+public unique struct Vec[T: Escapable & Discardable, A: Allocator] {
+    public static func make(_ allocator: sink A) -> Vec[T, A]
+    public func count() -> Int
+    public func capacity() -> Int
+    public inout func reserve(_ more: Int) -> Bool   // room for `more` beyond `count`
+    public inout func push(_ value: sink T)          // panics when there is no memory
+    public inout func pop() -> T?
+    public inout func clear()
+    @bounded(by: self) public func span() -> Span[T]
+    @bounded(by: self) public inout func mutSpan() -> MutSpan[T]
+    // `deinit` destroys the elements, last first, and releases the memory.
+}
+```
+
+- **Out of memory.** `push` panics, as Swift's `append` does. Code that has to
+  carry on calls `reserve` first: after it says `true`, that many pushes cannot
+  fail. So no error has to carry a value back.
+- **Elements** may not be views or `linear`. Holding `linear` ones would need a
+  way to drain the array, and nothing has asked for it.
+- **Reaching an element** is through a view: `v.span()[i]`, `for x in v.span()`,
+  `v.mutSpan()[i] = x`. An element that is not copied cannot be bound by `let`.
+  A type cannot give itself `v[i]`.
+- **Threads.** It is `Sendable` or `Shareable` where `T` and `A` are.
+- **The name of the type** carries the allocator, as `SPEC.md` §8.3 has it:
+  `vec.Vec[Name, heap.Heap]`. A program may shorten it with
+  `typealias List[T: Escapable & Discardable] = vec.Vec[T, heap.Heap]`, for use
+  where a type is written. `List[Int].make(...)` does not build yet: the
+  compiler does not handle a static method called through an alias.
+
+**The rule it does not meet.** Nothing here has been written by hand twice: the
+surveyed programs are mostly kernels, which use fixed arrays. It is proposed for
+the programs not yet written, which the next pilot is to be.
+
+**Left out:** inserting and removing in the middle, a boxed value, a string, a
+map, and an arena. `fs.Contents` keeps its own memory.
+
+**Tests.** In `compiler/RunTests/`: `std/growing.vst` (destruction counted
+however an element leaves, nesting, alignment, elements of no size, an
+allocator that runs out), `std/freevec.vst` (without a system),
+`std/vecaligned.vst`, and `vectypes.vst`, `vecviews.vst` and `vecblock.vst` for
+what is refused.
 
 ## Left for later
 

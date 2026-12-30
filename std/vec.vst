@@ -1,0 +1,138 @@
+// A growable array (docs/13-standard-library.md).
+module std.vec
+
+forbid Mmio, Asm, Extern
+
+import std.alloc
+
+public unique struct Vec[T: Escapable & Discardable, A: alloc.Allocator] {
+    /// The first `used` of its `room` slots hold values.
+    private var block: alloc.Block?
+    private var room: Int
+    private var used: Int
+    private let allocator: A
+
+    public static func make(_ allocator: sink A) -> Vec[T, A] {
+        // An element of no size needs no memory, ever.
+        let size = comptime { Type.of(T).size }
+        Vec[T, A](block: nil, room: if size == 0 { Int.max } else { 0 }, used: 0, allocator: allocator)
+    }
+
+    public func count() -> Int { self.used }
+    public func capacity() -> Int { self.room }
+
+    /// Where the slots start. With no memory held there are none, or they have
+    /// no size, and any address so aligned will do.
+    private func base() -> MutPtr[T] {
+        let alignment = comptime { Type.of(T).alignment }
+        // Safety: the block is aligned for `T`; without one, only what reads
+        // and writes no byte starts here.
+        with RawMemory {
+            if let held = self.block { return held.start().cast[T]() }
+            return MutPtr[UInt8].fromAddress(alignment.to[UInt]()).cast[T]()
+        }
+    }
+
+    /// Room for `more` beyond `count`: `false`, with nothing changed, where
+    /// there is no memory for it.
+    public inout func reserve(_ more: Int) -> Bool {
+        if more <= self.room - self.used { return true }
+        let size = comptime { Type.of(T).size }
+        let alignment = comptime { Type.of(T).alignment }
+        let (needed, tooMany) = self.used.addingChecked(more)
+        if tooMany { return false }
+        // Twice as much each time, so a push costs the same on the whole.
+        let (twice, tooLarge) = self.room.multiplyingChecked(2)
+        var next = if tooLarge || twice < needed { needed } else { twice }
+        if next < 4 { next = 4 }
+        let (bytes, overflow) = next.multiplyingChecked(size)
+        if overflow { return false }
+        let found = self.allocator.allocate(size: bytes, alignment: alignment)
+        if let fresh = sink found {
+            // A conformance needs no `RawMemory` to get either of these wrong.
+            if fresh.count() < bytes || fresh.start().address % alignment.to[UInt]() != 0 {
+                panic("an allocator did not give what it was asked for")
+            }
+            // Safety: the new block is no other's and holds `next` slots; each
+            // value is moved from one slot to one that holds none.
+            with RawMemory {
+                let into = fresh.start().cast[T]()
+                let from = self.base()
+                for i in 0..<self.used {
+                    into.offset(by: i).initialize(from.offset(by: i).take())
+                }
+            }
+            if let old = sink self.block.replace(fresh) {
+                // Safety: this allocator gave it, and nothing views it now.
+                with RawMemory {
+                    self.allocator.release(old, alignment: alignment)
+                }
+            }
+            self.room = next
+            return true
+        }
+        false
+    }
+
+    /// Panics where there is no memory: `reserve` first where that will not do.
+    public inout func push(_ value: sink T) {
+        if self.used == self.room && !self.reserve(1) { panic("out of memory") }
+        // Safety: the slot past the last holds no value.
+        with RawMemory {
+            self.base().offset(by: self.used).initialize(value)
+        }
+        self.used += 1
+    }
+
+    public inout func pop() -> T? {
+        if self.used == 0 { return nil }
+        self.used -= 1
+        // Safety: the slot held a value, and is no longer counted.
+        with RawMemory {
+            return self.base().offset(by: self.used).take()
+        }
+    }
+
+    /// Destroys the elements, the last first. What is held stays held.
+    public inout func clear() {
+        while self.used > 0 {
+            self.used -= 1
+            // Safety: as for `pop`.
+            with RawMemory {
+                let _ = self.base().offset(by: self.used).take()
+            }
+        }
+    }
+
+    @bounded(by: self)
+    public func span() -> Span[T] {
+        // Safety: the first `used` slots hold values.
+        with RawMemory {
+            return Span.raw(self.base(), count: self.used)
+        }
+    }
+
+    @bounded(by: self)
+    public inout func mutSpan() -> MutSpan[T] {
+        // Safety: as for `span`, and `self` is held exclusively.
+        with RawMemory {
+            return MutSpan.raw(self.base(), count: self.used)
+        }
+    }
+
+    deinit {
+        self.clear()
+        let alignment = comptime { Type.of(T).alignment }
+        if let held = sink self.block.take() {
+            // Safety: this allocator gave it, and the vector is gone.
+            with RawMemory {
+                self.allocator.release(held, alignment: alignment)
+            }
+        }
+    }
+}
+
+// Safety: the memory is the vector's own, reached only through it.
+@asserted extension[T: Sendable, A: Sendable] Vec[T, A]: Sendable {}
+// Safety: as above, and a `read` of it writes nothing.
+@asserted extension[T: Shareable, A: Shareable] Vec[T, A]: Shareable {}

@@ -1,0 +1,50 @@
+// The C library's memory (docs/13-standard-library.md).
+@when(cfg.os == .macos || cfg.os == .linux)
+module std.heap
+
+forbid Mmio, Asm
+
+import std.alloc
+
+@extern("C") @symbol("malloc") func cMalloc(_ size: UInt) -> MutPtr[UInt8]?
+@extern("C") @symbol("aligned_alloc") func cAligned(_ alignment: UInt, _ size: UInt) -> MutPtr[UInt8]?
+@extern("C") @symbol("free") func cFree(_ old: MutPtr[UInt8])
+
+/// What `malloc` aligns to on both systems.
+const usual = 16
+
+public struct Heap {
+    public static func make() -> Heap { Heap() }
+}
+
+extension Heap: alloc.Allocator {
+    public func allocate(size: Int, alignment: Int) -> alloc.Block? {
+        // `aligned_alloc` takes a whole number of alignments.
+        let (most, high) = size.addingChecked(alignment - 1)
+        if high { return nil }
+        let rounded = most & ~(alignment - 1)
+        // Safety: any size, and a power of two that the size is a multiple of.
+        let found = with Extern {
+            if alignment <= usual {
+                cMalloc(size.toWrapping[UInt]())
+            } else {
+                cAligned(alignment.toWrapping[UInt](), rounded.toWrapping[UInt]())
+            }
+        }
+        if let memory = found {
+            // Safety: the library gave at least `size` bytes, so aligned, that
+            // are no other's until they are freed.
+            with RawMemory {
+                return alloc.Block.over(memory, size: size)
+            }
+        }
+        nil
+    }
+
+    public func release(_ block: sink alloc.Block, alignment: Int) using RawMemory {
+        // Safety: from `malloc` or `aligned_alloc`, and given back once.
+        with Extern {
+            cFree(block.start().cast[UInt8]())
+        }
+    }
+}

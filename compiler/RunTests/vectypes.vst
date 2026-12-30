@@ -1,0 +1,14 @@
+// error: does not conform to protocol `Discardable`
+// error: does not conform to protocol `Escapable`
+module vectypes
+
+import std.vec
+import std.heap
+
+// What a `Vec` holds is destroyed with it, and lives as long as it.
+linear struct Token { var n: Int }
+
+func linearElements() { let v = vec.Vec[Token, heap.Heap].make(heap.Heap.make()) }
+func viewElements() { let v = vec.Vec[Span[Int], heap.Heap].make(heap.Heap.make()) }
+
+func main() {}

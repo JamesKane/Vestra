@@ -1,0 +1,35 @@
+module freevec
+
+// `std.vec` needs no system: an allocator of the program's own, over a `static`.
+// target: aarch64-freestanding
+
+import std.vec
+import std.alloc
+
+@noinit @repr(align(64)) static POOL: [4096]UInt8
+static NEXT: Atomic[Int] = Atomic(0)
+
+struct Bump {}
+extension Bump: alloc.Allocator {
+    func allocate(size: Int, alignment: Int) -> alloc.Block? {
+        if alignment > 64 || size > 4096 { return nil }
+        let rounded = (size + 63) & ~63
+        let at = NEXT.fetchAdd(rounded)
+        if at + size > 4096 { return nil }
+        // Safety: `NEXT` hands out each byte of the pool once.
+        with RawMemory {
+            return alloc.Block.over(addr(POOL).cast[UInt8]().offset(by: at), size: size)
+        }
+    }
+    func release(_ block: sink alloc.Block, alignment: Int) using RawMemory {}
+}
+
+@extern("C") @symbol("_start") public func start() -> Never {
+    var v = vec.Vec[UInt32, Bump].make(Bump())
+    var i: UInt32 = 0
+    while v.reserve(1) {
+        v.push(i)
+        i &+= 1
+    }
+    while true {}
+}

@@ -1,0 +1,29 @@
+// Where memory comes from (docs/13-standard-library.md).
+module std.alloc
+
+forbid Mmio, Asm
+
+/// Memory an allocator hands out. Whoever makes one says that it is `size`
+/// bytes, aligned as was asked, and used by nothing else until it is released.
+/// That is what `RawMemory` is taken for.
+public unique struct Block {
+    private let at: MutPtr[UInt8]
+    private let size: Int
+
+    public static func over(_ at: MutPtr[UInt8], size: Int) using RawMemory -> Block {
+        Block(at: at.cast[UInt8](), size: size)
+    }
+
+    public func start() -> MutPtr[UInt8] { self.at }
+    public func count() -> Int { self.size }
+}
+
+public protocol Allocator: Escapable, Discardable {
+    /// At least `size` bytes at `alignment`, or `nil` where there is none to
+    /// give. `size` is above zero and `alignment` a power of two.
+    func allocate(size: Int, alignment: Int) -> Block?
+    /// Takes back what `allocate` gave, with the alignment it was asked for.
+    /// The caller says that the block is one this allocator gave, which is
+    /// what `RawMemory` is taken for.
+    func release(_ block: sink Block, alignment: Int) using RawMemory
+}
