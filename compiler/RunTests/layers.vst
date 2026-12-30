@@ -1,0 +1,81 @@
+// exit: 0
+// also: x86_64-macos aarch64-linux x86_64-linux
+module layers
+
+// A `T?` where a `T??` is wanted is wrapped, as a `T` is (§9).
+
+struct Part { var a: Int
+    var b: Int
+    var c: Int }
+struct Holder { var n: Int
+    var deep: Part?? }
+struct Odd { var code: Int }
+
+func part(_ n: Int) -> Part? { if n == 0 { nil } else { Part(a: n, b: n + 1, c: n + 2) } }
+func small(_ n: UInt8) -> UInt8? { if n == 0 { nil } else { n } }
+func wrapped(_ n: UInt8) -> UInt8?? { small(n) }
+func returned(_ n: UInt8) -> UInt8?? { return small(n) }
+func thrice(_ n: UInt8) -> UInt8??? { small(n) }
+func failing(_ n: UInt8) throws(Odd) -> UInt8? { if n > 9 { throw Odd(code: 1) }
+    small(n) }
+func thrown(_ n: UInt8) throws(Odd) -> UInt8?? { small(n) }
+
+/// 300 for no value, 200 for an empty one, or the value.
+func read(_ v: UInt8??) -> Int {
+    if let a = v { if let b = a { b.to[Int]() } else { 200 } } else { 300 }
+}
+func read3(_ v: UInt8???) -> Int { if let a = v { read(a) } else { 400 } }
+func readPart(_ v: Part??) -> Int {
+    if let a = v { if let b = a { b.a + b.b + b.c } else { 200 } } else { 300 }
+}
+
+func converted() -> Bool {
+    let one = small(5)
+    let two: UInt8?? = one
+    var three: UInt8?? = nil
+    three = small(6)
+    let empty = small(0)
+    let lifted: UInt8?? = empty
+    let none: UInt8?? = nil
+    read(two) == 5 && read(three) == 6 && read(lifted) == 200 && read(none) == 300
+}
+func passed() -> Bool {
+    read(wrapped(7)) == 7 && read(returned(8)) == 8 && read(small(9)) == 9 && read(wrapped(0)) == 200
+}
+func three() -> Bool {
+    let two: UInt8?? = small(3)
+    let higher: UInt8??? = two
+    read3(thrice(4)) == 4 && read3(higher) == 3 && read3(thrice(0)) == 200
+}
+func held(_ n: Int) -> Bool {
+    let h = Holder(n: n, deep: part(n))
+    let list: [2]Part?? = [part(n), nil]
+    let want = if n == 0 { 200 } else { 3 * n + 3 }
+    readPart(h.deep) == want && readPart(list[0]) == want && readPart(list[1]) == 300
+}
+func chosen(_ c: Bool) -> Bool {
+    let v: UInt8?? = if c { small(1) } else { nil }
+    let m: UInt8?? = match c { case true: small(2)
+        case false: small(0) }
+    read(v) == (if c { 1 } else { 300 }) && read(m) == (if c { 2 } else { 200 })
+}
+func tried(_ n: UInt8) -> Bool {
+    let got: UInt8?? = try? failing(n)
+    var kept = 0
+    do {
+        kept = read(try thrown(n))
+    } catch {
+        return false
+    }
+    read(got) == (if n > 9 { 300 } else { n.to[Int]() }) && kept == n.to[Int]()
+}
+
+func main() -> Int32 {
+    if !converted() { return 1 }
+    if !passed() { return 2 }
+    if !three() { return 3 }
+    if !held(1) || !held(0) { return 4 }
+    if !chosen(true) || !chosen(false) { return 5 }
+    if !tried(4) || !tried(12) { return 6 }
+    0
+}

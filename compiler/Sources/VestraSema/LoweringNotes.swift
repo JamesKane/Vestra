@@ -25,6 +25,11 @@ extension TypeChecker {
         }
     }
 
+    private func optionalLayers(_ type: TypeID) -> Int {
+        if case .optional(let inner) = types[type] { return 1 + optionalLayers(inner) }
+        return 0
+    }
+
     private func conversionSteps(from source: TypeID, to target: TypeID) -> [Coercion.Step] {
         if source == target || source == types.errorType || source == types.neverType { return [] }
         switch types[target] {
@@ -32,7 +37,8 @@ extension TypeChecker {
             if case .dynBound = types[source] { return [] }
             return [.formDyn]
         case .optional(let inner):
-            if case .optional = types[source] { return [] }
+            // An optional is wrapped again where more layers are wanted.
+            if optionalLayers(source) >= optionalLayers(target) { return [] }
             return conversionSteps(from: source, to: inner) + [.wrapOptional]
         case .nominal(let sym, _) where sym == symbols.spanSym:
             if case .nominal(let from, _) = types[source], from == symbols.mutSpanSym { return [.viewMutSpanAsSpan] }
