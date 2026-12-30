@@ -325,8 +325,16 @@ extension TypeChecker {
                    let taken = tables.cfgChoices[currentFile]?[exprID] {
                     return taken == 0 ? thenTy : elseTy
                 }
-                if thenTy == types.neverType { return elseTy }
-                if elseTy == types.neverType { return thenTy }
+                // A branch that does not come back says nothing about the type.
+                // The other's value is still converted to what is expected, so
+                // that is the type of the whole: a `T` where a `T?` is wanted
+                // has to be wrapped.
+                if thenTy == types.neverType {
+                    guard let exp = expected, elseTy != types.neverType else { return elseTy }
+                    checkAssignable(from: elseTy, to: exp, at: node.span)
+                    return exp
+                }
+                if elseTy == types.neverType { return expected ?? thenTy }
                 checkAssignable(from: elseTy, to: expected ?? thenTy, at: node.span)
                 return expected ?? types.defaultLiteralType(thenTy)
             }
