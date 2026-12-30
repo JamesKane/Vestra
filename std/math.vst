@@ -1,0 +1,161 @@
+module std.math
+
+// Small arithmetic on integers (docs/15-math-and-text.md). Where there is no
+// right answer the result is `nil`: nothing wraps or traps for the caller.
+forbid RawMemory, Mmio, Asm, Extern
+
+// A method for each width: no protocol has arithmetic, and a generic `min` over
+// `Ord` could not be `@nopanic`. An extension that declares one of these names
+// elsewhere in a program is an error (SPEC §7.1).
+
+extension Int {
+    /// The lesser of the two.
+    @nopanic public comptime func min(_ other: Int) -> Int { if other < self { other } else { self } }
+
+    /// The greater of the two.
+    @nopanic public comptime func max(_ other: Int) -> Int { if self < other { other } else { self } }
+
+    /// `false` for zero and for any number below it.
+    @nopanic public comptime func isPowerOfTwo() -> Bool { self > 0 && self.countOnes == 1 }
+
+    /// Down to a multiple of `align`, or `nil` unless that is a power of two.
+    @nopanic public comptime func alignedDown(to align: Int) -> Int? {
+        if !align.isPowerOfTwo() { return nil }
+        self & ~(align &- 1)
+    }
+
+    /// Up to a multiple of `align`, or `nil` as `alignedDown` is, and where the
+    /// result does not fit.
+    @nopanic public comptime func alignedUp(to align: Int) -> Int? {
+        if !align.isPowerOfTwo() { return nil }
+        let (sum, over) = self.addingChecked(align &- 1)
+        if over { return nil }
+        sum & ~(align &- 1)
+    }
+
+    /// The quotient rounded up. `nil` for a number below zero, or a divisor that
+    /// is not above it.
+    @nopanic public comptime func dividedRoundingUp(by divisor: Int) -> Int? {
+        if self < 0 || divisor <= 0 { return nil }
+        let quotient = self.dividingChecked(divisor) ?? 0
+        if quotient &* divisor == self { return quotient }
+        quotient &+ 1
+    }
+}
+
+extension UInt {
+    /// The lesser of the two.
+    @nopanic public comptime func min(_ other: UInt) -> UInt { if other < self { other } else { self } }
+
+    /// The greater of the two.
+    @nopanic public comptime func max(_ other: UInt) -> UInt { if self < other { other } else { self } }
+
+    @nopanic public comptime func isPowerOfTwo() -> Bool { self.countOnes == 1 }
+
+    /// Down to a multiple of `align`, or `nil` unless that is a power of two.
+    @nopanic public comptime func alignedDown(to align: UInt) -> UInt? {
+        if !align.isPowerOfTwo() { return nil }
+        self & ~(align &- 1)
+    }
+
+    /// Up to a multiple of `align`, or `nil` as `alignedDown` is, and where the
+    /// result does not fit.
+    @nopanic public comptime func alignedUp(to align: UInt) -> UInt? {
+        if !align.isPowerOfTwo() { return nil }
+        let (sum, over) = self.addingChecked(align &- 1)
+        if over { return nil }
+        sum & ~(align &- 1)
+    }
+
+    /// The quotient rounded up, or `nil` for a divisor of zero.
+    @nopanic public comptime func dividedRoundingUp(by divisor: UInt) -> UInt? {
+        if divisor == 0 { return nil }
+        let quotient = self.dividingChecked(divisor) ?? 0
+        if quotient &* divisor == self { return quotient }
+        quotient &+ 1
+    }
+
+    /// The bits turned `n` places towards the high end, those that leave it
+    /// coming in at the low one. `n` is taken modulo the width, either sign.
+    @nopanic public comptime func rotated(left n: Int) -> UInt {
+        self.shiftedWrapping(left: n) | self.shiftedWrapping(right: 0 &- n)
+    }
+}
+
+extension UInt64 {
+    /// The lesser of the two.
+    @nopanic public comptime func min(_ other: UInt64) -> UInt64 { if other < self { other } else { self } }
+
+    /// The greater of the two.
+    @nopanic public comptime func max(_ other: UInt64) -> UInt64 { if self < other { other } else { self } }
+
+    @nopanic public comptime func isPowerOfTwo() -> Bool { self.countOnes == 1 }
+
+    /// Down to a multiple of `align`, or `nil` unless that is a power of two.
+    @nopanic public comptime func alignedDown(to align: UInt64) -> UInt64? {
+        if !align.isPowerOfTwo() { return nil }
+        self & ~(align &- 1)
+    }
+
+    /// Up to a multiple of `align`, or `nil` as `alignedDown` is, and where the
+    /// result does not fit.
+    @nopanic public comptime func alignedUp(to align: UInt64) -> UInt64? {
+        if !align.isPowerOfTwo() { return nil }
+        let (sum, over) = self.addingChecked(align &- 1)
+        if over { return nil }
+        sum & ~(align &- 1)
+    }
+
+    /// The quotient rounded up, or `nil` for a divisor of zero.
+    @nopanic public comptime func dividedRoundingUp(by divisor: UInt64) -> UInt64? {
+        if divisor == 0 { return nil }
+        let quotient = self.dividingChecked(divisor) ?? 0
+        if quotient &* divisor == self { return quotient }
+        quotient &+ 1
+    }
+
+    /// The bits turned `n` places towards the high end, those that leave it
+    /// coming in at the low one. `n` is taken modulo the width, either sign.
+    @nopanic public comptime func rotated(left n: Int) -> UInt64 {
+        self.shiftedWrapping(left: n) | self.shiftedWrapping(right: 0 &- n)
+    }
+}
+
+extension UInt32 {
+    /// The lesser of the two.
+    @nopanic public comptime func min(_ other: UInt32) -> UInt32 { if other < self { other } else { self } }
+
+    /// The greater of the two.
+    @nopanic public comptime func max(_ other: UInt32) -> UInt32 { if self < other { other } else { self } }
+
+    @nopanic public comptime func isPowerOfTwo() -> Bool { self.countOnes == 1 }
+
+    /// Down to a multiple of `align`, or `nil` unless that is a power of two.
+    @nopanic public comptime func alignedDown(to align: UInt32) -> UInt32? {
+        if !align.isPowerOfTwo() { return nil }
+        self & ~(align &- 1)
+    }
+
+    /// Up to a multiple of `align`, or `nil` as `alignedDown` is, and where the
+    /// result does not fit.
+    @nopanic public comptime func alignedUp(to align: UInt32) -> UInt32? {
+        if !align.isPowerOfTwo() { return nil }
+        let (sum, over) = self.addingChecked(align &- 1)
+        if over { return nil }
+        sum & ~(align &- 1)
+    }
+
+    /// The quotient rounded up, or `nil` for a divisor of zero.
+    @nopanic public comptime func dividedRoundingUp(by divisor: UInt32) -> UInt32? {
+        if divisor == 0 { return nil }
+        let quotient = self.dividingChecked(divisor) ?? 0
+        if quotient &* divisor == self { return quotient }
+        quotient &+ 1
+    }
+
+    /// The bits turned `n` places towards the high end, those that leave it
+    /// coming in at the low one. `n` is taken modulo the width, either sign.
+    @nopanic public comptime func rotated(left n: Int) -> UInt32 {
+        self.shiftedWrapping(left: n) | self.shiftedWrapping(right: 0 &- n)
+    }
+}

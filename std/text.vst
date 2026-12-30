@@ -56,12 +56,60 @@ forbid RawMemory, Mmio, Asm, Extern
     value
 }
 
+/// A decimal number with an optional `-` before it, or `nil` for anything else
+/// or one that no `Int` holds.
+@nopanic public func signed(_ text: Span[UInt8]) -> Int? {
+    let negative = (text.get(0) ?? 0) == b'-'
+    let start = if negative { 1 } else { 0 }
+    if let digits = text.slice(from: start, to: text.count) {
+        if let size = decimal(digits) {
+            if !negative { return size.toChecked[Int]() }
+            // The least `Int` is one further from zero than the greatest.
+            if size > Int.max.toWrapping[UInt]() &+ 1 { return nil }
+            return 0 &- size.toWrapping[Int]()
+        }
+    }
+    nil
+}
+
+/// An unsigned number in hexadecimal digits of either case, with no `0x`, or
+/// `nil` for anything else or one too large.
+@nopanic public func hexadecimal(_ text: Span[UInt8]) -> UInt? {
+    if text.count == 0 { return nil }
+    var value: UInt = 0
+    for byte in text {
+        var digit: UInt8 = 0
+        if byte >= b'0' && byte <= b'9' { digit = byte &- b'0' }
+        else if byte >= b'a' && byte <= b'f' { digit = byte &- b'a' &+ 10 }
+        else if byte >= b'A' && byte <= b'F' { digit = byte &- b'A' &+ 10 }
+        else { return nil }
+        if value > UInt.max >> 4 { return nil }
+        value = (value << 4) | digit.toWrapping[UInt]()
+    }
+    value
+}
+
 /// Text of at most `N` bytes, held by value.
 public struct FixedText[const N: Int] where N > 0 {
     private var data: [N]UInt8
     private var used: Int
 
     public comptime static func empty() -> FixedText[N] { FixedText[N](data: [0; N], used: 0) }
+
+    /// All of `bytes`, or `nil` where they do not fit.
+    public comptime static func of(_ bytes: Span[UInt8]) -> FixedText[N]? {
+        if bytes.count > N { return nil }
+        var data: [N]UInt8 = [0; N]
+        var used = 0
+        for byte in bytes {
+            data[used] = byte
+            used += 1
+        }
+        FixedText[N](data: data, used: used)
+    }
+
+    /// Whether what it holds is exactly `bytes`.
+    public func equals(_ bytes: Span[UInt8]) -> Bool { equal(self.bytes(), bytes) }
 
     /// `false` when it is full: nothing is cut without the caller knowing.
     public inout func push(_ byte: UInt8) -> Bool {
@@ -81,4 +129,9 @@ public struct FixedText[const N: Int] where N > 0 {
     public func bytes() -> Span[UInt8] { self.data.span().slice(from: 0, to: self.used)! }
     public func count() -> Int { self.used }
     public inout func clear() { self.used = 0 }
+}
+
+// By hand: a derived one would compare what `clear` left behind as well.
+extension[const N: Int] FixedText[N]: Eq where N > 0 {
+    public func eq(_ other: FixedText[N]) -> Bool { equal(self.bytes(), other.bytes()) }
 }

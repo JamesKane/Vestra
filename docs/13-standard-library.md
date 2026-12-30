@@ -21,6 +21,9 @@ printing. No library shipped with `vestrac`, although a manifest could already s
 - Nothing is in it because it might be useful: each item has been written by hand at
   least twice.
 
+Integer helpers (`std.math`) and later additions to `std.text` and `std.fmt` are
+in [15-math-and-text.md](15-math-and-text.md).
+
 ## Wiring
 
 - The source is a package named `std` in `std/` at the root of this repository.

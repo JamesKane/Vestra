@@ -1,7 +1,9 @@
 # Integer helpers and more text in `std`
 
-**Status:** proposed on 2026-12-30. The library is not built. It needs no language
-or `SPEC.md` change. Compiler items 1 and 2 below are built on this branch.
+**Status:** built on 2026-12-30: compiler items 1 and 2 below, `std.math`, and the
+additions to `std.text` and `std.fmt`. It needed no language or `SPEC.md` change.
+The run tests are `arithmetic`, `reading` and `freemath` in
+`compiler/RunTests/std/`. Both questions at the end were answered as recommended.
 
 ## Why
 
@@ -78,22 +80,25 @@ program that builds `std.math`.
 - A module declares a function name once, whatever its types.
 - A method name may repeat on different types.
 
-So the arithmetic helpers are **methods, written once for each width**, and only
-what `Ord` covers is a generic function.
+- A generic `<` calls the type's `compare`, and a generic function cannot be
+  `@nopanic` for the types whose `compare` is and not for the others.
+
+So all of `std.math` is **methods, written once for each width**, `min` and `max`
+too. They were first proposed as generic functions over `Ord`, which code marked
+`@nopanic` could not have called.
 
 ## `std.math`
 
 ```vestra
 module std.math
 forbid RawMemory, Mmio, Asm, Extern
-
-public comptime func min[T: Ord & Trivial](_ a: T, _ b: T) -> T
-public comptime func max[T: Ord & Trivial](_ a: T, _ b: T) -> T
 ```
 
 On `Int`, `UInt`, `UInt64` and `UInt32`, all `@nopanic public comptime`:
 
 ```vestra
+func min(_ other: Self) -> Self
+func max(_ other: Self) -> Self
 func isPowerOfTwo() -> Bool                        // false for 0 and for any negative
 func alignedDown(to align: Self) -> Self?          // nil unless `align` is a power of two
 func alignedUp(to align: Self) -> Self?            // and nil where the result does not fit
@@ -111,13 +116,17 @@ func rotated(left n: Int) -> Self                  // `n` modulo the width, eith
 - There is no rotate right: `rotated(left: -n)` is one.
 - Other widths are added when something writes one twice. VectraOS has a
   `UInt8` rotate; one is not two.
-- `min` and `max` of equal values give `a`.
 
 ```vestra
 let bytes = len.alignedUp(to: PAGE_SIZE) ?? 0
 let pages = byteLen.dividedRoundingUp(by: 4096)!
-static table: [MAX.alignedUp(to: 64)!]UInt8 = ...
+const SIZE: UInt = MAX.alignedUp(to: 64)!
+static table: [SIZE]UInt8 = [0; SIZE]
 ```
+
+An array length cannot itself call a method or a `static` function: the compiler
+leaves it unworked and reports a mismatch. Name a `const` first, as above. That
+limit was there before.
 
 ## `std.text`
 
@@ -164,7 +173,7 @@ caller has asked for either.
 
 1. Compiler: items 1 and 2 (`RunTests/std/comptimeints.vst`, conformance A143 and
    A144).
-2. `std.math`, then the `std.text` and `std.fmt` additions.
+2. `std.math`, then the `std.text` and `std.fmt` additions. **Done.**
 
 Tests go in `compiler/RunTests/std/`: each edge (zero, the largest value, an
 alignment that is not a power of two, `Int.min`), each in a `const` as well, and

@@ -1,0 +1,19 @@
+module freemath
+
+// `std.math` and the parsers need no system.
+// target: aarch64-freestanding
+
+import std.fmt
+import std.math
+import std.text
+
+const SIZE: UInt = UInt(100).alignedUp(to: 64)!
+static buffer: [SIZE]UInt8 = [0; SIZE]
+
+@extern("C") @symbol("_start") public func start() -> Never {
+    var out = text.FixedText[16].empty()
+    _ = fmt.hex(&out, buffer.count.toWrapping[UInt](), width: 8)
+    _ = text.signed(out.bytes())
+    _ = (text.hexadecimal(out.bytes()) ?? 0).min(9)
+    while true {}
+}

@@ -1,0 +1,78 @@
+module arithmetic
+
+// `std.math`, at compile time and at run time.
+// stdout: const
+// stdout: int
+// stdout: unsigned
+// stdout: order
+
+import std.io
+import std.math
+
+const UP: UInt64 = UInt64(4097).alignedUp(to: 4096)!
+const DOWN: Int = (-5).alignedDown(to: 8)!
+const PAGES: UInt32 = UInt32(8193).dividedRoundingUp(by: 4096)!
+const TURNED: UInt32 = UInt32(0x8000_0001).rotated(left: 1)
+const LEAST: Int = Int(3).min(-4)
+const COUNT: UInt = UInt(2).max(5)
+static table: [COUNT]UInt8 = [0; COUNT]
+
+// What run time is given, so that nothing of it is known where it is compiled.
+@inline(.never) func int(_ v: Int) -> Int { v }
+@inline(.never) func word(_ v: UInt) -> UInt { v }
+@inline(.never) func long(_ v: UInt64) -> UInt64 { v }
+@inline(.never) func half(_ v: UInt32) -> UInt32 { v }
+
+func constants() -> Bool {
+    UP == 8192 && DOWN == -8 && PAGES == 3 && TURNED == 3 && LEAST == -4 && table.count == 5
+}
+
+func signed() -> Bool {
+    if !int(8).isPowerOfTwo() || int(0).isPowerOfTwo() || int(Int.min).isPowerOfTwo() || int(6).isPowerOfTwo() { return false }
+    if int(5).alignedUp(to: 8) != 8 || int(-5).alignedUp(to: 8) != 0 || int(-5).alignedDown(to: 8) != -8 { return false }
+    if int(Int.max).alignedUp(to: 8) != nil || int(5).alignedUp(to: Int.min) != nil || int(5).alignedDown(to: 3) != nil { return false }
+    if int(9).dividedRoundingUp(by: 4) != 3 || int(8).dividedRoundingUp(by: 4) != 2 || int(0).dividedRoundingUp(by: 4) != 0 { return false }
+    if int(-9).dividedRoundingUp(by: 4) != nil || int(9).dividedRoundingUp(by: -4) != nil || int(9).dividedRoundingUp(by: 0) != nil { return false }
+    int(Int.max).dividedRoundingUp(by: 2) == Int.max / 2 + 1
+}
+
+func wide() -> Bool {
+    if long(UInt64.max).alignedUp(to: 4096) != nil || long(UInt64.max).alignedDown(to: 4096) != UInt64.max - 4095 { return false }
+    if long(5).alignedUp(to: 3) != nil || long(5).alignedUp(to: 0) != nil || long(0).alignedUp(to: 8) != 0 { return false }
+    if long(UInt64.max).dividedRoundingUp(by: 2) != UInt64(1) << 63 || long(5).dividedRoundingUp(by: 0) != nil { return false }
+    if long(0x8000_0000_0000_0001).rotated(left: 1) != 3 || long(3).rotated(left: -1) != 0x8000_0000_0000_0001 { return false }
+    if long(5).rotated(left: 0) != 5 || long(5).rotated(left: 64) != 5 || long(5).rotated(left: Int.min) != 5 { return false }
+    true
+}
+
+func narrow() -> Bool {
+    if !half(1).isPowerOfTwo() || half(UInt32.max).alignedUp(to: 2) != nil { return false }
+    if half(0x8000_0001).rotated(left: 33) != 3 || half(3).rotated(left: -33) != 0x8000_0001 { return false }
+    if word(10).alignedUp(to: 8) != 16 || word(10).dividedRoundingUp(by: 3) != 4 || word(1).rotated(left: -1) != (UInt.max >> 1) + 1 { return false }
+    true
+}
+
+func order() -> Bool {
+    if int(3).min(9) != 3 || int(3).max(9) != 9 || int(-1).min(1) != -1 || int(Int.min).max(Int.max) != Int.max { return false }
+    if half(3).max(9) != 9 || long(UInt64.max).min(0) != 0 || word(0).max(UInt.max) != UInt.max { return false }
+    int(7).min(7) == 7 && int(7).max(7) == 7
+}
+
+// All of it is there for code that may not panic.
+@nopanic func quiet(_ a: UInt64) -> UInt64 {
+    let up = a.alignedUp(to: 8) ?? 0
+    let pages = a.dividedRoundingUp(by: 4096) ?? 0
+    up.min(pages).max(1).rotated(left: 1)
+}
+
+func main() -> Int32 {
+    if !constants() { return 1 }
+    io.print("const")
+    if !signed() { return 2 }
+    io.print("int")
+    if !wide() || !narrow() { return 3 }
+    io.print("unsigned")
+    if !order() || quiet(long(9000)) != 6 { return 4 }
+    io.print("order")
+    0
+}
