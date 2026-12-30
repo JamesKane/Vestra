@@ -963,6 +963,23 @@ extension TypeChecker {
         symbols.updateSymbol(symID) { $0 = .protocol(sym) }
     }
 
+    /// The members of the built-in types, as `TypeChecker+Members` finds them.
+    private func hasOwnMember(_ p: PrimitiveKind, _ name: String, isStatic: Bool) -> Bool {
+        if isStatic { return false }
+        if p.isNumeric, ["to", "toWrapping", "toChecked", "toSaturating"].contains(name) { return true }
+        if p == .float32 || p == .float64 { return name == "mulAdd" }
+        if p == .str { return ["count", "bytes"].contains(name) }
+        if p == .strConst { return ["count", "bytes", "str"].contains(name) }
+        if !p.isInteger { return false }
+        if name == "byteSwapped" { return p != .int8 && p != .uint8 }
+        return [
+            "addingChecked", "subtractingChecked", "multiplyingChecked",
+            "addingSaturating", "subtractingSaturating", "multiplyingSaturating",
+            "dividingChecked", "remainderChecked", "shiftedWrapping",
+            "countOnes", "leadingZeros", "trailingZeros",
+        ].contains(name)
+    }
+
     /// What a conditional conformance needs of the target's arguments.
     private func assertedNeeds(
         _ generics: [GenericParam], of target: TypeExprID, _ constraints: EnclosingConstraints
@@ -1270,10 +1287,9 @@ extension TypeChecker {
                        hasMember(fn.name, of: targetSym) {
                         diagnostics.error(.typeMismatch, "a second member named `\(fn.name)`: there is no overloading", at: fn.span)
                     }
-                    // §6.1: nor may one take the name of an integer's own.
-                    if !fn.isStatic, case .primitive(let p) = types[targetTy], p.isInteger,
-                       ["countOnes", "leadingZeros", "trailingZeros"].contains(fn.name)
-                        || fn.name == "byteSwapped" && p != .int8 && p != .uint8 {
+                    // Nor one that a built-in type has of its own, which a call
+                    // would find in place of this one (§4.1).
+                    if case .primitive(let p) = types[targetTy], hasOwnMember(p, fn.name, isStatic: fn.isStatic) {
                         diagnostics.error(.typeMismatch, "a second member named `\(fn.name)`: `\(p.rawValue)` has one of its own", at: fn.span)
                     }
                     extMethods[fn.name] = mSymID
@@ -1291,6 +1307,10 @@ extension TypeChecker {
                             }
                         }
                     } else if case .primitive(let prim) = types[targetTy] {
+                        // Another extension's, in this module or any other (§7.1).
+                        if symbols.primitiveMethods[prim]?[fn.name] != nil {
+                            diagnostics.error(.typeMismatch, "a second member named `\(fn.name)`: there is no overloading", at: fn.span)
+                        }
                         symbols.registerPrimitiveMethod(prim, name: fn.name, sym: mSymID)
                     }
                 }
