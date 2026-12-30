@@ -1494,11 +1494,24 @@ public final class ComptimeEvaluator {
             }
         }
 
+        // A member of a module whose name is in several parts.
+        if case .member = frame.ast.arena[baseExpr].kind,
+           let targetMod = moduleNamed(baseExpr, frame),
+           let sym = program.symbols[targetMod].members[name] {
+            switch program.symbols[sym] {
+            case .const:
+                if let v = evaluateConst(symID: sym) { return reading(v) }
+            case .struct, .enum:
+                return .typeValue(program.types.intern(.nominal(sym, [])))
+            default:
+                break
+            }
+        }
+
         // The same of another module's type: `mod.Enum.case`, `mod.Struct.CONST`. By
         // the name, since a type's value has members of its own (§10).
         if case .member(let owner, let typeName) = frame.ast.arena[baseExpr].kind,
-           case .ident(let module) = frame.ast.arena[owner].kind,
-           let targetMod = program.fileImports[frame.fileID]?[module],
+           let targetMod = moduleNamed(owner, frame),
            let sym = program.symbols[targetMod].members[typeName] {
             switch program.symbols[sym] {
             case .enum:
@@ -2067,8 +2080,7 @@ public final class ComptimeEvaluator {
             }
         }
         if case .member(let baseExpr, let mName) = frame.ast.arena[calleeExpr].kind {
-            if case .ident(let modName) = frame.ast.arena[baseExpr].kind,
-               let modID = program.fileImports[frame.fileID]?[modName],
+            if let modID = moduleNamed(baseExpr, frame),
                let sym = program.symbols[modID].members[mName],
                case .func = program.symbols[sym]
             {
@@ -2984,8 +2996,7 @@ public final class ComptimeEvaluator {
                 return sym
             }
         case .member(let baseExpr, let name):
-            if case .ident(let modName) = frame.ast.arena[baseExpr].kind,
-               let modID = program.fileImports[frame.fileID]?[modName],
+            if let modID = moduleNamed(baseExpr, frame),
                let sym = program.symbols[modID].members[name],
                case .struct = program.symbols[sym]
             {
@@ -2995,6 +3006,19 @@ public final class ComptimeEvaluator {
             break
         }
         return nil
+    }
+
+    /// The imported module `exprID` names, as `mod` or in full as `a.b` (§10).
+    private func moduleNamed(_ exprID: ExprID, _ frame: EvalFrame) -> ModuleID? {
+        var parts: [String] = []
+        var current = exprID
+        while case .member(let base, let name) = frame.ast.arena[current].kind {
+            parts.append(name)
+            current = base
+        }
+        guard case .ident(let first) = frame.ast.arena[current].kind else { return nil }
+        parts.append(first)
+        return program.fileImports[frame.fileID]?[parts.reversed().joined(separator: ".")]
     }
 
     private func resolveExprAsType(_ exprID: ExprID, frame: EvalFrame) -> TypeID {
@@ -3016,8 +3040,7 @@ public final class ComptimeEvaluator {
                 return program.types.intern(.nominal(sym, []))
             }
         case .member(let baseExpr, let member):
-            if case .ident(let modName) = frame.ast.arena[baseExpr].kind,
-               let modID = program.fileImports[frame.fileID]?[modName],
+            if let modID = moduleNamed(baseExpr, frame),
                let sym = program.symbols[modID].members[member]
             {
                 return program.types.intern(.nominal(sym, []))
@@ -3067,9 +3090,8 @@ public final class ComptimeEvaluator {
                     }
                     return program.types.intern(.nominal(sym, resolvedArgs))
                 }
-            } else if path.parts.count == 2,
-                      let modID = program.fileImports[frame.fileID]?[path.parts[0]],
-                      let sym = program.symbols[modID].members[path.parts[1]]
+            } else if let modID = program.fileImports[frame.fileID]?[path.parts.dropLast().joined(separator: ".")],
+                      let sym = program.symbols[modID].members[path.parts[path.parts.count - 1]]
             {
                 let resolvedArgs: [TypeArg] = gargs.map { garg in
                     switch garg.kind {

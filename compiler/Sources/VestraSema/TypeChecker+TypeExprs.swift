@@ -510,7 +510,7 @@ extension TypeChecker {
         return nil
     }
 
-    private func dottedName(of exprID: ExprID) -> DottedName? {
+    func dottedName(of exprID: ExprID) -> DottedName? {
         var parts: [String] = []
         var cur = exprID
         while true {

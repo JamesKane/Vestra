@@ -1,0 +1,39 @@
+// exit: 0
+module optnegate
+
+// `-` and `~` give the value that is wrapped: the operand is not wrapped first.
+func neg(_ a: Int32) -> Int32? { -a }
+func not(_ a: UInt8) -> UInt8? { ~a }
+func real(_ a: Float32) -> Float32? { -a }
+func early(_ n: Bool, _ v: Int32) -> Int32? {
+    if n { return -v }
+    return v
+}
+func pass(_ x: Int32?) -> Int32? { x }
+func argument(_ a: Int32) -> Int32? { pass(-a) }
+func twice(_ a: Int32) -> Int32?? { -(-a) }
+func literal() -> Int8? { -128 }
+
+func negates() -> Bool {
+    let a: Int32 = neg(3) ?? 0
+    let b: Int32 = early(true, 4) ?? 0
+    let c: Int32 = argument(5) ?? 0
+    a == -3 && b == -4 && c == -5
+}
+func others() -> Bool {
+    let a: UInt8 = not(1) ?? 0
+    let b: Float32 = real(2.0) ?? 0.0
+    a == 254 && b == -2.0
+}
+func nested() -> Bool {
+    let a: Int32? = twice(6) ?? nil
+    let b: Int8 = literal() ?? 0
+    (a ?? 0) == 6 && b == -128
+}
+
+func main() -> Int32 {
+    if !negates() { return 1 }
+    if !others() { return 2 }
+    if !nested() { return 3 }
+    0
+}

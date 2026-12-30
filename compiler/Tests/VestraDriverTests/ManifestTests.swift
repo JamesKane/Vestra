@@ -31,6 +31,47 @@ struct ManifestTests {
         ["Vestra.toml": manifest ?? self.manifest, "src/main.vst": "module app\n" + source]
     }
 
+    /// §10: a module's full name is a name in `comptime` code, and before the
+    /// type arguments of an expression.
+    @Test func aModuleIsNamedInFull() throws {
+        let manifest = """
+        [package]
+        name = "app"
+
+        [modules]
+        "app" = ["src/main.vst"]
+        "app.core" = ["src/core.vst"]
+        """
+        let core = """
+        module app.core
+        public struct S { public var n: Int
+            public const K: Int = 3 }
+        public struct Box[T] { public var n: Int
+            public static func zero() -> Int { 0 } }
+        public typealias Boxed[T] = Box[T]
+        public const LIMIT: Int = 5
+        """
+        func files(_ source: String) -> [String: String] {
+            ["Vestra.toml": manifest, "src/core.vst": core, "src/main.vst": "module app\nimport app.core\n" + source]
+        }
+        for name in ["core", "app.core"] {
+            let good = """
+            func main() {
+                comptime {
+                    assert(Type.of(\(name).S).size == 8, "size")
+                    assert(\(name).LIMIT == 5 && \(name).S.K == 3, "constants")
+                    let s: \(name).S = \(name).S(n: 2)
+                    assert(s.n == 2, "a value")
+                }
+                _ = \(name).Boxed[Int].zero()
+            }
+            """
+            #expect(try check(files(good)) == 0, "\(name)")
+            let bad = "func main() { comptime { assert(\(name).LIMIT == 6, \"wrong\") } }"
+            #expect(try check(files(bad)) == 1, "\(name)")
+        }
+    }
+
     @Test func branchesLeftOutAreCheckedUnderAConfigurationThatTakesThem() throws {
         let good = "@when(cfg.has(\"trace\")) func f() -> Int { 1 }\n@when(cfg.os == .linux) func g() -> Int { 2 }"
         #expect(try check(package(good)) == 0)

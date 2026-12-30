@@ -234,14 +234,14 @@ extension TypeChecker {
                 return types.boolType
             case .negate:
                 negatedLiteral = operand
-                let opTy = checkExpr(operand, expected: expected)
+                let opTy = checkExpr(operand, expected: operandType(wanted: expected))
                 if !types.isNumeric(opTy) && opTy != types.errorType || isUnsigned(opTy) {
                     diagnostics.error(.typeMismatch, "unary `-` requires a signed integer or a float, found `\(types.format(opTy, symbols: symbols))`", at: node.span)
                 }
                 if case .intLiteral = currentAST.arena[operand].kind {} else { checkConstantRange(exprID, opTy) }
                 return opTy
             case .bitNot:
-                let opTy = checkExpr(operand, expected: expected)
+                let opTy = checkExpr(operand, expected: operandType(wanted: expected))
                 if !types.isInteger(opTy) && opTy != types.errorType {
                     diagnostics.error(.typeMismatch, "`~` requires an integer, found `\(types.format(opTy, symbols: symbols))`", at: node.span)
                 }
@@ -1229,6 +1229,18 @@ extension TypeChecker {
             }
         }
         return isOptionalChain ? types.optional(memberTy) : memberTy
+    }
+
+    /// What `-` or `~` asks of its operand where its result is `wanted`. The
+    /// result is converted, not the operand: an optional or a `dyn` is made of
+    /// what the operator gives.
+    private func operandType(wanted: TypeID?) -> TypeID? {
+        guard var wanted else { return nil }
+        while case .optional(let inner) = types[wanted] { wanted = inner }
+        switch types[wanted] {
+        case .dynBound, .someBound: return nil
+        default: return wanted
+        }
     }
 
     private func nonLiteral(_ ty: TypeID) -> TypeID? {
