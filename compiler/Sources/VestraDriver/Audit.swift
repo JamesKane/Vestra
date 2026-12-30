@@ -16,17 +16,18 @@ public enum AuditReport: String, CaseIterable, Sendable {
 }
 
 /// A read-only walk over a program that has passed the check. It reads the syntax
-/// as parsed, so what `cfg` leaves out of this build is listed too.
+/// as parsed, so without a `--target` what `cfg` leaves out of this build is listed too.
 struct Audit {
     let asts: [SourceFileAST]
     let sources: SourceManager
     let typed: TypedProgram
-    /// When auditing for an explicit `--target`, leave out declarations that `@when` removed.
+    /// When auditing for an explicit `--target`, leave out what `@when`, `comptime if`
+    /// and `comptime match` leave out of it.
     var targetOnly: Bool = false
 
     private func isPruned(_ span: SourceSpan) -> Bool {
         guard targetOnly else { return false }
-        return (typed.prunedDecls[span.fileID] ?? []).contains { contains($0, span) }
+        return ((typed.prunedDecls[span.fileID] ?? []) + (typed.untakenBranches[span.fileID] ?? [])).contains { contains($0, span) }
     }
 
     private static let unsafeMarkers: Set<String> = ["RawMemory", "Mmio", "Asm", "Extern"]

@@ -89,6 +89,8 @@ public final class TypedProgram {
     public var build = BuildInputs()
     /// Spans of declarations removed by `@when` for this target.
     public var prunedDecls: [FileID: [SourceSpan]] = [:]
+    /// The arms of a `comptime if` or `comptime match` that `cfg` does not take.
+    public var untakenBranches: [FileID: [SourceSpan]] = [:]
     /// The files `embedBytes` and `embedSize` name, by path.
     public var embedded: [String: [UInt8]] = [:]
     public let target: TargetConfig

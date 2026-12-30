@@ -923,4 +923,29 @@ struct SpikeBacklogTests {
         defer { try? FileManager.default.removeItem(at: pkg) }
         #expect(DriverTestRunner.run(["audit", "--package", pkg.path, "--target", "aarch64-macos"]) == 0)
     }
+
+    @Test("audit --target leaves out the arms of a `comptime if` that `cfg` does not take")
+    func auditTargetLeavesOutUntakenArms() throws {
+        let sources = SourceManager()
+        let diagnostics = DiagnosticEngine()
+        let file = sources.addFile(path: "a.vst", content: """
+        module a
+        func f() {
+            comptime if cfg.os == .linux {
+                // Safety: linux only.
+                with Mmio {}
+            } else {
+                // Safety: the others.
+                with RawMemory {}
+            }
+        }
+        """)
+        let ast = Parser.parse(file: sources.file(for: file), diagnostics: diagnostics)
+        let typed = checkProgram(libFiles: [], sourceFiles: [ast], diagnostics: diagnostics, target: .macOSArm64)
+        try #require(!diagnostics.hasErrors, "\(diagnostics.renderAll(using: sources))")
+        let all = Audit(asts: [ast], sources: sources, typed: typed, targetOnly: false).render([.unsafe]).text
+        #expect(all.contains("with Mmio") && all.contains("with RawMemory"))
+        let one = Audit(asts: [ast], sources: sources, typed: typed, targetOnly: true).render([.unsafe]).text
+        #expect(!one.contains("with Mmio") && one.contains("with RawMemory"))
+    }
 }
