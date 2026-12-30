@@ -183,6 +183,7 @@ public struct MIRVerifier {
         // 4, 5, 6: initialization.
         let tree = MoveTree(function: f, properties: properties)
         let flow = InitFlow(function: f, tree: tree)
+        let roots = addressRoots(f)
         var dead: Set<PathKey> = []
         for block in f.blocks {
             for (statement, _) in block.statements { if case .dissolve(let p) = statement { dead.insert(PathKey(p)) } }
@@ -227,8 +228,15 @@ public struct MIRVerifier {
                     default: break
                     }
                     written(p)
-                case .call(_, let p?):
+                case .call(let call, let p?):
                     written(p)
+                    // 11. A callee may build its result where it goes, so
+                    // nothing it is given may reach there (§9.7).
+                    let given = statement.operands.compactMap(\.place) + [call.value, call.consumed].compactMap { $0 }
+                    for place in given where place.localID == p.localID || roots[place.localID]?.contains(p.localID) == true {
+                        fail(11, "_\(p.localID) is the destination of a call that can reach it (bb\(id))")
+                        break
+                    }
                 case .dissolve(let p):
                     read(p)
                 case .scopeEnd(let locals):
@@ -316,6 +324,82 @@ public struct MIRVerifier {
             }
         }
         return bad.sorted()
+    }
+
+    /// Whether what is written to a place may be or hold an address. A number
+    /// or a `Bool`, and what is made of them, may not.
+    private func mayHoldAddress(_ place: MIRPlace, _ f: MIRFunction) -> Bool {
+        func holds(_ type: TypeID) -> Bool {
+            switch properties.types[type] {
+            case .primitive: return false
+            case .optional(let inner), .array(let inner, _): return holds(inner)
+            case .tuple(let elements): return elements.contains(where: holds)
+            case .nominal:
+                if let cases = properties.cases(of: type) { return cases.contains { $0.contains(where: holds) } }
+                let fields = properties.fields(of: type)
+                return fields.isEmpty || fields.contains(where: holds)
+            default: return true
+            }
+        }
+        // A local with an address type is an address whatever it points at.
+        if place.isLocal, case .address = f.locals[place.localID].type { return true }
+        return holds(properties.type(of: place, in: f))
+    }
+
+    /// The locals whose storage each local may hold the address of. A view, a
+    /// closure's environment and whatever is made of them hold it too.
+    private func addressRoots(_ f: MIRFunction) -> [LocalID: Set<LocalID>] {
+        var roots: [LocalID: Set<LocalID>] = [:]
+        var changed = true
+        func add(_ found: Set<LocalID>, to local: LocalID) {
+            if !found.isSubset(of: roots[local] ?? []) {
+                roots[local, default: []].formUnion(found)
+                changed = true
+            }
+        }
+        /// What the value at a place holds. Read through a pointer, it is what
+        /// is held where that points, and not the pointer's own.
+        func held(_ place: MIRPlace) -> Set<LocalID> {
+            let own = roots[place.localID] ?? []
+            guard case .pointee = place.base else { return own }
+            return own.reduce(into: []) { found, local in found.formUnion(roots[local] ?? []) }
+        }
+        func held(_ places: [MIRPlace]) -> Set<LocalID> {
+            places.reduce(into: []) { found, place in found.formUnion(held(place)) }
+        }
+        /// What the address of a place reaches: the place, and what it holds.
+        func reached(_ place: MIRPlace) -> Set<LocalID> {
+            var found = held(place)
+            if case .pointee = place.base { found.formUnion(roots[place.localID] ?? []) }
+            else { found.insert(place.localID) }
+            return found
+        }
+        while changed {
+            changed = false
+            for block in f.blocks {
+                for (statement, _) in block.statements {
+                    switch statement {
+                    case .assign(let p, let r):
+                        var found: Set<LocalID>
+                        switch r {
+                        case .addressOf(let q), .makeView(let q, _), .makeDyn(let q, _), .makeFunction(_, .place(let q), _):
+                            found = reached(q).union(held(statement.operands.compactMap(\.place)))
+                        case .makeFunction(_, _, let captured):
+                            found = held(statement.operands.compactMap(\.place))
+                            captured.forEach { found.formUnion(reached($0)) }
+                        default:
+                            found = held(statement.operands.compactMap(\.place) + r.places)
+                        }
+                        if mayHoldAddress(p, f) { add(found, to: p.localID) }
+                    case .call(let call, let destination):
+                        guard let destination, mayHoldAddress(destination, f) else { continue }
+                        add(held(statement.operands.compactMap(\.place) + [call.value].compactMap { $0 }), to: destination.localID)
+                    default: break
+                    }
+                }
+            }
+        }
+        return roots
     }
 
     func isConcrete(_ type: TypeID) -> Bool {

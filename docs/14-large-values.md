@@ -1,6 +1,6 @@
 # 14. Building large values where they go
 
-Status: **draft, reviewed once, nothing built.** Measured 2026-12-30 at `3034155`.
+Status: **stage 1 built, stages 2 to 4a not.** Measured 2026-12-30 at `3034155`.
 
 ## 14.1 The problem
 
@@ -43,13 +43,13 @@ end: `lowerWithElement`, `lowerThreadAccess`, `lowerSelect`, `lowerMapError`,
 So freshness comes **from how lowering chooses destinations**, and the verifier
 is a backstop, not the proof:
 
-- The destination of a call that returns through a pointer is uninitialized
-  there, or ended. "Ended" is needed: a binding in a loop body is written again
-  each round, and a copyable one never becomes uninitialized.
-- It is the base of nothing the call takes by pointer: an argument (`read` and
+- The destination of a call is the base of nothing the call takes by pointer: an argument (`read` and
   `inout` ones are passed as an address temporary, so the rule follows
   `_n = addressOf(place)`), the callee value or its code, anything consumed, or
   a closure environment made from a place.
+
+Whether the destination is initialized does not matter to this: what nothing
+reaches cannot be read while it is written.
 
 It cannot see raw pointers, statics, or a pointer kept from an earlier round of
 a loop.

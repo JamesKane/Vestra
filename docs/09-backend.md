@@ -282,7 +282,7 @@ A zero-sized value passed by value is not passed. One passed by pointer gets a n
 
 "The result or error type may be `nonescaping`" is judged on the signature after instantiation (§13). An abstract type that is still in it, a type parameter, an associated type or a `some P` result, may be `nonescaping` unless it is known `Escapable`, and so may anything that holds one by value (§5.5, §5.8). The declared parameter is what `read` judges, so a `T` (also with `T: Primitive`), a `Pair[T]` and a `[4]T` pass by pointer, while `Span[T]` and `Ptr[T]` pass by value. A parameter declared `inout dyn P` is passed as the pair's two words, unless the result or error type may be `nonescaping`, when it is a pointer to the caller's pair, so that a view of it (`Span.of(d)`) is not of the callee's frame (§13). `inout`, like `read`, judges the parameter as declared: an `inout T` with `T = dyn P` is a pointer, and an adapter stands between it and a `dyn P` convention.
 
-**Result.** The return type `R`, or `Result[R, E]` where the signature has `throws(E)` (§9). Size 0: `void`. `Never`: `void` and `noreturn`. Size ≤ 2 words: returned in registers as integers (a primitive as itself). Otherwise a first, hidden result pointer.
+**Result.** The return type `R`, or `Result[R, E]` where the signature has `throws(E)` (§9). Size 0: `void`. `Never`: `void` and `noreturn`. Size ≤ 2 words: returned in registers as integers (a primitive as itself). Otherwise a first, hidden result pointer. The result pointer aliases nothing the callee can reach, and a function of this ABI may write there at any time until it returns (docs/14-large-values.md).
 
 **Order** (our choice): result pointer; closure environment (in the code of a function value only); receiver; declared parameters; capabilities, in the order of their qualified names and then of their arguments as canonically printed, which is total; `Suspend`.
 
@@ -397,6 +397,8 @@ It runs on every instance after monomorphization, before drop elaboration. A fai
 7. `drop` is never of a `linear` value, and `forget` only of one (§5.5). That a forgotten place really is consumed is **trusted**: it can rest on what is known to be `nil` (§5.7), which only `VestraVIL` works out.
 8. In a `nopanic` instance: no `check`, no `panic`, no call of an instance that is not `nopanic`, and no `drop` whose glue is not (§9.1).
 9. Steps 5 and 6 add: nothing `@threadbound` live across a suspending call, and every live local and temporary counted in the frame (§12.7).
+10. Nothing is read after its storage has ended, and no `static` is moved out of.
+11. A call's destination is nothing the call is given can reach: not an operand, the callee value or a consumed one, nor a local whose address, view or environment any of those holds. A callee builds its result there (§9.7).
 
 ## 9.10 The event comparison
 
