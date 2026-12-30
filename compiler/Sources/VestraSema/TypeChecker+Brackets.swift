@@ -277,7 +277,7 @@ extension TypeChecker {
             }
             return types.errorType
         case .member(let base, let name):
-            if case .ident(let modName) = currentAST.arena[base].kind,
+            if let modName = dottedName(of: base)?.parts.joined(separator: "."),
                let modID = importedModule(modName, at: node.span),
                let sym = symbols[modID].members[name] {
                 checkVisibility(of: sym, name: name, at: node.span)
@@ -313,7 +313,8 @@ extension TypeChecker {
         var found: SymbolID? = nil
         if case .ident(let name) = node.kind, genericScope[name] == nil {
             found = symbols[currentModule].members[name]
-        } else if case .member(let base, let name) = node.kind, case .ident(let module) = currentAST.arena[base].kind,
+        } else if case .member(let base, let name) = node.kind,
+                  let module = dottedName(of: base)?.parts.joined(separator: "."),
                   let id = importedModule(module, at: node.span) {
             found = symbols[id].members[name]
             if let found { checkVisibility(of: found, name: name, at: node.span) }
