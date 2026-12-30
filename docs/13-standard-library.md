@@ -14,7 +14,8 @@ printing. No library shipped with `vestrac`, although a manifest could already s
 ## Rules for anything in it
 
 - It works without an operating system: no allocation, no system call, no `@extern`.
-  Modules declared only under one, `std.process` and `std.fs`, are the exception.
+  Modules declared only under one, `std.process`, `std.fs`, `std.io` and
+  `std.time`, are the exception.
 - It needs no language change.
 - A module forbids every unsafe capability that it does not need.
 - Nothing is in it because it might be useful: each item has been written by hand at
@@ -170,6 +171,82 @@ the failures that can be brought about, and a file larger than the first buffer.
 It runs on `aarch64-macos` and `x86_64-macos`. For Linux it is only linked, where
 `zig` is installed, so the Linux constants are checked by reading and not by
 running.
+
+## The four small gaps
+
+**Added** on 2026-12-29.
+
+A function name is declared once in a module, whatever its types or labels, so
+text and bytes have different names.
+
+### `std.io`: standard output and error
+
+Declared where `cfg.os` is `.macos` or `.linux`.
+
+```vestra
+public func print(_ text: Str)                        // the text and a newline
+public func write(_ bytes: Span[UInt8]) -> Bool       // exactly these; false if not all went
+public func printError(_ text: Str)                   // as `print`, to standard error
+public func writeError(_ bytes: Span[UInt8]) -> Bool
+```
+
+- **No capability.** A program is given these streams and does not open them,
+  and a line printed to see what a function does should not change its
+  signature. So `forbid` cannot rule them out.
+- **Nothing is buffered.** Each call writes to the system, so a line costs a
+  call for `print` and is best built in a `FixedText` first. Output written
+  through C's `putchar` is buffered, and the two may come out of order.
+- `print` drops a failure, and `write` is the one that reports it. A closed
+  pipe ends the program, as it does in C.
+- What the compiler says where `print` is not found names `std.io`.
+
+Reading standard input is left out: no program here has needed it.
+
+### `std.fmt`: signed numbers
+
+```vestra
+public func signed[const N: Int](_ out: inout text.FixedText[N], _ value: Int) -> Bool where N > 0
+```
+
+### `std.mem`: filling and copying a span
+
+Everywhere, and forbids all four unsafe capabilities.
+
+```vestra
+@nopanic public func fill[T: Trivial](_ out: sink MutSpan[T], repeating value: T)
+@nopanic public func copyInto[T: Trivial](_ out: sink MutSpan[T], from source: Span[T]) -> Bool
+```
+
+`copyInto` writes `source` to the front of `out`, or nothing where it does not
+fit. A part of a buffer is named by slicing it. The parameter is `sink` so that
+`mem.fill(buffer.mutSpan(), repeating: 0)` can be written; a view held in a
+variable is moved by the call, and a slice of it is not.
+
+### `std.endian`: integers in a byte order
+
+Everywhere, and forbids all four.
+
+```vestra
+@nopanic public func readU16LE(_ data: Span[UInt8], at offset: Int) -> UInt16?   // and U32, U64, and BE
+@nopanic public func writeU16LE(_ out: sink MutSpan[UInt8], at offset: Int, _ value: UInt16) -> Bool
+```
+
+`nil` or `false` where the value does not lie wholly inside. They are written
+with shifts, so they mean the same on a machine of either order.
+
+### `std.time`: a clock that does not go back
+
+Declared where `cfg.os` is `.macos` or `.linux`.
+
+```vestra
+public func monotonicNanos() -> UInt64   // since a moment the system chooses
+```
+
+It takes no capability, for the reason `std.io` takes none.
+
+**Tests.** In `compiler/RunTests/std/`: `printing.vst`, `filling.vst`, and
+`freemem.vst`, which builds `std.mem`, `std.endian` and `fmt.signed` without a
+system.
 
 ## Left for later
 

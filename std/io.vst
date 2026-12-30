@@ -1,0 +1,62 @@
+// Standard output and error, under a system this compiler knows the C library
+// of (docs/13-standard-library.md). Nothing is buffered.
+@when(cfg.os == .macos || cfg.os == .linux)
+module std.io
+
+forbid Mmio, Asm
+
+@extern("C") @symbol("write") func cWrite(_ fd: Int32, _ from: Ptr[UInt8], _ count: UInt) -> Int
+// Where the thread's `errno` is.
+@when(cfg.os == .macos)
+@extern("C") @symbol("__error") func cErrno() -> Ptr[Int32]
+@when(cfg.os == .linux)
+@extern("C") @symbol("__errno_location") func cErrno() -> Ptr[Int32]
+
+const standardOutput: Int32 = 1
+const standardError: Int32 = 2
+const interrupted: Int32 = 4
+/// A line shorter than this goes out in one write with its newline.
+const lineRoom = 512
+
+func send(_ fd: Int32, _ bytes: Span[UInt8]) -> Bool {
+    var done = 0
+    while done < bytes.count {
+        // Safety: from `done` on, `bytes` has `count - done` bytes.
+        let wrote = with Extern, RawMemory {
+            cWrite(fd, bytes.pointer.offset(by: done), (bytes.count - done).toWrapping[UInt]())
+        }
+        if wrote > 0 {
+            done += wrote
+        } else {
+            // Safety: the C library gives the address of this thread's `errno`.
+            let code = with Extern, RawMemory {
+                cErrno().load()
+            }
+            if code != interrupted { return false }
+        }
+    }
+    true
+}
+
+func sendLine(_ fd: Int32, _ text: Span[UInt8]) {
+    if text.count < lineRoom {
+        var line: [lineRoom]UInt8 = [0; lineRoom]
+        for i in 0..<text.count { line[i] = text[i] }
+        line[text.count] = b'\n'
+        _ = send(fd, line.span().slice(from: 0, to: text.count + 1)!)
+    } else {
+        if send(fd, text) { _ = send(fd, b"\n".span()) }
+    }
+}
+
+/// The text and a newline. A failure is not reported: `write` reports one.
+public func print(_ text: Str) { sendLine(standardOutput, text.bytes()) }
+
+/// Exactly these bytes. `false` if not all of them went.
+public func write(_ bytes: Span[UInt8]) -> Bool { send(standardOutput, bytes) }
+
+/// As `print`, to standard error.
+public func printError(_ text: Str) { sendLine(standardError, text.bytes()) }
+
+/// As `write`, to standard error.
+public func writeError(_ bytes: Span[UInt8]) -> Bool { send(standardError, bytes) }

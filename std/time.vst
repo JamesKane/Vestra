@@ -1,0 +1,28 @@
+// A clock that does not go back, under a system this compiler knows the C
+// library of (docs/13-standard-library.md).
+@when(cfg.os == .macos || cfg.os == .linux)
+module std.time
+
+forbid Mmio, Asm
+
+@repr(C) struct Timespec {
+    var seconds: Int
+    var nanoseconds: Int
+}
+
+@extern("C") @symbol("clock_gettime") func cClock(_ clock: Int32, _ into: inout Timespec) -> Int32
+
+// `CLOCK_MONOTONIC`.
+@when(cfg.os == .macos) const monotonic: Int32 = 6
+@when(cfg.os == .linux) const monotonic: Int32 = 1
+
+/// Nanoseconds since a moment the system chooses.
+public func monotonicNanos() -> UInt64 {
+    var now = Timespec(seconds: 0, nanoseconds: 0)
+    // Safety: the system writes one `timespec` there.
+    let status = with Extern {
+        cClock(monotonic, &now)
+    }
+    if status != 0 { panic("the system has no monotonic clock") }
+    now.seconds.toWrapping[UInt64]() &* 1_000_000_000 &+ now.nanoseconds.toWrapping[UInt64]()
+}

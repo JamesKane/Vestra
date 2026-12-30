@@ -1,0 +1,85 @@
+// Integers in a byte order, at any offset (docs/13-standard-library.md). Written
+// with shifts, so they mean the same on a machine of either order.
+module std.endian
+
+forbid RawMemory, Mmio, Asm, Extern
+
+/// Whether `size` bytes from `offset` lie inside `count`.
+@nopanic func within(_ offset: Int, _ size: Int, _ count: Int) -> Bool {
+    offset >= 0 && offset <= count && count &- offset >= size
+}
+
+@nopanic func gather(_ data: Span[UInt8], _ offset: Int, _ size: Int, little: Bool) -> UInt64 {
+    var value: UInt64 = 0
+    for i in 0..<size {
+        let byte = (data.get(offset &+ i) ?? 0).toWrapping[UInt64]()
+        let place = if little { i } else { size &- 1 &- i }
+        value = value | byte.shiftedWrapping(left: place &* 8)
+    }
+    value
+}
+
+@nopanic func scatter(_ out: sink MutSpan[UInt8], _ offset: Int, _ size: Int, _ value: UInt64, little: Bool) -> Bool {
+    var into = out
+    if !within(offset, size, into.count) { return false }
+    for i in 0..<size {
+        let place = if little { i } else { size &- 1 &- i }
+        let byte = value.shiftedWrapping(right: place &* 8).toWrapping[UInt8]()
+        let _ = into.withMutElement(at: offset &+ i, { element => element = byte })
+    }
+    true
+}
+
+@nopanic public func readU16LE(_ data: Span[UInt8], at offset: Int) -> UInt16? {
+    if !within(offset, 2, data.count) { return nil }
+    gather(data, offset, 2, little: true).toWrapping[UInt16]()
+}
+
+@nopanic public func writeU16LE(_ out: sink MutSpan[UInt8], at offset: Int, _ value: UInt16) -> Bool {
+    scatter(out, offset, 2, value.toWrapping[UInt64](), little: true)
+}
+
+@nopanic public func readU16BE(_ data: Span[UInt8], at offset: Int) -> UInt16? {
+    if !within(offset, 2, data.count) { return nil }
+    gather(data, offset, 2, little: false).toWrapping[UInt16]()
+}
+
+@nopanic public func writeU16BE(_ out: sink MutSpan[UInt8], at offset: Int, _ value: UInt16) -> Bool {
+    scatter(out, offset, 2, value.toWrapping[UInt64](), little: false)
+}
+
+@nopanic public func readU32LE(_ data: Span[UInt8], at offset: Int) -> UInt32? {
+    if !within(offset, 4, data.count) { return nil }
+    gather(data, offset, 4, little: true).toWrapping[UInt32]()
+}
+
+@nopanic public func writeU32LE(_ out: sink MutSpan[UInt8], at offset: Int, _ value: UInt32) -> Bool {
+    scatter(out, offset, 4, value.toWrapping[UInt64](), little: true)
+}
+
+@nopanic public func readU32BE(_ data: Span[UInt8], at offset: Int) -> UInt32? {
+    if !within(offset, 4, data.count) { return nil }
+    gather(data, offset, 4, little: false).toWrapping[UInt32]()
+}
+
+@nopanic public func writeU32BE(_ out: sink MutSpan[UInt8], at offset: Int, _ value: UInt32) -> Bool {
+    scatter(out, offset, 4, value.toWrapping[UInt64](), little: false)
+}
+
+@nopanic public func readU64LE(_ data: Span[UInt8], at offset: Int) -> UInt64? {
+    if !within(offset, 8, data.count) { return nil }
+    gather(data, offset, 8, little: true)
+}
+
+@nopanic public func writeU64LE(_ out: sink MutSpan[UInt8], at offset: Int, _ value: UInt64) -> Bool {
+    scatter(out, offset, 8, value, little: true)
+}
+
+@nopanic public func readU64BE(_ data: Span[UInt8], at offset: Int) -> UInt64? {
+    if !within(offset, 8, data.count) { return nil }
+    gather(data, offset, 8, little: false)
+}
+
+@nopanic public func writeU64BE(_ out: sink MutSpan[UInt8], at offset: Int, _ value: UInt64) -> Bool {
+    scatter(out, offset, 8, value, little: false)
+}

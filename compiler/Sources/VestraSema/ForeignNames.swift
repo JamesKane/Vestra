@@ -18,7 +18,7 @@ enum ForeignNames {
         case "None", "null", "NULL", "nullptr": say = "write `nil`"
         case "Some": say = "an optional takes the value itself: write `x`, not `Some(x)`"
         case "print", "println", "printf", "puts":
-            say = "nothing prints by itself: declare `@extern(\"C\") func putchar(_ c: Int32) -> Int32` and call it `with Extern`"
+            say = "`import std.io` and call `io.print` (a package names `std = { toolchain = true }`); without an operating system, write to the device yourself"
         default: return ""
         }
         return ": \(say)"

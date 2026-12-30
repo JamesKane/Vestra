@@ -1,0 +1,23 @@
+// Filling and copying what a span views (docs/13-standard-library.md).
+module std.mem
+
+forbid RawMemory, Mmio, Asm, Extern
+
+@nopanic public func fill[T: Trivial](_ out: sink MutSpan[T], repeating value: T) {
+    var into = out
+    for i in 0..<into.count {
+        let _ = into.withMutElement(at: i, { element => element = copy value })
+    }
+}
+
+/// Writes `source` to the front of `out`, or nothing where it does not fit.
+@nopanic public func copyInto[T: Trivial](_ out: sink MutSpan[T], from source: Span[T]) -> Bool {
+    var into = out
+    if source.count > into.count { return false }
+    for i in 0..<source.count {
+        if let value = source.get(i) {
+            let _ = into.withMutElement(at: i, { element => element = copy value })
+        }
+    }
+    true
+}

@@ -20,6 +20,25 @@ public func decimal[const N: Int](_ out: inout text.FixedText[N], _ value: UInt)
     out.append(digits.span().slice(from: at, to: 20)!)
 }
 
+/// As `decimal`, for a number that may be below zero.
+public func signed[const N: Int](_ out: inout text.FixedText[N], _ value: Int) -> Bool where N > 0 {
+    var digits: [21]UInt8 = [0; 21]
+    var at = 21
+    // The least `Int` has no positive of its own, and its bits are the size of it.
+    var rest = (if value < 0 { 0 &- value } else { value }).toWrapping[UInt]()
+    while true {
+        at -= 1
+        digits[at] = b'0' &+ (rest % 10).toWrapping[UInt8]()
+        rest /= 10
+        if rest == 0 { break }
+    }
+    if value < 0 {
+        at -= 1
+        digits[at] = b'-'
+    }
+    out.append(digits.span().slice(from: at, to: 21)!)
+}
+
 /// Appends a number as `0x` and its hexadecimal digits.
 public func hex[const N: Int](_ out: inout text.FixedText[N], _ value: UInt) -> Bool where N > 0 {
     var digits: [18]UInt8 = [0; 18]

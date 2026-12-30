@@ -2,7 +2,7 @@
 
 *A plain-English guide to Vestra for programmers coming from C, C++, Go, Swift, or Rust. No type-theory jargon — just what the language does, why it works that way, and how to read and write it.*
 
-> **Note on status:** The authoritative rules live in [SPEC.md](SPEC.md). The compiler, `vestrac` in `compiler/`, checks and builds programs for macOS (`aarch64` and `x86_64`), for bare-metal `aarch64` and `riscv64`, and UEFI applications; Linux programs link, but none has been run. What it does not build yet is listed in [docs/09-backend.md](docs/09-backend.md) §9.12, chiefly dynamic libraries. Its standard library is small so far (`std.sync`, `std.text`, `std.fmt`, `std.process` and `std.fs`, in [`std/`](std/)): where this primer names `Vec`, `Box`, `String` or `Mutex`, it means code a library would hold. A package that uses it says `std = { toolchain = true }` under `[dependencies]`; a single file just imports the module ([docs/13-standard-library.md](docs/13-standard-library.md)).
+> **Note on status:** The authoritative rules live in [SPEC.md](SPEC.md). The compiler, `vestrac` in `compiler/`, checks and builds programs for macOS (`aarch64` and `x86_64`), for bare-metal `aarch64` and `riscv64`, and UEFI applications; Linux programs link, but none has been run. What it does not build yet is listed in [docs/09-backend.md](docs/09-backend.md) §9.12, chiefly dynamic libraries. Its standard library is small so far (synchronization, text and number formatting, spans and byte order, arguments, files, output and a clock, in [`std/`](std/)): where this primer names `Vec`, `Box`, `String` or `Mutex`, it means code a library would hold. A package that uses it says `std = { toolchain = true }` under `[dependencies]`; a single file just imports the module ([docs/13-standard-library.md](docs/13-standard-library.md)).
 
 To try it:
 
@@ -891,6 +891,38 @@ func main() -> Int32 {
 - **An open `fs.File` needs nothing more.** It reads into a buffer of yours, writes, and closes itself; `close()` reports the failure that `deinit` would drop.
 - **`fs.read` gives a `Contents`,** which owns the memory and frees it. `bytes()` views it.
 - **A path is bytes,** as an argument is: `"notes.txt".bytes()`.
+
+### Printing, and Other Small Things
+
+```vestra
+module total
+
+import std.fmt
+import std.io
+import std.text
+import std.time
+
+func main() {
+    let start = time.monotonicNanos()
+    var sum = 0
+    for i in 0..<100 { sum += i }
+
+    var line = text.FixedText[64].empty()
+    _ = line.append(b"sum ".span())
+    _ = fmt.signed(&line, sum)
+    _ = io.write(line.bytes())
+    io.print("")
+    if time.monotonicNanos() < start { io.printError("the clock went back") }
+}
+```
+
+- **`io.print` writes a `Str` and a newline,** and `io.write` writes bytes as they are. `printError` and `writeError` go to standard error.
+- **A line is built, then written.** There is no format string: `fmt.decimal`, `fmt.signed` and `fmt.hex` append to a `FixedText`.
+- **Nothing is buffered,** so each call writes to the system.
+- **`std.mem`** fills a span and copies into one: `mem.fill(buffer.mutSpan(), repeating: 0)`, `mem.copyInto(buffer.mutSpan(), from: data)`.
+- **`std.endian`** reads and writes integers in a named byte order at any offset: `endian.readU32LE(data, at: 8)`.
+
+`std.io` and `std.time` exist on macOS and Linux; `std.mem`, `std.endian` and the formatting work without an operating system.
 
 Environment variables are not in the standard library yet; call C for those (`Extern`).
 

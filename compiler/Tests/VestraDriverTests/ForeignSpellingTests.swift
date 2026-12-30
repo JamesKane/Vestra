@@ -99,7 +99,7 @@ struct ForeignSpellingTests {
         Habit("func f() -> Int? { None }", "write `nil`", "func f() -> Int? { nil }"),
         Habit("func f() -> Int? { null }", "write `nil`", "func f() -> Int? { nil }"),
         Habit("func f() -> Int? { Some(1) }", "takes the value itself", "func f() -> Int? { 1 }"),
-        Habit("func f() { println(\"hi\") }", "putchar",
+        Habit("func f() { println(\"hi\") }", "call `io.print`",
               "@extern(\"C\") func putchar(_ c: Int32) -> Int32\nfunc f() {\n    // Safety: writes one byte.\n    with Extern { _ = putchar(104) }\n}"),
     ]
 
