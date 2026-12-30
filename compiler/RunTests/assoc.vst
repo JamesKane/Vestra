@@ -1,0 +1,69 @@
+// Constants in a type and in its extensions, of a number's type and of a struct's.
+// stdout: 2
+module assoc
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+struct P {
+    let x: UInt32
+    let y: UInt32
+}
+
+struct Before {
+    let bytes: [F.WIDE]UInt8
+}
+
+struct F {
+    let bits: UInt32
+    const NONE = P(x: 1, y: 2)
+}
+
+extension F {
+    public const OK: UInt32 = 7
+    const WIDE = 4
+    const BOTH: P = P(x: 3, y: 4)
+    static func twice() -> UInt32 { Self.OK * 2 }
+}
+
+enum E { case a, b }
+extension E { const FIRST: E = .b }
+
+struct Box[T] {
+    let value: T
+}
+extension[T] Box[T] { const SIZE: UInt32 = 9 }
+
+func first() -> Bool {
+    let n: P = F.NONE
+    let b: P = F.BOTH
+    return n.x == 1 && n.y == 2 && b.x == 3 && b.y == 4 && F.OK == 7 && F.twice() == 14
+}
+
+@nopanic
+func fenced() {
+    atomicFence(.acquire)
+    atomicFence(.release)
+    atomicFence(.acqRel)
+    atomicFence(.seqCst)
+}
+
+func second() -> Bool {
+    fenced()
+    let held = Before(bytes: [0; F.WIDE])
+    if held.bytes.count != 4 { return false }
+    match E.FIRST {
+    case .a: return false
+    case .b: return Box[Int].SIZE == 9
+    }
+}
+
+func main() {
+    var passed: Int32 = 0
+    if first() { passed += 1 }
+    if second() { passed += 1 }
+    // Safety: putchar only writes a byte.
+    with Extern {
+        _ = putchar(48 + passed)
+        _ = putchar(10)
+    }
+}

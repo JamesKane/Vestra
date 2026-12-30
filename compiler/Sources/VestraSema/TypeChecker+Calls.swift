@@ -302,8 +302,10 @@ extension TypeChecker {
         // Closure literals are checked last: their rows are inferred against what the
         // other arguments have already fixed (§8.2).
         if let f = funcInfo, f.isBuiltin, f.name == "atomicFence", args.count == 1,
-           constantOrdering(args[0].expr, in: currentAST) == "relaxed" {
-            diagnostics.error(.invalidOrdering, "`atomicFence` cannot take `.relaxed`", at: span)
+           let order = constantOrdering(args[0].expr, in: currentAST) {
+            if order == "relaxed" { diagnostics.error(.invalidOrdering, "`atomicFence` cannot take `.relaxed`", at: span) }
+            // Known here, so no instance has anything to check.
+            constantOrderings[currentFile, default: []].insert(args[0].expr)
         }
         let slots = funcInfo.map { argumentSlots(labels: args.map(\.label), params: $0.params) } ?? Array(args.indices)
         if let f = funcInfo, args.count >= minArgs {

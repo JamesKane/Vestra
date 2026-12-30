@@ -57,11 +57,11 @@ bits = { path = "../bits", features = ["wide"], options = { order = "msb" } }
 name = "vectraos-aarch64"
 base = "aarch64-freestanding"
 os = "vectraos"
-cpu = "armv8.2-a"
+cpu = "cortex-a76"   # a processor LLVM names, not an architecture level
 ```
 
 - The compiler knows a list of names, such as `aarch64-macos`, `x86_64-linux` and `riscv64-freestanding`. Each fixes `arch`, `os`, `endian`, `pointerBits`, a baseline processor, the guard size (§9.1) and the fiber reserve (§12.7).
-- A package may define another from a `base`, and change its `os` and `cpu`. Packages that depend on it, directly or not, may use the name. Two definitions of one name are an error. A system keeps its targets in a small package without dependencies, `platform` in these examples, since every other package needs them.
+- A package may define another from a `base`, and change its `os`, `cpu`, `guard-size` and `thread-local`. Packages that depend on it, directly or not, may use the name. Two definitions of one name are an error. A system keeps its targets in a small package without dependencies, `platform` in these examples, since every other package needs them.
 - `cfg.os == .vectraos` is legal in a package if one of its `targets` has that `os`. Otherwise the name is unknown, and a misspelling is noticed.
 
 ## 5. Build choices

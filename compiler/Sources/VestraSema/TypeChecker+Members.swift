@@ -637,6 +637,11 @@ extension TypeChecker {
                     if !args.isEmpty { requireExtensionBounds(f, subst, name: name, at: span, method: mSym) }
                     return funcType(of: f, subst: subst)
                 }
+                if let cSym = e.consts[name] { resolveConst(cSym) }
+                if let cSym = e.consts[name], case .const(let c) = symbols[cSym] {
+                    checkVisibility(of: cSym, name: name, at: span)
+                    return c.type
+                }
                 // `E.from(raw:)` yields the case that has the value, if one does (§6.3).
                 if name == "from", let raw = e.rawType {
                     return types.function(isNoPanic: true, params: [FnParamType(mode: .read, type: raw)], returnType: types.optional(inner))

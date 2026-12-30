@@ -37,7 +37,7 @@ struct Package {
     var targets: [String] = []
     var modules: [(name: String, files: [String])] = []
     var dependencies: [Dependency] = []
-    var targetDefinitions: [(name: String, base: String, os: String?, cpu: String?, span: SourceSpan)] = []
+    var targetDefinitions: [(name: String, base: String, os: String?, cpu: String?, guardSize: Int?, threadLocal: Bool?, span: SourceSpan)] = []
     var images: [Image] = []
     var noFloat = false
     /// What a profile multiplies every stack budget by (§12.7).
@@ -222,13 +222,20 @@ private struct ManifestReader {
         }
 
         for (target, offset) in tables(top["target"], "target") {
-            checkKeys(target, ["name", "base", "os", "cpu"], in: "[[target]]")
+            checkKeys(target, ["name", "base", "os", "cpu", "guard-size", "thread-local"], in: "[[target]]")
             let cpu = string(target["cpu"], "`cpu`")
+            var guardSize = positive(target["guard-size"], "`guard-size`")
+            // Probes step by half of it, which keeps the stack aligned.
+            if let size = guardSize, size < 32 || size & (size - 1) != 0 {
+                error("`guard-size` is a power of two, 32 or more", target["guard-size"]!.offset)
+                guardSize = nil
+            }
+            let threadLocal = boolean(target["thread-local"], "`thread-local`")
             guard let n = string(target["name"], "`name`"), let base = string(target["base"], "`base`") else {
                 error("a target has a `name` and a `base`", offset)
                 continue
             }
-            package.targetDefinitions.append((n, base, string(target["os"], "`os`"), cpu, span(offset)))
+            package.targetDefinitions.append((n, base, string(target["os"], "`os`"), cpu, guardSize, threadLocal, span(offset)))
         }
 
         for (image, offset) in tables(top["image"], "image") {
@@ -461,6 +468,11 @@ extension PackageGraph {
                 config.osOverride = os
             }
             if let cpu = definition.cpu { config.cpu = cpu }
+            if config.isUEFI && (definition.guardSize.map { $0 != 4096 } == true || definition.threadLocal == true) {
+                diagnostics.error(.typeMismatch, "a target whose base is a `uefi` one keeps its guard size of 4096 and has no thread-local storage (§13.2)", at: definition.span)
+            }
+            if let size = definition.guardSize { config.guardSize = size }
+            if let threadLocal = definition.threadLocal { config.threadLocal = threadLocal }
             targets[definition.name] = config
         }
         for definition in pendingTargets {

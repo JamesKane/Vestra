@@ -276,6 +276,12 @@ struct ManifestCheck {
             if graph.targets[target]!.isUEFI && image.kind == "program" {
                 checkUEFI(image, program, error, into: diagnostics)
             }
+            // A `uefi` target's are refused with the rest of what it is, below.
+            if !graph.targets[target]!.threadLocal && !graph.targets[target]!.isUEFI {
+                for case .staticVar(let s) in program.symbols.symbols where s.isThreadLocal {
+                    diagnostics.error(.typeMismatch, "the target `\(target)` has no thread-local storage (§13.2)", at: s.span)
+                }
+            }
             if image.pie {
                 if graph.targets[target]!.isUEFI { error("`pie` is not for a `uefi` target, whose images the firmware relocates (§13.2)") }
                 if image.entry == nil || image.kind != "program" || hosted { error("`pie` is for an image with an `entry` (§13.2)") }
