@@ -12,6 +12,10 @@ public struct TargetConfig: Hashable, Sendable {
     public var osOverride: String? = nil
     /// The baseline processor, where a manifest names one (§13.2).
     public var cpu: String? = nil
+    /// The guard size, where a manifest gives one (§9.1).
+    public var guardSize: Int? = nil
+    /// Whether the system gives a thread its thread-local block (§13.2).
+    public var threadLocal = true
 
     public init(triple: String, pointerBits: Int, endianness: Endianness = .little) {
         self.triple = triple

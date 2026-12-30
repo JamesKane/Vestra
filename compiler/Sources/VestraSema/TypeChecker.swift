@@ -85,6 +85,8 @@ public final class TypeChecker {
     /// The records that adopt each protocol's reflective defaults, and where.
     var adoptions: [(protocolSym: SymbolID, target: TypeID, bounds: [SymbolID: [TypeID]], span: SourceSpan)] = []
     var headerScopes: Set<Int> = []
+    /// Where each associated `const` is written.
+    var assocConstDecls: [SymbolID: (fileID: FileID, declID: DeclID)] = [:]
     var pendingExtensions: [(file: FileID, module: ModuleID, ast: SourceFileAST, decl: ExtensionDecl)] = []
     /// The names the earlier alternatives of a `case` have bound.
     var alternativeNames: Set<String> = []
@@ -404,6 +406,10 @@ public final class TypeChecker {
         // that one is found whatever order the files and declarations are in.
         for ast in allFiles {
             declareConsts(in: ast)
+        }
+        // After every type has its own, which an extension may not repeat.
+        for ast in allFiles {
+            declareExtensionConsts(in: ast)
         }
         for ast in allFiles {
             resolveDeclarations(in: ast)

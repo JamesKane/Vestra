@@ -7,6 +7,7 @@ public enum LLVMBackendError: Error, CustomStringConvertible {
     case verificationFailed(String)
     case targetLookupFailed(String)
     case targetMachineCreationFailed(String)
+    case unknownProcessor(String, String)
     case emissionFailed(String)
     /// What LLVM refused, such as an instruction of an `asm` template.
     case rejected([String])
@@ -16,6 +17,7 @@ public enum LLVMBackendError: Error, CustomStringConvertible {
         case .verificationFailed(let msg): return "LLVM verification failed: \(msg)"
         case .targetLookupFailed(let msg): return "LLVM target lookup failed: \(msg)"
         case .targetMachineCreationFailed(let msg): return "LLVM target machine creation failed: \(msg)"
+        case .unknownProcessor(let cpu, let triple): return "`cpu = \"\(cpu)\"` is not a processor that LLVM knows for \(triple) (§13.2)"
         case .emissionFailed(let msg): return "LLVM emission failed: \(msg)"
         case .rejected(let errors): return errors.joined(separator: "\n")
         }
@@ -145,6 +147,23 @@ public final class LLVMModuleContext {
         }
     }
 
+    /// What `body` gives, and what LLVM writes to standard error meanwhile, which
+    /// is the only way it says some things. Unheard, it goes where it would.
+    private func hearingStandardError<T>(_ listening: Bool, _ body: () -> T) -> (T, String) {
+        guard listening, let file = tmpfile() else { return (body(), "") }
+        defer { fclose(file) }
+        let saved = dup(2)
+        guard saved >= 0 else { return (body(), "") }
+        dup2(fileno(file), 2)
+        let result = body()
+        dup2(saved, 2)
+        close(saved)
+        rewind(file)
+        var bytes = [UInt8](repeating: 0, count: 4096)
+        let count = fread(&bytes, 1, bytes.count, file)
+        return (result, String(decoding: bytes[..<count], as: UTF8.self))
+    }
+
     /// Emits a native object file (`.o`) for the given target triple.
     public func emitObject(
         to outputPath: String,
@@ -184,20 +203,23 @@ public final class LLVMModuleContext {
             throw LLVMBackendError.targetLookupFailed("null target for \(triple)")
         }
 
-        guard let machine = LLVMCreateTargetMachine(
-            target,
-            triple,
-            cpu,
-            features,
-            optLevel.llvmLevel,
-            // Without a system the image is linked where it runs; a `riscv64`
-            // one may be above the low 2 GiB.
-            triple.contains("-none-") && !positionIndependent ? LLVMRelocStatic : LLVMRelocPIC,
-            triple.hasPrefix("riscv64-unknown-none") ? LLVMCodeModelMedium : LLVMCodeModelDefault
-        ) else {
-            throw LLVMBackendError.targetMachineCreationFailed(triple)
+        let (made, said) = hearingStandardError(cpu != "generic") {
+            LLVMCreateTargetMachine(
+                target,
+                triple,
+                cpu,
+                features,
+                optLevel.llvmLevel,
+                // Without a system the image is linked where it runs; a `riscv64`
+                // one may be above the low 2 GiB.
+                triple.contains("-none-") && !positionIndependent ? LLVMRelocStatic : LLVMRelocPIC,
+                triple.hasPrefix("riscv64-unknown-none") ? LLVMCodeModelMedium : LLVMCodeModelDefault
+            )
         }
+        guard let machine = made else { throw LLVMBackendError.targetMachineCreationFailed(triple) }
         defer { LLVMDisposeTargetMachine(machine) }
+        // LLVM only warns of a `cpu` it does not know, and goes on without it.
+        if said.contains("is not a recognized processor") { throw LLVMBackendError.unknownProcessor(cpu, triple) }
 
         let dataLayout = LLVMCreateTargetDataLayout(machine)
         defer { LLVMDisposeTargetData(dataLayout) }

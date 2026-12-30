@@ -372,6 +372,69 @@ extension TypeChecker {
         }
     }
 
+    /// The `const`s an extension adds to its type. They are declared with the
+    /// type's own, so that a field or a signature may name one.
+    func declareExtensionConsts(in ast: SourceFileAST) {
+        currentFile = ast.fileID
+        currentModule = fileModules[ast.fileID]!
+        currentAST = ast
+        for declID in ast.declarations {
+            guard case .extension(let ext) = ast.arena[declID].kind else { continue }
+            let decls = ext.members.compactMap { member -> DeclID? in
+                guard case .decl(let id) = member, case .const = ast.arena[id].kind else { return nil }
+                return id
+            }
+            guard !decls.isEmpty else { continue }
+            // The header is resolved again with the extension, and reported there.
+            let reported = diagnostics.diagnostics.count
+            let savedGen = pushExtensionGenericScope(for: ext.targetType)
+            let target = resolveType(ext.targetType)
+            genericScope = savedGen
+            diagnostics.truncate(to: reported)
+
+            var owner: SymbolID? = nil
+            if case .nominal(let sym, _) = types[target] {
+                switch symbols[sym] {
+                case .struct, .enum: owner = sym
+                default: break
+                }
+            }
+            var isConditional = !ext.whereClause.isEmpty
+            for parameter in ext.generics {
+                switch parameter.kind {
+                case .type(_, let bound): isConditional = isConditional || bound != nil
+                default: break
+                }
+            }
+            guard let owner, !isConditional else {
+                diagnostics.error(
+                    .unimplemented,
+                    "a `const` is supported only in an extension of a `struct` or `enum` that has no bounds or `where`",
+                    at: ext.span)
+                continue
+            }
+            for decl in decls {
+                guard case .const(let c) = ast.arena[decl].kind else { continue }
+                if hasMember(c.name, of: owner) {
+                    diagnostics.error(.typeMismatch, "a second member named `\(c.name)`: there is no overloading", at: c.span)
+                    continue
+                }
+                let added = declareAssocConsts([decl], owner: owner)
+                symbols.updateSymbol(owner) { kind in
+                    switch kind {
+                    case .struct(var s):
+                        s.consts.merge(added) { $1 }
+                        kind = .struct(s)
+                    case .enum(var e):
+                        e.consts.merge(added) { $1 }
+                        kind = .enum(e)
+                    default: break
+                    }
+                }
+            }
+        }
+    }
+
     private func declareAssocConsts(_ decls: [DeclID], owner: SymbolID) -> [String: SymbolID] {
         var consts: [String: SymbolID] = [:]
         for declID in decls {
@@ -385,6 +448,7 @@ extension TypeChecker {
                 type: types.intType
             )))
             consts[c.name] = id
+            assocConstDecls[id] = (currentFile, declID)
             deferConst(c, symID: id, owner: owner)
         }
         return consts
@@ -406,9 +470,11 @@ extension TypeChecker {
                 }
                 _ = pushGenericScope(params)
                 currentSelfType = nominalSelfType(symID: owner, genericParams: params)
-                resolveAssocConst(c, symID: symID)
+                resolveDeclaredConst(c, symID: symID)
+                // What is not a plain number is worked out from where it is written.
+                if case .const(let found) = symbols[symID], found.value == nil { symbolDecls[symID] = assocConstDecls[symID] }
             } else {
-                resolveModuleConst(c, symID: symID)
+                resolveDeclaredConst(c, symID: symID)
             }
         }
     }
@@ -422,19 +488,7 @@ extension TypeChecker {
         resolvingConsts.remove(symbol)
     }
 
-    private func resolveAssocConst(_ c: ConstDecl, symID: SymbolID) {
-        let ty = c.type.map { resolveType($0) } ?? types.intType
-        let val = evalConstExpr(c.value, as: ty)
-        symbols.updateSymbol(symID) { kind in
-            if case .const(var cs) = kind {
-                cs.type = ty
-                cs.value = val
-                kind = .const(cs)
-            }
-        }
-    }
-
-    private func resolveModuleConst(_ c: ConstDecl, symID: SymbolID) {
+    private func resolveDeclaredConst(_ c: ConstDecl, symID: SymbolID) {
         let annotated = c.type.map { resolveType($0) }
         let val = evalConstExpr(c.value, as: annotated)
         // A call or a construction has a type only once the signatures do.
@@ -449,10 +503,11 @@ extension TypeChecker {
         }
         guard isLate else { return }
         let value = c.value, file = currentFile, module = currentModule, ast = currentAST
+        let selfType = currentSelfType, generics = genericScope
         pendingConstTypes[symID] = { [unowned self] in
             let outer = (currentFile, currentModule, currentAST, currentSelfType, genericScope, scopes)
             defer { (currentFile, currentModule, currentAST, currentSelfType, genericScope, scopes) = outer }
-            (currentFile, currentModule, currentAST, currentSelfType, genericScope, scopes) = (file, module, ast, nil, [:], [])
+            (currentFile, currentModule, currentAST, currentSelfType, genericScope, scopes) = (file, module, ast, selfType, generics, [])
             let wasComptime = isInComptimeContext
             isInComptimeContext = true
             defer { isInComptimeContext = wasComptime }

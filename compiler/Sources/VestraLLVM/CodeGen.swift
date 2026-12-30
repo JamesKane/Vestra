@@ -401,7 +401,7 @@ public final class CodeGenerator {
         } else {
             // Frames are touched in order, in steps below the guard size (§9.1),
             // which the target fixes.
-            let guardSize = target.triple.contains("apple") ? 16384 : 4096
+            let guardSize = target.guardSize ?? (target.triple.contains("apple") ? 16384 : 4096)
             // On `x86_64` UEFI a large frame calls `__chkstk`, as LLVM has it
             // there, and `probe-stack` would name the function to call.
             if !(target.isUEFI && target.archName == "x86_64") {
