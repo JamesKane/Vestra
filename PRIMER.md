@@ -934,7 +934,7 @@ func main() {
 - **Nothing is buffered,** so each call writes to the system.
 - **`std.text`** works on bytes: `text.equal(a, b)`, `text.startsWith(line, prefix)`, `text.compare(a, b)` for byte order (an `Ordering`), `text.nextWord(line, from: i)` for the next word's two ends, and `text.decimal(word)`, which gives a `UInt?` and takes no sign.
 - **`std.mem`** fills a span and copies into one: `mem.fill(buffer.mutSpan(), repeating: 0)`, `mem.copyInto(buffer.mutSpan(), from: data)`.
-- **`std.endian`** reads and writes integers in a named byte order at any offset: `endian.readU32LE(data, at: 8)`.
+- **`std.endian`** reads and writes integers in a named byte order at any offset: `endian.readU32LE(data, at: 8)`. A writer takes a span of yours `inout`, field after field: `var out = buffer.mutSpan()`, then `endian.writeU16LE(&out, at: 0, n)`.
 
 `std.io` and `std.time` exist on macOS and Linux; `std.mem`, `std.endian` and the formatting work without an operating system.
 

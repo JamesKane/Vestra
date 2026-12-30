@@ -228,8 +228,13 @@ Everywhere, and forbids all four.
 
 ```vestra
 @nopanic public func readU16LE(_ data: Span[UInt8], at offset: Int) -> UInt16?   // and U32, U64, and BE
-@nopanic public func writeU16LE(_ out: sink MutSpan[UInt8], at offset: Int, _ value: UInt16) -> Bool
+@nopanic public func writeU16LE(_ out: inout MutSpan[UInt8], at offset: Int, _ value: UInt16) -> Bool
 ```
+
+A writer takes its span `inout`, so that one field after another goes into the
+same span (changed on 2026-12-29: it was `sink`, and a span took one write). The
+cost is that a temporary cannot be passed: write `var out = buffer.mutSpan()`,
+then `endian.writeU16LE(&out, at: 0, n)`.
 
 `nil` or `false` where the value does not lie wholly inside. They are written
 with shifts, so they mean the same on a machine of either order.
