@@ -342,6 +342,22 @@ private func astDump(_ source: String) -> String? {
     expectFormatted(input, equals: expected)
 }
 
+@Test func indentsAClosureBodyOnceAfterItsArrow() {
+    let source = """
+    module bodies
+
+    func f() {
+        let n = apply({ a =>
+            let x = a
+            x + a
+        })
+    }
+
+    """
+
+    expectFormatted(source, equals: source)
+}
+
 @Test func formatsWithCustomTabAndIndentOptions() {
     let input = "module m\nfunc f(){\nlet x=1\n}\n"
     expectFormatted(

@@ -1,0 +1,9 @@
+// error: `let _` names nothing: to bind nothing write `_` alone, or for any error `catch {`
+module barelet
+
+enum Broken { case badly }
+func fails() throws(Broken) { throw Broken.badly }
+
+func main() {
+    do { try fails() } catch let _ {}
+}
