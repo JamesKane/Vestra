@@ -628,19 +628,38 @@ def standard(vestrac: str, source: pathlib.Path, scratch: str) -> list:
             return [f"{' '.join(flags)} does not build\n{built.stderr}{built.stdout}"]
         if target:
             continue
-        ran = subprocess.run([binary, *given], capture_output=True, text=True, timeout=20)
+        ran = subprocess.run([binary, *given], capture_output=True, text=True, timeout=20, cwd=package)
         if ran.returncode != 0 or ran.stdout.splitlines() != lines:
             return [f"{' '.join(flags)} status {ran.returncode}, output {ran.stdout.splitlines()}\n  expected {lines}"]
     if target:
         return []
+    # Other systems a header names: run where this machine can, else only linked.
+    also = [t for l in text.splitlines() if l.startswith("// also:") for t in l.split(":", 1)[1].split()]
+    for other in also:
+        if other.endswith("-linux") and not shutil.which("zig"):
+            print(f"std-{name}: {other} skipped, zig is not installed")
+            continue
+        manifest = package / "Vestra.toml"
+        manifest.write_text(re.sub(r'(?m)^targets = .*$', f'targets = ["{other}"]', manifest.read_text()))
+        binary = str(package / f"out-{other}")
+        built = subprocess.run(
+            [vestrac, "build", "--package", str(package), "--target", other, "-o", binary], capture_output=True, text=True)
+        if built.returncode != 0:
+            return [f"{other} does not build\n{built.stderr}{built.stdout}"]
+        runs = other.endswith("-macos") and subprocess.run(
+            ["arch", "-" + other.split("-")[0], "/usr/bin/true"], capture_output=True).returncode == 0
+        if runs:
+            ran = subprocess.run([binary, *given], capture_output=True, text=True, timeout=20, cwd=package)
+            if ran.returncode != 0 or ran.stdout.splitlines() != lines:
+                return [f"{other} status {ran.returncode}, output {ran.stdout.splitlines()}\n  expected {lines}"]
     # One file without a manifest may import `std` too (SPEC §13.2).
     built = subprocess.run([vestrac, "build", "-o", binary, str(source)], capture_output=True, text=True)
     if built.returncode != 0:
         return [f"does not build as one file\n{built.stderr}{built.stdout}"]
-    ran = subprocess.run([binary, *given], capture_output=True, text=True, timeout=20)
+    ran = subprocess.run([binary, *given], capture_output=True, text=True, timeout=20, cwd=package)
     if ran.returncode != 0 or ran.stdout.splitlines() != lines:
         return [f"as one file, status {ran.returncode}, output {ran.stdout.splitlines()}\n  expected {lines}"]
-    ran = subprocess.run([vestrac, "run", str(source), "--", *given], capture_output=True, text=True, timeout=60)
+    ran = subprocess.run([vestrac, "run", str(source), "--", *given], capture_output=True, text=True, timeout=60, cwd=package)
     if ran.returncode != 0 or ran.stdout.splitlines() != lines:
         return [f"`run`, status {ran.returncode}, output {ran.stdout.splitlines()}\n  expected {lines}"]
     return []

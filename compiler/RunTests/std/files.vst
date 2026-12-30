@@ -1,0 +1,119 @@
+module files
+
+// docs/13-standard-library.md, `std.fs`: written, read back, appended to, and
+// each of the ways of failing that can be brought about.
+// also: x86_64-macos aarch64-linux x86_64-linux
+// stdout: 0 wrong
+
+import std.fs
+
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func line(_ bytes: Span[UInt8]) {
+    // Safety: any value.
+    with Extern {
+        for b in bytes { _ = putchar(b.toWrapping[Int32]()) }
+        _ = putchar(10)
+    }
+}
+
+func same(_ a: Span[UInt8], _ b: Span[UInt8]) -> Bool {
+    if a.count != b.count { return false }
+    for i in 0..<a.count { if a[i] != b[i] { return false } }
+    true
+}
+
+/// 0 for no failure, or the number of the case thrown.
+func opening(_ path: Span[UInt8]) using fs.Files -> Int {
+    do {
+        let _ = try fs.File.open(path)
+        0
+    } catch let e {
+        match e {
+            case .notFound: 1
+            case .badPath: 2
+            case .isDirectory: 3
+            case _: 9
+        }
+    }
+}
+
+func reading(_ path: Span[UInt8]) using fs.Files -> Int {
+    do {
+        let _ = try fs.read(path)
+        0
+    } catch let e {
+        match e { case .isDirectory: 3; case _: 9 }
+    }
+}
+
+func run() using fs.Files throws(fs.Error) -> Int {
+    var wrong = 0
+    let name = b"made.txt".span()
+
+    try fs.write(name, b"one\n".span())
+    let one = try fs.read(name)
+    if !same(one.bytes(), b"one\n".span()) { wrong += 1 }
+
+    var more = try fs.File.append(name)
+    try more.write(b"two\n".span())
+    try more.close()
+    let two = try fs.read(name)
+    if !same(two.bytes(), b"one\ntwo\n".span()) { wrong += 1 }
+
+    // Read a piece at a time, to the end.
+    var file = try fs.File.open(name)
+    var buffer: [3]UInt8 = [0; 3]
+    var total = 0
+    var pieces = 0
+    while true {
+        var into = buffer.mutSpan()
+        let got = try file.read(into: &into)
+        if got == 0 { break }
+        total += got
+        pieces += 1
+    }
+    if total != 8 || pieces < 3 { wrong += 1 }
+    var none = buffer.mutSpan().slice(from: 0, to: 0)!
+    if (try file.read(into: &none)) != 0 { wrong += 1 }
+
+    // `create` empties what is there, and an empty file has no bytes.
+    let emptied = try fs.File.create(name)
+    try emptied.close()
+    let empty = try fs.read(name)
+    if empty.bytes().count != 0 { wrong += 1 }
+
+    // Larger than the first room, and than several doublings of it.
+    var block: [1000]UInt8 = [0; 1000]
+    for i in 0..<1000 { block[i] = (i % 251).toWrapping[UInt8]() }
+    var big = try fs.File.create(name)
+    for _ in 0..<70 { try big.write(block.span()) }
+    try big.close()
+    let all = try fs.read(name)
+    if all.bytes().count != 70_000 { wrong += 1 }
+    for i in 0..<all.bytes().count {
+        if all.bytes()[i] != block[i % 1000] { wrong += 1; break }
+    }
+
+    if opening(name) != 0 { wrong += 1 }
+    if opening(b"not.there".span()) != 1 { wrong += 1 }
+    if opening(b"a\x00b".span()) != 2 { wrong += 1 }
+    let long: [5000]UInt8 = [b'a'; 5000]
+    if opening(long.span()) != 2 { wrong += 1 }
+    // Longer than a name may be, though the path has room for it.
+    if opening(long.span().slice(from: 0, to: 300)!) != 2 { wrong += 1 }
+    // A directory opens, and will not be read.
+    if reading(b".".span()) != 3 { wrong += 1 }
+    wrong
+}
+
+func main() {
+    with fs.Files = fs.Files.system() {
+        do {
+            let wrong = try run()
+            line(if wrong == 0 { b"0 wrong".span() } else { b"some wrong".span() })
+        } catch let e {
+            line(b"threw".span())
+        }
+    }
+}
