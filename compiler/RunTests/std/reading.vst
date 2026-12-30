@@ -1,0 +1,70 @@
+module reading
+
+// Numbers read from text and written padded, and a `FixedText` made and compared.
+// stdout: parsed
+// stdout: text
+// stdout: 007|  42|0x00ff|beef|12345|0x0
+
+import std.fmt
+import std.io
+import std.text
+
+static name: text.FixedText[8] = text.FixedText[8].of(b"ada".span())!
+
+func signed() -> Bool {
+    if (text.signed("42".bytes()) ?? 0) != 42 || (text.signed("-42".bytes()) ?? 0) != -42 { return false }
+    if (text.signed("9223372036854775807".bytes()) ?? 0) != Int.max || text.signed("9223372036854775808".bytes()) != nil { return false }
+    if (text.signed("-9223372036854775808".bytes()) ?? 0) != Int.min || text.signed("-9223372036854775809".bytes()) != nil { return false }
+    if text.signed("".bytes()) != nil || text.signed("-".bytes()) != nil || text.signed("+1".bytes()) != nil { return false }
+    text.signed("--1".bytes()) == nil && text.signed(" 1".bytes()) == nil && text.signed("1 ".bytes()) == nil
+}
+
+func hexadecimal() -> Bool {
+    if (text.hexadecimal("fF".bytes()) ?? 0) != 255 || (text.hexadecimal("0".bytes()) ?? 1) != 0 { return false }
+    if (text.hexadecimal("ffffffffffffffff".bytes()) ?? 0) != UInt.max || text.hexadecimal("10000000000000000".bytes()) != nil { return false }
+    text.hexadecimal("".bytes()) == nil && text.hexadecimal("0x1".bytes()) == nil && text.hexadecimal("g".bytes()) == nil
+}
+
+func held() -> Bool {
+    if !name.equals("ada".bytes()) || name.equals("ad".bytes()) || name.equals("adam".bytes()) { return false }
+    if text.FixedText[2].of("ada".bytes()) != nil { return false }
+    var other = text.FixedText[8].empty()
+    _ = other.append("adam".bytes())
+    if other == name { return false }
+    // What is left past the end after `clear` does not count.
+    other.clear()
+    _ = other.append("ada".bytes())
+    other == name
+}
+
+func line() -> Bool {
+    var out = text.FixedText[64].empty()
+    _ = fmt.decimal(&out, 7, width: 3)
+    _ = out.push(b'|')
+    _ = fmt.decimal(&out, 42, width: 4, pad: b' ')
+    _ = out.push(b'|')
+    _ = fmt.hex(&out, 255, width: 4)
+    _ = out.push(b'|')
+    _ = fmt.hex(&out, 0xbeef, width: 2, prefix: false)
+    _ = out.push(b'|')
+    _ = fmt.decimal(&out, 12345, width: -1)
+    _ = out.push(b'|')
+    _ = fmt.hex(&out, 0)
+    _ = io.write(out.bytes())
+    _ = io.write("\n".bytes())
+
+    // All of it, or none.
+    var small = text.FixedText[4].empty()
+    if fmt.decimal(&small, 1, width: 5) || fmt.decimal(&small, 1, width: Int.max) || fmt.hex(&small, 0xfff) { return false }
+    if small.count() != 0 { return false }
+    fmt.decimal(&small, 1, width: 4) && small.equals("0001".bytes())
+}
+
+func main() -> Int32 {
+    if !signed() || !hexadecimal() { return 1 }
+    io.print("parsed")
+    if !held() { return 2 }
+    io.print("text")
+    if !line() { return 3 }
+    0
+}
