@@ -88,7 +88,13 @@ extension TypeChecker {
             return types.boolType
 
         case .nilCoalesce:
-            let l = checkExpr(lhs, expected: expected.map { types.optional($0) })
+            // A hint, for literals and type arguments: one layer of Optional over
+            // the base, so that it never asks for the left side to be wrapped.
+            let l = checkExpr(lhs, expected: expected.map { hint in
+                var base = hint
+                while case .optional(let held) = types[base] { base = held }
+                return types.optional(base)
+            })
             let inner: TypeID
             if case .optional(let w) = types[l] {
                 inner = w
