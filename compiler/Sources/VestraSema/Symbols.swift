@@ -856,8 +856,15 @@ public final class SymbolTable {
         modules[Int(moduleID.rawValue)].members[name] = sym
     }
 
+    /// How often a `struct` or an `enum` has changed.
+    public private(set) var shapeVersion = 0
+
     public func updateSymbol(_ id: SymbolID, _ transform: (inout SymbolKind) -> Void) {
         transform(&symbols[Int(id.rawValue)])
+        switch symbols[Int(id.rawValue)] {
+        case .struct, .enum: shapeVersion += 1
+        default: break
+        }
     }
 
     public func registerConformance(key: ConformanceKey, info: ConformanceInfo) -> Bool {
