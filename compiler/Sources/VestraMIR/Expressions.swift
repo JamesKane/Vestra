@@ -184,7 +184,9 @@ extension FunctionBuilder {
                 guard let value = floatValue(text, p) else { throw Unlowered(span: node.span, what: "this literal") }
                 return .float(value, type)
             }
-            guard let value = integer(text) else { throw Unlowered(span: node.span, what: "integers of more than 64 bits") }
+            guard let value = integer(text), carried(value, type, negated: false) else {
+                throw Unlowered(span: node.span, what: "integers of more than 64 bits")
+            }
             return .int(value, type)
         case .byteCharLiteral(let text):
             guard let byte = literalBytes(of: text, quote: "'").first else { throw Unlowered(span: node.span, what: "this literal") }
@@ -201,6 +203,9 @@ extension FunctionBuilder {
         case .byteStringLiteral(let text):
             return .string(literalBytes(of: text, quote: "\""), type)
         case .unary(.negate, let inner):
+            // -2^63 is carried, though the 2^63 inside it is not.
+            if case .intLiteral(let text) = ast.arena[inner].kind, types.isInteger(type),
+               let v = integer(text), carried(v, type, negated: true) { return .int(0 &- v, type) }
             switch try constant(inner) {
             case .int(let v, _)? where types.isInteger(type): return .int(0 &- v, type)
             case .float(let v, _)?: return .float(-v, type)
@@ -219,6 +224,14 @@ extension FunctionBuilder {
             return kind == .float32 ? Double(Float(whole)) : Double(whole)
         }
         return kind == .float32 ? Float(digits).map(Double.init) : Double(digits)
+    }
+
+    /// Whether a literal's value, negated or not, is what a constant operand of
+    /// `type` stands for. It holds 64 bits and a signed type extends its sign, so
+    /// an `Int128` has no more than the range of an `Int64` here.
+    func carried(_ magnitude: UInt64, _ type: TypeID, negated: Bool) -> Bool {
+        if primitive(type) != .int128 { return true }
+        return magnitude <= UInt64(Int64.max) + (negated ? 1 : 0)
     }
 
     private func integer(_ text: String) -> UInt64? {

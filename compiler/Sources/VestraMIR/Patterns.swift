@@ -119,7 +119,9 @@ extension FunctionBuilder {
             for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] where digits.hasPrefix(prefix) {
                 value = UInt64(digits.dropFirst(2), radix: radix)
             }
-            guard let found = value ?? UInt64(digits) else { throw Unlowered(span: span, what: "this literal") }
+            guard let found = value ?? UInt64(digits), carried(found, type, negated: isNegative) else {
+                throw Unlowered(span: span, what: "integers of more than 64 bits")
+            }
             equals(.int(isNegative ? 0 &- found : found, type), &self)
         case .boolLiteral(let value):
             equals(.bool(value), &self)

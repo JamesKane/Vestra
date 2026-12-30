@@ -90,7 +90,10 @@ extension FunctionBuilder {
     ) throws {
         let constant: Constant?
         switch value {
-        case .int(let v) where types.isInteger(type) && (v.hi == 0 || v.hi == UInt64.max): constant = .int(v.lo, type)
+        // A constant operand holds 64 bits, extended by the type's sign: one of
+        // 128 bits that is not that is copied from read-only data.
+        case .int(let v) where types.isInteger(type) && v.hi == (v.isSigned && Int64(bitPattern: v.lo) < 0 ? UInt64.max : 0):
+            constant = .int(v.lo, type)
         case .bool(let v) where type == types.boolType: constant = .bool(v)
         case .float32(let v) where primitive(type) == .float32: constant = .float(Double(Float(bitPattern: v)), type)
         case .float64(let v) where primitive(type) == .float64: constant = .float(Double(bitPattern: v), type)
