@@ -1,0 +1,15 @@
+// error: `m` was changed while it was viewed
+module mapviews
+
+import std.heap
+import std.map
+
+func held() {
+    var m = map.Map[Int, Int, heap.Heap].make(heap.Heap.make(), seed: 0)
+    m.set(1, 2)
+    let seen = m.values()
+    m.set(3, 4)
+    _ = seen.count
+}
+
+func main() {}
