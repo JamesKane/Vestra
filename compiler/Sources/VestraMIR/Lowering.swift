@@ -59,6 +59,9 @@ public final class MIRLowering {
     /// The signature of a closure literal written as an argument.
     var literalSignatures: [LiteralKey: TypeID] = [:]
     lazy var evaluator = ComptimeEvaluator(program: program, diagnostics: diagnostics)
+    /// For what is worked out early only where it can be: what it cannot do is
+    /// done at run time instead, and nothing is said of it.
+    lazy var trialEvaluator = ComptimeEvaluator(program: program, diagnostics: DiagnosticEngine())
     public private(set) var origins: [InstanceID: Origin] = [:]
     public private(set) var arguments: [InstanceID: [SymbolID: TypeArg]] = [:]
     private var instances: [InstanceKey: InstanceID] = [:]
