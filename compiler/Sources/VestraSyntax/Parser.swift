@@ -9,6 +9,8 @@ public struct Parser {
     private var arena = ASTArena()
     private var index: Int = 0
     private var insideDelims: Int = 0
+    /// Parsing the argument of `@visibility`.
+    private var namingVisibility = false
     private var allowClosureLiteral: Bool = true
     private var errorSetStart: Int = 0
     /// The `// Safety:` comment above the current statement, for a `with` inside it.
@@ -272,7 +274,9 @@ public struct Parser {
         if allowParenArgs && current.kind == .lParen && !current.hasLeadingNewline {
             advance()
             insideDelims += 1
+            namingVisibility = name == "visibility"
             args = parseCallArgList(closing: .rParen)
+            namingVisibility = false
             insideDelims -= 1
             endSpan = expect(.rParen, "expected `)` after attribute arguments").span
         }
@@ -2027,6 +2031,11 @@ public struct Parser {
 
         case .dot:
             advance()
+            // `.default` is what `@visibility` takes, though `default` is a keyword.
+            if namingVisibility && text(of: current) == "default" {
+                let word = advance()
+                return arena.addExpr(ExprNode(kind: .implicitMember("default"), span: start.merged(with: word.span)))
+            }
             let (name, nameSpan) = expectIdent("expected member name after leading `.`")
             return arena.addExpr(ExprNode(kind: .implicitMember(name), span: start.merged(with: nameSpan)))
 
