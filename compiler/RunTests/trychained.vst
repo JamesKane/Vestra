@@ -1,0 +1,15 @@
+module trychained
+
+// SPEC §9: `try` does not apply through `?.`, which gives an Optional.
+// error: `try` applies to a `Result`
+
+struct Bad { let code: Int }
+
+struct C {
+    var n: Int
+    func f() throws(Bad) -> Int { self.n }
+}
+
+func go(_ c: C?) throws(Bad) -> Int? { try c?.f() }
+
+func main() -> Int32 { 0 }

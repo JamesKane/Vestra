@@ -217,13 +217,13 @@ comptime func twice() -> Int {
     t * 100 + ((pick(1) ?? 7) ?? 3) * 10 + ((pick(0) ?? 7) ?? 3)
 }
 
-// A field that is an Optional gives an Optional of an Optional through `?.`.
+// A field that is an Optional is not wrapped again through `?.`.
 struct Box { var v: Int? }
 comptime func fields() -> Int {
     let held: Box? = Box(v: nil)
     let none: Box? = nil
     let t = held?.v
-    let through = (held?.v ?? 7) ?? 3
+    let through = held?.v ?? 7
     kind(held?.v) * 1000 + kind(none?.v) * 100 + (if t == nil { 1 } else { 0 }) * 10 + through
 }
 
@@ -282,7 +282,7 @@ func checkNested() -> Int {
     var wrong = 0
     if C12 != 1252212 || nested() != C12 { wrong += 1 }
     if C13 != 237 || twice() != C13 { wrong += 1 }
-    if C14 != 2103 || fields() != C14 { wrong += 1 }
+    if C14 != 2217 || fields() != C14 { wrong += 1 }
     wrong
 }
 

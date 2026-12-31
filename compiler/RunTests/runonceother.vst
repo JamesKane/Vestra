@@ -1,0 +1,46 @@
+module runonceother
+
+// SPEC §7.4: what a closure that runs once does not move it borrows, which this
+// compiler does not yet do for part of a variable it takes another part of. It
+// read what `once` was given `inout`, and destroyed it twice.
+// error: this compiler does not yet handle a closure that runs once, moves part of `v` and uses more of it
+
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func say(_ n: Int) {
+    // Safety: any value.
+    with Extern {
+        _ = putchar(48 &+ n.toWrapping[Int32]())
+        _ = putchar(10)
+    }
+}
+
+struct D {
+    var n: Int
+    deinit { say(self.n) }
+}
+
+struct W {
+    var d: D
+    var k: D
+}
+
+func eat(_ d: sink D) {}
+
+func once(_ x: inout D, _ f: sink nonescaping linear () -> Unit) {
+    x = D(n: 7)
+    f()
+}
+
+func go(_ w: sink W) {
+    var v = w
+    once(&v.k, {
+        eat(v.d)
+        say(v.k.n)
+    })
+}
+
+func main() -> Int32 {
+    go(W(d: D(n: 1), k: D(n: 2)))
+    0
+}

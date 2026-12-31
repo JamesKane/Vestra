@@ -1229,7 +1229,10 @@ extension TypeChecker {
                 noteFieldChain(exprID, of: baseExpr, .field(name: name, index: index), type: memberTy)
             }
         }
-        return isOptionalChain ? types.optional(memberTy) : memberTy
+        // A member that is an Optional already is not wrapped again (§9).
+        guard isOptionalChain else { return memberTy }
+        if case .optional = types[memberTy] { return memberTy }
+        return types.optional(memberTy)
     }
 
     /// What `-` or `~` asks of its operand where its result is `wanted`. The

@@ -2986,10 +2986,37 @@ private final class FnLowerCtx {
 
         // A `nonescaping linear` closure runs once: what its body moves out of is
         // moved into it, and the rest it borrows (§7.4).
+        // Read before the moved captures become locals, which it no longer sees.
+        let named = isOnce ? captureLog(closureFn) : []
         let moved = isOnce ? ownMovedCaptures(closureFn) : []
         if isOnce, var captures = builder.program.lowering.closureCaptures[fileID]?[exprID] {
             for index in captures.indices {
-                captures[index].isMoved = moved.contains { $0.name == captures[index].name }
+                let name = captures[index].name
+                let places = moved.filter { $0.name == name }.map(\.projections)
+                captures[index].isMoved = !places.isEmpty
+                captures[index].movedParts = []
+                guard !places.isEmpty, !places.contains([]) else { continue }
+                // The rest of the variable is not the closure's, and this
+                // compiler does not yet borrow it into one that moves a part.
+                let other = named.contains { access in
+                    access.name == name && !places.contains { access.projections.starts(with: $0) }
+                }
+                if other {
+                    builder.diagnostics.error(
+                        .unimplemented,
+                        "this compiler does not yet handle a closure that runs once, moves part of `\(name)` and uses more of it: move those parts into locals first (§7.4)",
+                        at: span)
+                }
+                captures[index].movedParts = places.compactMap { path in
+                    let steps: [CaptureStep] = path.compactMap {
+                        switch $0 {
+                        case .field(let name, let index): return .field(name: name, index: index)
+                        case .constIndex(let index): return .element(index)
+                        case .dynIndex, .deref: return nil
+                        }
+                    }
+                    return steps.count == path.count ? steps : nil
+                }
             }
             builder.program.lowering.closureCaptures[fileID]?[exprID] = captures
         }

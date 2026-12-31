@@ -120,6 +120,9 @@ public struct Capture: Sendable, Equatable {
     /// Whether the body moves out of it. The checker sees only some moves; for
     /// a closure that runs once, the VIL builder, which sees them all, writes this.
     public var isMoved: Bool
+    /// The parts moved, where a closure that runs once moves less than the whole.
+    /// The VIL builder writes this.
+    public var movedParts: [[CaptureStep]] = []
 }
 
 public struct LoweringTables: Sendable {

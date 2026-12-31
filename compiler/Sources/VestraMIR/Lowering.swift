@@ -62,7 +62,8 @@ public final class MIRLowering {
     /// closure around it holds no more, with their types.
     /// Whether a borrowing closure was given the receiver where it was written.
     var receiverPassed: [LiteralKey: Bool] = [:]
-    var closureParts: [LiteralKey: [BindingID: [(path: [CaptureStep], type: TypeID)]]] = [:]
+    /// `moved` is for a part that a closure which runs once owns.
+    var closureParts: [LiteralKey: [BindingID: [(path: [CaptureStep], type: TypeID, moved: Bool)]]] = [:]
     lazy var evaluator = ComptimeEvaluator(program: program, diagnostics: diagnostics)
     /// For what is worked out early only where it can be: what it cannot do is
     /// done at run time instead, and nothing is said of it.

@@ -21,7 +21,7 @@ This roadmap sequences `vestrac` into **8 incremental phases**. A core goal is t
 | **`@interrupt` entered by the hardware** | On `riscv64` only; refused elsewhere, as §12.3 allows. |
 | **Floats at compile time** | Computed with the host's arithmetic, not in software as §10 asks. |
 | **Enum raw values** | 128-bit raw types take only values from 0 to 2^63 - 1. |
-| **Language not yet supported**, reported as such | At compile time: values with a `deinit` (none runs there). When the program runs: a closure value that captures a suspending function value, and a repeat literal of more than 1024 values that are not copied where the value may leave early, as by `try`. `try` of a throwing call through `?.` (`try a?.f()`) is refused by the type checker, and whether it should be is not specified. |
+| **Language not yet supported**, reported as such | When the program runs: a closure that runs once, moves part of a variable and uses more of it (§7.4 says the rest is borrowed), and a repeat literal of more than 1024 values that are not copied where the value may leave early, as by `try`. |
 | **Dynamic linking** (§13.1, §13.3–§13.5) | Specified, not started. **It waits for the owner's go-ahead.** |
 
 ### Before a release candidate

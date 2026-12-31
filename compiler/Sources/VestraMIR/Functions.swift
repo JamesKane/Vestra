@@ -220,11 +220,32 @@ extension FunctionBuilder {
         return nil
     }
 
+    /// The place of a part of a variable that is in scope.
+    private mutating func partPlace(_ root: BindingID, _ path: [CaptureStep], _ name: String, _ span: SourceSpan) throws -> MIRPlace {
+        guard let binding = names[root] ?? (root == .receiver ? receiver : nil) else {
+            throw Unlowered(span: span, what: "capturing part of `\(name)`")
+        }
+        var place = bindingPlace(binding)
+        for step in path {
+            switch step {
+            case .field(_, let index):
+                if case .tuple = types[properties.type(of: place, in: f)] { place = place.appending(.tupleElement(index)) }
+                else { place = place.appending(.field(index)) }
+            case .element(let index):
+                let word = types.intern(.primitive(.uint64))
+                let at = scratch(word, span)
+                emit(.assign(.local(at), .use(.constant(.int(UInt64(index), word)))), span)
+                place = place.appending(.index(at))
+            }
+        }
+        return place
+    }
+
     /// Where `expr` is, if it names a part of a variable that a closure holds.
     mutating func capturedPlace(_ expr: ExprID) -> MIRPlace? {
         guard let (root, path) = staticPath(expr), let held = capturedParts[root] else { return nil }
         for one in held where path.starts(with: one.path) {
-            var place = MIRPlace(.pointee(one.binding.local))
+            var place = bindingPlace(one.binding)
             for step in path.dropFirst(one.path.count) {
                 switch step {
                 case .field(_, let index):
@@ -255,7 +276,7 @@ extension FunctionBuilder {
         } else if root == .receiver, let receiver {
             place = bindingPlace(receiver)
         } else if let held = capturedParts[root]?.first(where: { capture.path.starts(with: $0.path) }) {
-            place = MIRPlace(.pointee(held.binding.local))
+            place = bindingPlace(held.binding)
             path = path.dropFirst(held.path.count)
         } else {
             throw Unlowered(span: span, what: "capturing `\(capture.name)`")
@@ -353,10 +374,13 @@ extension FunctionBuilder {
                         captured.append(source)
                     }
                 case .part(let root, let path):
-                    guard let held = capturedParts[root]?.first(where: { $0.path == path }) else {
+                    if item.isMoved {
+                        source = try partPlace(root, path, "a capture", span)
+                    } else if let held = capturedParts[root]?.first(where: { $0.path == path }) {
+                        source = bindingPlace(held.binding)
+                    } else {
                         throw Unlowered(span: span, what: "this capture")
                     }
-                    source = bindingPlace(held.binding)
                 case .capability(let capability):
                     guard let binding = capabilities[capability] else { throw Unlowered(span: span, what: "this capability") }
                     source = bindingPlace(binding)
@@ -389,13 +413,14 @@ extension FunctionBuilder {
     }
 
     /// The same list is read where the closure is written and in its body.
-    func closureEnvironment(_ expr: ExprID, _ span: SourceSpan) throws -> Environment {
+    mutating func closureEnvironment(_ expr: ExprID, _ span: SourceSpan) throws -> Environment {
         var out = Environment()
         let signature = lowering.closureSignature(file, expr, arguments)
         let once = isLinearSignature(signature)
         let captures = program.lowering.closureCaptures[file]?[expr] ?? []
         // A closure that runs once may own `self`, as it may any variable (§7.4).
         let movesSelf = once && captures.contains { $0.root == .receiver && $0.isMoved }
+        let key = MIRLowering.LiteralKey(file: file, expr: expr, arguments: arguments)
         let lendsSelf = receiver != nil && !movesSelf
         lowering.receiverPassed[MIRLowering.LiteralKey(file: file, expr: expr, arguments: arguments)] = lendsSelf
         if lendsSelf {
@@ -403,15 +428,22 @@ extension FunctionBuilder {
         }
         for capture in captures {
             if capture.root == .receiver && lendsSelf { continue }
-            if once && capture.isMoved {
+            if once && !capture.movedParts.isEmpty {
+                var parts: [(path: [CaptureStep], type: TypeID, moved: Bool)] = []
+                for path in capture.movedParts {
+                    let type = properties.type(of: try partPlace(capture.root, path, capture.name, span), in: f)
+                    out.items.append(.init(kind: .part(capture.root, path), isMoved: true, type: type))
+                    parts.append((path, type, true))
+                }
+                lowering.closureParts[key, default: [:]][capture.root] = parts
+            } else if once && capture.isMoved {
                 out.items.append(.init(kind: .variable(capture.root), isMoved: true, type: concrete(capture.type)))
             } else if names[capture.root] == nil, let held = capturedParts[capture.root] {
                 for one in held {
                     out.items.append(.init(kind: .part(capture.root, one.path), isMoved: false, type: pointerType))
                 }
-                let key = MIRLowering.LiteralKey(file: file, expr: expr, arguments: arguments)
                 lowering.closureParts[key, default: [:]][capture.root] = held.map {
-                    ($0.path, properties.type(of: bindingPlace($0.binding), in: f))
+                    ($0.path, properties.type(of: bindingPlace($0.binding), in: f), false)
                 }
             } else {
                 out.items.append(.init(kind: .variable(capture.root), isMoved: false, type: pointerType))
@@ -503,7 +535,7 @@ extension FunctionBuilder {
         // The borrowed addresses are in the frame that wrote the closure.
         var items: [(Environment.Item.Kind, Bool, TypeID)] = []
         let parts = lowering.closureParts[MIRLowering.LiteralKey(file: file, expr: expr, arguments: arguments)] ?? [:]
-        var partTypes: [TypeID] = []
+        var partTypes: [(type: TypeID, moved: Bool)] = []
         // As the writer had it, which may hold no `self` though its method does.
         let passed = lowering.receiverPassed[MIRLowering.LiteralKey(file: file, expr: expr, arguments: arguments)]
             ?? outer.hasReceiver
@@ -512,8 +544,8 @@ extension FunctionBuilder {
         for capture in captures where !(capture.root == .receiver && passed) {
             if let held = parts[capture.root] {
                 for one in held {
-                    items.append((.part(capture.root, one.path), false, pointerType))
-                    partTypes.append(one.type)
+                    items.append((.part(capture.root, one.path), one.moved, one.moved ? one.type : pointerType))
+                    partTypes.append((one.type, one.moved))
                 }
                 continue
             }
@@ -549,8 +581,16 @@ extension FunctionBuilder {
                     f.capturedNeeds.append(names[root]!.local)
                 }
             case .part(let root, let path):
-                let type = partTypes.removeFirst()
-                capturedParts[root, default: []].append((path, address(type, .reinterpret(.copy(part), type))))
+                let (type, moved) = partTypes.removeFirst()
+                if moved {
+                    let name = captures.first { $0.root == root }?.name ?? "part"
+                    let local = newLocal(.value(type), .binding(name), span)
+                    emit(.assign(.local(local), .use(.move(part))), span)
+                    declare(local)
+                    capturedParts[root, default: []].append((path, Binding(local: local, isAddress: false)))
+                } else {
+                    capturedParts[root, default: []].append((path, address(type, .reinterpret(.copy(part), type))))
+                }
             case .capability(let capability):
                 capabilities[capability] = address(lowering.capabilityValueType(capability), .reinterpret(.copy(part), lowering.capabilityValueType(capability)))
             }
