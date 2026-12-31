@@ -174,6 +174,15 @@ extension FunctionBuilder {
             emit(.assign(target, .aggregate(wanted, case: 1, [value])), span)
             terminate(.goto(after))
             current = bad
+            // A `linear` `Result` is not destroyed with its temporary. It ends
+            // here, and an error that has something to destroy goes on its own.
+            if properties.isLinear(whole) {
+                emit(.dissolve(.local(result)), span)
+                if properties.needsDrop(parts.error) {
+                    let taken = temporary(parts.error, span)
+                    emit(.assign(.local(taken), .use(consumption(error))), span)
+                }
+            }
             emit(.assign(target, .aggregate(wanted, case: 0, [])), span)
             go(to: after)
         }
