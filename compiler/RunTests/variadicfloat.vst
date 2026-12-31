@@ -1,0 +1,9 @@
+// stdout: 2.5
+// A float literal given as a variable argument is a `Float64` (§4.1, §12.3).
+module variadicfloat
+@extern("C") func printf(_ f: Ptr[UInt8], ...) -> Int32
+static FORMAT: [7]UInt8 = [37, 46, 49, 102, 10, 0, 0]
+func main() {
+    // Safety: the format takes one double and ends in zero.
+    with Extern, RawMemory { _ = printf(addr(FORMAT[0]), 2.5) }
+}

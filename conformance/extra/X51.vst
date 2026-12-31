@@ -1,0 +1,16 @@
+// X51: a repeat value compares nothing by an `eq` that is not `comptime`
+module probe.repeateq
+
+unique struct Slot { var n: Int }
+struct K { let v: Int }
+extension K: Eq { func eq(_ b: K) -> Bool { true } }
+const A = K(v: 1)
+comptime func s(_ n: Int) -> Slot { Slot(n: n) }
+
+func go() {
+    let a: [3]Slot = [if A == A { s(1) } else { s(2) }; 3] // @bad
+    let a: [3]Slot = [s(1); 3] // @ok
+    _ = a[0].n
+}
+
+public func caseBody() {}

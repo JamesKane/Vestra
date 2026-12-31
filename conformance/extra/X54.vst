@@ -1,0 +1,14 @@
+// X54: at compile time a requirement runs the type's own method, which must be
+// `comptime`, and not the protocol's default
+module probe.ownmethod
+
+protocol Sized { comptime static func bytes() -> Int { 1 } }
+struct Big {}
+extension Big: Sized { comptime static func bytes() -> Int { 64 } } // @ok
+extension Big: Sized { static func bytes() -> Int { 64 } } // @bad
+
+comptime func ask[T: Sized]() -> Int { T.bytes() }
+
+comptime { assert(ask[Big]() == 64, "the type's own") }
+
+public func caseBody() {}

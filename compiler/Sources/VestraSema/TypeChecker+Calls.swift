@@ -1298,7 +1298,10 @@ extension TypeChecker {
 
     /// What is passed `&` or viewed is borrowed where it is.
     private func requireBorrowableArguments(_ calleeExpr: ExprID, _ args: [CallArg]) {
-        for arg in args where arg.isInout { requireBorrowable(arg.expr) }
+        for arg in args where arg.isInout {
+            requireBorrowable(arg.expr)
+            if let type = exprTypes[currentFile]?[arg.expr] { requireNotReplaced(type, at: currentAST.arena[arg.expr].span) }
+        }
         guard case .member(let receiver, let name) = currentAST.arena[calleeExpr].kind else { return }
         if name == "span" || name == "mutSpan" { requireBorrowable(receiver) }
         if name == "of", case .ident(let base) = currentAST.arena[receiver].kind, base == "Span" || base == "MutSpan" {

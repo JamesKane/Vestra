@@ -59,6 +59,8 @@ public final class ComptimeEvaluator {
     /// Each call nests the interpreter, so how deep calls go is bounded before
     /// the compiler's own stack is.
     public var maxCallDepth = 2000
+    /// How many elements one array may have at compile time.
+    static let maxElements = 1 << 24
     private var callDepth = 0
     private var constCache: [SymbolID: ComptimeValue] = [:]
     private var constEvaluating: Set<SymbolID> = []
@@ -476,7 +478,9 @@ public final class ComptimeEvaluator {
             let frame = EvalFrame(
                 fileID: file, ast: ast, moduleID: moduleID, typeSubst: typeSubst, selfType: nil, instantiationLabel: nil)
             do {
-                guard case .bool(false) = try evalExpr(predicate, frame: frame, expectedType: program.types.boolType),
+                let holds = try evalExpr(predicate, frame: frame, expectedType: program.types.boolType)
+                try checkDestroyed(holds, at: ast.arena[predicate].span)
+                guard case .bool(false) = holds,
                       !diagnostics.diagnostics.contains(where: { $0.primarySpan == span }) else { continue }
                 diagnostics.error(.typeMismatch, "these arguments do not satisfy the `where` clause (§7.2)", at: span)
             } catch EvalSignal.fail(let tag, let message, let inner) {
@@ -539,7 +543,10 @@ public final class ComptimeEvaluator {
             selfType: selfType ?? enclosingSelf(at: ast.arena[expr].span, typeSubst: typeSubst))
         func reported(_ head: ExprID, _ expected: TypeID?) -> ComptimeValue? {
             do {
-                return try evalExpr(head, frame: frame, expectedType: expected)
+                let value = try evalExpr(head, frame: frame, expectedType: expected)
+                // Only which branch is taken is kept, so nothing made here is.
+                try checkDestroyed(.unit, at: ast.arena[head].span)
+                return value
             } catch EvalSignal.fail(let tag, let message, let span) {
                 diagnostics.error(tag, message, at: span)
             } catch {
@@ -595,6 +602,7 @@ public final class ComptimeEvaluator {
         startSteps(in: fileID)
         let frame = EvalFrame(fileID: fileID, ast: ast, moduleID: module)
         guard case .int(let value)? = try? evalExpr(expr, frame: frame, expectedType: nil),
+              (try? checkDestroyed(.int(value), at: ast.arena[expr].span)) != nil,
               value.hi == (value.isNegative ? UInt64.max : 0) else { return nil }
         return Int64(bitPattern: value.lo)
     }
@@ -1326,6 +1334,19 @@ public final class ComptimeEvaluator {
             let cVal = try evalExpr(countExpr, frame: frame, expectedType: program.types.intType)
             guard case .int(let ti) = cVal, let n = ti.asInt, n >= 0 else {
                 throw EvalSignal.fail(tag: .comptimeAssert, message: "array repeat count must be a non-negative integer", span: node.span)
+            }
+            // Every element is held while the evaluation runs, so how many
+            // there may be is bounded before any room is asked for.
+            func elements(_ value: ComptimeValue) -> Int {
+                guard case .array(_, let held) = value else { return 1 }
+                return held.first.map { max(held.count * elements($0), 1) } ?? 1
+            }
+            let (total, overflow) = n.multipliedReportingOverflow(by: elements(v))
+            guard !overflow, total <= Self.maxElements else {
+                throw EvalSignal.fail(
+                    tag: .comptimeAssert,
+                    message: "an array of more than \(Self.maxElements) elements cannot be evaluated at compile time (§10)",
+                    span: node.span)
             }
             let finalElemTy = elemExpected ?? program.types.errorType
             deinitMade += perValue * max(n - 1, 0)
@@ -2229,9 +2250,13 @@ public final class ComptimeEvaluator {
                         tag: .unimplemented, message: "this compiler does not run `\(f.name)` at compile time", span: span)
                 }
             }
+            // A requirement of any other: what the type itself has for it, and
+            // the protocol's default only where the type has nothing (§10).
+            let written = try writtenWitness(of: fnSym, calleeExpr: calleeExpr, frame: frame, span: span)
             return try invokeComptimeFunc(
-                calleeExpr: calleeExpr, fnSym: fnSym, explicitTypeArgs: explicitArgs, receiverExpr: receiverExpr,
-                args: args, callerFrame: frame, span: span)
+                calleeExpr: calleeExpr, fnSym: written?.method ?? fnSym, requirement: written == nil ? nil : fnSym,
+                ownerSubstitution: written?.substitution ?? [:], explicitTypeArgs: explicitArgs,
+                receiverExpr: receiverExpr, args: args, callerFrame: frame, span: span)
         }
 
         throw EvalSignal.fail(tag: .comptimeAssert, message: "unsupported call in `comptime` evaluation", span: span)
@@ -2319,6 +2344,58 @@ public final class ComptimeEvaluator {
             ? TargetInt.minValue(kind: a.kind, pointerBits: bits) : TargetInt.maxValue(kind: a.kind, pointerBits: bits))
     }
 
+    /// Where `symbol` is a requirement and the type it is called on has a
+    /// method of its own for it, that method and what its owner's parameters
+    /// are. `nil` where the protocol's default is what stands.
+    private func writtenWitness(
+        of symbol: SymbolID, calleeExpr: ExprID, frame: EvalFrame, span: SourceSpan
+    ) throws -> (method: SymbolID, substitution: [SymbolID: TypeArg])? {
+        guard case .func(let requirement) = program.symbols[symbol], let proto = requirement.ownerType,
+              case .protocol = program.symbols[proto] else { return nil }
+        var callee = calleeExpr
+        if case .bracketApply(let inner, _) = frame.ast.arena[callee].kind { callee = inner }
+        var type: TypeID? = nil
+        if case .member(let base, _) = calleeKind(callee, frame), let written = staticType(of: base, frame: frame) {
+            if case .metatype(let inner) = program.types[written] { type = substitute(inner, frame: frame) }
+            else { type = written }
+        }
+        // `Self` in a requirement or a default is the type that was asked about.
+        if let found = type, case .nominal(proto, _) = program.types[found] { type = frame.selfType }
+        if type == nil { type = frame.selfType }
+        guard let type else { throw unsupported("this requirement's receiver", at: span) }
+
+        var owner: SymbolID? = nil
+        var typeArguments: [TypeArg] = []
+        var candidate: SymbolID? = nil
+        let target: ConformanceTarget
+        switch program.types[type] {
+        case .nominal(let sym, let args):
+            (owner, typeArguments, target) = (sym, args, .nominal(sym))
+            switch program.symbols[sym] {
+            case .struct(let s): candidate = requirement.isStatic ? s.staticMethods[requirement.name] : s.methods[requirement.name]
+            case .enum(let e): candidate = requirement.isStatic ? e.staticMethods[requirement.name] : e.methods[requirement.name]
+            default: break
+            }
+        case .primitive(let p):
+            target = .primitive(p)
+            candidate = program.symbols.primitiveMethods[p]?[requirement.name]
+        default:
+            throw unsupported("this requirement's receiver", at: span)
+        }
+        if candidate == nil {
+            candidate = program.symbols.conformances[ConformanceKey(target: target, protocolSym: proto)]?.methods[requirement.name]
+        }
+        guard let candidate, candidate != symbol, case .func(let chosen) = program.symbols[candidate],
+              chosen.ownerType != proto else { return nil }
+        var params: [GenericParamInfo] = []
+        switch owner.map({ program.symbols[$0] }) {
+        case .struct(let s): params = s.genericParams
+        case .enum(let e): params = e.genericParams
+        default: break
+        }
+        return (candidate, program.rules.buildSubstitution(params: params, args: typeArguments))
+    }
+
     /// The function a callee names, and the expression its receiver is.
     private func resolveComptimeFuncCall(
         calleeExpr: ExprID,
@@ -2363,6 +2440,8 @@ public final class ComptimeEvaluator {
     private func invokeComptimeFunc(
         calleeExpr: ExprID,
         fnSym: SymbolID,
+        requirement: SymbolID?,
+        ownerSubstitution: [SymbolID: TypeArg],
         explicitTypeArgs: [TypeArg],
         receiverExpr: ExprID?,
         args: [CallArg],
@@ -2419,6 +2498,13 @@ public final class ComptimeEvaluator {
             let found = program.rules.substitute(argument: argument, with: callerFrame.typeSubst)
             if program.rules.isFixed(found) { calleeSubst[symbol] = found }
         }
+        // A method's own parameters are the requirement's, in order.
+        if let requirement, case .func(let asked) = program.symbols[requirement] {
+            for (mine, theirs) in zip(fSym.genericParams, asked.genericParams) {
+                if let found = calleeSubst[theirs.symbol] { calleeSubst[mine.symbol] = found }
+            }
+        }
+        calleeSubst.merge(ownerSubstitution) { _, owners in owners }
 
         // What `Self` stands for in the callee: the type it is called on.
         var owner: TypeID? = nil
@@ -3410,8 +3496,7 @@ public final class ComptimeEvaluator {
                             }
                             return .const(.unevaluated("const"))
                         case .assocBinding(_, let t): return .type(resolveTypeExpr(t, frame: frame))
-                        case .errorSet(let members):
-                            return .type(program.types.errorSet(members.map { resolveTypeExpr($0, frame: frame) }) ?? program.types.neverType)
+                        case .errorSet(let members): return .errors(resolveErrorMembers(members, frame: frame))
                         case .row, .assocRow, .assocSet: return .type(program.types.errorType)
                         }
                     }
@@ -3429,7 +3514,8 @@ public final class ComptimeEvaluator {
                         }
                         return .const(.unevaluated("const"))
                     case .assocBinding(_, let t): return .type(resolveTypeExpr(t, frame: frame))
-                    case .row, .errorSet, .assocRow, .assocSet: return .type(program.types.errorType)
+                    case .errorSet(let members): return .errors(resolveErrorMembers(members, frame: frame))
+                    case .row, .assocRow, .assocSet: return .type(program.types.errorType)
                     }
                 }
                 return program.types.intern(.nominal(sym, resolvedArgs))
@@ -3446,10 +3532,25 @@ public final class ComptimeEvaluator {
             }
             return program.types.array(element: elem, count: .unevaluated("count"))
         case .errorSet(let members):
-            return program.types.errorSet(members.map { resolveTypeExpr($0, frame: frame) }) ?? program.types.neverType
+            return program.types.errorSet(resolveErrorMembers(members, frame: frame)) ?? program.types.neverType
         default:
             return program.types.errorType
         }
+    }
+
+    /// The members of a written error set, with a `throws E` parameter replaced
+    /// by the set that stands for it.
+    private func resolveErrorMembers(_ members: [TypeExprID], frame: EvalFrame) -> [TypeID] {
+        let resolved = members.flatMap { member -> [TypeID] in
+            if case .named(let path, _) = frame.ast.arena[member].kind, path.parts.count == 1 {
+                for (symbol, argument) in frame.typeSubst {
+                    if case .errors(let set) = argument, case .genericTypeParam(let name, _) = program.symbols[symbol],
+                       name == path.parts[0] { return set }
+                }
+            }
+            return [resolveTypeExpr(member, frame: frame)]
+        }
+        return program.types.errorMembers(program.types.errorSet(resolved))
     }
 
     private func resolveBracketArgAsType(_ arg: BracketArg, frame: EvalFrame) -> TypeID {
@@ -3467,7 +3568,9 @@ public final class ComptimeEvaluator {
             return .type(resolveTypeExpr(t, frame: frame))
         case .assocBinding(_, let t):
             return .type(resolveTypeExpr(t, frame: frame))
-        case .row, .errorSet, .assocRow, .assocSet:
+        case .errorSet(let members):
+            return .errors(resolveErrorMembers(members, frame: frame))
+        case .row, .assocRow, .assocSet:
             return .type(program.types.errorType)
         case .arg(let a):
             if let val = try? evalExpr(a.expr, frame: frame, expectedType: nil) {

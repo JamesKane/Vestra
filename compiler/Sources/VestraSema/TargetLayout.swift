@@ -136,15 +136,17 @@ public final class TargetLayout {
                         )
                     }
                     if case .nominal(let inner, _) = types[f.type], case .enum(let e) = symbols[inner], e.rawType != nil {
-                        // Every value of the field must be a case (§6.3).
+                        // The cases are the values of the field and no others: one that did
+                        // not fit could not be stored (§6.3).
                         let values = Set(e.cases.compactMap { c -> Int64? in
                             if case .int(let n) = c.rawValue, c.payloads.isEmpty { return n }
                             return nil
                         })
-                        if !(bits > 0 && bits <= 16 && (0..<(1 << bits)).allSatisfy { values.contains(Int64($0)) }) {
+                        if !(bits > 0 && bits <= 16 && e.cases.count == 1 << bits
+                            && (0..<(1 << bits)).allSatisfy { values.contains(Int64($0)) }) {
                             diagnostics.error(
                                 .typeMismatch,
-                                "`@bits(\(bits))` on field `\(f.name)` needs an enum with a case for every value of \(bits) bits (§6.3)",
+                                "`@bits(\(bits))` on field `\(f.name)` needs an enum whose cases are exactly the values of \(bits) bits, `0..<\(bits <= 16 && bits > 0 ? 1 << bits : 0)` (§6.3)",
                                 at: f.span
                             )
                         }

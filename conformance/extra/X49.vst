@@ -1,0 +1,44 @@
+// X49: a thread-bound temporary, associated value or `some` result is held
+// across a suspending call
+module probe.threadboundheld
+
+@threadbound struct G { let n: Int }
+struct D { let g: G
+    deinit {} }
+struct Two { let a: G
+    let b: Int }
+protocol P {
+    type Item: Discardable & Escapable
+    func mk() -> Item
+}
+struct M {}
+extension M: P {
+    type Item = D
+    func mk() -> D { D(g: G(n: 9)) }
+}
+
+func z() using Suspend -> Int { Fiber.pause()
+    0 }
+func hold[T: P](_ t: T) using Suspend {
+    let x = t.mk()
+    Fiber.pause()
+}
+func wrap[T: Discardable & Escapable](_ x: sink T) -> some Discardable & Escapable { x }
+
+func temporary() using Suspend {
+    let x = Two(a: G(n: 5), b: z()) // @bad
+    let n = z() // @ok
+    let x = Two(a: G(n: 5), b: n) // @ok
+}
+
+func associated() using Suspend {
+    hold(M()) // @bad
+    _ = z() // @ok
+}
+
+func opaque() using Suspend {
+    let f = wrap(D(g: G(n: 9))) // @bad
+    Fiber.pause()
+}
+
+public func caseBody() {}

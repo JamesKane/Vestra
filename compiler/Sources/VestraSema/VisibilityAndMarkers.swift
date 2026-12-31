@@ -706,8 +706,9 @@ public struct SemaRules {
         if visited.contains(typeID) { return false }
         let next = visited.union([typeID])
         // What a `some` result hides is as thread-bound as it was.
-        if case .someBound(_, let origin?) = types[typeID], origin.parameter == nil,
-           let hidden = hiddenTypes[origin.key], isThreadbound(hidden, visited: next) {
+        if case .someBound(_, let origin?) = types[typeID],
+           let hidden = hiddenDefinition(of: origin),
+           isThreadbound(substitute(hidden.type, with: hidden.substitution), visited: next) {
             return true
         }
         if case .nominal(let sym, let args) = types[typeID] {

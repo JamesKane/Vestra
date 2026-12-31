@@ -79,6 +79,8 @@ struct Build {
         lowering.positionIndependent = plan.positionIndependent
         var program = lowering.lower(files: plan.files, main: plan.main)
         if diagnostics.hasErrors { return report(1) }
+        lowering.checkInstances(into: diagnostics)
+        if diagnostics.hasErrors { return report(1) }
         if plan.target.isUEFI {
             // What COFF has in an image (§13.2).
             let sections = program.functions.compactMap(\.section) + program.statics.compactMap(\.section)

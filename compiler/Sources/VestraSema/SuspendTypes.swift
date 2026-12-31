@@ -46,6 +46,24 @@ extension TypeChecker {
         }
     }
 
+    /// §12.7: what a place holds is what its caller counts the need of, so a
+    /// place holding one is never assigned again or lent with `&`.
+    func requireNotReplaced(_ type: TypeID, at span: SourceSpan) {
+        switch keptDirectly(type) {
+        case .no: break
+        case .yes: reportReplaced(at: span)
+        case .maybe: if let node = currentNode { conditionalHolds[node] = span }
+        }
+    }
+
+    private func reportReplaced(at span: SourceSpan) {
+        guard reportedKept.insert(span).inserted else { return }
+        diagnostics.error(
+            .typeMismatch,
+            "a suspending `nonescaping` function value is not replaced: it is never assigned again or passed `inout`, since its stack need would be lost (§7.4)",
+            at: span)
+    }
+
     private func reportKept(at span: SourceSpan) {
         guard reportedKept.insert(span).inserted else { return }
         diagnostics.error(
@@ -66,6 +84,7 @@ extension TypeChecker {
                     reportKept(at: c.span)
                 }
             case .func(let f) where !f.isBuiltin:
+                if f.params.contains(where: { $0.mode == .inout && keptDirectly($0.type) == .yes }) { reportReplaced(at: f.span) }
                 if f.params.contains(where: { keptWithin($0.type) == .yes })
                     || max(keptDirectly(f.returnType), keptWithin(f.returnType)) == .yes {
                     reportKept(at: f.span)

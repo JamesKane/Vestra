@@ -1,0 +1,29 @@
+// X47: a view of a temporary that a call looked at does not outlive it
+module probe.viewtemporary
+
+struct S { var a: [4]Int }
+struct O { var s: S }
+const K: [4]Int = [5, 6, 7, 8]
+func mk(_ n: Int) -> O { O(s: S(a: [n; 4])) }
+func view(_ s: S) -> Span[Int] { s.a.span() }
+func array(_ a: [4]Int) -> Span[Int] { a.span() }
+extension S { func v() -> Span[Int] { self.a.span() } }
+
+func field() -> Span[Int] {
+    view(mk(7).s) // @bad
+    K.span() // @ok
+}
+
+func constant() -> Span[Int] {
+    array(K) // @bad
+    K.span() // @ok
+}
+
+func receiver() {
+    let a = mk(1).s.v() // @bad
+    let held = mk(1) // @ok
+    let a = held.s.v() // @ok
+    _ = a[0]
+}
+
+public func caseBody() {}

@@ -1,0 +1,19 @@
+// X48: an assertion runs for an instance reached through a bound, not by name
+module probe.assertbound
+
+protocol Last { func last() -> Int }
+struct Reader[const N: Int] {}
+extension[const N: Int] Reader[N]: Last {
+    func last() -> Int {
+        comptime { assert(N <= 4, "N is within the table") }
+        N
+    }
+}
+func use[T: Last](_ t: T) -> Int { t.last() }
+
+func go() -> Int {
+    use(Reader[9]()) // @bad
+    use(Reader[4]()) // @ok
+}
+
+public func caseBody() {}

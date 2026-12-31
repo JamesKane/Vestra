@@ -16,9 +16,9 @@ struct SuspendCheck {
     let loansAtCall: [SourceSpan: LoanState]
     /// Whether a local may hold a value just before an instruction.
     let isHeld: (LocalID, BlockID, Int) -> Bool
-    /// Type parameters a value of whose type is live at a suspending call: their
-    /// arguments must not be `@threadbound`.
-    var mustNotBeThreadbound: Set<SymbolID> = []
+    /// Type parameters and associated types a value of which is live at a
+    /// suspending call: what stands for them must not be `@threadbound`.
+    var mustNotBeThreadbound: Set<TypeID> = []
     /// The same of what is given to a `some` parameter.
     var holdsOpaque = false
     /// The bytes of this frame's locals that are live across each suspending call.
@@ -131,8 +131,12 @@ struct SuspendCheck {
         if seen.contains(type) { return }
         let next = seen.union([type])
         switch program.types[type] {
-        case .typeParam(let param): mustNotBeThreadbound.insert(param)
+        case .typeParam, .assocType: mustNotBeThreadbound.insert(type)
         case .someBound(_, let origin) where origin == nil || origin?.parameter != nil: holdsOpaque = true
+        case .someBound(_, let origin?):
+            if let hidden = program.rules.hiddenDefinition(of: origin) {
+                noteParameters(of: program.rules.substitute(hidden.type, with: hidden.substitution), next)
+            }
         case .nominal(_, let args):
             for case .type(let argument) in args { noteParameters(of: argument, next) }
         default: break
@@ -179,7 +183,7 @@ struct SuspendCheck {
         if seen.contains(type) { return false }
         switch program.types[type] {
         // An abstract type may have a `deinit`: what it is instantiated with decides.
-        case .typeParam: return true
+        case .typeParam, .assocType: return true
         case .someBound(_, let origin) where origin == nil || origin?.parameter != nil: return true
         case .someBound(_, let origin?) where program.rules.isThreadbound(type) && origin.parameter == nil: return true
         default: break
@@ -236,8 +240,18 @@ struct SuspendCheck {
             for arg in args { live.formUnion([arg.value, arg.root].compactMap { $0 }) }
         case .call(_, _, _, _, let args, _, _):
             for arg in args { use(arg.operand, &live) }
-        case .scopeExit(let locals, _), .tempEnd(let locals, _):
-            for id in locals where runsCode(fn.locals[id.rawValue].type) { live.insert(id) }
+        case .scopeExit(let locals, _):
+            // A capability bound by `with` is live to the end of its block.
+            for id in locals where fn.boundCapabilities.contains(id) || runsCode(fn.locals[id.rawValue].type) {
+                live.insert(id)
+            }
+        case .tempEnd(let locals, _):
+            // A temporary is live to where it ends, whether or not ending it
+            // runs anything.
+            for id in locals
+            where runsCode(fn.locals[id.rawValue].type) || program.rules.isThreadbound(fn.locals[id.rawValue].type) {
+                live.insert(id)
+            }
         default:
             break
         }

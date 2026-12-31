@@ -948,6 +948,7 @@ extension TypeChecker {
             assignedPlace = nil
             if !(op == .assign && initializesLateLocal(target, at: currentAST.arena[target].span)) {
                 checkMutableLValue(target, at: currentAST.arena[target].span)
+                requireNotReplaced(targetTy, at: node.span)
             }
             let valTy = checkExpr(value, expected: targetTy)
             // §11: on vectors, `+ - * /` of floats and `/ % & | ^` of integers.

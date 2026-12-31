@@ -387,6 +387,10 @@ public final class VILFunction {
     /// Temporaries whose value goes on as that of an `if`, a `match` or a `do`;
     /// read by the comparison with the executable IR.
     public var forwardedTemps: Set<LocalID> = []
+    /// What a `with` binds: each is live to the end of its block (§12.7).
+    public var boundCapabilities: Set<LocalID> = []
+    /// The borrows that hold a scrutinee while the guards of its `match` run.
+    public var guardedScrutinees: Set<LocalID> = []
     /// What a `with` binds to a place: the capability is that place, so a view of
     /// it is a view of the place.
     public var capabilityHolders: Set<LocalID> = []

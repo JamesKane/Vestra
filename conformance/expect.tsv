@@ -258,3 +258,11 @@ X43	extra/X43.vst	reject	extra	pass	type-mismatch	7.2	Added 2026-12-29.
 X44	extra/X44.vst	reject	extra	pass	use-after-move	5.7	Was a hole. Added 2026-12-29.
 X45	extra/X45.vst	reject	extra	pass	type-mismatch	5.3	Was a hole. Added 2026-12-29.
 X46	extra/X46.vst	reject	extra	pass	type-mismatch	5.3	Was a hole. Added 2026-12-29.
+X47	extra/X47.vst	reject	extra	pass	view-escapes	5.4	Was a hole. Added 2026-12-31.
+X48	extra/X48.vst	reject	extra	pass	comptime-assert	10	Was a hole. Added 2026-12-31.
+X49	extra/X49.vst	reject	extra	pass	threadbound-suspend	12.7	Was a hole. Added 2026-12-31.
+X50	extra/X50.vst	reject	extra	pass	linear-not-consumed	11	Was a hole. Added 2026-12-31.
+X51	extra/X51.vst	reject	extra	pass	type-mismatch	11	Was a hole. Added 2026-12-31.
+X52	extra/X52.vst	reject	extra	pass	exclusivity	5.6	Was a hole. Added 2026-12-31.
+X53	extra/X53.vst	reject	extra	pass	type-mismatch	7.4	Was a hole. Added 2026-12-31.
+X54	extra/X54.vst	reject	extra	pass	comptime-assert	10	Was a hole. Added 2026-12-31.

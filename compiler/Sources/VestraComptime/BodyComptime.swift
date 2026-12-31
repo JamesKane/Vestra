@@ -18,6 +18,16 @@ extension ComptimeEvaluator {
         var reportAt: SourceSpan? = nil
     }
 
+    /// The blocks of one instance that the program builds, however it was reached:
+    /// by a protocol bound, a `dyn` table or a `deinit` as much as by a call.
+    public func runInstance(
+        of body: Block, in file: FileID, typeSubst: [SymbolID: TypeArg], label: String
+    ) {
+        guard let ast = program.asts[file], let module = program.fileModules[file] else { return }
+        runComptime(in: body, BodyContext(
+            file: file, ast: ast, module: module, typeSubst: typeSubst, selfType: nil, label: label))
+    }
+
     func runComptime(in body: Block, _ context: BodyContext) {
         var context = context
         context.selfType = context.selfType ?? enclosingSelf(at: body.span, typeSubst: context.typeSubst)

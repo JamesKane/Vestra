@@ -28,7 +28,7 @@ public final class VILVerifier {
 
     /// The type parameters each function, its closures included, needs not to be
     /// thread-bound.
-    private var obligations: [SymbolID: Set<SymbolID>] = [:]
+    private var obligations: [SymbolID: Set<TypeID>] = [:]
     private var opaqueHolders: Set<SymbolID> = []
     private var verifying: SymbolID? = nil
 
@@ -127,8 +127,10 @@ public final class VILVerifier {
                 else { passOn(given.argument, given.span) }
             }
             for call in program.genericCalls {
-                for param in obligations[call.callee] ?? [] {
-                    guard case .type(let argument) = call.arguments[param] else { continue }
+                for abstract in (obligations[call.callee] ?? []).sorted(by: { $0.rawValue < $1.rawValue }) {
+                    let argument = program.rules.substitute(abstract, with: call.arguments)
+                    // What the call does not fix is its own callee's still.
+                    guard argument != abstract else { continue }
                     if program.rules.isThreadbound(argument) { refuse(argument, call.span) }
                     else { passOn(argument, call.span) }
                 }
@@ -136,13 +138,16 @@ public final class VILVerifier {
         }
     }
 
-    private func typeParameters(of type: TypeID, _ seen: Set<TypeID> = []) -> Set<SymbolID> {
+    /// The abstract types that `type` is or holds.
+    private func typeParameters(of type: TypeID, _ seen: Set<TypeID> = []) -> Set<TypeID> {
         if seen.contains(type) { return [] }
         let next = seen.union([type])
-        var found: Set<SymbolID> = []
-        if case .typeParam(let param) = program.types[type] { found.insert(param) }
-        if case .nominal(_, let args) = program.types[type] {
+        var found: Set<TypeID> = []
+        switch program.types[type] {
+        case .typeParam, .assocType: found.insert(type)
+        case .nominal(_, let args):
             for case .type(let argument) in args { found.formUnion(typeParameters(of: argument, next)) }
+        default: break
         }
         for held in program.rules.directHeldTypes(of: type) { found.formUnion(typeParameters(of: held, next)) }
         return found

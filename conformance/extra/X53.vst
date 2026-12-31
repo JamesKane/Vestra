@@ -1,0 +1,18 @@
+// X53: a suspending `nonescaping` function value is not replaced, since its
+// caller has counted the stack need of what it was given
+module probe.replaced
+
+func deep() using Suspend { var a: [4000]UInt8 = [1; 4000]
+    Fiber.pause()
+    _ = a[0] }
+
+func set(_ f: inout nonescaping () using Suspend -> Unit) { f = deep } // @bad
+
+func h(_ a: sink nonescaping () using Suspend -> Unit) using Suspend {
+    var f = a
+    set(&f) // @bad
+    f = deep // @bad
+    f()
+}
+
+public func caseBody() {}

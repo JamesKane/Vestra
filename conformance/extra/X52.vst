@@ -1,0 +1,30 @@
+// X52: a guard does not change what is being matched
+module probe.guardwrite
+
+enum E { case num(Int), flag(Bool) }
+func flip(_ b: inout Bool) -> Bool { b = !b
+    false }
+func set(_ e: inout E) -> Bool { e = .num(1)
+    true }
+
+func unbound() -> Int {
+    var b = true
+    match b {
+    case false: 1
+    case true where flip(&b): 2 // @bad
+    case true where !b: 2 // @ok
+    case true: 3
+    }
+}
+
+func payload() -> Int {
+    var e: E = .flag(true)
+    match e {
+    case .flag(let f) where set(&e): 1 // @bad
+    case .flag(let f) where f: 1 // @ok
+    case .flag(_): 2
+    case .num(let n): n
+    }
+}
+
+public func caseBody() {}

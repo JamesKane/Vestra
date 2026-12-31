@@ -246,6 +246,8 @@ struct ManifestCheck {
             verifier.stackFactor = graph.root.stackFactors[build.profile] ?? 1
             verifier.verifyAll(functions)
             guard keep() else { return nil }
+            Driver.checkInstances(of: typed, into: found)
+            guard keep() else { return nil }
         }
         return typed
     }

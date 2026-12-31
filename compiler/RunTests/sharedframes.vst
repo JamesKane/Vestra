@@ -51,9 +51,8 @@ func closureKeeps() {
 }
 
 func constantKeeps() {
-    let s = view(C)
-    _ = smash(1)
-    line(s[0] + s[3])
+    // The temporary that `view` looks at lasts to the end of the statement.
+    line(sumi(view(C), smash(1) &- smash(1)))
 }
 
 func temporaryKeeps() {

@@ -55,7 +55,11 @@ extension TypeChecker {
         guard case .function = types[effective] else { return }
         let span = currentAST.arena[exprID].span
         switch currentAST.arena[exprID].kind {
-        case .member(_, let name), .optionalMember(_, let name):
+        case .member(let base, let name), .optionalMember(let base, let name):
+            if name == "access", threadLocal(base) != nil {
+                diagnostics.error(.typeMismatch, "`\(name)` must be called", at: span)
+                return
+            }
             switch tables.members[currentFile]?[exprID] {
             case .method:
                 diagnostics.error(.typeMismatch, "method `\(name)` must be called", at: span)
@@ -910,7 +914,13 @@ extension TypeChecker {
         case .forceUnwrap(let inner), .unary(_, let inner), .bitCast(let inner, _), .copy(let inner),
              .try(_, let inner), .arrayRepeat(let inner, _):
             requireEvaluable(inner)
-        case .binary(_, let lhs, let rhs):
+        case .binary(let op, let lhs, let rhs):
+            // A comparison of values that are no primitives calls what their
+            // types declare.
+            if [.eq, .neq, .lt, .lte, .gt, .gte].contains(op), let type = exprTypes[currentFile]?[lhs] {
+                let name = op == .eq || op == .neq ? "eq" : "compare"
+                if let run = runTimeComparison(name, of: type) { return refuse("`\(run)` is not `comptime`") }
+            }
             requireEvaluable(lhs)
             requireEvaluable(rhs)
         case .arrayLiteral(let parts), .tuple(let parts):
@@ -938,6 +948,26 @@ extension TypeChecker {
         case .if, .closure, .do, .throw, .statement:
             unknownWhetherEvaluable(node.span)
         }
+    }
+
+    /// The `eq` or `compare`, written without `comptime`, that comparing two
+    /// values of `type` would call, of itself or of what it holds.
+    private func runTimeComparison(_ name: String, of type: TypeID, _ seen: Set<TypeID> = []) -> String? {
+        if seen.contains(type) { return nil }
+        if case .nominal(let owner, _) = types[type] {
+            var written = false
+            for symbol in symbols.symbols {
+                guard case .func(let f) = symbol, f.name == name, f.ownerType == owner, !f.isBuiltin else { continue }
+                if !f.isComptime { return "\(symbols.name(of: owner)).\(name)" }
+                written = true
+            }
+            // A written one decides what is compared under it.
+            if written { return nil }
+        }
+        for held in rules.directHeldTypes(of: type) {
+            if let run = runTimeComparison(name, of: held, seen.union([type])) { return run }
+        }
+        return nil
     }
 
     private func requireEvaluable(_ block: Block) {

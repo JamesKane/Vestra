@@ -1,0 +1,15 @@
+// X50: a repeat of a `linear` value may not leave early, and runs no `eq` that
+// is not `comptime`
+module probe.repeatstrand
+
+struct Bad { let code: Int }
+linear struct Tok { var n: Int }
+comptime func pick() throws(Bad) -> Tok { Tok(n: 7) }
+
+func go() throws(Bad) {
+    let a: [2]Tok = [try pick(); 2] // @bad
+    let a: [1]Tok = [try pick(); 1] // @ok
+    for t in sink a { let Tok(n: n) = t }
+}
+
+public func caseBody() {}

@@ -59,7 +59,8 @@ extension TypeChecker {
         switch types[ty] {
         case .primitive(let p): fits = ["Int", "UInt", "Int64", "UInt64", "Int32", "UInt32", "Float64"].contains(p.rawValue)
         case .nominal(let sym, _): fits = sym == symbols.ptrSym || sym == symbols.mutPtrSym
-        default: fits = ty == types.errorType
+        // A float literal with no context is a `Float64` (§4.1).
+        default: fits = ty == types.errorType || ty == types.floatLiteralType
         }
         if !fits {
             diagnostics.error(.typeMismatch, "a variable argument is an integer of at least 32 bits, a `Float64` or a pointer, not `\(types.format(ty, symbols: symbols))` (§12.3)", at: arg.span)
@@ -88,6 +89,8 @@ extension TypeChecker {
 
 extension TypeChecker {
     private func mayHoldSuspend(_ cap: TypeID) -> Bool {
+        // What an associated row stands for is not known here either.
+        if case .assocType = types[cap] { return true }
         guard case .typeParam(let param) = types[cap] else { return false }
         return (typeParamBounds[param] ?? []).isEmpty
     }

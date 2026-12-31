@@ -122,6 +122,25 @@ public final class MIRLowering {
         }
     }
 
+    /// §10: a `comptime` block in a generic body runs for every instantiation.
+    /// The instances are those that lowering found, so `lower` comes first.
+    public func checkInstances(into found: DiagnosticEngine) {
+        let evaluator = ComptimeEvaluator(program: program, diagnostics: found)
+        for (id, origin) in origins.sorted(by: { $0.key < $1.key }) {
+            guard let substitution = arguments[id], !substitution.isEmpty else { continue }
+            switch origin {
+            case .function(let symbol):
+                guard let (file, decl) = bodies[symbol], let body = decl.body else { continue }
+                evaluator.runInstance(of: body, in: file, typeSubst: substitution, label: path(symbol))
+            case .deinitBody(let owner):
+                guard let (file, body, _, _) = deinits[owner] else { continue }
+                evaluator.runInstance(of: body, in: file, typeSubst: substitution, label: "\(path(owner)).deinit")
+            default:
+                continue
+            }
+        }
+    }
+
     /// Lowers the roots and whatever they reach. `main` is a function of the
     /// program, where it starts.
     public func lower(files: [FileID], main: SymbolID?) -> MIRProgram {

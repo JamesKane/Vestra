@@ -4,6 +4,7 @@ import VestraCore
 import VestraDiagnostics
 import VestraFormat
 import VestraSema
+import VestraMIR
 import VestraSyntax
 import VestraVIL
 
@@ -664,7 +665,16 @@ public enum Driver {
         let vilFunctions = vilBuilder.buildAll()
         let verifier = VILVerifier(program: typed, diagnostics: diagnostics)
         verifier.verifyAll(vilFunctions)
+        if !diagnostics.hasErrors { checkInstances(of: typed, into: diagnostics) }
         return (diagnostics.hasErrors ? 1 : 0, typed)
+    }
+
+    /// Finds every instance the program builds and runs its `comptime` blocks
+    /// (§10). What lowering cannot yet do is for `build` to say.
+    static func checkInstances(of typed: TypedProgram, into diagnostics: DiagnosticEngine) {
+        let lowering = MIRLowering(program: typed, diagnostics: DiagnosticEngine())
+        _ = lowering.lower(files: typed.fileOrder, main: nil)
+        lowering.checkInstances(into: diagnostics)
     }
 
     private static func runDumpVIL(options: DriverOptions) -> Int32 {

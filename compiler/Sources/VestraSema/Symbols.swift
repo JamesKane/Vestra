@@ -933,7 +933,7 @@ extension SymbolTable {
         case .errorSet: return "errors"
         case .nominal(let sym, _):
             if sym == ptrSym || sym == mutPtrSym { return "pointer" }
-            if sym == spanSym || sym == mutSpanSym { return "view" }
+            if sym == spanSym || sym == mutSpanSym || sym == mutChunksSym { return "view" }
             if sym == fiberSym { return "fiber" }
             if sym == rawCellSym { return "cell" }
             if sym == atomicSym { return "atomic" }

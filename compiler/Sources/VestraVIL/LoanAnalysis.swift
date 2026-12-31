@@ -924,6 +924,13 @@ struct LoanAnalysis {
         case .gone: (tag, what) = (.viewEscapes, "\(target) is gone")
         case .frameGone: (tag, what) = (.exclusivity, "the block that wrote a closure in it ended")
         }
+        if fn.guardedScrutinees.contains(id) {
+            diagnostics.error(
+                .exclusivity,
+                "a guard cannot change or move \(target) while it is being matched (§5.6)",
+                at: spoil.at)
+            return
+        }
         // A call's argument, spoiled from inside the same call, is two arguments
         // that need one value at once.
         if !escaping, fn.locals[id.rawValue].kind == .temp, !targetName.isEmpty,
