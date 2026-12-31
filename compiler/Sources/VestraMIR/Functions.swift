@@ -344,7 +344,9 @@ extension FunctionBuilder {
                 switch item.kind {
                 case .receiver: source = bindingPlace(receiver!)
                 case .variable(let root):
-                    guard let binding = names[root] else { throw Unlowered(span: span, what: "this capture") }
+                    guard let binding = names[root] ?? (root == .receiver ? receiver : nil) else {
+                        throw Unlowered(span: span, what: "this capture")
+                    }
                     source = bindingPlace(binding)
                     if let capture = held.first(where: { $0.root == root }),
                        properties.isSuspendingValue(concrete(capture.type)) {
@@ -391,11 +393,16 @@ extension FunctionBuilder {
         var out = Environment()
         let signature = lowering.closureSignature(file, expr, arguments)
         let once = isLinearSignature(signature)
-        if receiver != nil {
+        let captures = program.lowering.closureCaptures[file]?[expr] ?? []
+        // A closure that runs once may own `self`, as it may any variable (§7.4).
+        let movesSelf = once && captures.contains { $0.root == .receiver && $0.isMoved }
+        let lendsSelf = receiver != nil && !movesSelf
+        lowering.receiverPassed[MIRLowering.LiteralKey(file: file, expr: expr, arguments: arguments)] = lendsSelf
+        if lendsSelf {
             out.items.append(.init(kind: .receiver, isMoved: false, type: pointerType))
         }
-        for capture in program.lowering.closureCaptures[file]?[expr] ?? [] {
-            if capture.root == .receiver && receiver != nil { continue }
+        for capture in captures {
+            if capture.root == .receiver && lendsSelf { continue }
             if once && capture.isMoved {
                 out.items.append(.init(kind: .variable(capture.root), isMoved: true, type: concrete(capture.type)))
             } else if names[capture.root] == nil, let held = capturedParts[capture.root] {
@@ -497,9 +504,12 @@ extension FunctionBuilder {
         var items: [(Environment.Item.Kind, Bool, TypeID)] = []
         let parts = lowering.closureParts[MIRLowering.LiteralKey(file: file, expr: expr, arguments: arguments)] ?? [:]
         var partTypes: [TypeID] = []
-        if outer.hasReceiver { items.append((.receiver, false, pointerType)) }
+        // As the writer had it, which may hold no `self` though its method does.
+        let passed = lowering.receiverPassed[MIRLowering.LiteralKey(file: file, expr: expr, arguments: arguments)]
+            ?? outer.hasReceiver
+        if passed { items.append((.receiver, false, pointerType)) }
         let once = isLinearSignature(written)
-        for capture in captures where !(capture.root == .receiver && outer.hasReceiver) {
+        for capture in captures where !(capture.root == .receiver && passed) {
             if let held = parts[capture.root] {
                 for one in held {
                     items.append((.part(capture.root, one.path), false, pointerType))
@@ -531,6 +541,7 @@ extension FunctionBuilder {
                     emit(.assign(.local(local), .use(.move(part))), span)
                     declare(local)
                     names[root] = Binding(local: local, isAddress: false)
+                    if root == .receiver { receiver = names[root] }
                 } else {
                     names[root] = address(concrete(capture.type), .reinterpret(.copy(part), concrete(capture.type)))
                 }

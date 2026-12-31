@@ -1,0 +1,89 @@
+module selfinner
+
+// SPEC §7.4: a borrowing closure inside an escaping one reaches what that one
+// holds, and a closure that runs once may own `self`. An `inout` method is
+// called through `!` on what may be written.
+// stdout: 901
+// stdout: 0 wrong
+
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func say(_ text: StrConst) {
+    // Safety: any value.
+    with Extern {
+        for c in text.bytes() { _ = putchar(c.to[Int32]()) }
+        _ = putchar(10)
+    }
+}
+
+func app(_ f: nonescaping () -> Int) -> Int { f() }
+func once(_ f: sink nonescaping linear () -> Unit) { f() }
+
+struct T {
+    var msg: StrConst
+    var z: Int
+    var y: Int
+    // Part of `self` outside and another part inside.
+    func parts() -> some () -> Int & Escapable & Discardable { { self.z + app({ self.y }) + self.y * 100 } }
+    func text() -> some () -> Int & Escapable & Discardable { { self.z + app({ self.msg.str().count }) } }
+    // No `self` inside, though the method has one.
+    func other() -> some () -> Int & Escapable & Discardable {
+        let q = 5
+        return { self.z + app({ q }) }
+    }
+    func none() -> some () -> Int & Escapable & Discardable {
+        let q = 7
+        return { q + app({ q }) }
+    }
+}
+
+struct D {
+    var n: Int
+    // Once, so one line.
+    deinit { if self.n == 1 { say("901") } else { say("twice") } }
+}
+
+func eat(_ w: sink W) {}
+
+struct W {
+    var d: D
+    sink func go() { once({ eat(self) }) }
+}
+
+struct C {
+    var n: Int
+    inout func bump() { self.n += 1 }
+}
+
+struct Holder {
+    var c: C?
+    inout func go() { self.c!.bump() }
+}
+
+func main() -> Int32 {
+    var wrong = 0
+    let t = T(msg: "hello", z: 3, y: 1)
+    let parts = t.parts()
+    let text = t.text()
+    let other = t.other()
+    let none = t.none()
+    if parts() != 104 { wrong += 1 }
+    if text() != 8 { wrong += 1 }
+    if other() != 8 { wrong += 1 }
+    if none() != 14 { wrong += 1 }
+
+    let w = W(d: D(n: 1))
+    w.go()
+
+    var o: C? = C(n: 1)
+    o!.bump()
+    var h = Holder(c: C(n: 1))
+    h.go()
+    h.c!.bump()
+    var a: [2]C? = [C(n: 1), nil]
+    a[0]!.bump()
+    if o!.n != 2 || h.c!.n != 3 || a[0]!.n != 2 { wrong += 1 }
+
+    say(if wrong == 0 { "0 wrong" } else { "wrong" })
+    wrong.toWrapping[Int32]()
+}

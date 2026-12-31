@@ -85,6 +85,73 @@ comptime func f() -> Int {
     do { _ = try tried(-7); sum = 0 } catch let x { sum += x.code }
     sum + (try! g(1))
 }
+// An `inout` name stands for the place itself, not a copy written back.
+comptime func aliased() -> Int {
+    var o: Int? = 1
+    var seen = 0
+    if inout n = o {
+        n += 1
+        seen = o ?? 0
+    }
+    var p: Int? = 1
+    if inout n = p {
+        n += 1
+        p = 7
+    }
+    var q: Int? = 1
+    var turns = 0
+    while inout n = q {
+        n += 1
+        turns += 1
+        q = nil
+    }
+    seen * 1000 + (p ?? 0) * 100 + turns * 10 + (q ?? 7)
+}
+
+// A first alternative that fails binds nothing.
+enum F { case a(Int, Int) }
+comptime func either() -> Int {
+    var s = F.a(10, 1)
+    match inout s {
+    case .a(inout n, 0) | .a(_, inout n): n += 1
+    }
+    match s {
+    case .a(let x, let y): x * 100 + y
+    }
+}
+
+// The receiver before `?.` is worked out once.
+comptime func next(_ i: inout Int) -> Int {
+    i += 1
+    i - 1
+}
+comptime func once() -> Int {
+    var a: [3]C? = [C(n: 0), C(n: 0), C(n: 0)]
+    var i = 0
+    _ = a[next(&i)]?.bump(1)
+    i * 100 + (a[0]?.n ?? 9) * 10 + (a[1]?.n ?? 9)
+}
+
+struct M { var n: Int
+    comptime func half() throws(Bad) -> Int { if self.n > 0 { self.n / 2 } else { throw Bad(code: 9) } }
+}
+comptime func thrownThrough() -> Int {
+    let full: M? = M(n: 8)
+    let bad: M? = M(n: 0)
+    let none: M? = nil
+    var t = 0
+    if let r = full?.half() { match r { case .ok(let n): t += n
+    case .err(_): t += 100 } }
+    if let r = bad?.half() { match r { case .ok(_): t += 100
+    case .err(let e): t += e.code * 10 } }
+    if let _ = none?.half() { t += 1000 }
+    t
+}
+
+const C6: Int = aliased()
+const C7: Int = either()
+const C8: Int = once()
+const C9: Int = thrownThrough()
 const C1: Int = chains()
 const C2: Int = matches()
 const C3: Int = ifs()
@@ -92,15 +159,38 @@ const C4: Int = leaves()
 const C5: Int = f()
 const R: Result[Int, Bad] = g(3)
 
-func main() -> Int32 {
+func check0() -> Int {
     var wrong = 0
-    // A declared method through `?.` is not yet built to run.
     if C1 != 807 { wrong += 1 }
     if C2 != 32 || matches() != C2 { wrong += 1 }
     if C3 != 2239 || ifs() != C3 { wrong += 1 }
+    wrong
+}
+
+func check1() -> Int {
+    var wrong = 0
     if C4 != 3 || leaves() != C4 { wrong += 1 }
     if C5 != 1_504_056 || f() != C5 { wrong += 1 }
     if value(R) != 3 { wrong += 1 }
+    wrong
+}
+
+func check2() -> Int {
+    var wrong = 0
+    if C6 != 2717 || aliased() != C6 { wrong += 1 }
+    if C7 != 1002 || either() != C7 { wrong += 1 }
+    if C8 != 110 { wrong += 1 }
+    wrong
+}
+
+func check3() -> Int {
+    var wrong = 0
+    if C9 != 94 { wrong += 1 }
+    wrong
+}
+
+func main() -> Int32 {
+    let wrong = check0() + check1() + check2() + check3()
     // Safety: any value.
     with Extern {
         _ = putchar(48 &+ wrong.toWrapping[Int32]())

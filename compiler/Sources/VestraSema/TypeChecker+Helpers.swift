@@ -17,7 +17,10 @@ extension TypeChecker {
         }
     }
 
-    func checkMutableLValue(_ exprID: ExprID, at span: SourceSpan, throughView: Bool = false) {
+    /// `unwrapping` lets the place be reached through `!`, as a receiver's is.
+    func checkMutableLValue(
+        _ exprID: ExprID, at span: SourceSpan, throughView: Bool = false, unwrapping: Bool = false
+    ) {
         refuseReflectedWrite(exprID, at: span)
         switch currentAST.arena[exprID].kind {
         case .ident(let name):
@@ -71,13 +74,13 @@ extension TypeChecker {
                     return
                 }
             }
-            checkMutableLValue(base, at: currentAST.arena[base].span, throughView: throughView)
+            checkMutableLValue(base, at: currentAST.arena[base].span, throughView: throughView, unwrapping: unwrapping)
 
         case .bracketApply(let base, _):
             if let baseTy = exprTypes[currentFile]?[base] {
                 switch types[baseTy] {
                 case .nominal(let sym, _) where sym == symbols.mutSpanSym:
-                    checkMutableLValue(base, at: currentAST.arena[base].span, throughView: true)
+                    checkMutableLValue(base, at: currentAST.arena[base].span, throughView: true, unwrapping: unwrapping)
                     return
                 case .nominal(let sym, _) where sym == symbols.spanSym:
                     diagnostics.error(.typeMismatch, "cannot mutate element through immutable `Span`", at: span)
@@ -89,7 +92,10 @@ extension TypeChecker {
             // An element of a fixed array is part of it, like a field.
             var isArray = false
             if let baseTy = exprTypes[currentFile]?[base], case .array = types[baseTy] { isArray = true }
-            checkMutableLValue(base, at: currentAST.arena[base].span, throughView: throughView && isArray)
+            checkMutableLValue(base, at: currentAST.arena[base].span, throughView: throughView && isArray, unwrapping: unwrapping)
+
+        case .forceUnwrap(let inner) where unwrapping:
+            checkMutableLValue(inner, at: currentAST.arena[inner].span, throughView: throughView, unwrapping: true)
 
         default:
             // A view just made is nobody else's.

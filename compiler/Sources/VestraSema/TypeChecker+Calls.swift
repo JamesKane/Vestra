@@ -1396,6 +1396,16 @@ extension TypeChecker {
         }
     }
 
+    /// Whether `expr` is a place that a `!` is on the way to. What `!` reaches is
+    /// written like the Optional that holds it.
+    private func isUnwrappedPlace(_ expr: ExprID) -> Bool {
+        switch currentAST.arena[expr].kind {
+        case .forceUnwrap(let inner): return isPlaceExpr(inner) || isUnwrappedPlace(inner)
+        case .member(let inner, _), .bracketApply(let inner, _): return isUnwrappedPlace(inner)
+        default: return false
+        }
+    }
+
     private func checkInoutReceiver(of calleeExpr: ExprID, method: String) {
         var callee = calleeExpr
         if case .bracketApply(let inner, _) = currentAST.arena[callee].kind { callee = inner }
@@ -1404,7 +1414,7 @@ extension TypeChecker {
         case .member(let base, _), .optionalMember(let base, _): recv = base
         default: return
         }
-        guard isPlaceExpr(recv) else { return }
+        guard isPlaceExpr(recv) || isUnwrappedPlace(recv) else { return }
         // A capability used as a value is written in the mode of the row (§8.1).
         if case .capability(let cap)? = tables.names[currentFile]?[recv], let isInout = activeCapabilities[cap] {
             usedCapabilities.insert(cap)
@@ -1435,7 +1445,7 @@ extension TypeChecker {
         } else {
             throughView = false
         }
-        checkMutableLValue(recv, at: currentAST.arena[recv].span, throughView: throughView)
+        checkMutableLValue(recv, at: currentAST.arena[recv].span, throughView: throughView, unwrapping: true)
         requireBorrowable(recv)
     }
 

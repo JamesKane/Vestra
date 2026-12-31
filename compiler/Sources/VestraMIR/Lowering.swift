@@ -60,6 +60,8 @@ public final class MIRLowering {
     var literalSignatures: [LiteralKey: TypeID] = [:]
     /// The parts that a borrowing closure is given of a variable of which the
     /// closure around it holds no more, with their types.
+    /// Whether a borrowing closure was given the receiver where it was written.
+    var receiverPassed: [LiteralKey: Bool] = [:]
     var closureParts: [LiteralKey: [BindingID: [(path: [CaptureStep], type: TypeID)]]] = [:]
     lazy var evaluator = ComptimeEvaluator(program: program, diagnostics: diagnostics)
     /// For what is worked out early only where it can be: what it cannot do is

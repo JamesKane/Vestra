@@ -75,6 +75,8 @@ public final class ComptimeEvaluator {
 
     private final class EvalScope {
         var values: [String: ComptimeValue]
+        /// The names that stand for a place elsewhere: what is bound `inout`.
+        var aliases: [String: Place] = [:]
         init(_ values: [String: ComptimeValue] = [:]) { self.values = values }
     }
 
@@ -86,10 +88,10 @@ public final class ComptimeEvaluator {
         var typeSubst: [SymbolID: TypeArg]
         var selfType: TypeID?
         var instantiationLabel: String?
-        /// What each `inout` binding of a pattern stands for, to be written back.
-        var writes: [(scope: EvalScope, name: String, place: Place)] = []
         /// What a receiver before `?.` holds, while the call after it runs.
-        var chained: [ExprID: (value: ComptimeValue, type: TypeID?)] = [:]
+        var chained: [ExprID: (value: ComptimeValue, type: TypeID?, place: Place?)] = [:]
+        /// Whether the last call through `?.` found `nil`.
+        var chainWasNil = false
 
         init(
             fileID: FileID,
@@ -112,21 +114,19 @@ public final class ComptimeEvaluator {
         func popScope() { if locals.count > 1 { locals.removeLast() } }
 
         func bind(_ name: String, _ value: ComptimeValue) {
+            locals[locals.count - 1].aliases[name] = nil
             locals[locals.count - 1].values[name] = value
         }
 
+        func alias(_ name: String, _ place: Place) {
+            locals[locals.count - 1].values[name] = nil
+            locals[locals.count - 1].aliases[name] = place
+        }
+
         func scope(of name: String) -> EvalScope? {
-            locals.last { $0.values[name] != nil }
+            locals.last { $0.values[name] != nil || $0.aliases[name] != nil }
         }
 
-        func lookup(_ name: String) -> ComptimeValue? {
-            scope(of: name)?.values[name]
-        }
-
-        /// Every name in sight and what it holds.
-        var visible: [String: ComptimeValue] {
-            locals.reduce(into: [:]) { all, scope in all.merge(scope.values) { _, inner in inner } }
-        }
     }
 
     /// A closure's code and what it captured.
@@ -852,12 +852,12 @@ public final class ComptimeEvaluator {
             case .let(let pat, _, let scrutExpr):
                 while true {
                     try tick(at: node.span, frame: frame)
-                    let entry = frame.locals.count, mark = frame.writes.count
+                    let entry = frame.locals.count
                     defer { frame.locals.removeSubrange(entry...) }
                     frame.pushScope()
                     if !(try matchCondition(pat, scrutExpr, frame: frame)) { break }
                     do {
-                        _ = try writingBack(frame, from: mark, at: node.span) { try evalBlock(body, frame: frame) }
+                        _ = try evalBlock(body, frame: frame)
                     } catch EvalSignal.breakLoop(let bLabel) {
                         if bLabel == nil || bLabel == label { break }
                         throw EvalSignal.breakLoop(label: bLabel)
@@ -899,7 +899,7 @@ public final class ComptimeEvaluator {
             var elementType: TypeID?
             if let iterType, case .array(let element, _) = program.types[iterType] { elementType = element }
 
-            // `for inout x`: each element is written back when its turn ends.
+            // `for inout x`: `x` stands for each element in turn.
             if case .inoutBinding(let inner) = frame.ast.arena[pat].kind {
                 let name: String
                 switch frame.ast.arena[inner].kind {
@@ -913,15 +913,10 @@ public final class ComptimeEvaluator {
                 for index in initial.indices {
                     var element = place
                     element.path.append(.index(index))
-                    let current = try load(element, at: node.span)
-                    var scope: EvalScope?
                     let goOn = try turn({
-                        frame.bind(name, current)
-                        scope = frame.locals.last
+                        frame.alias(name, element)
                         return true
-                    }, after: {
-                        if let value = scope?.values[name] { try store(element, value, at: node.span) }
-                    })
+                    }, after: {})
                     if !goOn { break }
                 }
                 return .unit
@@ -964,18 +959,18 @@ public final class ComptimeEvaluator {
     /// The place an expression names, its indices evaluated once. `nil` where
     /// it names none.
     private func resolvePlace(_ expr: ExprID, frame: EvalFrame) throws -> Place? {
-        if let held = frame.chained.removeValue(forKey: expr) {
-            defer { frame.chained[expr] = held }
-            var place = try resolvePlace(expr, frame: frame)
+        // Worked out once, before the call: its indices are not evaluated again.
+        if let held = frame.chained[expr] {
+            var place = held.place
             place?.path.append(.unwrap)
             return place
         }
         let node = frame.ast.arena[expr]
         switch node.kind {
         case .ident(let name):
-            return frame.scope(of: name).map { Place(scope: $0, name: name) }
+            return frame.scope(of: name).map { $0.aliases[name] ?? Place(scope: $0, name: name) }
         case .selfLower:
-            return frame.scope(of: "self").map { Place(scope: $0, name: "self") }
+            return frame.scope(of: "self").map { $0.aliases["self"] ?? Place(scope: $0, name: "self") }
         case .member(let base, let name):
             guard var place = try resolvePlace(base, frame: frame) else { return nil }
             place.path.append(.field(name))
@@ -1064,24 +1059,11 @@ public final class ComptimeEvaluator {
         }
     }
 
-    /// Runs `body`, then writes back what was bound `inout` since `mark`, however
-    /// it was left.
-    private func writingBack<T>(_ frame: EvalFrame, from mark: Int, at span: SourceSpan, _ body: () throws -> T) throws -> T {
-        func flush() throws {
-            while frame.writes.count > mark {
-                let next = frame.writes.removeLast()
-                if let value = next.scope.values[next.name] { try store(next.place, value, at: span) }
-            }
-        }
-        do {
-            let result = try body()
-            try flush()
-            return result
-        } catch let signal as EvalSignal {
-            if case .fail = signal { throw signal }
-            try flush()
-            throw signal
-        }
+    /// What `name` holds, read through to its place if it is bound `inout`.
+    private func lookup(_ name: String, _ frame: EvalFrame) -> ComptimeValue? {
+        guard let scope = frame.scope(of: name) else { return nil }
+        if let place = scope.aliases[name] { return try? load(place, at: SourceSpan(fileID: frame.fileID, start: 0, end: 0)) }
+        return scope.values[name]
     }
 
     private func bindsInout(_ pattern: PatternID, _ frame: EvalFrame) -> Bool {
@@ -1211,7 +1193,7 @@ public final class ComptimeEvaluator {
             return .int(TargetInt(unsigned: UInt64(byte), kind: .uint8, pointerBits: layout.target.pointerBits))
 
         case .selfLower:
-            if let v = frame.lookup("self") { return v }
+            if let v = lookup("self", frame) { return v }
             throw EvalSignal.fail(tag: .comptimeAssert, message: "`self` is not available in this `comptime` context", span: node.span)
 
         case .selfUpper:
@@ -1373,6 +1355,17 @@ public final class ComptimeEvaluator {
                     return .enum(typeID: type, caseName: "err", payloads: [error])
                 }
             }
+            // Through `?.` it is that `Result`, or `nil` where nothing was called.
+            if let t = exprTy, case .optional(let inner) = program.types[t], isResult(inner),
+               throwsErrors(calleeExpr, frame) {
+                do {
+                    let value = try evalCall(calleeExpr: calleeExpr, args: args, frame: frame, expectedType: nil, span: node.span)
+                    if frame.chainWasNil { return value }
+                    return .enum(typeID: inner, caseName: "ok", payloads: [value])
+                } catch EvalSignal.thrown(let error, _) {
+                    return .enum(typeID: inner, caseName: "err", payloads: [error])
+                }
+            }
             return try evalCall(calleeExpr: calleeExpr, args: args, frame: frame, expectedType: targetTy, span: node.span)
 
         case .throw(let value):
@@ -1444,11 +1437,11 @@ public final class ComptimeEvaluator {
                 return .unit
             case .let(let pat, _, let scrutExpr):
                 do {
-                    let entry = frame.locals.count, mark = frame.writes.count
+                    let entry = frame.locals.count
                     defer { frame.locals.removeSubrange(entry...) }
                     frame.pushScope()
                     if try matchCondition(pat, scrutExpr, frame: frame) {
-                        return try writingBack(frame, from: mark, at: node.span) { try evalBlock(thenBlock, frame: frame) }
+                        return try evalBlock(thenBlock, frame: frame)
                     }
                 }
                 if let elseBranch {
@@ -1474,11 +1467,8 @@ public final class ComptimeEvaluator {
             }
             let scrutineeType = staticType(of: scrutExpr, frame: frame)
             for arm in arms {
-                let entry = frame.locals.count, mark = frame.writes.count
-                defer {
-                    frame.locals.removeSubrange(entry...)
-                    frame.writes.removeSubrange(mark...)
-                }
+                let entry = frame.locals.count
+                defer { frame.locals.removeSubrange(entry...) }
                 frame.pushScope()
                 var matched = arm.isDefault
                 for pattern in arm.patterns where !matched {
@@ -1488,11 +1478,9 @@ public final class ComptimeEvaluator {
                 if let guardExpr = arm.guardExpr {
                     guard case .bool(true) = try evalExpr(guardExpr, frame: frame, expectedType: program.types.boolType) else { continue }
                 }
-                return try writingBack(frame, from: mark, at: node.span) {
-                    switch arm.body {
-                    case .block(let b): return try evalBlock(b, frame: frame)
-                    case .stmt(let s): return try evalStmt(s, frame: frame)
-                    }
+                switch arm.body {
+                case .block(let b): return try evalBlock(b, frame: frame)
+                case .stmt(let s): return try evalStmt(s, frame: frame)
                 }
             }
             throw EvalSignal.fail(tag: .comptimeAssert, message: "non-exhaustive `match` in `comptime`", span: node.span)
@@ -1538,7 +1526,7 @@ public final class ComptimeEvaluator {
         span: SourceSpan
     ) throws -> ComptimeValue {
         if name == "cfg" { return .cfgValue }
-        if let local = frame.lookup(name) { return local }
+        if let local = lookup(name, frame) { return local }
         // Check generic const parameters in active typeSubst
         for (symID, arg) in frame.typeSubst {
             if case .genericConstParam(let pName, let pTy) = program.symbols[symID], pName == name {
@@ -1881,7 +1869,7 @@ public final class ComptimeEvaluator {
 
         // A closure held in a local, or by a value of a function type.
         var local = false
-        if case .ident(let name) = frame.ast.arena[calleeExpr].kind, frame.lookup(name) != nil { local = true }
+        if case .ident(let name) = frame.ast.arena[calleeExpr].kind, frame.scope(of: name) != nil { local = true }
         var isValue = false
         if case .value? = program.lowering.calls[frame.fileID]?[calleeExpr]?.callee { isValue = true }
         if local || isValue {
@@ -1898,7 +1886,8 @@ public final class ComptimeEvaluator {
             var type = staticType(of: base, frame: frame)
             if let t = type, case .optional(let inner) = program.types[t] { type = inner }
             var value: ComptimeValue
-            if let place = try resolvePlace(base, frame: frame) {
+            let place = try resolvePlace(base, frame: frame)
+            if let place {
                 value = try load(place, at: span)
             } else {
                 value = try evalExpr(base, frame: frame, expectedType: nil)
@@ -1907,13 +1896,16 @@ public final class ComptimeEvaluator {
                 guard let held else {
                     var result = expectedType ?? program.types.errorType
                     if case .optional(let inner) = program.types[result] { result = inner }
+                    frame.chainWasNil = true
                     return .optional(innerType: result, value: nil)
                 }
                 value = held.value
             }
-            frame.chained[base] = (value, type)
+            frame.chained[base] = (value, type, place)
             defer { frame.chained[base] = nil }
-            return try evalCall(calleeExpr: calleeExpr, args: args, frame: frame, expectedType: expectedType, span: span)
+            let result = try evalCall(calleeExpr: calleeExpr, args: args, frame: frame, expectedType: expectedType, span: span)
+            frame.chainWasNil = false
+            return result
         }
 
         // 1. Built-in `assert(cond, msg?)`
@@ -2456,7 +2448,8 @@ public final class ComptimeEvaluator {
         closures.append(ClosureValue(
             fileID: frame.fileID, ast: frame.ast, moduleID: frame.moduleID, typeSubst: frame.typeSubst,
             selfType: frame.selfType, label: frame.instantiationLabel, params: params, body: body,
-            copied: frame.visible,
+            copied: Set(frame.locals.flatMap { Array($0.values.keys) + Array($0.aliases.keys) })
+                .reduce(into: [:]) { all, name in all[name] = lookup(name, frame) },
             shared: changed.sorted().compactMap { name in frame.scope(of: name).map { (name, $0) } }))
         return .closure(id: closures.count - 1)
     }
@@ -2470,7 +2463,14 @@ public final class ComptimeEvaluator {
             fileID: closure.fileID, ast: closure.ast, moduleID: closure.moduleID, typeSubst: closure.typeSubst,
             selfType: closure.selfType, instantiationLabel: closure.label)
         let captured = EvalScope(closure.copied)
-        for (name, origin) in closure.shared { captured.values[name] = origin.values[name] }
+        for (name, origin) in closure.shared {
+            if let place = origin.aliases[name] {
+                captured.values[name] = nil
+                captured.aliases[name] = place
+            } else {
+                captured.values[name] = origin.values[name]
+            }
+        }
         let parameters = EvalScope()
         for (name, value) in zip(closure.params, arguments) { parameters.values[name] = value }
         frame.locals = [captured, parameters]
@@ -2481,7 +2481,7 @@ public final class ComptimeEvaluator {
         callDepth += 1
         defer {
             callDepth -= 1
-            for (name, origin) in closure.shared { origin.values[name] = captured.values[name] }
+            for (name, origin) in closure.shared where origin.aliases[name] == nil { origin.values[name] = captured.values[name] }
         }
         do {
             return (try evalBlock(closure.body, frame: frame), parameters.values)
@@ -3087,11 +3087,8 @@ public final class ComptimeEvaluator {
             case .ident(let n), .letBinding(let n): name = n
             default: throw unsupported("this `inout` pattern", at: pat.span)
             }
-            guard let place, let scope = frame.locals.last else { throw unsupported("this `inout` binding", at: pat.span) }
-            if bindVariables {
-                frame.bind(name, value)
-                frame.writes.append((scope, name, place))
-            }
+            guard let place else { throw unsupported("this `inout` binding", at: pat.span) }
+            if bindVariables { frame.alias(name, place) }
             return true
         case .nilLiteral:
             return held == nil

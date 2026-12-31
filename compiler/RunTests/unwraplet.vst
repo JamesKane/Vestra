@@ -1,0 +1,32 @@
+module unwraplet
+
+// SPEC §5.1: an `inout` method through `!` writes, so what holds it is mutable.
+// error: cannot mutate immutable binding `l`
+// error: cannot mutate `let` field `c` of `Holder`
+// error: cannot mutate `self` in a non-`inout` method
+// error: cannot mutate element through immutable `Span`
+
+struct C {
+    var n: Int
+    inout func bump() { self.n += 1 }
+}
+
+struct Holder {
+    let c: C?
+}
+
+struct Keeper {
+    var c: C?
+    func go() { self.c!.bump() }
+}
+
+func local() {
+    let l: C? = C(n: 1)
+    l!.bump()
+}
+
+func field(_ h: Holder) { h.c!.bump() }
+
+func element(_ s: Span[C?]) { s[0]!.bump() }
+
+func main() -> Int32 { 0 }
