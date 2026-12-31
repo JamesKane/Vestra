@@ -222,11 +222,18 @@ extension FunctionBuilder {
 
     /// The place of a part of a variable that is in scope.
     private mutating func partPlace(_ root: BindingID, _ path: [CaptureStep], _ name: String, _ span: SourceSpan) throws -> MIRPlace {
-        guard let binding = names[root] ?? (root == .receiver ? receiver : nil) else {
+        var place: MIRPlace
+        var rest = path[...]
+        if let binding = names[root] ?? (root == .receiver ? receiver : nil) {
+            place = bindingPlace(binding)
+        } else if let held = capturedParts[root]?.first(where: { path.starts(with: $0.path) }) {
+            // This function is itself a closure that holds only parts of it.
+            place = bindingPlace(held.binding)
+            rest = rest.dropFirst(held.path.count)
+        } else {
             throw Unlowered(span: span, what: "capturing part of `\(name)`")
         }
-        var place = bindingPlace(binding)
-        for step in path {
+        for step in rest {
             switch step {
             case .field(_, let index):
                 if case .tuple = types[properties.type(of: place, in: f)] { place = place.appending(.tupleElement(index)) }

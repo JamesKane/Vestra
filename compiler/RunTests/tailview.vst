@@ -1,0 +1,15 @@
+module tailview
+
+// SPEC §5.4: the view a block ends with is bounded like any other, so one of a
+// local that ends with the block does not leave it, through `?.` or not.
+// error: the result cannot leave the function: `a` is gone while the result viewed it
+
+struct V { var s: Span[Int]? }
+
+func go() -> Span[Int]? {
+    var a: [4]Int = [1, 2, 3, 4]
+    let v: V? = V(s: a.span())
+    v?.s
+}
+
+func main() -> Int32 { 0 }

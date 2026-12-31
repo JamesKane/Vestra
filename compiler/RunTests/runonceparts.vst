@@ -7,6 +7,10 @@ module runonceparts
 // stdout: 9
 // stdout: 2
 // stdout: 2
+// stdout: 3
+// stdout: 8
+// stdout: 7
+// stdout: 4
 
 @extern("C") func putchar(_ c: Int32) -> Int32
 
@@ -42,7 +46,20 @@ func go(_ w: sink W) {
     say(v.k.n)
 }
 
+// One inside another takes the part through it.
+func once1(_ f: sink nonescaping linear () -> Unit) { f() }
+
+func nested(_ w: sink W) {
+    var v = w
+    once1({
+        once1({ eat(v.d) })
+        say(8)
+    })
+    say(7)
+}
+
 func main() -> Int32 {
     go(W(d: D(n: 1), k: D(n: 2)))
+    nested(W(d: D(n: 3), k: D(n: 4)))
     0
 }

@@ -1040,6 +1040,9 @@ private final class FnLowerCtx {
             lastVal = lowerStmt(stmtID, wantResult: isLast && expectedResult, resultIsDynBorrow: isLast && resultIsDynBorrow)
         }
         if !currentBlockTerminated {
+            // The view a block gives is made before its locals end, so that one of
+            // them ending while it is viewed is seen (§5.4).
+            lastVal = lastVal.map { materialize($0, span: block.span) }
             popScope(span: block.span.closing)
         } else {
             // Still pop compiler-side scope stack without emitting unreachable scopeExit
