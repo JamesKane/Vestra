@@ -37,6 +37,13 @@ Vestra and Vellum replace the clang and LLVM stack in full. Vellum follows once 
 
 **VectraOS is the C test.** On 2026-12-31 its tracked files hold about 83,000 lines of C and headers and two assembly files of about 600 lines. It builds for `aarch64` and `x86_64`, freestanding ELF and UEFI. It uses inline `__asm__`, `_Atomic`, `_Thread_local`, `[[gnu::...]]` and `__attribute__` (among them `constructor`, `cleanup`, `section`, `packed`), a few `__builtin_` functions, assembler macros and a linker script.
 
+**VectraOS may stop being C.** A Vestra implementation is in progress, and VectraOS may move to it officially, on a stack of Vestra and Vellum only. That implementation is a compact replica of milestones 1 to 3 on `aarch64`, about 6,700 lines, with no C or assembly files. It is not yet a decision. If VectraOS moves:
+
+- It becomes the main dogfood for Vestra, with the port of `vestrac`, and the main test for Vellum's freestanding targets (stages 1 to 4).
+- Stage 5 stays in scope, since Vellum replaces clang, but no first-party code depends on it. It needs another test corpus, and stage 6 need not wait for it: LLVM can leave `vestrac` first.
+- The sanitizer question (§16.7) goes away for VectraOS, as far as its host tests and fuzzing move to Vestra too.
+- `x86_64`, UEFI and the linker script matter as much as VectraOS in Vestra comes to need them.
+
 ## 16.4 Stages
 
 Each stage keeps what came before working. No stage is dated or sized: the old estimates were for a different scope and are not carried over.
@@ -128,3 +135,4 @@ The design's arenas and integer ids are expected to suit Vestra, which has no re
 3. **Sanitizers and fuzzing.** VectraOS host tests use them. Replacing them is real work that no stage covers; the choice is to build them, or to keep clang for host tests only.
 4. **macOS.** Whether hosted macOS programs must link without Apple's linker, and use Apple's SDK headers, which expect clang.
 5. **Where Vellum lives:** this repository or its own, since C users need it without Vestra.
+6. **Whether VectraOS moves to Vestra** (§16.3), which sets how urgent stage 5 is.
