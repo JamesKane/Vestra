@@ -2270,7 +2270,7 @@ public struct Parser {
         if catches.isEmpty {
             diagnostics.error(
                 .syntax,
-                "expected at least one `catch` clause after `do` block (`do` catches errors, not a standalone scope; use a helper function or `if true { ... }` for a nested scope)",
+                "expected at least one `catch` clause after `do` block (`do` catches errors, not a standalone scope; a view already ends at its last use (§5.4); where a nested scope is still wanted, use a helper function or `if true { ... }`)",
                 at: current.span
             )
         }

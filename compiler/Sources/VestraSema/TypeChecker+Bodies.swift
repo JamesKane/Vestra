@@ -801,7 +801,7 @@ extension TypeChecker {
            brands.isEmpty, params.isEmpty, currentAST.arena.closureHeads[expr] == nil {
             diagnostics.error(
                 .typeMismatch,
-                "a bare `{ ... }` is an uncalled closure literal, not a scope block; use a helper function or `if true { ... }` for a nested scope (§7.1)",
+                "a bare `{ ... }` is an uncalled closure literal, not a scope block; a view already ends at its last use (§5.4); where a nested scope is still wanted, use a helper function or `if true { ... }` (§7.1)",
                 at: currentAST.arena[expr].span
             )
             return
