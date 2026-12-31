@@ -7,6 +7,8 @@ extension FunctionBuilder {
 
     /// The type of an expression, a literal's being the one it takes.
     func type(of expr: ExprID) -> TypeID {
+        if let held = chainedReceivers[expr] { return held.type }
+        if let given = chainedCalls[expr] { return given }
         let found = program.exprTypes[file]?[expr] ?? types.unitType
         if found == types.intLiteralType || found == types.floatLiteralType {
             var target = program.lowering.conversions[file]?[expr]?.target
@@ -68,6 +70,7 @@ extension FunctionBuilder {
     mutating func lazyPlace(_ expr: ExprID) throws -> LazyPlace? {
         let node = ast.arena[expr]
         func found(_ place: MIRPlace) -> LazyPlace { { _ in place } }
+        if let held = chainedReceivers[expr] { return found(held.place) }
         if !capturedParts.isEmpty, let held = capturedPlace(expr) { return found(held) }
         if viewingConstant, let constant = try constantPlace(expr) { return constant }
         switch node.kind {
@@ -171,6 +174,7 @@ extension FunctionBuilder {
     }
 
     private func constant(_ expr: ExprID) throws -> Constant? {
+        if chainedReceivers[expr] != nil { return nil }
         let node = ast.arena[expr]
         let type = type(of: expr)
         if let value = program.constantNames[file]?[expr] { return .int(UInt64(bitPattern: value), type) }
@@ -816,6 +820,10 @@ extension FunctionBuilder {
         guard let info = program.lowering.calls[file]?[callee] else { throw Unlowered(span: span, what: "this call") }
         var named = callee
         if case .bracketApply(let inner, _) = ast.arena[callee].kind { named = inner }
+        if case .optionalMember(let base, _) = ast.arena[named].kind, chainedReceivers[base] == nil {
+            try lowerChainedCall(expr, callee: callee, base: base, info: info, args: args, into: destination)
+            return
+        }
         if try lowerStandardCall(expr, named: named, info: info, args: args, into: destination) { return }
         if program.standardCallees[file]?.contains(named) == true {
             throw Unlowered(span: span, what: "a standard method that is not written")
@@ -971,6 +979,56 @@ extension FunctionBuilder {
         }
     }
 
+    /// The receiver of `a.f` or `a?.f`.
+    func memberBase(_ expr: ExprID) -> ExprID? {
+        switch ast.arena[expr].kind {
+        case .member(let base, _), .optionalMember(let base, _): return base
+        default: return nil
+        }
+    }
+
+    /// `a?.f(x)` of a numeric method: when `a` is `nil`, nothing more happens and
+    /// the result is `nil` (§9). Otherwise it is `f(x)` on what `a` holds.
+    private mutating func lowerChainedCall(
+        _ expr: ExprID, callee: ExprID, base: ExprID, info: CallInfo, args: [CallArg], into destination: MIRPlace?
+    ) throws {
+        let span = ast.arena[expr].span
+        // Only what takes and gives numbers. A declared method borrows or writes its
+        // receiver, and the checks do not yet see that through `?.`.
+        let numeric: Set<BuiltinMember> = [
+            .to, .toWrapping, .toChecked, .toSaturating, .addingChecked, .subtractingChecked, .multiplyingChecked,
+            .addingSaturating, .subtractingSaturating, .multiplyingSaturating, .dividingChecked, .remainderChecked,
+        ]
+        guard case .builtin(let member) = info.callee, numeric.contains(member) else {
+            throw Unlowered(span: span, what: "this call through `?.`")
+        }
+        guard case .optional(let held) = types[type(of: base)],
+              let written = program.lowering.chainedResults[file]?[callee] else {
+            throw Unlowered(span: span, what: "this call through `?.`")
+        }
+        let given = concrete(written)
+        let whole = type(of: expr)
+        let optional = try materialize(base)
+        let after = newBlock(span)
+        let branch = branchOnNil(optional, span)
+        current = branch.some
+        chainedReceivers[base] = (optional.appending(.payload(case: 1, field: 0)), held)
+        chainedCalls[expr] = given
+        defer { (chainedReceivers[base], chainedCalls[expr]) = (nil, nil) }
+        if let destination, given != whole {
+            let value = temporary(given, span)
+            try lowerCall(expr, callee: callee, args: args, into: .local(value))
+            let part = given == types.unitType ? Operand.constant(.unit) : consumption(.local(value))
+            emit(.assign(destination, .aggregate(whole, case: 1, [part])), span)
+        } else {
+            try lowerCall(expr, callee: callee, args: args, into: destination)
+        }
+        terminate(.goto(after))
+        current = branch.none
+        if let destination { emit(.assign(destination, .aggregate(whole, case: 0, [])), span) }
+        go(to: after)
+    }
+
     /// The call itself, and what becomes of its result.
     mutating func finishCall(_ call: Call, _ header: MIRFunction, _ expr: ExprID, into destination: MIRPlace?, _ span: SourceSpan) {
         // A call that fixes an abstract error set as empty gives the value alone (§9).
@@ -1120,10 +1178,10 @@ extension FunctionBuilder {
 
     private mutating func lowerBuiltin(_ member: BuiltinMember, _ expr: ExprID, named: ExprID, args: [CallArg], into destination: MIRPlace?) throws {
         let span = ast.arena[expr].span
-        if case .member(let base, _) = ast.arena[named].kind,
+        if let base = memberBase(named),
            try lowerAtomicBuiltin(member, expr, base: base, args: args, into: destination) { return }
         if try lowerPointerBuiltin(member, expr, named: named, args: args, into: destination) { return }
-        guard case .member(let base, _) = ast.arena[named].kind else { throw Unlowered(span: span, what: "`\(member.rawValue)`") }
+        guard let base = memberBase(named) else { throw Unlowered(span: span, what: "`\(member.rawValue)`") }
         if try lowerViewBuiltin(member, expr, base: base, args: args, into: destination) { return }
         if try lowerNumericBuiltin(member, expr, base: base, args: args, into: destination) { return }
         // `cell.ptr()` is where the cell itself is (§12.1).

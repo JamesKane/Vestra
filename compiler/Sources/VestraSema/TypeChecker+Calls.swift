@@ -39,7 +39,13 @@ extension TypeChecker {
             makeClosure = args[0].expr
         }
         let result = checkPlainCall(calleeExpr: calleeExpr, args: args, expected: expected, at: span)
-        guard case .optionalMember = currentAST.arena[calleeExpr].kind, result != types.errorType else { return result }
+        // `a?.f()` and `a?.f[T]()` are `nil` when `a` is. A result that is an
+        // Optional already is not wrapped again, as a field is not (§9).
+        var named = calleeExpr
+        if case .bracketApply(let inner, _) = currentAST.arena[named].kind { named = inner }
+        guard case .optionalMember = currentAST.arena[named].kind, result != types.errorType else { return result }
+        tables.chainedResults[currentFile, default: [:]][calleeExpr] = result
+        if case .optional = types[result] { return result }
         return types.optional(result)
     }
 

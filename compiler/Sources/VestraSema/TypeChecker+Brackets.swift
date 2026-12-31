@@ -19,9 +19,16 @@ extension TypeChecker {
         // 1. Built-in `.to[T]()` / `.toWrapping[T]()`
         if case .numericConvert = pendingBuiltinCalls[baseExpr] {
             let targetTy = args.first.map { resolveBracketArgAsType($0) } ?? types.errorType
-            if case .member(let receiver, "toWrapping") = currentAST.arena[baseExpr].kind,
-               let source = exprTypes[currentFile]?[receiver], types.isFloat(source) || types.isFloat(targetTy) {
+            var wrapped: ExprID? = nil
+            switch currentAST.arena[baseExpr].kind {
+            case .member(let receiver, "toWrapping"), .optionalMember(let receiver, "toWrapping"): wrapped = receiver
+            default: break
+            }
+            if let wrapped, var source = exprTypes[currentFile]?[wrapped] {
+                if case .optional(let held) = types[source] { source = held }
+                if types.isFloat(source) || types.isFloat(targetTy) {
                 diagnostics.error(.typeMismatch, "`toWrapping` converts between integer types only (§4.2)", at: span)
+                }
             }
             pendingBuiltinCalls[exprID] = .numericConvert(targetType: targetTy)
             if targetTy != types.errorType && !types.isInteger(targetTy) && !types.isFloat(targetTy) {
@@ -29,7 +36,12 @@ extension TypeChecker {
                     diagnostics.error(.typeMismatch, "a conversion goes from a number to a number, not to `\(types.format(targetTy, symbols: symbols))` (§4.1)", at: span)
                 }
             }
-            if case .member(_, let conversion) = currentAST.arena[baseExpr].kind {
+            var conversion: String? = nil
+            switch currentAST.arena[baseExpr].kind {
+            case .member(_, let name), .optionalMember(_, let name): conversion = name
+            default: break
+            }
+            if let conversion {
                 if conversion == "toChecked" { return types.function(isNoPanic: true, returnType: types.optional(targetTy)) }
                 if conversion == "toSaturating" && targetTy != types.errorType && !types.isInteger(targetTy) {
                     diagnostics.error(.typeMismatch, "`toSaturating` converts to an integer (§4.2)", at: span)

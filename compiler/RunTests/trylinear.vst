@@ -1,0 +1,79 @@
+module trylinear
+
+// `try?` on a call whose success is `linear`, along both edges: the `Result`
+// ends on each, and an error that has a `deinit` is destroyed once.
+// stdout: eee0
+
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+linear struct Token { let id: Int }
+struct Plain { let code: Int }
+struct Noisy {
+    let code: Int
+    deinit {
+        // Safety: `putchar` takes any value.
+        with Extern { _ = putchar(101) }
+    }
+}
+
+func leave(_ t: sink Token) -> Int {
+    let Token(id: id) = t
+    id
+}
+
+func token(_ n: Int) throws(Plain) -> Token {
+    if n < 0 { throw Plain(code: n) }
+    Token(id: n)
+}
+
+func pair(_ n: Int) throws(Plain) -> (Token, Int) {
+    if n < 0 { throw Plain(code: n) }
+    (Token(id: n), 2)
+}
+
+func loud(_ n: Int) throws(Noisy) -> Token {
+    if n < 0 { throw Noisy(code: n) }
+    Token(id: n)
+}
+
+func direct(_ n: Int) -> Int {
+    if let t = try? token(n) { return leave(t) }
+    0
+}
+
+func bound(_ n: Int) -> Int {
+    let o = try? token(n)
+    if let t = sink o { return leave(t) }
+    0
+}
+
+func tupled(_ n: Int) -> Int {
+    if let p = try? pair(n) {
+        let (t, two) = p
+        return leave(t) + two
+    }
+    0
+}
+
+func noisy(_ n: Int) -> Int {
+    if let t = try? loud(n) { return leave(t) }
+    0
+}
+
+func main() {
+    var failed = 0
+    var i = 0
+    while i < 3 {
+        if direct(5) != 5 || direct(-1) != 0 { failed = 1 }
+        if bound(5) != 5 || bound(-1) != 0 { failed = 2 }
+        if tupled(5) != 7 || tupled(-1) != 0 { failed = 3 }
+        // One `e` for each round.
+        if noisy(5) != 5 || noisy(-1) != 0 { failed = 4 }
+        i += 1
+    }
+    // Safety: `putchar` takes any value.
+    with Extern {
+        _ = putchar((48 + failed).to[Int32]())
+        _ = putchar(10)
+    }
+}
