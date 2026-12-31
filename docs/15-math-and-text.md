@@ -105,6 +105,9 @@ func alignedUp(to align: Self) -> Self?            // and nil where the result d
 func dividedRoundingUp(by divisor: Self) -> Self?  // nil for a zero divisor
 ```
 
+On `Int32`, `UInt16` and `UInt8`, `min` and `max` only (added 2026-12-31, for
+VectraOS).
+
 On `UInt`, `UInt64` and `UInt32` only:
 
 ```vestra
