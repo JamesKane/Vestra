@@ -28,10 +28,6 @@ struct ComptimeAgreementTests {
          "integer overflow"),
         ("comptime func f() -> Int { var a = [1, 2]\n var i = 2\n a[i] += 1\n i }\nconst X: Int = f()",
          "out of bounds"),
-        ("comptime func f() -> Int { var a = [1, 2]\n match inout a { default: 0 } }\nconst X: Int = f()",
-         "`match inout`"),
-        ("struct E { let c: Int }\ncomptime func g() throws(E) -> Int { throw E(c: 1) }\ncomptime func f() -> Int { let r = g()\n 0 }\nconst X: Int = f()",
-         "a `Result` value"),
         ("comptime { assert(\"\u{e9}\" != \"e\u{301}\", \"compared by bytes\")\n assert(false, \"ran\") }", "ran"),
     ])
     func refused(_ source: String, _ message: String) {
@@ -55,6 +51,14 @@ struct ComptimeAgreementTests {
         "struct E { let c: Int }\ncomptime func g(_ b: Bool) throws(E) -> Int { if b { throw E(c: 1) }\n 1 }\nconst X: Int = comptime { do { try g(true) } catch { 4 } }\ncomptime { assert(X == 4, \"caught\") }",
     ])
     func stays(_ source: String) {
+        #expect(errors(source) == [])
+    }
+
+    @Test("`match inout` writes back, and a `throws` call may be held as a `Result`", arguments: [
+        "comptime func f() -> Int { var a = 1\n match inout a { default: a = 2 }\n a }\ncomptime { assert(f() == 2, \"assigned\") }",
+        "struct E { let c: Int }\ncomptime func g() throws(E) -> Int { throw E(c: 7) }\ncomptime func f() -> Int { let r = g()\n match r { case .ok(_): 0\n case .err(let e): e.c } }\ncomptime { assert(f() == 7, \"held\") }",
+    ])
+    func built(_ source: String) {
         #expect(errors(source) == [])
     }
 

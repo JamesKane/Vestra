@@ -181,6 +181,7 @@ extension TypeChecker {
                 diagnostics.error(.typeMismatch, "cannot use `self` inside a `static` method", at: node.span)
                 return types.errorType
             }
+            noteSelfCapture(node.span)
             return currentSelfType ?? types.errorType
 
         case .selfUpper:
@@ -619,7 +620,7 @@ extension TypeChecker {
             let firstNamed = uses.mapValues { $0.map(\.start).min() ?? 0 }
             tables.closureCaptures[currentFile, default: [:]][exprID] = captures
                 .sorted { (firstNamed[$0.key] ?? 0, $0.key) < (firstNamed[$1.key] ?? 0, $1.key) }
-                .map { Capture(root: lookupLocal($0.key)?.id ?? .parameter(0), name: $0.key, type: $0.value.type, isMutated: mutatedCaptures[$0.key] != nil, isMoved: movedCaptures.contains($0.key)) }
+                .map { Capture(root: $0.key == "self" ? .receiver : lookupLocal($0.key)?.id ?? .parameter(0), name: $0.key, type: $0.value.type, isMutated: mutatedCaptures[$0.key] != nil, isMoved: movedCaptures.contains($0.key)) }
             tables.capturedRows[currentFile, default: [:]][exprID] = capturedRow
 
             // Check brand escape: closure result type cannot mention its own skolem brands (§7.4).

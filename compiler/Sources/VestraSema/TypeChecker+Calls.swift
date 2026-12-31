@@ -1399,7 +1399,12 @@ extension TypeChecker {
     private func checkInoutReceiver(of calleeExpr: ExprID, method: String) {
         var callee = calleeExpr
         if case .bracketApply(let inner, _) = currentAST.arena[callee].kind { callee = inner }
-        guard case .member(let recv, _) = currentAST.arena[callee].kind, isPlaceExpr(recv) else { return }
+        let recv: ExprID
+        switch currentAST.arena[callee].kind {
+        case .member(let base, _), .optionalMember(let base, _): recv = base
+        default: return
+        }
+        guard isPlaceExpr(recv) else { return }
         // A capability used as a value is written in the mode of the row (§8.1).
         if case .capability(let cap)? = tables.names[currentFile]?[recv], let isInout = activeCapabilities[cap] {
             usedCapabilities.insert(cap)

@@ -1,0 +1,25 @@
+module selfescapes
+
+// SPEC §7.3, §7.4: what a closure may not capture it may not capture as `self`.
+// error: an escaping closure cannot capture `self`, which is `nonescaping`
+// error: `@sendable` closure borrows `self`, whose type `Shared` is not `Shareable`
+// error: a closure that captures is not an `fn`
+
+struct Held {
+    let s: Span[Int]
+    func first() -> some () -> Int & Escapable & Discardable { { self.s[0] } }
+}
+
+func take(_ f: @sendable nonescaping () -> Unit) { f() }
+
+struct Shared {
+    let p: MutPtr[Int]?
+    func go() { take({ _ = self.p }) }
+}
+
+struct Named {
+    let n: Int
+    func make() -> fn() -> Int { { self.n } }
+}
+
+func main() -> Int32 { 0 }

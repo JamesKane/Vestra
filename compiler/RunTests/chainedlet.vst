@@ -1,0 +1,16 @@
+module chainedlet
+
+// SPEC §9: `?.` changes nothing about what may be written.
+// error: cannot mutate immutable binding `s`
+
+struct C {
+    var n: Int
+    inout func bump() { self.n += 1 }
+}
+
+func go() {
+    let s: C? = C(n: 1)
+    _ = s?.bump()
+}
+
+func main() -> Int32 { 0 }

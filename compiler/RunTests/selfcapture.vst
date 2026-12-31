@@ -1,0 +1,51 @@
+module selfcapture
+
+// SPEC §7.4: a closure that names `self` captures it, as it does a variable.
+// stdout: 0 wrong
+
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func apply(_ f: nonescaping () -> Int) -> Int { f() }
+func run(_ f: nonescaping () -> Unit) { f() }
+
+struct Pair { let a: Int; let b: Int }
+
+struct S {
+    var n: Int
+    var pair: Pair
+
+    // An escaping closure holds a copy, made where it is written.
+    func field() -> some () -> Int & Escapable & Discardable { { self.n } }
+    func nested() -> some () -> Int & Escapable & Discardable { { self.pair.b } }
+    func both() -> some () -> Int & Escapable & Discardable { { self.n * 100 + self.pair.a } }
+    func method() -> some () -> Int & Escapable & Discardable { { self.doubled() } }
+    func doubled() -> Int { self.n * 2 }
+    // One passed to a `nonescaping` parameter borrows it.
+    func borrowed() -> Int { apply({ self.n + self.pair.b }) }
+    inout func bump() { run({ self.n += 1 }) }
+    // And one inside an escaping closure.
+    func inner() -> some () -> Int & Escapable & Discardable { { apply({ self.n + 1 }) } }
+}
+
+func main() -> Int32 {
+    var s = S(n: 3, pair: Pair(a: 4, b: 5))
+    let field = s.field()
+    let nested = s.nested()
+    let both = s.both()
+    let method = s.method()
+    let inner = s.inner()
+    s.bump()
+    var wrong = 0
+    if field() != 3 { wrong += 1 }
+    if nested() != 5 { wrong += 1 }
+    if both() != 304 { wrong += 1 }
+    if method() != 6 { wrong += 1 }
+    if inner() != 4 { wrong += 1 }
+    if s.borrowed() != 9 { wrong += 1 }
+    // Safety: any value.
+    with Extern {
+        _ = putchar(Int32(48))
+        for c in " wrong\n".bytes() { _ = putchar(c.to[Int32]()) }
+    }
+    wrong.toWrapping[Int32]()
+}

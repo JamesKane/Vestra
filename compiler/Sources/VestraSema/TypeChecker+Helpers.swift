@@ -50,6 +50,7 @@ extension TypeChecker {
             diagnostics.error(.typeMismatch, "cannot assign to non-mutable identifier `\(name)`", at: span)
 
         case .selfLower:
+            for cIdx in mutatedCaptureStack.indices { mutatedCaptureStack[cIdx]["self"] = span }
             if currentReceiverMode != .inout && !(throughView && currentReceiverMode == .sink) {
                 diagnostics.error(.typeMismatch, "cannot mutate `self` in a non-`inout` method", at: span)
             }
@@ -627,14 +628,29 @@ extension TypeChecker {
     func rootIdentName(of exprID: ExprID) -> String? {
         switch currentAST.arena[exprID].kind {
         case .ident(let name): return name
+        case .selfLower: return "self"
         case .member(let base, _), .bracketApply(let base, _): return rootIdentName(of: base)
         default: return nil
         }
     }
 
+    /// Every closure written in a method that names `self` captures it (§7.4).
+    func noteSelfCapture(_ span: SourceSpan) {
+        guard let type = currentSelfType else { return }
+        for cIdx in captureStack.indices {
+            captureStack[cIdx]["self"] = (type, span)
+            captureUses[cIdx]["self", default: []].insert(span)
+        }
+    }
+
     /// Note that `expr`, if it names a captured place, is moved out of.
     func noteMoved(_ expr: ExprID) {
-        guard !movedCaptureStack.isEmpty, case .ident(let name) = currentAST.arena[expr].kind,
+        guard !movedCaptureStack.isEmpty else { return }
+        if case .selfLower = currentAST.arena[expr].kind {
+            for cIdx in movedCaptureStack.indices { movedCaptureStack[cIdx].insert("self") }
+            return
+        }
+        guard case .ident(let name) = currentAST.arena[expr].kind,
               let idx = scopes.lastIndex(where: { $0[name] != nil }) else { return }
         for cIdx in movedCaptureStack.indices where idx < scopeDepthAtClosure[cIdx] {
             movedCaptureStack[cIdx].insert(name)
@@ -645,7 +661,12 @@ extension TypeChecker {
     func noteFieldChain(_ expr: ExprID, of base: ExprID, _ step: CaptureStep, type: TypeID) {
         let node = currentAST.arena[base]
         var chain: (root: SourceSpan, path: [CaptureStep])
-        if case .ident = node.kind {
+        var isRoot = false
+        switch node.kind {
+        case .ident, .selfLower: isRoot = true
+        default: break
+        }
+        if isRoot {
             chain = (node.span, [step])
         } else if let outer = fieldChains[currentFile]?[base] {
             chain = (outer.root, outer.path + [step])

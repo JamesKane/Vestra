@@ -58,6 +58,9 @@ public final class MIRLowering {
     var tableIDs: [TableKey: Int] = [:]
     /// The signature of a closure literal written as an argument.
     var literalSignatures: [LiteralKey: TypeID] = [:]
+    /// The parts that a borrowing closure is given of a variable of which the
+    /// closure around it holds no more, with their types.
+    var closureParts: [LiteralKey: [BindingID: [(path: [CaptureStep], type: TypeID)]]] = [:]
     lazy var evaluator = ComptimeEvaluator(program: program, diagnostics: diagnostics)
     /// For what is worked out early only where it can be: what it cannot do is
     /// done at run time instead, and nothing is said of it.

@@ -22,6 +22,8 @@ public enum BindingID: Hashable, Sendable {
     /// the receiver is not one.
     case parameter(Int)
     case closureParameter(ExprID, Int)
+    /// `self`, which no scope binds.
+    case receiver
 }
 
 /// What a name, written as an expression, stands for.

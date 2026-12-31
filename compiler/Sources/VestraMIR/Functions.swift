@@ -203,6 +203,8 @@ extension FunctionBuilder {
         switch ast.arena[expr].kind {
         case .ident:
             if case .local(let id)? = program.lowering.names[file]?[expr] { return (id, []) }
+        case .selfLower:
+            return (.receiver, [])
         case .member(let base, let name):
             if case .field(_, let index)? = program.lowering.members[file]?[expr], let inner = staticPath(base) {
                 return (inner.0, inner.1 + [.field(name: name, index: index)])
@@ -250,6 +252,8 @@ extension FunctionBuilder {
         var path = capture.path[...]
         if let binding = names[root] {
             place = bindingPlace(binding)
+        } else if root == .receiver, let receiver {
+            place = bindingPlace(receiver)
         } else if let held = capturedParts[root]?.first(where: { capture.path.starts(with: $0.path) }) {
             place = MIRPlace(.pointee(held.binding.local))
             path = path.dropFirst(held.path.count)
@@ -278,6 +282,8 @@ extension FunctionBuilder {
             enum Kind {
                 case receiver
                 case variable(BindingID)
+                /// A part of a variable, where the writer holds no more of it.
+                case part(BindingID, [CaptureStep])
                 case capability(TypeID)
             }
             let kind: Kind
@@ -344,6 +350,11 @@ extension FunctionBuilder {
                        properties.isSuspendingValue(concrete(capture.type)) {
                         captured.append(source)
                     }
+                case .part(let root, let path):
+                    guard let held = capturedParts[root]?.first(where: { $0.path == path }) else {
+                        throw Unlowered(span: span, what: "this capture")
+                    }
+                    source = bindingPlace(held.binding)
                 case .capability(let capability):
                     guard let binding = capabilities[capability] else { throw Unlowered(span: span, what: "this capability") }
                     source = bindingPlace(binding)
@@ -384,8 +395,17 @@ extension FunctionBuilder {
             out.items.append(.init(kind: .receiver, isMoved: false, type: pointerType))
         }
         for capture in program.lowering.closureCaptures[file]?[expr] ?? [] {
+            if capture.root == .receiver && receiver != nil { continue }
             if once && capture.isMoved {
                 out.items.append(.init(kind: .variable(capture.root), isMoved: true, type: concrete(capture.type)))
+            } else if names[capture.root] == nil, let held = capturedParts[capture.root] {
+                for one in held {
+                    out.items.append(.init(kind: .part(capture.root, one.path), isMoved: false, type: pointerType))
+                }
+                let key = MIRLowering.LiteralKey(file: file, expr: expr, arguments: arguments)
+                lowering.closureParts[key, default: [:]][capture.root] = held.map {
+                    ($0.path, properties.type(of: bindingPlace($0.binding), in: f))
+                }
             } else {
                 out.items.append(.init(kind: .variable(capture.root), isMoved: false, type: pointerType))
             }
@@ -467,16 +487,26 @@ extension FunctionBuilder {
                 } else {
                     binding = address(capture.type, .addressOf(part))
                 }
-                if capture.path.isEmpty { names[found.root] = binding }
+                if capture.path.isEmpty && found.root == .receiver { receiver = binding }
+                else if capture.path.isEmpty { names[found.root] = binding }
                 else { capturedParts[found.root, default: []].append((capture.path, binding)) }
             }
             return
         }
         // The borrowed addresses are in the frame that wrote the closure.
         var items: [(Environment.Item.Kind, Bool, TypeID)] = []
+        let parts = lowering.closureParts[MIRLowering.LiteralKey(file: file, expr: expr, arguments: arguments)] ?? [:]
+        var partTypes: [TypeID] = []
         if outer.hasReceiver { items.append((.receiver, false, pointerType)) }
         let once = isLinearSignature(written)
-        for capture in captures {
+        for capture in captures where !(capture.root == .receiver && outer.hasReceiver) {
+            if let held = parts[capture.root] {
+                for one in held {
+                    items.append((.part(capture.root, one.path), false, pointerType))
+                    partTypes.append(one.type)
+                }
+                continue
+            }
             items.append((.variable(capture.root), once && capture.isMoved,
                           once && capture.isMoved ? concrete(capture.type) : pointerType))
         }
@@ -507,6 +537,9 @@ extension FunctionBuilder {
                 if properties.isSuspendingValue(concrete(capture.type)) {
                     f.capturedNeeds.append(names[root]!.local)
                 }
+            case .part(let root, let path):
+                let type = partTypes.removeFirst()
+                capturedParts[root, default: []].append((path, address(type, .reinterpret(.copy(part), type))))
             case .capability(let capability):
                 capabilities[capability] = address(lowering.capabilityValueType(capability), .reinterpret(.copy(part), lowering.capabilityValueType(capability)))
             }

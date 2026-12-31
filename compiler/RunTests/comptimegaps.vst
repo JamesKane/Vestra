@@ -1,0 +1,110 @@
+module comptimegaps
+
+// SPEC §10: the same at compile time as when the program runs: `?.` calls,
+// `inout` patterns and `Result` values.
+// stdout: 0 wrong
+
+@extern("C") func putchar(_ c: Int32) -> Int32
+struct C {
+    var n: Int
+    comptime func get(_ k: Int) -> Int { self.n + k }
+    comptime inout func bump(_ k: Int) { self.n += k }
+}
+enum E { case a(Int, Int); case b }
+struct P { var x: Int? }
+comptime func chains() -> Int {
+    var s: C? = C(n: 4)
+    var none: C? = nil
+    _ = s?.bump(3)
+    _ = none?.bump(9)
+    var t = (s?.get(1) ?? 100) * 100 + (none?.get(1) ?? 7)
+    if none?.get(0) != nil { t += 10000 }
+    t
+}
+comptime func matches() -> Int {
+    var e = E.a(1, 2)
+    match inout e {
+    case .a(inout n, let m): n += m
+    case .b: {}
+    }
+    match e {
+    case .a(let n, let m): n * 10 + m
+    case .b: 0
+    }
+}
+comptime func ifs() -> Int {
+    var o: Int? = 1
+    if inout n = o { n += 1 }
+    var i = 0
+    var p = P(x: 5)
+    while inout m = p.x {
+        i += 1
+        m -= 1
+        if i == 3 { break }
+    }
+    var a: [2]Int? = [nil, 8]
+    if inout q = a[1] { q += 1 }
+    (o ?? 0) * 1000 + (p.x ?? 0) * 100 + i * 10 + (a[1] ?? 0)
+}
+comptime func leaves() -> Int {
+    var e = E.a(1, 0)
+    var i = 0
+    while i < 3 {
+        i += 1
+        match inout e {
+        case .a(inout n, _): {
+            n += 1
+            if i == 2 { break }
+        }
+        case .b: {}
+        }
+    }
+    match e {
+    case .a(let n, _): n
+    case .b: 0
+    }
+}
+struct Bad { let code: Int }
+comptime func g(_ a: Int) -> Result[Int, Bad] { if a > 0 { .ok(a) } else { .err(Bad(code: a)) } }
+comptime func t(_ a: Int) throws(Bad) -> Int { if a > 0 { a * 2 } else { throw Bad(code: 40) } }
+comptime func value(_ r: Result[Int, Bad]) -> Int {
+    match r {
+    case .ok(let n): n
+    case .err(let e): e.code
+    }
+}
+comptime func tried(_ a: Int) throws(Bad) -> Int { try g(a) }
+comptime func f() -> Int {
+    let a = g(2)
+    let b = t(3)
+    let c = t(0)
+    let d = try? g(5)
+    let e = try? g(-1)
+    var sum = value(a) + value(b) * 10 + value(c) * 100
+    sum += (d ?? 0) * 100_000 + (e ?? 1) * 1_000_000
+    do { _ = try tried(-7); sum = 0 } catch let x { sum += x.code }
+    sum + (try! g(1))
+}
+const C1: Int = chains()
+const C2: Int = matches()
+const C3: Int = ifs()
+const C4: Int = leaves()
+const C5: Int = f()
+const R: Result[Int, Bad] = g(3)
+
+func main() -> Int32 {
+    var wrong = 0
+    // A declared method through `?.` is not yet built to run.
+    if C1 != 807 { wrong += 1 }
+    if C2 != 32 || matches() != C2 { wrong += 1 }
+    if C3 != 2239 || ifs() != C3 { wrong += 1 }
+    if C4 != 3 || leaves() != C4 { wrong += 1 }
+    if C5 != 1_504_056 || f() != C5 { wrong += 1 }
+    if value(R) != 3 { wrong += 1 }
+    // Safety: any value.
+    with Extern {
+        _ = putchar(48 &+ wrong.toWrapping[Int32]())
+        for c in " wrong\n".bytes() { _ = putchar(c.to[Int32]()) }
+    }
+    wrong.toWrapping[Int32]()
+}
