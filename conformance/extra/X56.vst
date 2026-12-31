@@ -1,0 +1,33 @@
+// X56: a number read through a view and stored outlives what was viewed; a view
+// stored does not
+module probe.viewcopied
+
+struct B { var n: Int }
+
+func copied() -> Int {
+    var g = 0
+    var b = B(n: 0)
+    var o: Int? = nil
+    if true {
+        let a: [1]Int = [4]
+        g = a.span()[0] // @ok
+        g += a.span()[0] // @ok
+        b.n = a.span()[0] // @ok
+        o = a.span()[0] // @ok
+        o.put(a.span()[0]) // @ok
+    }
+    g + b.n + o!
+}
+
+static Z: [1]Int = [0]
+
+func viewed() -> Int {
+    var held = Z.span()
+    if true {
+        let x: [2]Int = [1, 2]
+        held = x.span()
+    }
+    held[0] // @bad
+}
+
+public func caseBody() {}

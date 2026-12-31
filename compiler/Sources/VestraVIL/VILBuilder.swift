@@ -527,6 +527,12 @@ private final class FnLowerCtx {
         return LoweredValue(operand: .local(temp), type: value.type, localID: temp)
     }
 
+    /// What a stored value leaves viewed: nothing where the place can hold no
+    /// view, as with a number read through one (§5.4).
+    private func loanStored(_ value: LoweredValue, into type: TypeID) -> LocalID? {
+        builder.isNonescapingType(type, typeParamBounds: typeParamBounds) ? value.loanFrom.first : nil
+    }
+
     private func isViewItself(_ type: TypeID) -> Bool {
         let symbols = builder.program.symbols
         switch builder.program.types[type] {
@@ -1144,7 +1150,8 @@ private final class FnLowerCtx {
                 let rootInfo = fn.locals[place.root.rawValue]
                 recordOuterCaptureAccess(localID: place.root, mode: .inoutMut, isMoved: false, span: node.span)
                 let isThroughView = rootInfo.isWritableView || rootInfo.isNonescaping
-                defer { emit(.loanStore(dest: place, value: rhsVal.loanFrom.first, span: node.span)) }
+                let stored = loanStored(rhsVal, into: exprType(targetExpr))
+                defer { emit(.loanStore(dest: place, value: stored, span: node.span)) }
                 // A field of an ordinary struct is assigned by itself, whatever else
                 // of the struct has been moved out (§5.7).
                 if isThroughView && !place.projections.isEmpty, let view = viewReached(targetExpr) {
@@ -2316,7 +2323,7 @@ private final class FnLowerCtx {
                     let place = lowerLValuePlace(recvExpr)
                     let val = lowerExpr(a0.expr, mode: .sink)
                     emit(.optPut(place, value: val.operand, span: span))
-                    emit(.loanStore(dest: place, value: val.loanFrom.first, span: span))
+                    emit(.loanStore(dest: place, value: loanStored(val, into: recvTy), span: span))
                     return LoweredValue(operand: .unit, type: resultType)
                 }
                 if mName == "replace", let a0 = args.first {
@@ -2327,7 +2334,7 @@ private final class FnLowerCtx {
                     if builder.isNonescapingType(resultType, typeParamBounds: typeParamBounds) {
                         emit(.loanDerive(dest: dst, from: [place.root], span: span))
                     }
-                    emit(.loanStore(dest: place, value: val.loanFrom.first, span: span))
+                    emit(.loanStore(dest: place, value: loanStored(val, into: recvTy), span: span))
                     return LoweredValue(operand: .local(dst), type: resultType, localID: dst)
                 }
             }
