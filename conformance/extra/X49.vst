@@ -41,4 +41,15 @@ func opaque() using Suspend {
     Fiber.pause()
 }
 
+protocol Q { func run() using Suspend }
+struct W[T: P] { var t: T }
+extension[T: P] W[T]: Q { func run() using Suspend {
+    let v = self.t.mk()
+    _ = z()
+} }
+func drive[R: Q](_ r: R) using Suspend { r.run() }
+func witness() using Suspend {
+    drive(W(t: M())) // @bad
+}
+
 public func caseBody() {}

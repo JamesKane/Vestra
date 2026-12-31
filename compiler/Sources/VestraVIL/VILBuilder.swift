@@ -513,16 +513,29 @@ private final class FnLowerCtx {
 
     /// A `read` or `inout` argument that is no place and no local, a field of a
     /// temporary or a `const` say, is held in a temporary, so that what a callee
-    /// views of it is bounded (§5.4, §5.5). A view carries its own bound, and a
-    /// `StrConst` views static data.
+    /// views of it is bounded (§5.4, §5.5). A view or a function value carries its
+    /// own bound, and a `StrConst` views static data. A value that only holds a
+    /// view has storage of its own too, and is held with what it views.
     func heldTemporary(_ value: LoweredValue, span: SourceSpan) -> LoweredValue {
         guard value.place == nil, value.localID == nil, value.closureLocal == nil, !value.isNilLiteral,
               value.type != builder.program.types.unitType, value.type != builder.program.types.strConstType,
-              !builder.isNonescapingType(value.type, typeParamBounds: typeParamBounds),
+              !isViewItself(value.type),
               !builder.isLinearType(value.type, typeParamBounds: typeParamBounds) else { return value }
         let temp = makeTemp(type: value.type, span: span)
         emit(.initPlace(Place(root: temp), value: value.operand, isNilInit: false, span: span))
+        derive(temp, from: [value], span: span)
         return LoweredValue(operand: .local(temp), type: value.type, localID: temp)
+    }
+
+    private func isViewItself(_ type: TypeID) -> Bool {
+        let symbols = builder.program.symbols
+        switch builder.program.types[type] {
+        case .function, .closure, .dynBound: return true
+        case .primitive(let p): return p == .str
+        case .nominal(let symbol, _):
+            return symbol == symbols.spanSym || symbol == symbols.mutSpanSym || symbol == symbols.mutChunksSym
+        default: return false
+        }
     }
 
     func hold(_ value: LoweredValue) {

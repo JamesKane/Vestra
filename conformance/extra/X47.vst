@@ -26,4 +26,18 @@ func receiver() {
     _ = a[0]
 }
 
+struct V { var sp: Span[Int]
+    var a: [4]Int }
+struct W { var v: V }
+static Z: [1]Int = [0]
+func mkw() -> W { W(v: V(sp: Z.span(), a: [7; 4])) }
+func own(_ v: V) -> Span[Int] { v.a.span() }
+
+func holdsView() {
+    let t = own(mkw().v) // @bad
+    let held = mkw() // @ok
+    let t = own(held.v) // @ok
+    _ = t[0]
+}
+
 public func caseBody() {}

@@ -122,9 +122,29 @@ public final class MIRLowering {
         }
     }
 
+    /// Where lowering gave up on instances without end.
+    private var endless: SourceSpan?
+    private static let endlessMessage = "this needs instances at larger and larger arguments, without end (§7.2)"
+
+    private func depth(of type: TypeID, _ level: Int = 1) -> Int {
+        if level > 64 { return level }
+        let parts: [TypeID]
+        switch program.types[type] {
+        case .optional(let inner): parts = [inner]
+        case .array(let element, _): parts = [element]
+        case .tuple(let elements): parts = elements
+        case .nominal(_, let args): parts = args.compactMap { if case .type(let t) = $0 { return t } else { return nil } }
+        case .function(_, _, _, _, let params, _, _, let result): parts = params.map(\.type) + [result]
+        default: parts = []
+        }
+        return parts.map { depth(of: $0, level + 1) }.max() ?? level
+    }
+
     /// §10: a `comptime` block in a generic body runs for every instantiation.
     /// The instances are those that lowering found, so `lower` comes first.
     public func checkInstances(into found: DiagnosticEngine) {
+        if let endless, found !== diagnostics { found.error(.typeMismatch, Self.endlessMessage, at: endless) }
+        checkThreadbound(into: found)
         let evaluator = ComptimeEvaluator(program: program, diagnostics: found)
         for (id, origin) in origins.sorted(by: { $0.key < $1.key }) {
             guard let substitution = arguments[id], !substitution.isEmpty else { continue }
@@ -137,6 +157,24 @@ public final class MIRLowering {
                 evaluator.runInstance(of: body, in: file, typeSubst: substitution, label: "\(path(owner)).deinit")
             default:
                 continue
+            }
+        }
+    }
+
+    /// §12.7: what a function holds across a suspension may be abstract, and a
+    /// table or a bound reaches it without a call that names its arguments.
+    private func checkThreadbound(into found: DiagnosticEngine) {
+        for (id, origin) in origins.sorted(by: { $0.key < $1.key }) {
+            guard case .function(let symbol) = origin, let substitution = arguments[id], !substitution.isEmpty,
+                  let held = program.threadboundObligations[symbol] else { continue }
+            for abstract in held.sorted(by: { $0.rawValue < $1.rawValue }) {
+                let type = program.rules.substitute(abstract, with: substitution)
+                guard program.rules.isThreadbound(type) else { continue }
+                found.error(
+                    .threadboundSuspend,
+                    "`\(program.types.format(type, symbols: program.symbols))` is `@threadbound`, and `\(path(symbol))` holds it across a suspending call (§12.7)",
+                    at: out.functions[id].span)
+                return
             }
         }
     }
@@ -177,6 +215,18 @@ public final class MIRLowering {
             }
         }
         while let (key, id) = pending.popLast() {
+            // §7.2: instances at ever larger arguments never end. What the
+            // checker does not see that way, a table or a `deinit` may.
+            if let found = arguments[id], found.values.contains(where: {
+                if case .type(let t) = $0 { return depth(of: t) > 64 }
+                return false
+            }) {
+                let span = out.functions[id].span
+                endless = span
+                diagnostics.error(.typeMismatch, Self.endlessMessage, at: span)
+                pending.removeAll()
+                return out
+            }
             do {
                 switch key {
                 case .function(let symbol, let arguments): try lowerFunction(symbol, id, arguments)

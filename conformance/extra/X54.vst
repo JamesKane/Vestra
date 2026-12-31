@@ -11,4 +11,11 @@ comptime func ask[T: Sized]() -> Int { T.bytes() }
 
 comptime { assert(ask[Big]() == 64, "the type's own") }
 
+// A requirement not written `comptime` is judged by what the type has for it.
+protocol Tagged { func tag() -> Int }
+struct A {}
+extension A: Tagged { comptime func tag() -> Int { 2 } }
+comptime func tagOf[T: Tagged](_ t: T) -> Int { t.tag() }
+comptime { assert(tagOf(A()) == 2, "its own") }
+
 public func caseBody() {}

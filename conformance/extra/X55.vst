@@ -1,0 +1,16 @@
+// X55: instances at ever larger arguments are refused, also where only a `dyn`
+// table reaches them
+module probe.endless
+
+protocol P { func go() -> Int }
+struct W[T: Trivial] { var x: T }
+extension[T: Trivial] W[T]: P { func go() -> Int {
+    let y = W(x: copy self) // @bad
+    let y = W(x: 1) // @ok
+    let d: dyn P = y
+    d.go()
+} }
+
+public func g() -> Int { W(x: 1).go() }
+
+public func caseBody() {}

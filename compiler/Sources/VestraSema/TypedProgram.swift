@@ -128,6 +128,9 @@ public final class TypedProgram {
     public let maybeSuspendingCalls: Set<SourceSpan>
     public let genericCalls: [GenericCall]
     public var opaqueArguments: [OpaqueArgument] = []
+    /// The abstract types each function holds across a suspending call, filled by
+    /// the VIL passes (§12.7).
+    public var threadboundObligations: [SymbolID: Set<TypeID>] = [:]
     /// The suspending closures a suspending call is given to run (§12.7).
     public var closureArguments: [SourceSpan: [SourceSpan]] = [:]
     /// Values stored into a `@bits` field that are checked when the program runs.

@@ -146,7 +146,7 @@ public final class TargetLayout {
                             && (0..<(1 << bits)).allSatisfy { values.contains(Int64($0)) }) {
                             diagnostics.error(
                                 .typeMismatch,
-                                "`@bits(\(bits))` on field `\(f.name)` needs an enum whose cases are exactly the values of \(bits) bits, `0..<\(bits <= 16 && bits > 0 ? 1 << bits : 0)` (§6.3)",
+                                "`@bits(\(bits))` on field `\(f.name)` needs an enum whose cases are exactly the values of \(bits) bits\(bits > 0 && bits <= 16 ? ", `0..<\(1 << bits)`" : ": an enum takes 1 to 16") (§6.3)",
                                 at: f.span
                             )
                         }

@@ -12,6 +12,7 @@ public func checkProgram(
 ) -> TypedProgram {
     var folded: [FileID: [ExprID: ConstArgValue]] = [:]
     // A length may depend on the layout of a type that holds another.
+    var destroyed: Set<SourceSpan> = []
     for round in 0... {
         let found = DiagnosticEngine()
         let checker = TypeChecker(diagnostics: found, target: target)
@@ -27,9 +28,15 @@ public func checkProgram(
                 folded[file, default: [:]][expr] = .int(value)
                 progressed = true
             }
+            destroyed.formUnion(evaluator.destroyedAt)
         }
         if !progressed {
             diagnostics.absorb(found)
+            for span in destroyed.sorted(by: { $0.start < $1.start }) {
+                diagnostics.error(
+                    .comptimeAssert, "a value with a `deinit` would be destroyed at compile time, where none runs (§10)",
+                    at: span)
+            }
             return typed
         }
     }

@@ -59,6 +59,9 @@ public final class ComptimeEvaluator {
     /// Each call nests the interpreter, so how deep calls go is bounded before
     /// the compiler's own stack is.
     public var maxCallDepth = 2000
+    /// Where an integer was refused because working it out destroys a value with
+    /// a `deinit`: the caller reports it, since it may discard what else is said.
+    public private(set) var destroyedAt: Set<SourceSpan> = []
     /// How many elements one array may have at compile time.
     static let maxElements = 1 << 24
     private var callDepth = 0
@@ -601,9 +604,14 @@ public final class ComptimeEvaluator {
         guard let ast = program.asts[fileID], let module = program.fileModules[fileID] else { return nil }
         startSteps(in: fileID)
         let frame = EvalFrame(fileID: fileID, ast: ast, moduleID: module)
-        guard case .int(let value)? = try? evalExpr(expr, frame: frame, expectedType: nil),
-              (try? checkDestroyed(.int(value), at: ast.arena[expr].span)) != nil,
-              value.hi == (value.isNegative ? UInt64.max : 0) else { return nil }
+        guard case .int(let value)? = try? evalExpr(expr, frame: frame, expectedType: nil) else { return nil }
+        do {
+            try checkDestroyed(.int(value), at: ast.arena[expr].span)
+        } catch {
+            destroyedAt.insert(ast.arena[expr].span)
+            return nil
+        }
+        guard value.hi == (value.isNegative ? UInt64.max : 0) else { return nil }
         return Int64(bitPattern: value.lo)
     }
 
@@ -1338,8 +1346,17 @@ public final class ComptimeEvaluator {
             // Every element is held while the evaluation runs, so how many
             // there may be is bounded before any room is asked for.
             func elements(_ value: ComptimeValue) -> Int {
-                guard case .array(_, let held) = value else { return 1 }
-                return held.first.map { max(held.count * elements($0), 1) } ?? 1
+                func total(_ parts: [ComptimeValue]) -> Int {
+                    parts.reduce(0) { min($0 + elements($1), Self.maxElements + 1) }
+                }
+                switch value {
+                case .array(_, let held):
+                    let (all, over) = held.count.multipliedReportingOverflow(by: held.first.map(elements) ?? 1)
+                    return over ? Self.maxElements + 1 : max(all, 1)
+                case .struct(_, let fields): return max(total(Array(fields.values)), 1)
+                case .tuple(let parts): return max(total(parts), 1)
+                default: return 1
+                }
             }
             let (total, overflow) = n.multipliedReportingOverflow(by: elements(v))
             guard !overflow, total <= Self.maxElements else {

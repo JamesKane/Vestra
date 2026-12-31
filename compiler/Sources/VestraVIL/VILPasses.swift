@@ -23,6 +23,7 @@ public final class VILVerifier {
             verify(fn)
         }
         checkInstantiations(functions)
+        program.threadboundObligations = obligations
         checkBudgets(functions)
     }
 

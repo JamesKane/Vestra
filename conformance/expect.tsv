@@ -266,3 +266,4 @@ X51	extra/X51.vst	reject	extra	pass	type-mismatch	11	Was a hole. Added 2026-12-3
 X52	extra/X52.vst	reject	extra	pass	exclusivity	5.6	Was a hole. Added 2026-12-31.
 X53	extra/X53.vst	reject	extra	pass	type-mismatch	7.4	Was a hole. Added 2026-12-31.
 X54	extra/X54.vst	reject	extra	pass	comptime-assert	10	Was a hole. Added 2026-12-31.
+X55	extra/X55.vst	reject	extra	pass	type-mismatch	7.2	Would hang. Added 2026-12-31.
