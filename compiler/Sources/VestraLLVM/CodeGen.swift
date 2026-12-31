@@ -61,6 +61,7 @@ public final class CodeGenerator {
     public internal(set) var needRequests: Set<NeedSymbol> = []
     /// The image can be loaded at any address (§13.2).
     public var positionIndependent = false
+    private var askedToBeSeen: Set<LLVMValueRef> = []
 
     public func size(_ type: TypeID) -> Int { properties.size(type) }
 
@@ -434,6 +435,8 @@ public final class CodeGenerator {
     /// What is not local to the object is hidden, which has it reached without a
     /// table of addresses, whether it is defined here or elsewhere.
     private func hide(_ value: LLVMValueRef) {
+        // A definition whose `@visibility` says it is seen stays so (§12.3).
+        if askedToBeSeen.contains(value) && LLVMIsDeclaration(value) == 0 { return }
         let linkage = LLVMGetLinkage(value)
         if linkage != LLVMInternalLinkage && linkage != LLVMPrivateLinkage && linkage != LLVMAppendingLinkage {
             LLVMSetVisibility(value, LLVMHiddenVisibility)
@@ -898,6 +901,7 @@ public final class CodeGenerator {
     }
 
     func setVisibility(_ value: LLVMValueRef, _ visibility: String?) {
+        if visibility == "default" || visibility == "protected" { askedToBeSeen.insert(value) }
         if visibility == "hidden" { LLVMSetVisibility(value, LLVMHiddenVisibility) }
         if visibility == "protected" { LLVMSetVisibility(value, LLVMProtectedVisibility) }
     }

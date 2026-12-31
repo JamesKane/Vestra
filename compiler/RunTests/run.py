@@ -262,6 +262,12 @@ def pie(vestrac: str, here: pathlib.Path, scratch: str, arch: str) -> list:
         # The two words of `NAMES`: the compiler makes none of its own.
         if len(built.stdout.splitlines()) != 2:
             return [f"{' '.join(flags)} records {built.stdout.splitlines()}, expected 2"]
+        table = subprocess.run([LLVM / "llvm-readelf", "-sW", image], capture_output=True, text=True, check=True)
+        seen = {fields[-1]: fields[5] for fields in map(str.split, table.stdout.splitlines())
+                if len(fields) == 8 and fields[-1].startswith("seen_")}
+        wanted = {"seen_default": "DEFAULT", "seen_protected": "PROTECTED", "seen_unsaid": "HIDDEN"}
+        if seen != wanted:
+            return [f"{' '.join(flags)} has visibility {seen}, expected {wanted}"]
         subprocess.run([LLVM / "llvm-objcopy", "-O", "binary", image, image + ".bin"], check=True)
         at = LOADED[arch]
         command = MACHINES[arch] + [

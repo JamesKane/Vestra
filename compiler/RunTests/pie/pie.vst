@@ -245,3 +245,8 @@ static NAMES: [2]StrConst = ["first", "second"]
     text(NAMES[turns].str())
     powerOff()
 }
+
+// What a `@visibility` says is seen, the image keeps so; the rest is hidden.
+@visibility(.default) @symbol("seen_default") func seenDefault() {}
+@visibility(.protected) @symbol("seen_protected") static seenProtected: UInt32 = 1
+@symbol("seen_unsaid") func seenUnsaid() {}
