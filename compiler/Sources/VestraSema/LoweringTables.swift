@@ -143,6 +143,8 @@ public struct LoweringTables: Sendable {
     public var namedTypes: [FileID: [ExprID: TypeID]] = [:]
     /// The lane list of each `shuffle[I]` (§11), keyed by the bracketed expression.
     public var shuffles: [FileID: [ExprID: ConstArgValue]] = [:]
+    /// What the call itself gives, by the callee, where it is made through `?.`.
+    public var chainedResults: [FileID: [ExprID: TypeID]] = [:]
     /// What `self` is in each method that an `extension` adds.
     public var extensionSelfTypes: [SymbolID: TypeID] = [:]
 

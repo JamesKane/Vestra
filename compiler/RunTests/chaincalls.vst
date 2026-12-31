@@ -1,0 +1,64 @@
+module chaincalls
+
+// The built-in numeric methods through `?.`. When the receiver is `nil` nothing
+// more happens, arguments included, and a result that is an `Optional` already
+// is not wrapped again.
+// stdout: 0
+
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func wrap(_ x: UInt) -> UInt? { x }
+func narrow(_ x: UInt) -> UInt8? { wrap(x)?.toChecked[UInt8]() }
+
+func checked() -> Int {
+    if (narrow(200) ?? 0) != 200 || narrow(300) != nil { return 1 }
+    let v = wrap(3)?.toChecked[UInt8]()
+    if let found = v { if found != 3 { return 2 } } else { return 2 }
+    0
+}
+
+func exact() -> Int {
+    let none: UInt? = nil
+    if none?.to[UInt8]() != nil || (wrap(9)?.to[UInt8]() ?? 0) != 9 { return 3 }
+    if none?.toChecked[UInt8]() != nil { return 3 }
+    0
+}
+
+func lossy() -> Int {
+    if (wrap(259)?.toWrapping[UInt8]() ?? 0) != 3 { return 4 }
+    if (wrap(300)?.toSaturating[UInt8]() ?? 0) != 255 { return 5 }
+    0
+}
+
+func counted(_ count: inout Int) -> UInt {
+    count += 1
+    2
+}
+
+func arithmetic() -> Int {
+    if (wrap(1)?.addingSaturating(2) ?? 0) != 3 { return 6 }
+    if (wrap(9)?.dividingChecked(2) ?? 0) != 4 || wrap(9)?.dividingChecked(0) != nil { return 7 }
+    0
+}
+
+func skipped() -> Int {
+    var count = 0
+    let none: UInt? = nil
+    if none?.addingSaturating(counted(&count)) != nil || count != 0 { return 8 }
+    if (wrap(1)?.addingSaturating(counted(&count)) ?? 0) != 3 || count != 1 { return 9 }
+    0
+}
+
+func first(_ a: Int, _ b: Int) -> Int { if a != 0 { a } else { b } }
+
+func main() {
+    var failed = first(checked(), exact())
+    failed = first(failed, lossy())
+    failed = first(failed, arithmetic())
+    failed = first(failed, skipped())
+    // Safety: `putchar` takes any value.
+    with Extern {
+        _ = putchar((48 + failed).to[Int32]())
+        _ = putchar(10)
+    }
+}

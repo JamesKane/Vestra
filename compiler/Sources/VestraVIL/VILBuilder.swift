@@ -2097,6 +2097,15 @@ private final class FnLowerCtx {
         return bounds.first { if case .function = builder.program.types[$0] { return true } else { return false } } ?? type
     }
 
+    /// The receiver and name of `a.f` or `a?.f`, and whether it was the second.
+    private func memberAccess(_ expr: ExprID) -> (base: ExprID, name: String, isChained: Bool)? {
+        switch ast.arena[expr].kind {
+        case .member(let base, let name): return (base, name, false)
+        case .optionalMember(let base, let name): return (base, name, true)
+        default: return nil
+        }
+    }
+
     private func lowerCall(
         calleeExpr: ExprID,
         args: [CallArg],
@@ -2121,11 +2130,15 @@ private final class FnLowerCtx {
 
         // `.to[T]()` / `.toWrapping[T]()`
         if !callsDeclared, case .bracketApply(let innerCallee, _) = ast.arena[calleeExpr].kind,
-           case .member(let recvExpr, let mName) = ast.arena[innerCallee].kind,
+           let (recvExpr, mName, isChained) = memberAccess(innerCallee),
            ["to", "toWrapping", "toChecked", "toSaturating"].contains(mName)
         {
             _ = lowerExpr(recvExpr, mode: .read)
-            if mName == "to" && !trapRules.isLossless(from: exprType(recvExpr), to: resultType) { emit(.checkedCast(span: span)) }
+            // Through `?.` the conversion is of what the two Optionals hold.
+            var from = exprType(recvExpr), target = resultType
+            if isChained, case .optional(let held) = builder.program.types[from],
+               case .optional(let made) = builder.program.types[target] { (from, target) = (held, made) }
+            if mName == "to" && !trapRules.isLossless(from: from, to: target) { emit(.checkedCast(span: span)) }
             return LoweredValue(operand: .constant(mName), type: resultType)
         }
 

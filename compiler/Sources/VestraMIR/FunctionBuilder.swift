@@ -54,6 +54,10 @@ struct FunctionBuilder {
     /// The function type the parameter has that an argument is given to, which
     /// says more than the checker's record where the callee is generic.
     var expectedTypes: [ExprID: TypeID] = [:]
+    /// Inside a call through `?.`: the receiver's expression stands for what its
+    /// Optional holds, and the call's for what it gives when there is one.
+    var chainedReceivers: [ExprID: (place: MIRPlace, type: TypeID)] = [:]
+    var chainedCalls: [ExprID: TypeID] = [:]
     /// The type of `self` where the closure being lowered is written.
     var outerReceiverType: TypeID = TypeID(0)
     /// Set in an adopted reflective default.

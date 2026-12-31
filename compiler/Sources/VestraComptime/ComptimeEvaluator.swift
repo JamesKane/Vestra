@@ -1781,7 +1781,9 @@ public final class ComptimeEvaluator {
             }
             return try callClosure(id, args: args, frame: frame, span: span)
         }
-        if case .optionalMember = frame.ast.arena[calleeExpr].kind {
+        var chained = calleeExpr
+        if case .bracketApply(let inner, _) = frame.ast.arena[chained].kind { chained = inner }
+        if case .optionalMember = frame.ast.arena[chained].kind {
             throw unsupported("a method call through `?.`", at: span)
         }
 
