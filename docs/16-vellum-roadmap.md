@@ -1,6 +1,6 @@
 # 16. Vellum roadmap: replacing clang and LLVM
 
-**Draft of 2026-12-31, not yet approved.** It revises `vellum-roadmap.md` of the original Vestra project (`Vestra-Lang/compiler/design/`). The IR design it builds on is `vellum-design.md` there; `vellum.md` is an earlier revision. "SPEC §n" is a section of [SPEC.md](../SPEC.md). Nothing here changes the specification, and nothing here is built.
+**Draft of 2026-12-31, not yet approved.** The design is in [vellum/](vellum/README.md). "SPEC §n" is a section of [SPEC.md](../SPEC.md). Nothing here changes the specification, and nothing here is built.
 
 ## 16.1 Goal and scope
 
@@ -10,19 +10,7 @@ Vestra and Vellum replace the clang and LLVM stack in full. Vellum follows once 
 
 **Out:** C++, for now and possibly for good. Also out until asked for: a debugger, `clang-format` and `clang-tidy`, `wasm32`, 32-bit Arm, PowerPC and Windows applications.
 
-## 16.2 What has changed since the old roadmap
-
-| The old roadmap | Now |
-|---|---|
-| Vestra is the only real frontend | C is a second frontend. Vellum IR is where the two meet |
-| Vellum is written in Rust | Proposed: written in Vestra, as the second large dogfood |
-| The proof is Vellum compiling the Vestra compiler to a fixpoint | That needs a compiler written in Vestra, which does not exist. It is stage 0 below |
-| The assembler and linker are details or missing | Each is a stage |
-| Coroutines are lowered before Vellum | There are none. Vestra has fibers (SPEC §12.7), which put requirements on the backend (§16.5) |
-| No PE/COFF target | UEFI is built and links with `lld-link` |
-| Debug information is threaded from the start | Still right for Vellum. `vestrac` emits none today |
-
-## 16.3 What has to be replaced
+## 16.2 What has to be replaced
 
 | Used today | By | Replaced in |
 |---|---|---|
@@ -32,8 +20,8 @@ Vestra and Vellum replace the clang and LLVM stack in full. Vellum follows once 
 | `ld.lld`, `lld-link` | `vestrac`, VectraOS | stage 4 |
 | `llvm-ar`, `llvm-readelf` | VectraOS | stage 3 |
 | compiler-rt | VectraOS | stage 5 |
-| AddressSanitizer, UBSan, libFuzzer | VectraOS host tests | open (§16.7) |
-| `cc`, `zig cc` | linking hosted programs | stage 4, in part (§16.7) |
+| AddressSanitizer, UBSan, libFuzzer | VectraOS host tests | open (§16.5) |
+| `cc`, `zig cc` | linking hosted programs | stage 4, in part (§16.5) |
 
 **VectraOS is the C test.** On 2026-12-31 its tracked files hold about 83,000 lines of C and headers and two assembly files of about 600 lines. It builds for `aarch64` and `x86_64`, freestanding ELF and UEFI. It uses inline `__asm__`, `_Atomic`, `_Thread_local`, `[[gnu::...]]` and `__attribute__` (among them `constructor`, `cleanup`, `section`, `packed`), a few `__builtin_` functions, assembler macros and a linker script.
 
@@ -41,10 +29,10 @@ Vestra and Vellum replace the clang and LLVM stack in full. Vellum follows once 
 
 - It becomes the main dogfood for Vestra, with the port of `vestrac`, and the main test for Vellum's freestanding targets (stages 1 to 4).
 - Stage 5 stays in scope, since Vellum replaces clang, but no first-party code depends on it. It needs another test corpus, and stage 6 need not wait for it: LLVM can leave `vestrac` first.
-- The sanitizer question (§16.7) goes away for VectraOS, as far as its host tests and fuzzing move to Vestra too.
+- The sanitizer question (§16.5) goes away for VectraOS, as far as its host tests and fuzzing move to Vestra too.
 - `x86_64`, UEFI and the linker script matter as much as VectraOS in Vestra comes to need them.
 
-## 16.4 Stages
+## 16.3 Stages
 
 Each stage keeps what came before working. No stage is dated or sized: the old estimates were for a different scope and are not carried over.
 
@@ -64,7 +52,7 @@ The IR, its verifier and textual form, lowering from MIR, instruction selection,
 
 ### Stage 2: self-hosting on Vellum, and `x86_64`
 
-The second architecture. Fibers (§16.5). Line tables, then variables. A first set of optimizations: promotion of stack slots to values, SROA over byte offsets (MIR values are byte arrays, docs/09 §9.6), dead code, simplification of the control flow graph.
+The second architecture. Fibers ([vellum/codegen.md](vellum/codegen.md)). Line tables, then variables. A first set of optimizations: promotion of stack slots to values, SROA over byte offsets (MIR values are byte arrays, docs/09 §9.6), dead code, simplification of the control flow graph.
 
 **Done when:** the compiler built by Vellum reaches the stage 0 fixpoint, and the run tests and `conformance/effects` pass on both architectures.
 
@@ -96,28 +84,7 @@ Register allocation and optimizations until release builds are acceptable. `risc
 
 **Done when:** every target built today (`aarch64`, `x86_64` and `riscv64`, hosted and freestanding, as far as each is built now) passes without LLVM, and release performance on [the benchmarks](12-benchmarks.md) and on VectraOS is within a limit the owner sets before the stage starts.
 
-## 16.5 Changes the IR design needs
-
-**Add:**
-
-- **Fibers.** What docs/10 gets from LLVM by workaround becomes a stated rule: a frame size reported for each function; no inlining, outlining, tail call or frame realignment in a suspending function; storage that no pass may split or share; ordinary calls made on the worker stack; thread-local addresses never kept across a suspension; need constants resolved at link.
-- **Assembly, objects and linking.** Chapters for stages 3 and 4.
-- **An 80-bit float type,** for C's `long double` on `x86_64`. VectraOS does not use it today, so it can wait for a C library that does.
-- **Target controls:** processor and feature tables of our own (`cpu` in the manifest is now "a processor LLVM names", docs/08), no floating-point registers (`@nofp`, `-mgeneral-regs-only`), no red zone, stack probes.
-- **Floating-point contraction** as a setting: never in Vestra (SPEC §11), as C allows in C.
-
-**Remove or defer:**
-
-- Exception handling (§11 of the design) and coroutine splitting (§14).
-- COMDAT and the parts of §13 that only C++ needs. Weak symbols, aliases, sections and constructors stay.
-- Loop vectorization, until release quality in stage 6 shows that it is needed.
-- Native struct layout (§7.1). Both frontends compute layout and hand it over.
-
-**Keep,** though Vestra alone would not need it: arbitrary-width integers (`_BitInt`), computed goto, variadic definitions.
-
-The design's arenas and integer ids are expected to suit Vestra, which has no references. Stage 1 is where that is found out.
-
-## 16.6 Risks
+## 16.4 Risks
 
 | Risk | What limits it |
 |---|---|
@@ -126,13 +93,12 @@ The design's arenas and integer ids are expected to suit Vestra, which has no re
 | C has no clear end once "what clang accepts" is the measure | The listed dialect of stage 5 |
 | Dogfooding stalls on missing language features under the freeze | Found in stage 0, before Vellum depends on them |
 | Two backends drift while both are maintained | Every run test runs under both from stage 1 |
-| A compiler written in its own language needs a seed | Decided before the Swift compiler is retired (§16.7) |
+| A compiler written in its own language needs a seed | Decided before the Swift compiler is retired (§16.5) |
 
-## 16.7 For the owner to decide
+## 16.5 For the owner to decide
 
 1. **What "dogfooded" requires.** Proposed: the stage 0 fixpoint.
 2. **The bootstrap seed** once the Swift compiler is retired: keep it in step, or keep a built compiler as the seed.
 3. **Sanitizers and fuzzing.** VectraOS host tests use them. Replacing them is real work that no stage covers; the choice is to build them, or to keep clang for host tests only.
 4. **macOS.** Whether hosted macOS programs must link without Apple's linker, and use Apple's SDK headers, which expect clang.
-5. **Where Vellum lives:** this repository or its own, since C users need it without Vestra.
-6. **Whether VectraOS moves to Vestra** (§16.3), which sets how urgent stage 5 is.
+5. **Whether VectraOS moves to Vestra** (§16.2), which sets how urgent stage 5 is.

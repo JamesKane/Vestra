@@ -19,7 +19,8 @@ This directory contains the architecture, high-level component design, and imple
 | [11-spike-backlog.md](11-spike-backlog.md) | The prioritized backlog from the VectraOS spikes of 2026-12-28: compiler bugs, diagnostics, and the requests that need the owner's decision. |
 | [12-benchmarks.md](12-benchmarks.md) | Pointers to the ported `bddicken/languages` benchmarks, baseline results vs C on Apple Silicon, and codegen/profiling leads. |
 | [15-math-and-text.md](15-math-and-text.md) | Integer helpers (`std.math`) and additions to `std.text` and `std.fmt`, with the compiler work they needed. |
-| [16-vellum-roadmap.md](16-vellum-roadmap.md) | A draft roadmap for replacing clang and LLVM with Vestra and the Vellum backend: scope (C, not C++), stages, changes to the old IR design, and open decisions. |
+| [16-vellum-roadmap.md](16-vellum-roadmap.md) | A draft roadmap for replacing clang and LLVM with Vestra and the Vellum backend: scope (C, not C++), stages and open decisions. |
+| [vellum/](vellum/README.md) | A draft design of the Vellum backend, written in Vestra: the IR, passes, code generation, assembly and linking. |
 
 ## Reference Specifications
 
