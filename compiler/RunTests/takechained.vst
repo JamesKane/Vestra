@@ -1,0 +1,18 @@
+module takechained
+
+// SPEC §10: what compile time cannot change in place it refuses, and it does not
+// change a copy. Code generation refuses the same.
+// error: this `.take` cannot be evaluated at compile time
+
+struct H { var o: Int? }
+struct W { var h: H? }
+
+comptime func run() -> Int {
+    var w = W(h: H(o: 4))
+    _ = w.h?.o.take()
+    if let h = w.h { h.o ?? 7 } else { 0 }
+}
+
+const C: Int = run()
+
+func main() -> Int32 { 0 }

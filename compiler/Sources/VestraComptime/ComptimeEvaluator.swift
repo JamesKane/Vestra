@@ -2552,7 +2552,8 @@ public final class ComptimeEvaluator {
     ) throws -> ComptimeValue {
         // The receiver, then the argument, as written.
         var given: ComptimeValue? = nil
-        let place = try resolvePlace(base, frame: frame)
+        // What is changed must be found: a copy of it, as of `a?.b`, is not it.
+        guard let place = try resolvePlace(base, frame: frame) else { throw unsupported("this `.\(member)`", at: span) }
         if member != .take {
             guard args.count == 1 else { throw unsupported("this `.\(member)`", at: span) }
             var value = try evalExpr(args[0].expr, frame: frame, expectedType: held)
@@ -2560,15 +2561,13 @@ public final class ComptimeEvaluator {
             if case .optional = program.types[held] { value = .optional(innerType: held, value: Box(value)) }
             given = value
         }
-        let old: ComptimeValue
-        if let place { old = try load(place, at: span) }
-        else { old = try evalExpr(base, frame: frame, expectedType: nil) }
+        let old = try load(place, at: span)
         var isNil = false
         if case .optional(_, nil) = old { isNil = true }
         if member == .put && !isNil {
             throw EvalSignal.fail(tag: .comptimeAssert, message: "`put` on an Optional that holds a value", span: span)
         }
-        if let place { try store(place, given ?? .optional(innerType: held, value: nil), at: span) }
+        try store(place, given ?? .optional(innerType: held, value: nil), at: span)
         return member == .put ? .unit : old
     }
 
