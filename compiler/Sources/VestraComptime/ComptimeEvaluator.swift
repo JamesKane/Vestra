@@ -203,6 +203,19 @@ public final class ComptimeEvaluator {
             }
         }
 
+        // A `static`'s initializer is a constant too. `build` evaluates it again to
+        // write it out; here it is so that `check` refuses what `build` would.
+        for fileID in program.fileOrder {
+            guard let ast = program.asts[fileID] else { continue }
+            for declID in ast.declarations {
+                guard case .static(let decl) = ast.arena[declID].kind, let value = decl.value,
+                      let symID = program.declSymbols[fileID]?[declID],
+                      case .staticVar(let symbol) = program.symbols[symID],
+                      !symbol.isExtern, !symbol.isNoInit else { continue }
+                _ = evaluateValue(value, in: fileID, expected: symbol.type)
+            }
+        }
+
         // 3. Evaluate module-scope `comptime { ... }` blocks (e.g., E15).
         for fileID in program.fileOrder {
             guard let ast = program.asts[fileID],
