@@ -46,8 +46,10 @@ for binary in "$arch"/*.bin; do
     fi
     # Each in an empty folder of its own, for those that write files.
     rm -rf "$work/run" && mkdir "$work/run" && cd "$work/run" || exit 2
-    # `exec` in a subshell keeps the shell's own "Aborted" out of what is compared.
-    ( exec timeout 60 "$here/$binary" "$@" > "$work/out" 2> "$work/err" ) 2> /dev/null
+    # Redirected inside the child, so that what `timeout` and the shell say of a
+    # program that aborts stays out of what is compared.
+    { timeout 60 sh -c 'o=$1 e=$2; shift 2; exec "$@" > "$o" 2> "$e"' sh \\
+        "$work/out" "$work/err" "$here/$binary" "$@"; } 2> /dev/null
     status=$?
     cd "$here" || exit 2
     wrong=

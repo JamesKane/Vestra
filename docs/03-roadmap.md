@@ -13,7 +13,7 @@ This roadmap sequences `vestrac` into **8 incremental phases**. A core goal is t
 | Item | State |
 |---|---|
 | **Stack need in debug builds** | A budget written for release needs a `stack-factor` in debug, as SPEC §12.7 intends. In release, F1 to F8 of `conformance/effects` build and run without one. R5's accepted variant needs exactly the 256 bytes that it declares, so a small change in frames could break it. |
-| **Linux** | `x86_64` and `aarch64` programs link, through `zig cc` against glibc, and were first run on 2026-12-31: the bundle that `compiler/RunTests/linux_bundle.py` builds passed in Debian trixie under Apple's `container`, 346 programs on `aarch64` and 340 on `x86_64`, the latter translated by Rosetta. **Not done:** real hardware, another C library, and `vestrac` itself running on Linux. |
+| **Linux** | `x86_64` and `aarch64` programs link, through `zig cc` against glibc, and were first run on 2026-12-31: the bundle that `compiler/RunTests/linux_bundle.py` builds passed in Debian trixie under Apple's `container`, 346 programs on `aarch64` and 340 on `x86_64`, the latter translated by Rosetta, and the same 340 passed on an `x86_64` machine under Fedora 45. There `vestrac` also built with Swift 6.3.1 and LLVM 23.1.8, unchanged, and passed all 259 conformance programs, all 212 run tests and `swift test`. **Not done:** `vestrac` on an `aarch64` Linux host, real `aarch64` hardware, and another C library. |
 | **Other targets** | `x86_64` freestanding has not been booted. `riscv64-linux`, Windows, `arm` and `wasm32` are not built. |
 | **`c-library` images** (§13) | Not built. |
 | **`pie` images and `uefi` targets** (§13.2, [RFD 8](rfd/0008-pie-and-uefi.md)) | Built 2026-12-29 and booted under QEMU; not run on hardware. |
@@ -39,7 +39,7 @@ This roadmap sequences `vestrac` into **8 incremental phases**. A core goal is t
 The bugs that the VectraOS spikes found come first: [11-spike-backlog.md](11-spike-backlog.md). After them:
 
 1. Review the wording named above, now that fibers can be run to test it.
-2. Build and test `vestrac` on a Linux host.
+2. Build and test `vestrac` on an `aarch64` Linux host.
 3. Ask the owner about dynamic linking.
 
 ### How to check the compiler
