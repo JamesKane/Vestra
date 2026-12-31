@@ -15,6 +15,7 @@ const PAGES: UInt32 = UInt32(8193).dividedRoundingUp(by: 4096)!
 const TURNED: UInt32 = UInt32(0x8000_0001).rotated(left: 1)
 const LEAST: Int = Int(3).min(-4)
 const COUNT: UInt = UInt(2).max(5)
+const SHORT: UInt16 = UInt16(65535).min(7)
 static table: [COUNT]UInt8 = [0; COUNT]
 
 // What run time is given, so that nothing of it is known where it is compiled.
@@ -22,9 +23,12 @@ static table: [COUNT]UInt8 = [0; COUNT]
 @inline(.never) func word(_ v: UInt) -> UInt { v }
 @inline(.never) func long(_ v: UInt64) -> UInt64 { v }
 @inline(.never) func half(_ v: UInt32) -> UInt32 { v }
+@inline(.never) func small(_ v: Int32) -> Int32 { v }
+@inline(.never) func short(_ v: UInt16) -> UInt16 { v }
+@inline(.never) func byte(_ v: UInt8) -> UInt8 { v }
 
 func constants() -> Bool {
-    UP == 8192 && DOWN == -8 && PAGES == 3 && TURNED == 3 && LEAST == -4 && table.count == 5
+    UP == 8192 && DOWN == -8 && PAGES == 3 && TURNED == 3 && LEAST == -4 && table.count == 5 && SHORT == 7
 }
 
 func signed() -> Bool {
@@ -55,6 +59,9 @@ func narrow() -> Bool {
 func order() -> Bool {
     if int(3).min(9) != 3 || int(3).max(9) != 9 || int(-1).min(1) != -1 || int(Int.min).max(Int.max) != Int.max { return false }
     if half(3).max(9) != 9 || long(UInt64.max).min(0) != 0 || word(0).max(UInt.max) != UInt.max { return false }
+    if small(-3).min(2) != -3 || small(-3).max(2) != 2 || small(Int32.min).max(Int32.max) != Int32.max { return false }
+    if short(3).min(9) != 3 || short(0).max(UInt16.max) != UInt16.max { return false }
+    if byte(200).min(100) != 100 || byte(0).max(UInt8.max) != UInt8.max { return false }
     int(7).min(7) == 7 && int(7).max(7) == 7
 }
 

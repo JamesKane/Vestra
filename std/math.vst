@@ -159,3 +159,27 @@ extension UInt32 {
         self.shiftedWrapping(left: n) | self.shiftedWrapping(right: 0 &- n)
     }
 }
+
+extension Int32 {
+    /// The lesser of the two.
+    @nopanic public comptime func min(_ other: Int32) -> Int32 { if other < self { other } else { self } }
+
+    /// The greater of the two.
+    @nopanic public comptime func max(_ other: Int32) -> Int32 { if self < other { other } else { self } }
+}
+
+extension UInt16 {
+    /// The lesser of the two.
+    @nopanic public comptime func min(_ other: UInt16) -> UInt16 { if other < self { other } else { self } }
+
+    /// The greater of the two.
+    @nopanic public comptime func max(_ other: UInt16) -> UInt16 { if self < other { other } else { self } }
+}
+
+extension UInt8 {
+    /// The lesser of the two.
+    @nopanic public comptime func min(_ other: UInt8) -> UInt8 { if other < self { other } else { self } }
+
+    /// The greater of the two.
+    @nopanic public comptime func max(_ other: UInt8) -> UInt8 { if self < other { other } else { self } }
+}
