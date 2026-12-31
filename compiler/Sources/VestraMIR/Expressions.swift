@@ -367,18 +367,11 @@ extension FunctionBuilder {
             guard let array = properties.array(type(of: expr)) else {
                 throw Unlowered(span: span, what: "repeating a value that is not copied")
             }
-            if properties.isCopyable(array.element) && !properties.needsDrop(array.element) {
-                let element = try operand(value)
-                store(.repeatElement(element, count: array.count), &self)
-                return
-            }
             // What is not copied is evaluated anew for each element (§11). It
-            // could be evaluated at compile time, so no element depends on another.
-            guard array.count <= 1024 else {
-                throw Unlowered(span: span, what: "repeating a value that is not copied more than 1024 times")
-            }
-            let parts = try (0..<array.count).map { _ in try consume(value) }
-            store(.aggregate(type(of: expr), case: nil, parts), &self)
+            // could be evaluated at compile time, so it has no effect and every
+            // evaluation gives the same: one, written out `count` times, is that.
+            let element = try consume(value)
+            store(.repeatElement(element, count: array.count), &self)
 
         case .bitCast(let value, _):
             let source = try operand(value)
@@ -908,8 +901,8 @@ extension FunctionBuilder {
             if function.isBuiltin,
                try lowerFiber(expr, function, named: named, args: args, into: destination) { return }
             if function.isBuiltin { throw Unlowered(span: span, what: "`\(function.name)`") }
-            var base: ExprID? = nil
-            if case .member(let found, _) = ast.arena[named].kind { base = found }
+            // `a?.f` reaches here only once `a` is known to be held.
+            let base = memberBase(named)
             if let base, try lowerDynamicCall(expr, symbol, function, info, base: base, args: args, into: destination) { return }
             var target = try resolve(symbol, function, info, base: base, span)
             // Each `some` of a parameter is what the argument is (§7.3).
@@ -987,19 +980,28 @@ extension FunctionBuilder {
         }
     }
 
-    /// `a?.f(x)` of a numeric method: when `a` is `nil`, nothing more happens and
-    /// the result is `nil` (§9). Otherwise it is `f(x)` on what `a` holds.
+    /// `a?.f(x)`: when `a` is `nil`, nothing more happens and the result is `nil`
+    /// (§9). Otherwise it is `f(x)` on what `a` holds.
     private mutating func lowerChainedCall(
         _ expr: ExprID, callee: ExprID, base: ExprID, info: CallInfo, args: [CallArg], into destination: MIRPlace?
     ) throws {
         let span = ast.arena[expr].span
-        // Only what takes and gives numbers. A declared method borrows or writes its
-        // receiver, and the checks do not yet see that through `?.`.
+        // Numeric methods and declared ones: a receiver of either is passed as
+        // the call without `?.` passes it.
         let numeric: Set<BuiltinMember> = [
             .to, .toWrapping, .toChecked, .toSaturating, .addingChecked, .subtractingChecked, .multiplyingChecked,
             .addingSaturating, .subtractingSaturating, .multiplyingSaturating, .dividingChecked, .remainderChecked,
         ]
-        guard case .builtin(let member) = info.callee, numeric.contains(member) else {
+        var taken: ParamMode? = nil
+        switch info.callee {
+        case .builtin(let member) where numeric.contains(member):
+            break
+        case .function(let symbol), .method(let symbol):
+            guard case .func(let function) = symbols[symbol], !function.isBuiltin, function.ownerType != nil else {
+                throw Unlowered(span: span, what: "this call through `?.`")
+            }
+            taken = function.receiverMode ?? .read
+        default:
             throw Unlowered(span: span, what: "this call through `?.`")
         }
         guard case .optional(let held) = types[type(of: base)],
@@ -1008,7 +1010,14 @@ extension FunctionBuilder {
         }
         let given = concrete(written)
         let whole = type(of: expr)
-        let optional = try materialize(base)
+        var optional = try materialize(base)
+        // A `sink` method takes what is held, and the Optional ends with it.
+        let takes = taken == .sink && !properties.isCopyable(held) && properties.needsDrop(type(of: base))
+        if takes {
+            let owned = MIRPlace.local(temporary(type(of: base), ast.arena[base].span))
+            emit(.assign(owned, .use(consumption(optional))), span)
+            optional = owned
+        }
         let after = newBlock(span)
         let branch = branchOnNil(optional, span)
         current = branch.some
@@ -1023,6 +1032,7 @@ extension FunctionBuilder {
         } else {
             try lowerCall(expr, callee: callee, args: args, into: destination)
         }
+        if takes { emit(.dissolve(optional), span) }
         terminate(.goto(after))
         current = branch.none
         if let destination { emit(.assign(destination, .aggregate(whole, case: 0, [])), span) }

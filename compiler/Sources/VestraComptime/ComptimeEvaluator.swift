@@ -1133,7 +1133,26 @@ public final class ComptimeEvaluator {
 
     // MARK: - Expression Evaluation
 
+    /// A present Optional is the value it holds, except in an Optional of an
+    /// Optional, where it is boxed so that it differs from `nil` (§9). The boxes
+    /// are made where the checker recorded a `T` being made a `T?`.
     private func evalExpr(_ exprID: ExprID, frame: EvalFrame, expectedType: TypeID?) throws -> ComptimeValue {
+        let wraps = program.lowering.conversions[frame.fileID]?[exprID]?.steps.filter { $0 == .wrapOptional }.count ?? 0
+        guard wraps > 0, var type = staticType(of: exprID, frame: frame) else {
+            return try evalUnwrapped(exprID, frame: frame, expectedType: expectedType)
+        }
+        var value = try evalUnwrapped(exprID, frame: frame, expectedType: type)
+        for _ in 0..<wraps {
+            // A wrap recorded on an expression and on one inside it makes one box.
+            if case .optional = program.types[type] {
+                if case .optional(type, .some) = value {} else { value = .optional(innerType: type, value: Box(value)) }
+            }
+            type = program.types.optional(type)
+        }
+        return value
+    }
+
+    private func evalUnwrapped(_ exprID: ExprID, frame: EvalFrame, expectedType: TypeID?) throws -> ComptimeValue {
         if let held = frame.chained[exprID] { return held.value }
         let node = frame.ast.arena[exprID]
         try tick(at: node.span, frame: frame)
@@ -1142,9 +1161,6 @@ public final class ComptimeEvaluator {
         // A parameter's type that says less than the checker found is not the one wanted.
         let wanted = expectedType.flatMap { program.rules.isFixed(.type($0)) ? $0 : nil }
         var targetTy = wanted ?? exprTy ?? expectedType
-        if let t = targetTy, case .optional(let inner) = program.types[t], case .optional = program.types[inner] {
-            throw unsupported("an Optional of an Optional", at: node.span)
-        }
 
         switch node.kind {
         case .unitLiteral:
@@ -1366,7 +1382,8 @@ public final class ComptimeEvaluator {
                     return .enum(typeID: inner, caseName: "err", payloads: [error])
                 }
             }
-            return try evalCall(calleeExpr: calleeExpr, args: args, frame: frame, expectedType: targetTy, span: node.span)
+            return try evalCall(
+                calleeExpr: calleeExpr, args: args, frame: frame, expectedType: targetTy, span: node.span, exprTy: exprTy)
 
         case .throw(let value):
             throw EvalSignal.thrown(try evalExpr(value, frame: frame, expectedType: nil), span: node.span)
@@ -1396,7 +1413,14 @@ public final class ComptimeEvaluator {
             case .propagate:
                 return try attempt()
             case .optional:
-                do { return try attempt() } catch EvalSignal.thrown {
+                do {
+                    let value = try attempt()
+                    // What succeeds with an Optional is boxed to differ from `nil`.
+                    if let made = exprTy, case .optional(let inner) = program.types[made], case .optional = program.types[inner] {
+                        return .optional(innerType: inner, value: Box(value))
+                    }
+                    return value
+                } catch EvalSignal.thrown {
                     return .optional(innerType: hint ?? program.types.errorType, value: nil)
                 }
             case .force:
@@ -1854,7 +1878,8 @@ public final class ComptimeEvaluator {
         args: [CallArg],
         frame: EvalFrame,
         expectedType: TypeID?,
-        span: SourceSpan
+        span: SourceSpan,
+        exprTy: TypeID? = nil
     ) throws -> ComptimeValue {
         // `embedBytes(path)` and `embedSize(path)` (§10).
         if case .ident(let name) = frame.ast.arena[calleeExpr].kind, name == "embedBytes" || name == "embedSize",
@@ -1903,9 +1928,26 @@ public final class ComptimeEvaluator {
             }
             frame.chained[base] = (value, type, place)
             defer { frame.chained[base] = nil }
-            let result = try evalCall(calleeExpr: calleeExpr, args: args, frame: frame, expectedType: expectedType, span: span)
+            let result = try evalCall(calleeExpr: calleeExpr, args: args, frame: frame, expectedType: expectedType, span: span, exprTy: exprTy)
             frame.chainWasNil = false
             return result
+        }
+
+        // `result.mapError(f)` takes the result and replaces its error (§9).
+        if case .member(let base, "mapError") = calleeKind(calleeExpr, frame), args.count == 1,
+           let type = staticType(of: base, frame: frame), isResult(type) {
+            let taken = try evalExpr(base, frame: frame, expectedType: nil)
+            guard case .enum(_, let caseName, let payloads) = taken, let payload = payloads.first else {
+                throw unsupported("`mapError` of this", at: span)
+            }
+            guard case .closure(let id) = try evalExpr(args[0].expr, frame: frame, expectedType: nil) else {
+                throw unsupported("`mapError` with this function", at: span)
+            }
+            var wanted = exprTy ?? expectedType
+            if let t = wanted, case .optional(let inner) = program.types[t] { wanted = inner }
+            guard let made = wanted else { throw unsupported("`mapError` here", at: span) }
+            if caseName == "ok" { return .enum(typeID: made, caseName: "ok", payloads: payloads) }
+            return .enum(typeID: made, caseName: "err", payloads: [try runClosure(id, [payload], span: span).value])
         }
 
         // 1. Built-in `assert(cond, msg?)`

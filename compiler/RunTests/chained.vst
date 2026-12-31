@@ -1,0 +1,135 @@
+module chained
+
+// SPEC §9: a declared method through `?.` runs on what is held, with its
+// receiver as without `?.`, and nothing happens where there is none.
+// stdout: 1 destroyed
+// stdout: 0 wrong
+
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func say(_ n: Int, _ text: StrConst) {
+    // Safety: any value.
+    with Extern {
+        _ = putchar(48 &+ n.toWrapping[Int32]())
+        for c in text.bytes() { _ = putchar(c.to[Int32]()) }
+        _ = putchar(10)
+    }
+}
+
+struct Bad { let code: Int }
+
+struct C {
+    var a: [4]Int
+    var n: Int
+    var pair: (Int, Int)
+    func get(_ k: Int) -> Int { self.n + k }
+    func view() -> Span[Int] { self.a.span() }
+    func maybe() -> Int? { if self.n > 100 { self.n } else { nil } }
+    inout func bump(_ k: Int) { self.n += k }
+    func half() throws(Bad) -> Int {
+        if self.n < 0 { throw Bad(code: 3) }
+        self.n / 2
+    }
+}
+
+
+unique struct Owned {
+    var n: Int
+    sink func take() -> Int { self.n }
+}
+
+struct Dropped {
+    var n: Int
+    var dead: Int
+    deinit { say(self.n, " destroyed") }
+    sink func done() -> Int { self.n }
+}
+
+protocol Named { func name() -> Int }
+struct N { var n: Int }
+extension N: Named { func name() -> Int { self.n } }
+
+func generic[T: Named](_ t: T?) -> Int { t?.name() ?? -1 }
+
+struct Holder { var c: C? }
+
+func next(_ i: inout Int) -> Int {
+    i += 1
+    i - 1
+}
+
+func plain() -> Int {
+    var wrong = 0
+    var full: C? = C(a: [1, 2, 3, 4], n: 4, pair: (1, 2))
+    var none: C? = nil
+    var side = 0
+
+    _ = full?.bump(3)
+    _ = none?.bump(next(&side))
+    if side != 0 { wrong += 1 }
+    if full?.get(1) != 8 || none?.get(1) != nil { wrong += 1 }
+    if full?.maybe() != nil || none?.maybe() != nil { wrong += 1 }
+    wrong
+}
+
+func views() -> Int {
+    var wrong = 0
+    let full: C? = C(a: [1, 2, 3, 4], n: 7, pair: (1, 2))
+    if let v = full?.view() {
+        if v[3] != 4 { wrong += 1 }
+    } else {
+        wrong += 1
+    }
+    wrong
+}
+
+func places() -> Int {
+    var wrong = 0
+    var h = Holder(c: C(a: [0; 4], n: 1, pair: (0, 0)))
+    _ = h.c?.bump(9)
+    if h.c?.n != 10 { wrong += 1 }
+
+    var a: [3]C? = [C(a: [0; 4], n: 0, pair: (0, 0)), nil, nil]
+    var i = 0
+    _ = a[next(&i)]?.bump(5)
+    if i != 1 || a[0]?.n != 5 { wrong += 1 }
+    wrong
+}
+
+func errors() -> Int {
+    var wrong = 0
+    let full: C? = C(a: [1, 2, 3, 4], n: 7, pair: (1, 2))
+    let none: C? = nil
+    if let r = full?.half() {
+        match r {
+        case .ok(let n): if n != 3 { wrong += 1 }
+        case .err(_): wrong += 1
+        }
+    } else {
+        wrong += 1
+    }
+    if none?.half() != nil { wrong += 1 }
+    wrong
+}
+
+func owning() -> Int {
+    var wrong = 0
+    let owned: Owned? = Owned(n: 6)
+    if owned?.take() != 6 { wrong += 1 }
+    let gone: Owned? = nil
+    if gone?.take() != nil { wrong += 1 }
+
+    let dropped: Dropped? = Dropped(n: 1, dead: 0)
+    if dropped?.done() != 1 { wrong += 1 }
+    let never: Dropped? = nil
+    _ = never?.done()
+
+    if generic[N](N(n: 2)) != 2 || generic[N](nil) != -1 { wrong += 1 }
+    wrong
+}
+
+func main() -> Int32 {
+    let wrong = plain() + views() + places() + errors() + owning()
+    say(wrong, " wrong")
+    wrong.toWrapping[Int32]()
+}

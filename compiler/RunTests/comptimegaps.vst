@@ -148,6 +148,77 @@ comptime func thrownThrough() -> Int {
     t
 }
 
+// `mapError` replaces the error, and runs only where there is one.
+struct Worse { let code: Int }
+comptime func half(_ n: Int) throws(Bad) -> Int { if n > 0 { n / 2 } else { throw Bad(code: 4) } }
+comptime func mapped(_ n: Int) -> Int {
+    var calls = 0
+    let r = half(n).mapError({ e =>
+        calls += 1
+        return Worse(code: e.code + 1)
+    })
+    match r {
+    case .ok(let v): v * 10 + calls
+    case .err(let w): w.code * 10 + calls
+    }
+}
+comptime func passed() throws(Worse) -> Int { try half(0).mapError({ e => Worse(code: e.code * 2) }) }
+comptime func caught() -> Int {
+    match passed() {
+    case .ok(_): 0
+    case .err(let w): w.code
+    }
+}
+
+const C10: Int = mapped(8) * 1000 + mapped(0)
+const C11: Int = caught()
+// An Optional of an Optional: `nil` and "holds `nil`" differ (§9).
+comptime func kind(_ o: Int??) -> Int {
+    match o {
+    case nil: 1
+    case let inner?:
+        match inner {
+        case nil: 2
+        case let v?: v
+        }
+    }
+}
+comptime func pick(_ n: Int) -> Int?? {
+    if n == 0 { return nil }
+    let inner: Int? = if n == 1 { nil } else { n }
+    return inner
+}
+comptime func generic[T: Copyable](_ t: T) -> T? { copy t }
+comptime func maybe(_ n: Int) throws(Bad) -> Int? {
+    if n < 0 { throw Bad(code: 1) }
+    if n == 0 { nil } else { n }
+}
+comptime func nested() -> Int {
+    let none: Int? = nil
+    let elements: [3]Int?? = [nil, pick(1), 5]
+    var t = 0
+    for e in elements { t = t * 10 + kind(copy e) }
+    var o: Int?? = 4
+    if inout p = o { p = none }
+    t = t * 10 + kind(o)
+    let g: Int?? = generic[Int?](none)
+    t = t * 10 + kind(g)
+    let a: Int?? = try? maybe(-1)
+    let b: Int?? = try? maybe(0)
+    t * 100 + kind(a) * 10 + kind(b)
+}
+comptime func twice() -> Int {
+    let none: Int? = nil
+    let deeper: Int??? = none
+    var t = 0
+    if let x = deeper { t = kind(x) }
+    let empty: Int??? = nil
+    if let _ = empty { t += 100 }
+    t * 100 + ((pick(1) ?? 7) ?? 3) * 10 + ((pick(0) ?? 7) ?? 3)
+}
+
+const C12: Int = nested()
+const C13: Int = twice()
 const C6: Int = aliased()
 const C7: Int = either()
 const C8: Int = once()
@@ -189,8 +260,22 @@ func check3() -> Int {
     wrong
 }
 
+func checkMapped() -> Int {
+    var wrong = 0
+    if C10 != 40051 || mapped(8) * 1000 + mapped(0) != C10 { wrong += 1 }
+    if C11 != 8 || caught() != C11 { wrong += 1 }
+    wrong
+}
+
+func checkNested() -> Int {
+    var wrong = 0
+    if C12 != 1252212 || nested() != C12 { wrong += 1 }
+    if C13 != 237 || twice() != C13 { wrong += 1 }
+    wrong
+}
+
 func main() -> Int32 {
-    let wrong = check0() + check1() + check2() + check3()
+    let wrong = checkNested() + checkMapped() + check0() + check1() + check2() + check3()
     // Safety: any value.
     with Extern {
         _ = putchar(48 &+ wrong.toWrapping[Int32]())
