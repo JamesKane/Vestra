@@ -1,0 +1,21 @@
+module repeatleaves
+
+// SPEC §11: more than 1024 elements are built one at a time, which this compiler
+// does not do for a value that may leave early.
+// error: code generation does not yet handle repeating more than 1024 times a value that may leave early
+
+struct Bad { let code: Int }
+
+unique struct Slot {
+    var n: Int
+    comptime static func empty() throws(Bad) -> Slot { Slot(n: 5) }
+}
+
+func big() throws(Bad) {
+    let slots: [2000]Slot = [try Slot.empty(); 2000]
+}
+
+func main() -> Int32 {
+    _ = big()
+    0
+}

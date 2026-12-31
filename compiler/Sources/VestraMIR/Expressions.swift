@@ -376,8 +376,9 @@ extension FunctionBuilder {
             }
             // What is not copied is evaluated anew for each element (§11). It
             // could be evaluated at compile time, so no element depends on another.
-            guard array.count <= 1024 else {
-                throw Unlowered(span: span, what: "repeating a value that is not copied more than 1024 times")
+            if array.count > 1024 {
+                try repeatInLoop(value, count: array.count, of: type(of: expr), into: destination, span)
+                return
             }
             let parts = try (0..<array.count).map { _ in try consume(value) }
             store(.aggregate(type(of: expr), case: nil, parts), &self)
@@ -979,6 +980,44 @@ extension FunctionBuilder {
         case .value:
             try lowerValueCall(expr, named: named, info: info, args: args, into: destination)
         }
+    }
+
+    /// `[value; count]` of what is not copied, built an element at a time. It is
+    /// built in a local that nothing destroys, so a value that leaves early,
+    /// which would leave the elements made so far, is refused.
+    private mutating func repeatInLoop(
+        _ value: ExprID, count: Int, of type: TypeID, into destination: MIRPlace?, _ span: SourceSpan
+    ) throws {
+        let outer = lowestExit, depth = frames.count
+        lowestExit = Int.max
+        let built = MIRPlace.local(scratch(type, span))
+        // The first fills the array, and each later one is written over a copy.
+        try scoped(block: false, span) {
+            let first = try $0.consume(value)
+            $0.emit(.assign(built, .repeatElement(first, count: count)), span)
+        }
+        let cursor = scratch(indexType, span)
+        emit(.assign(.local(cursor), .use(.constant(.int(1, indexType)))), span)
+        let head = newBlock(span), inside = newBlock(span), after = newBlock(span)
+        go(to: head)
+        let more = scratch(types.boolType, span)
+        emit(.assign(.local(more), .binary(.lt, .copy(.local(cursor)), .constant(.int(UInt64(count), indexType)), mode: .wrapping)), span)
+        terminate(.branch(.copy(.local(more)), then: inside, else: after))
+        current = inside
+        try scoped(block: false, span) {
+            let index = $0.scratch($0.indexType, span)
+            $0.emit(.assign(.local(index), .use(.copy(.local(cursor)))), span)
+            let element = try $0.consume(value)
+            $0.emit(.storeUnaligned(built.appending(.index(index)), element), span)
+        }
+        emit(.assign(.local(cursor), .binary(.add, .copy(.local(cursor)), .constant(.int(1, indexType)), mode: .wrapping)), span)
+        terminate(.goto(head))
+        current = after
+        guard lowestExit >= depth else {
+            throw Unlowered(span: span, what: "repeating more than 1024 times a value that may leave early, as by `try`,")
+        }
+        lowestExit = min(outer, lowestExit)
+        if let destination { emit(.assign(destination, .use(consumption(built))), span) }
     }
 
     /// The receiver of `a.f` or `a?.f`.

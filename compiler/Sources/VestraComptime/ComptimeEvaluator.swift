@@ -1940,6 +1940,14 @@ public final class ComptimeEvaluator {
             return result
         }
 
+        // `take`, `put` and `replace` of an Optional (§4).
+        if case .builtin(let member)? = program.lowering.calls[frame.fileID]?[calleeExpr]?.callee,
+           member == .take || member == .put || member == .replace,
+           case .member(let base, _) = calleeKind(calleeExpr, frame),
+           let type = staticType(of: base, frame: frame), case .optional(let held) = program.types[type] {
+            return try changeOptional(member, base, held: held, args: args, frame: frame, span: span)
+        }
+
         // `result.mapError(f)` takes the result and replaces its error (§9).
         if case .member(let base, "mapError") = calleeKind(calleeExpr, frame), args.count == 1,
            let type = staticType(of: base, frame: frame), isResult(type) {
@@ -2537,6 +2545,31 @@ public final class ComptimeEvaluator {
         } catch EvalSignal.returnValue(let value) {
             return (value, parameters.values)
         }
+    }
+
+    private func changeOptional(
+        _ member: BuiltinMember, _ base: ExprID, held: TypeID, args: [CallArg], frame: EvalFrame, span: SourceSpan
+    ) throws -> ComptimeValue {
+        // The receiver, then the argument, as written.
+        var given: ComptimeValue? = nil
+        let place = try resolvePlace(base, frame: frame)
+        if member != .take {
+            guard args.count == 1 else { throw unsupported("this `.\(member)`", at: span) }
+            var value = try evalExpr(args[0].expr, frame: frame, expectedType: held)
+            // A present Optional of an Optional is boxed, as where it is made.
+            if case .optional = program.types[held] { value = .optional(innerType: held, value: Box(value)) }
+            given = value
+        }
+        let old: ComptimeValue
+        if let place { old = try load(place, at: span) }
+        else { old = try evalExpr(base, frame: frame, expectedType: nil) }
+        var isNil = false
+        if case .optional(_, nil) = old { isNil = true }
+        if member == .put && !isNil {
+            throw EvalSignal.fail(tag: .comptimeAssert, message: "`put` on an Optional that holds a value", span: span)
+        }
+        if let place { try store(place, given ?? .optional(innerType: held, value: nil), at: span) }
+        return member == .put ? .unit : old
     }
 
     private func callClosure(_ id: Int, args: [CallArg], frame: EvalFrame, span: SourceSpan) throws -> ComptimeValue {

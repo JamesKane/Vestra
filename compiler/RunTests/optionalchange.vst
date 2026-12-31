@@ -1,0 +1,67 @@
+module optionalchange
+
+// SPEC §4, §10: `take`, `put` and `replace` of an Optional give the same at
+// compile time as when the program runs.
+// stdout: 0 wrong
+
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+struct H { var o: Int? }
+
+comptime func next(_ i: inout Int) -> Int {
+    i += 1
+    i - 1
+}
+
+comptime func changes() -> Int {
+    var o: Int? = 4
+    let a = o.take()
+    let b = o.take()
+    o.put(5)
+    let c = o.replace(6)
+    var h = H(o: nil)
+    let d = h.o.replace(1)
+    var list: [3]Int? = [1, 2, 3]
+    var i = 0
+    let e = list[next(&i)].take()
+    (a ?? 9) * 1000000 + (b ?? 9) * 100000 + (c ?? 9) * 10000 + (d ?? 9) * 1000 + (e ?? 9) * 100
+        + (o ?? 9) * 10 + (h.o ?? 9) + (list[0] ?? 9) * 10000000 + i * 100000000
+}
+
+comptime func kind(_ o: Int??) -> Int {
+    match o {
+    case nil: 1
+    case let inner?:
+        match inner {
+        case nil: 2
+        case let v?: v
+        }
+    }
+}
+
+comptime func nested() -> Int {
+    let none: Int? = nil
+    var o: Int?? = none
+    let a = o.take()
+    let first = kind(a) * 10 + kind(o)
+    o.put(none)
+    let second = kind(o)
+    let b = o.replace(7)
+    first * 1000 + second * 100 + kind(b) * 10 + kind(o)
+}
+
+const C: Int = changes()
+const N: Int = nested()
+
+func main() -> Int32 {
+    var wrong = 0
+    if C != changes() || C != 194959161 { wrong += 1 }
+    if N != nested() || N != 21227 { wrong += 1 }
+    // Safety: any value.
+    with Extern {
+        _ = putchar(48 &+ wrong.toWrapping[Int32]())
+        for c in " wrong".bytes() { _ = putchar(c.to[Int32]()) }
+        _ = putchar(10)
+    }
+    wrong.toWrapping[Int32]()
+}

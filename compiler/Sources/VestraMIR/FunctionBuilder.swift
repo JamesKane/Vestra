@@ -56,6 +56,8 @@ struct FunctionBuilder {
     var expectedTypes: [ExprID: TypeID] = [:]
     /// Inside a call through `?.`: the receiver's expression stands for what its
     /// Optional holds, and the call's for what it gives when there is one.
+    /// The outermost frame left since this was last reset.
+    var lowestExit = Int.max
     var chainedReceivers: [ExprID: (place: MIRPlace, type: TypeID)] = [:]
     var chainedCalls: [ExprID: TypeID] = [:]
     /// The type of `self` where the closure being lowered is written.
@@ -209,6 +211,7 @@ struct FunctionBuilder {
     /// Destroys what the frames above `depth` hold, innermost first. The frames
     /// stay: an exit is one path of several.
     mutating func leave(to depth: Int, _ span: SourceSpan) throws {
+        lowestExit = min(lowestExit, depth)
         var index = frames.count - 1
         while index >= depth {
             for (position, item) in frames[index].items.enumerated().reversed() {
