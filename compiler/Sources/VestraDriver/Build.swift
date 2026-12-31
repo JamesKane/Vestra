@@ -207,6 +207,9 @@ struct Build {
                     // A reference that would need the loader to write to the
                     // code is an error to the linker, as it stands.
                     arguments += ["-pie", "--no-dynamic-linker", "-z", "text", "--pack-dyn-relocs=none"]
+                    // The linker's own choice on `aarch64` is 64 KiB, which pads
+                    // the file. A script that aligns a section further is obeyed.
+                    arguments += ["-z", "max-page-size=4096"]
                     if script == nil {
                         let made = scratch.appendingPathComponent("pie.ld")
                         try PIEImage.script.write(to: made, atomically: true, encoding: .utf8)
