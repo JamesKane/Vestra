@@ -90,6 +90,22 @@ func line(_ label: Str, _ n: Int) {
     page[0] + page[TURNS.load() &+ 1993]
 }
 
+/// Masks interrupts, and gives what `unmask` is passed to restore them. Under
+/// boot services the firmware takes an interrupt on whatever stack is current,
+/// and a fiber's stack has no room for it, so none may be taken while one runs
+/// (§13.2; §12.7, obligation 4).
+func mask() -> UInt {
+    let entry = word(word(SYSTEM.load(), 96), 24)
+    // Safety: `RaiseTPL` of the boot services table, to `TPL_HIGH_LEVEL`.
+    with RawMemory, Extern { Ptr[UInt8].fromAddress(entry).asFunction[@extern("efiapi") fn(UInt) using Extern -> UInt]()(31) }
+}
+
+func unmask(_ before: UInt) {
+    let entry = word(word(SYSTEM.load(), 96), 32)
+    // Safety: `RestoreTPL` of the boot services table, with what `RaiseTPL` gave.
+    with RawMemory, Extern { Ptr[UInt8].fromAddress(entry).asFunction[@extern("efiapi") fn(UInt) using Extern -> Unit]()(before) }
+}
+
 /// A suspending function whose frame is more than a page, which no probe is
 /// called for.
 func wide(_ seed: Int) using Suspend {
@@ -104,8 +120,10 @@ func widePing(_ seed: Int) -> Int {
     if stackSize(of: body) > 16384 { return 0 }
     // Safety: the stack is `stackSize` bytes, and this is its only use.
     with RawMemory {
+        let before = mask()
         var next: Fiber? = Fiber.start(addr(FIBER[0]).cast[UInt8](), body)
         while let fiber = sink next.take() { next = fiber.resume() }
+        unmask(before)
     }
     1
 }
@@ -156,6 +174,8 @@ struct Counting {}
 
 extension Counting: Turn {
     func take(_ n: Int) using Suspend {
+        // Long enough for a timer interrupt to be due, which the mask holds off.
+        for _ in 0..<3_000_000 { _ = TURNS.load() }
         _ = TURNS.fetchAdd(n)
         Fiber.pause()
     }
@@ -173,11 +193,13 @@ func pingPong() -> Int {
     if stackSize(of: body) > 8192 { return 0 }
     // Safety: the stack is `stackSize` bytes, and this is its only use.
     with RawMemory {
+        let before = mask()
         var next: Fiber? = Fiber.start(addr(FIBER[0]).cast[UInt8](), body)
         while let fiber = sink next.take() {
             seen = seen * 10 + TURNS.load()
             next = fiber.resume()
         }
+        unmask(before)
     }
     seen * 10 + TURNS.load()
 }
