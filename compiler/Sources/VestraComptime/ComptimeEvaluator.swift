@@ -1350,11 +1350,18 @@ public final class ComptimeEvaluator {
 
         case .optionalMember(let baseExpr, let name):
             var base = try evalExpr(baseExpr, frame: frame, expectedType: nil)
+            // A field that is an Optional gives an Optional of an Optional.
+            var nested: TypeID? = nil
+            if let made = exprTy, case .optional(let inner) = program.types[made], case .optional = program.types[inner] {
+                nested = inner
+            }
             if case .optional(_, let held) = base {
-                guard let held else { return base }
+                guard let held else { return nested.map { .optional(innerType: $0, value: nil) } ?? base }
                 base = held.value
             }
-            if case .struct(_, let fields) = base, let found = fields[name] { return found }
+            if case .struct(_, let fields) = base, let found = fields[name] {
+                return nested.map { .optional(innerType: $0, value: Box(found)) } ?? found
+            }
             throw EvalSignal.fail(tag: .comptimeAssert, message: "cannot evaluate optional chaining `?.` in `comptime`", span: node.span)
 
         case .bracketApply(let baseExpr, let args):

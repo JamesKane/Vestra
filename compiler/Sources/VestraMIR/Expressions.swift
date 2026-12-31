@@ -264,6 +264,8 @@ extension FunctionBuilder {
 
     /// A value handed over: to a `sink` parameter or into an aggregate.
     mutating func consume(_ expr: ExprID) throws -> Operand {
+        // A receiver after `?.` has been worked out: it is not evaluated again.
+        if let held = chainedReceivers[expr] { return consumption(held.place) }
         if try wraps(expr) > 0 || isConverted(expr) {
             let place = try wrapped(expr)
             return consumption(place)
@@ -367,11 +369,18 @@ extension FunctionBuilder {
             guard let array = properties.array(type(of: expr)) else {
                 throw Unlowered(span: span, what: "repeating a value that is not copied")
             }
+            if properties.isCopyable(array.element) && !properties.needsDrop(array.element) {
+                let element = try operand(value)
+                store(.repeatElement(element, count: array.count), &self)
+                return
+            }
             // What is not copied is evaluated anew for each element (§11). It
-            // could be evaluated at compile time, so it has no effect and every
-            // evaluation gives the same: one, written out `count` times, is that.
-            let element = try consume(value)
-            store(.repeatElement(element, count: array.count), &self)
+            // could be evaluated at compile time, so no element depends on another.
+            guard array.count <= 1024 else {
+                throw Unlowered(span: span, what: "repeating a value that is not copied more than 1024 times")
+            }
+            let parts = try (0..<array.count).map { _ in try consume(value) }
+            store(.aggregate(type(of: expr), case: nil, parts), &self)
 
         case .bitCast(let value, _):
             let source = try operand(value)
@@ -1012,7 +1021,7 @@ extension FunctionBuilder {
         let whole = type(of: expr)
         var optional = try materialize(base)
         // A `sink` method takes what is held, and the Optional ends with it.
-        let takes = taken == .sink && !properties.isCopyable(held) && properties.needsDrop(type(of: base))
+        let takes = taken == .sink && !properties.isCopyable(held)
         if takes {
             let owned = MIRPlace.local(temporary(type(of: base), ast.arena[base].span))
             emit(.assign(owned, .use(consumption(optional))), span)
@@ -1021,6 +1030,8 @@ extension FunctionBuilder {
         let after = newBlock(span)
         let branch = branchOnNil(optional, span)
         current = branch.some
+        // What a `sink` method takes is moved by the call itself, so that an
+        // argument that leaves early destroys the whole Optional, once.
         chainedReceivers[base] = (optional.appending(.payload(case: 1, field: 0)), held)
         chainedCalls[expr] = given
         defer { (chainedReceivers[base], chainedCalls[expr]) = (nil, nil) }
@@ -1035,6 +1046,7 @@ extension FunctionBuilder {
         if takes { emit(.dissolve(optional), span) }
         terminate(.goto(after))
         current = branch.none
+        if takes { emit(.dissolve(optional), span) }
         if let destination { emit(.assign(destination, .aggregate(whole, case: 0, [])), span) }
         go(to: after)
     }

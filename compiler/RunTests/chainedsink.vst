@@ -1,0 +1,102 @@
+module chainedsink
+
+// SPEC §9: a `sink` method through `?.` takes the value once: with a temporary
+// receiver, in a loop, and where an argument leaves early. The receiver is
+// evaluated once.
+// stdout: 50
+// stdout: 450
+// stdout: 8790
+// stdout: 79790
+// stdout: 35650
+// stdout: 7310
+
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func say(_ n: Int) {
+    // Safety: any value.
+    with Extern {
+        _ = putchar(48 &+ n.toWrapping[Int32]())
+    }
+}
+
+func end() {
+    say(0)
+    // Safety: a newline.
+    with Extern { _ = putchar(10) }
+}
+
+struct B {
+    var n: Int
+    deinit { say(self.n) }
+}
+
+struct D {
+    var b: B
+    sink func give(_ x: Int) { say(x) }
+    sink func gone() { say(7) }
+    sink func keep() -> D { self }
+}
+
+struct E { let c: Int }
+
+func bad() throws(E) -> Int { throw E(c: 1) }
+
+func early(_ d: sink D?) throws(E) {
+    _ = d?.give(try bad())
+    say(2)
+}
+
+func local() throws(E) {
+    let d: D? = D(b: B(n: 5))
+    say(4)
+    _ = d?.give(try bad())
+}
+
+func make(_ n: Int) -> D? {
+    say(8)
+    return D(b: B(n: n))
+}
+
+func loops() {
+    var i = 0
+    while i < 2 {
+        var d: D? = D(b: B(n: 9))
+        _ = d?.gone()
+        i += 1
+    }
+}
+
+func continues() {
+    var i = 0
+    while i < 2 {
+        var d: D? = D(b: B(n: 5))
+        i += 1
+        _ = d?.give(if i == 1 {
+            say(3)
+            continue
+        } else { 6 })
+    }
+}
+
+func chain() {
+    let d: D? = D(b: B(n: 1))
+    let kept = d?.keep()?.keep()
+    say(3)
+}
+
+func main() -> Int32 {
+    _ = early(D(b: B(n: 5)))
+    end()
+    _ = local()
+    end()
+    _ = make(9)?.gone()
+    end()
+    loops()
+    end()
+    continues()
+    end()
+    say(7)
+    chain()
+    end()
+    0
+}
