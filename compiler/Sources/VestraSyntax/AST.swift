@@ -881,6 +881,14 @@ public struct ASTArena: Sendable {
 
     public init() {}
 
+    /// The name that a pattern binds the whole value to, if it is only that.
+    public func boundName(of pattern: PatternID) -> String? {
+        switch self[pattern].kind {
+        case .ident(let name), .letBinding(let name): return name
+        default: return nil
+        }
+    }
+
     /// For the removal of members that `@when` leaves out.
     public mutating func replaceDecl(_ id: DeclID, with node: DeclNode) {
         decls[Int(id.rawValue)] = node

@@ -424,6 +424,7 @@ extension TypeChecker {
         case .member(let base, let name):
             if case .typeOf(let tyExpr) = currentAST.arena[base].kind {
                 let ty = resolveType(tyExpr)
+                if name == "size" || name == "alignment", !hasWholeLayout(ty, for: exprID) { return nil }
                 switch name {
                 case "size":
                     if let l = rules.layout(of: ty) { return .int(Int64(l.size)) }
@@ -435,6 +436,18 @@ extension TypeChecker {
                     break
                 }
                 return nil
+            }
+            if let (tyExpr, field) = reflectedField(base) {
+                let ty = resolveType(tyExpr)
+                guard hasWholeLayout(ty, for: exprID), let found = rules.fieldLayout(of: ty, named: field) else { return nil }
+                switch name {
+                // A `@bits` field has only its place in bits (§10).
+                case "offset": return found.bitWidth == nil ? .int(Int64(found.offset)) : nil
+                case "size": return found.bitWidth == nil ? .int(Int64(found.size)) : nil
+                case "bitOffset": return .int(Int64(found.bitOffset ?? found.offset * 8))
+                case "bitSize": return .int(Int64(found.bitWidth ?? found.size * 8))
+                default: return nil
+                }
             }
             if case .ident("cfg") = currentAST.arena[base].kind, name == "pointerBits" {
                 return .int(Int64(target.pointerBits))
@@ -497,6 +510,32 @@ extension TypeChecker {
         default:
             return nil
         }
+    }
+
+    /// The type and the name in `Type.of(T).field("name")`, if `expr` is that (§10).
+    private func reflectedField(_ expr: ExprID) -> (type: TypeExprID, name: String)? {
+        guard case .call(let callee, let args) = currentAST.arena[expr].kind, args.count == 1,
+              case .stringLiteral(let raw) = currentAST.arena[args[0].expr].kind,
+              case .member(let base, "field") = currentAST.arena[callee].kind,
+              case .typeOf(let type) = currentAST.arena[base].kind else { return nil }
+        return (type, unquoted(raw))
+    }
+
+    /// Whether every part that `type` holds is known. While declarations are
+    /// resolved one may not be, and a layout found then would be of a type with
+    /// no fields: `expr`, which asks for it, is left to the next round.
+    private func hasWholeLayout(_ type: TypeID, for expr: ExprID) -> Bool {
+        if unresolvedShapes.isEmpty { return true }
+        var seen: Set<TypeID> = [], next = [type]
+        while let type = next.popLast() {
+            guard seen.insert(type).inserted else { continue }
+            if case .nominal(let symbol, _) = types[type], unresolvedShapes.contains(symbol) {
+                unfoldedLengths.append((currentFile, expr))
+                return false
+            }
+            next += rules.directHeldTypes(of: type)
+        }
+        return true
     }
 
     /// A constant generic argument. Where it has no value because it overflows
@@ -643,6 +682,7 @@ extension TypeChecker {
             return nil
         case .member(let base, let name):
             if case .typeOf = currentAST.arena[base].kind { return .int }
+            if reflectedField(base) != nil { return .int }
             if case .ident("cfg") = currentAST.arena[base].kind { return .int }
             if case .ident(let modName) = currentAST.arena[base].kind,
                let modID = importedModule(modName, at: currentAST.arena[base].span),

@@ -193,7 +193,8 @@ public final class TypeChecker {
         didSet { types.allNoFloat = build.noFloat }
     }
     /// Values that compile-time execution found for expressions this pass cannot
-    /// fold, and the array lengths it could not fold itself (`checkProgram`).
+    /// fold, and those it could not fold itself: array lengths, and what was read
+    /// off the layout of a type before its parts were known (`checkProgram`).
     public var foldedConstants: [FileID: [ExprID: ConstArgValue]] = [:]
     public internal(set) var unfoldedLengths: [(file: FileID, expr: ExprID)] = []
     var embedded: [String: [UInt8]] = [:]
@@ -300,6 +301,9 @@ public final class TypeChecker {
     /// read, so that the order declarations are written in does not matter (§13).
     var deferredChecks: [() -> Void] = []
     var isResolvingDeclarations = false
+    /// The `struct`s and `enum`s whose fields or cases are not filled in yet, so
+    /// that nothing that holds one has a layout.
+    var unresolvedShapes: Set<SymbolID> = []
     /// The constants whose types wait for the signatures they are written with.
     var pendingConstTypes: [SymbolID: () -> Void] = [:]
     /// Constants whose declared type and value have not been asked for yet.
@@ -405,6 +409,15 @@ public final class TypeChecker {
         }
         // Pass 2b: Resolve consts, nominal fields/cases, function signatures, and extensions.
         isResolvingDeclarations = true
+        for ast in allFiles {
+            for decl in ast.declarations {
+                guard let symbol = declSymbols[ast.fileID]?[decl] else { continue }
+                switch ast.arena[decl].kind {
+                case .struct, .enum: unresolvedShapes.insert(symbol)
+                default: break
+                }
+            }
+        }
         // Every `const` is known by name before any declaration is resolved, so
         // that one is found whatever order the files and declarations are in.
         for ast in allFiles {
@@ -431,6 +444,7 @@ public final class TypeChecker {
         }
         breakProtocolCycles()
         isResolvingDeclarations = false
+        unresolvedShapes = []
         for constant in constOrder where pendingConstTypes[constant] != nil {
             if case .const(let c) = symbols[constant] { resolvePendingConst(constant, at: c.span) }
         }

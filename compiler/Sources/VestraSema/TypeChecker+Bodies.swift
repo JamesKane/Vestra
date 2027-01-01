@@ -1107,12 +1107,7 @@ extension TypeChecker {
             inInoutPattern = savedInout
             let savedWalk = walk, savedWalkDepth = walkDepth
             if isFieldsOfSelf(iterExpr) {
-                var name: String? = nil
-                switch currentAST.arena[pat].kind {
-                case .ident(let bound), .letBinding(let bound): name = bound
-                default: break
-                }
-                enterWalk(name)
+                enterWalk(currentAST.arena.boundName(of: pat))
             }
             joinNextBlock()
             _ = checkBlock(body, expected: types.unitType)

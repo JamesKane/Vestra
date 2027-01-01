@@ -14,7 +14,8 @@ extension FunctionBuilder {
             lowering.diagnostics.error(.typeMismatch, "a `\(types.format(type, symbols: symbols))` exists only at compile time (§10)", at: span)
             return
         }
-        guard let value = lowering.evaluator.evaluateValue(expr, in: ast.fileID, expected: type, typeSubst: arguments) else {
+        guard let value = lowering.evaluator.evaluateValue(
+            expr, in: ast.fileID, expected: type, typeSubst: arguments, locals: walkedFields) else {
             // The evaluator has said why, unless it could not.
             if lowering.diagnostics.hasErrors { return }
             throw Unlowered(span: span, what: "this `comptime` value")

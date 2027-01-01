@@ -1,3 +1,4 @@
+import VestraComptime
 import VestraCore
 import VestraSema
 import VestraSyntax
@@ -15,6 +16,8 @@ struct Reflection {
     let copies: [Int: FileID]
     /// Which field each walk variable in scope stands for.
     var fields: [BindingID: Int] = [:]
+    /// What each of them is called, for what runs at compile time.
+    var names: [BindingID: String] = [:]
 }
 
 /// Where a `return` goes inside the closure of `Self.make`, which is written
@@ -60,16 +63,30 @@ extension FunctionBuilder {
 
     /// Runs `body` with the tables of one field's copy, `binding` being it.
     private mutating func inCopy(
-        _ field: Int, _ binding: BindingID, _ body: (inout FunctionBuilder) throws -> Void
+        _ field: Int, _ binding: BindingID, named name: String?, _ body: (inout FunctionBuilder) throws -> Void
     ) throws {
         let saved = file
         defer {
             file = saved
             reflection?.fields[binding] = nil
+            reflection?.names[binding] = nil
         }
         file = reflection?.copies[field] ?? saved
         reflection?.fields[binding] = field
+        reflection?.names[binding] = name
         try body(&self)
+    }
+
+    /// The fields that the walks in scope are at, as compile-time code reads them.
+    var walkedFields: [String: ComptimeValue] {
+        guard let reflection, !reflection.names.isEmpty,
+              let fields = properties.layout.layout(of: reflection.target)?.fields else { return [:] }
+        var found: [String: ComptimeValue] = [:]
+        for (binding, name) in reflection.names {
+            guard let index = reflection.fields[binding], let field = fields.first(where: { $0.declIndex == index }) else { continue }
+            found[name] = .fieldValue(ownerType: reflection.target, field: field)
+        }
+        return found
     }
 
     /// `for f in Type.of(Self).fields`: the body once for each field, in order.
@@ -82,7 +99,7 @@ extension FunctionBuilder {
         for field in properties.fields(of: target).indices {
             let next = newBlock(span)
             loops.append(Loop(label: label, continueTo: next, breakTo: after, breakDepth: frames.count, continueDepth: frames.count))
-            try inCopy(field, .pattern(pattern)) { try $0.lowerBlock(body, into: nil) }
+            try inCopy(field, .pattern(pattern), named: ast.arena.boundName(of: pattern)) { try $0.lowerBlock(body, into: nil) }
             loops.removeLast()
             go(to: next)
         }
@@ -96,7 +113,7 @@ extension FunctionBuilder {
         guard let target = reflection?.target, args.count == 1,
               case .member(let base, "make") = ast.arena[callee].kind,
               ast.arena[base].kind == .selfUpper || ast.arena[base].kind == .ident("Self"),
-              case .closure(_, _, let body) = ast.arena[args[0].expr].kind else { return false }
+              case .closure(_, let params, let body) = ast.arena[args[0].expr].kind else { return false }
         let span = ast.arena[callee].span
         var parts: [Operand] = []
         for (field, type) in properties.fields(of: target).enumerated() {
@@ -106,7 +123,7 @@ extension FunctionBuilder {
             let outer = closureReturn, outerLoops = loops
             closureReturn = ClosureReturn(destination: into, exit: exit, depth: frames.count)
             loops = []
-            try inCopy(field, .closureParameter(args[0].expr, 0)) { try $0.lowerBlock(body, into: into) }
+            try inCopy(field, .closureParameter(args[0].expr, 0), named: params.first) { try $0.lowerBlock(body, into: into) }
             go(to: exit)
             (closureReturn, loops) = (outer, outerLoops)
             parts.append(consumption(.local(made)))
@@ -163,7 +180,7 @@ extension FunctionBuilder {
         case .if(.expr, _, _), .match: break
         default: return false
         }
-        if let choice = lowering.evaluator.evaluateChoice(of: expr, in: ast.fileID, typeSubst: arguments) {
+        if let choice = lowering.evaluator.evaluateChoice(of: expr, in: ast.fileID, typeSubst: arguments, locals: walkedFields) {
             return try lowerChoice(choice, of: expr, into: destination)
         }
         // What could not be decided is not decided when the program runs.

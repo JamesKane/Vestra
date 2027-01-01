@@ -168,6 +168,31 @@ struct SpecGapTests {
         #expect(Driver.run(arguments: ["build", file.path, "-o", dir.appendingPathComponent("out").path]) == 1)
     }
 
+    /// §10, §12.3: a layout that has no answer is refused, not taken for 0.
+    @Test(arguments: [
+        "struct S { let z: UInt8; let a: [Type.of(S).size]UInt8 }\nfunc main() { _ = Type.of(S).size }",
+        "// Safety: none.\nasm(const: [i: Type.of(R).field(\"none\").offset]) { \".equ x, {i}\" }\nfunc main() {}",
+        """
+        @repr(packed) struct B { @bits(3) var a: UInt8; @bits(5) var b: UInt8 }
+        // Safety: none.
+        asm(const: [i: Type.of(B).field("b").offset]) { ".equ x, {i}" }
+        func main() {}
+        """,
+        """
+        protocol P { comptime func p() { for f in Type.of(Self).fields { comptime { assert(f.offset > 0, "first") } } } }
+        derive(P) for R
+        func main() { R(x: 1).p() }
+        """,
+    ])
+    func layoutsWithoutAnAnswerAreRefused(_ body: String) throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vestra-layout-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("layout.vst")
+        try "module layout\nstruct R { var x: Int }\n\(body)\n".write(to: file, atomically: true, encoding: .utf8)
+        #expect(Driver.run(arguments: ["build", file.path, "-o", dir.appendingPathComponent("out").path]) == 1)
+    }
+
     /// §12.3: what gives way to a definition can be read or called as it.
     @Test(arguments: [
         """

@@ -501,7 +501,8 @@ public final class ComptimeEvaluator {
         typeSubst: [SymbolID: TypeArg],
         selfType: TypeID?,
         instantiationLabel: String?,
-        reportSpanOverride: SourceSpan? = nil
+        reportSpanOverride: SourceSpan? = nil,
+        locals: [String: ComptimeValue] = [:]
     ) {
         startSteps(in: fileID)
         let frame = EvalFrame(
@@ -512,6 +513,7 @@ public final class ComptimeEvaluator {
             selfType: selfType,
             instantiationLabel: instantiationLabel
         )
+        for (name, value) in locals { frame.bind(name, value) }
         do {
             let value = try evalBlock(block, frame: frame)
             try checkDestroyed(value, at: block.span)
@@ -530,19 +532,24 @@ public final class ComptimeEvaluator {
 
     /// Which way the `if` or `match` after a `comptime` goes in one instantiation:
     /// 0 for `then`, 1 for `else`, or the arm. `nil` if it cannot be told.
-    /// A condition that fails to evaluate is reported.
+    /// A condition that fails to evaluate is reported. `locals` are the constants
+    /// of the code around it: the field that a walk is at (§10).
     public func evaluateChoice(
-        of expr: ExprID, in fileID: FileID, typeSubst: [SymbolID: TypeArg], selfType: TypeID? = nil
+        of expr: ExprID, in fileID: FileID, typeSubst: [SymbolID: TypeArg], selfType: TypeID? = nil,
+        locals: [String: ComptimeValue] = [:]
     ) -> Int? {
-        withRoom { choice(of: expr, in: fileID, typeSubst: typeSubst, selfType: selfType) }
+        withRoom { choice(of: expr, in: fileID, typeSubst: typeSubst, selfType: selfType, locals: locals) }
     }
 
-    private func choice(of expr: ExprID, in fileID: FileID, typeSubst: [SymbolID: TypeArg], selfType: TypeID?) -> Int? {
+    private func choice(
+        of expr: ExprID, in fileID: FileID, typeSubst: [SymbolID: TypeArg], selfType: TypeID?, locals: [String: ComptimeValue]
+    ) -> Int? {
         guard let ast = program.asts[fileID], let module = program.fileModules[fileID] else { return nil }
         startSteps(in: fileID)
         let frame = EvalFrame(
             fileID: fileID, ast: ast, moduleID: module, typeSubst: typeSubst,
             selfType: selfType ?? enclosingSelf(at: ast.arena[expr].span, typeSubst: typeSubst))
+        for (name, value) in locals { frame.bind(name, value) }
         func reported(_ head: ExprID, _ expected: TypeID?) -> ComptimeValue? {
             do {
                 let value = try evalExpr(head, frame: frame, expectedType: expected)
@@ -584,12 +591,33 @@ public final class ComptimeEvaluator {
             switch program.symbols[owner] {
             case .struct(let s): params = s.genericParams
             case .enum(let e): params = e.genericParams
+            case .protocol:
+                // A default is written for the type that conforms.
+                guard case .type(let adopting)? = typeSubst[owner] else { return nil }
+                return adopting
             default:
                 return PrimitiveKind(rawValue: program.symbols.name(of: owner)).map { program.types.primitive($0) }
             }
             let args = params.compactMap { typeSubst[$0.symbol] }
             guard args.count == params.count else { return nil }
             return program.types.intern(.nominal(owner, args))
+        }
+        return nil
+    }
+
+    /// What `Self` is in a field or an associated `const` at `span`: the type
+    /// declared around it, if it takes no arguments.
+    private func enclosingType(at span: SourceSpan) -> TypeID? {
+        guard let ast = program.asts[span.fileID] else { return nil }
+        for decl in ast.declarations {
+            let around = ast.arena[decl].span
+            guard around.start <= span.start, span.end <= around.end else { continue }
+            switch ast.arena[decl].kind {
+            case .struct(let s) where s.generics.isEmpty: break
+            case .enum(let e) where e.generics.isEmpty: break
+            default: return nil
+            }
+            return program.declSymbols[span.fileID]?[decl].map { program.types.intern(.nominal($0, [])) }
         }
         return nil
     }
@@ -602,7 +630,8 @@ public final class ComptimeEvaluator {
     private func integer(_ expr: ExprID, in fileID: FileID) -> Int64? {
         guard let ast = program.asts[fileID], let module = program.fileModules[fileID] else { return nil }
         startSteps(in: fileID)
-        let frame = EvalFrame(fileID: fileID, ast: ast, moduleID: module)
+        let frame = EvalFrame(
+            fileID: fileID, ast: ast, moduleID: module, selfType: enclosingType(at: ast.arena[expr].span))
         guard case .int(let value)? = try? evalExpr(expr, frame: frame, expectedType: nil) else { return nil }
         do {
             try checkDestroyed(.int(value), at: ast.arena[expr].span)
@@ -616,19 +645,21 @@ public final class ComptimeEvaluator {
 
     /// What a `static`'s initializer writes into it (§4.3).
     public func evaluateValue(
-        _ expr: ExprID, in fileID: FileID, expected: TypeID, typeSubst: [SymbolID: TypeArg] = [:]
+        _ expr: ExprID, in fileID: FileID, expected: TypeID, typeSubst: [SymbolID: TypeArg] = [:],
+        locals: [String: ComptimeValue] = [:]
     ) -> ComptimeValue? {
-        withRoom { value(of: expr, in: fileID, expected: expected, typeSubst: typeSubst) }
+        withRoom { value(of: expr, in: fileID, expected: expected, typeSubst: typeSubst, locals: locals) }
     }
 
     private func value(
-        of expr: ExprID, in fileID: FileID, expected: TypeID, typeSubst: [SymbolID: TypeArg]
+        of expr: ExprID, in fileID: FileID, expected: TypeID, typeSubst: [SymbolID: TypeArg], locals: [String: ComptimeValue]
     ) -> ComptimeValue? {
         guard let ast = program.asts[fileID], let module = program.fileModules[fileID] else { return nil }
         startSteps(in: fileID)
         let frame = EvalFrame(
             fileID: fileID, ast: ast, moduleID: module, typeSubst: typeSubst,
             selfType: enclosingSelf(at: ast.arena[expr].span, typeSubst: typeSubst))
+        for (name, value) in locals { frame.bind(name, value) }
         do {
             let value = try evalExpr(expr, frame: frame, expectedType: expected)
             try checkDestroyed(value, at: ast.arena[expr].span)
@@ -678,7 +709,8 @@ public final class ComptimeEvaluator {
 
         let savedSteps = steps, savedBudget = budget, savedMade = deinitMade
         startSteps(in: cSym.declFileID)
-        let frame = EvalFrame(fileID: fileID, ast: ast, moduleID: cSym.declModuleID)
+        let frame = EvalFrame(
+            fileID: fileID, ast: ast, moduleID: cSym.declModuleID, selfType: enclosingType(at: cSym.span))
         defer { steps = savedSteps; budget = savedBudget; deinitMade = savedMade }
         do {
             let val = held(try evalExpr(cDecl.value, frame: frame, expectedType: cSym.type), as: cSym.type)

@@ -1105,6 +1105,12 @@ public struct SemaRules {
         }
     }
 
+    /// Where the field `name` of a type lies (§10).
+    public func fieldLayout(of typeID: TypeID, named name: String) -> FieldLayout? {
+        TargetLayout(target: target, types: types, symbols: symbols, rules: self, asts: [:])
+            .layout(of: typeID)?.fields.first { $0.name == name }
+    }
+
     /// Whether a value of this type holds a `linear` one that is not inside a
     /// `RawCell`, where alone a `static` may keep it (§4.3).
     public func holdsLinearOutsideCell(_ typeID: TypeID, visited: Set<TypeID> = []) -> Bool {

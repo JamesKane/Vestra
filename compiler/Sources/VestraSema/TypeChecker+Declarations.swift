@@ -726,6 +726,7 @@ extension TypeChecker {
         checkNoLinearDeinit(sym.modifiers, hasDeinit: hasDeinit, at: s.span)
         applyRepr(s.attributes, to: &sym, at: s.span)
         symbols.updateSymbol(symID) { $0 = .struct(sym) }
+        unresolvedShapes.remove(symID)
     }
 
     /// §6.3: `C`, `packed`, `packed(N)` and `union` each choose a layout, and a struct
@@ -879,6 +880,7 @@ extension TypeChecker {
         sym.staticMethods = staticMethods
         sym.consts = consts
         symbols.updateSymbol(symID) { $0 = .enum(sym) }
+        unresolvedShapes.remove(symID)
     }
 
     private func isWide(_ type: TypeID) -> Bool {

@@ -1,0 +1,37 @@
+// expect-exit: 0
+// What is read off the layout of a type is a constant wherever one is wanted,
+// whatever order the types and constants are written in (§10, §11, §12.3).
+module layoutconst
+
+// Before the types, which are written last.
+struct Holds { let bytes: [Type.of(Outer).size]UInt8 }
+struct More { let more: [EARLY]UInt8 }
+struct Upto { let bytes: [Type.of(Outer).field("z").offset]UInt8 }
+const EARLY: Int = Type.of(Outer).size
+const AT: Int = Type.of(Outer).field("inner").offset
+const PAST = AT + Type.of(Outer).field("inner").size
+const BIT: Int = Type.of(Bits).field("high").bitOffset
+struct Count[const N: Int] { let x: UInt8; func n() -> Int { N } }
+func counted(_ c: Count[Type.of(Outer).field("z").offset]) -> Int { Type.of(Count[Type.of(Outer).size]).size + 40 }
+
+@repr(C) struct Outer { let a: UInt8; let inner: Inner; let z: UInt8 }
+@repr(C) struct Inner { let x: UInt64; let y: [LEN]UInt32 }
+const LEN: Int = 3
+@repr(packed) struct Bits { @bits(3) var low: UInt8; @bits(5) var high: UInt8 }
+
+// Safety: emits nothing; the assembler checks the numbers it is given.
+asm(const: [at: AT, z: Type.of(Outer).field("z").offset, size: EARLY, bit: BIT]) {
+    ".if {at} != 8 || {z} != 32 || {size} != 40 || {bit} != 3"
+    ".error \"a layout constant is wrong\""
+    ".endif"
+}
+
+func main() -> Int32 {
+    if Type.of(Holds).size != 40 { return 1 }
+    if Type.of(More).size != 40 { return 2 }
+    if Type.of(Upto).size != 32 { return 3 }
+    if AT != 8 || PAST != 32 || BIT != 3 { return 4 }
+    let bytes: [Type.of(Outer).field("z").offset]UInt8 = [0; 32]
+    if bytes.count != 32 { return 5 }
+    0
+}
