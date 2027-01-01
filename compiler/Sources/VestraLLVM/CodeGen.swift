@@ -254,7 +254,13 @@ public final class CodeGenerator {
                     case .assign(_, let rvalue):
                         switch rvalue {
                         case .functionAddress(let id), .makeFunction(let id, _, _): reached.append(id)
-                        case .makeDyn(_, let table): reached += program.witnessTables[table].methods
+                        case .makeDyn(_, let table):
+                            // A view of one of its parents may be made from it.
+                            var tables = [table]
+                            while let next = tables.popLast() {
+                                reached += program.witnessTables[next].methods
+                                tables += program.witnessTables[next].parents
+                            }
                         default: break
                         }
                     default:
@@ -291,7 +297,8 @@ public final class CodeGenerator {
         }
         for function in program.functions { declare(function) }
         for one in program.statics { statics.append(define(one)) }
-        for table in program.witnessTables { tables.append(define(table)) }
+        for table in program.witnessTables { tables.append(declare(table)) }
+        for (index, table) in program.witnessTables.enumerated() { define(table, as: tables[index]) }
         declarePanic(panicChoice)
         for (index, function) in program.functions.enumerated() where !function.blocks.isEmpty {
             define(index, function)
@@ -475,22 +482,27 @@ public final class CodeGenerator {
         }
     }
 
-    func define(_ table: MIRWitnessTable) -> LLVMValueRef {
-        // In a `pie` image each entry is how far the method is from its table:
-        // an address would have to be relocated (§13.2).
+    /// A table is declared before any is filled, as one points at others.
+    func declare(_ table: MIRWitnessTable) -> LLVMValueRef {
+        // In a `pie` image each entry is how far what it names is from its
+        // table: an address would have to be relocated (§13.2).
         let entry = positionIndependent ? intType(32) : pointerType
-        let type = LLVMArrayType2(entry, UInt64(table.methods.count))
-        let made = LLVMAddGlobal(module.module, type, table.symbolName)!
-        var values: [LLVMValueRef?] = table.methods.map { method in
-            guard positionIndependent else { return functions[method] }
+        let type = LLVMArrayType2(entry, UInt64(table.methods.count + table.parents.count))
+        return LLVMAddGlobal(module.module, type, table.symbolName)!
+    }
+
+    func define(_ table: MIRWitnessTable, as made: LLVMValueRef) {
+        let entry = positionIndependent ? intType(32) : pointerType
+        let named: [LLVMValueRef] = table.methods.map { functions[$0] } + table.parents.map { tables[$0] }
+        var values: [LLVMValueRef?] = named.map { one in
+            guard positionIndependent else { return one }
             let distance = LLVMConstSub(
-                LLVMConstPtrToInt(functions[method], intType(64)), LLVMConstPtrToInt(made, intType(64)))
+                LLVMConstPtrToInt(one, intType(64)), LLVMConstPtrToInt(made, intType(64)))
             return LLVMConstTrunc(distance, intType(32))
         }
         LLVMSetInitializer(made, LLVMConstArray2(entry, &values, UInt64(values.count)))
         LLVMSetGlobalConstant(made, 1)
         LLVMSetLinkage(made, LLVMInternalLinkage)
-        return made
     }
 
     func declare(_ f: MIRFunction) {
@@ -1959,6 +1971,17 @@ public final class CodeGenerator {
     func fits(_ operand: Operand, _ target: TypeID, _ frame: Frame) -> LLVMValueRef {
         let source = type(of: operand, frame)
         let v = value(operand, frame)
+        if types.isFloat(target) {
+            // It fits unless it becomes infinite without having been so.
+            let made = convert(operand, target, false, frame)
+            let infinite = { (x: LLVMValueRef, test: LLVMRealPredicate) in
+                let real = LLVMTypeOf(x)!
+                let size = self.intrinsic("llvm.fabs", [real], [x])
+                return LLVMBuildFCmp(self.builder, test, size, LLVMConstReal(real, .infinity), "")!
+            }
+            let finite = infinite(made, LLVMRealUNE)
+            return types.isFloat(source) ? LLVMBuildOr(builder, finite, infinite(v, LLVMRealOEQ), "") : finite
+        }
         let bits = properties.size(target) * 8, signed = isSigned(target)
         if types.isFloat(source) {
             let real = LLVMTypeOf(v)

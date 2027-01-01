@@ -413,18 +413,70 @@ extension MIRLowering {
         return found
     }
 
+    /// The `dyn` types that a view of `dynType` can be made into, in the order
+    /// their tables follow its methods: one for each protocol it refines, and
+    /// for each of its own where it names several.
+    func tableParents(_ dynType: TypeID) -> [TypeID] {
+        guard case .dynBound(let bounds) = program.types[dynType] else { return [] }
+        func parts(_ type: TypeID) -> (SymbolID, ProtocolSymbol, [TypeArg])? {
+            guard case .nominal(let sym, let args) = program.types[type], case .protocol(let p) = program.symbols[sym],
+                  !p.isBuiltin else { return nil }
+            return (sym, p, args)
+        }
+        let own = bounds.filter { parts($0) != nil }
+        var pins: [TypeArg] = []
+        for bound in own {
+            for arg in parts(bound)!.2 { if case .pin = arg, !pins.contains(arg) { pins.append(arg) } }
+        }
+        var found: [(SymbolID, [TypeArg])] = own.count > 1 ? own.map { (parts($0)!.0, parts($0)!.2) } : []
+        var seen = Set(own.map { parts($0)!.0 })
+        var pending = own, next = 0
+        while next < pending.count {
+            defer { next += 1 }
+            guard let (_, p, args) = parts(pending[next]) else { continue }
+            let positional = args.filter { if case .pin = $0 { return false }; return true }
+            let substitution = program.rules.buildSubstitution(params: p.genericParams, args: positional)
+            for one in p.superProtocols {
+                let parent = program.rules.substitute(one, with: substitution)
+                guard let (sym, _, args) = parts(parent), seen.insert(sym).inserted else { continue }
+                found.append((sym, args))
+                pending.append(parent)
+            }
+        }
+        return found.map { sym, args in
+            let positional = args.filter { if case .pin = $0 { return false }; return true }
+            return program.types.intern(.dynBound([program.types.intern(.nominal(sym, positional + pins))]))
+        }
+    }
+
+    /// Where in a table of `source` the table for `target` is.
+    func parentSlot(_ source: TypeID, _ target: TypeID) -> Int? {
+        guard case .dynBound(let bounds) = program.types[target],
+              let wanted = bounds.compactMap({ protocolOf($0) }).first(where: {
+                  if case .protocol(let p) = program.symbols[$0] { return !p.isBuiltin }
+                  return false
+              }),
+              let index = tableParents(source).firstIndex(where: { parent in
+                  guard case .dynBound(let one) = program.types[parent] else { return false }
+                  return one.first.flatMap { protocolOf($0) } == wanted
+              }) else { return nil }
+        return tableRequirements(source).count + index
+    }
+
+    /// What the parameters of `proto` are behind `dynType`, which may name it
+    /// or a protocol that refines it.
+    func parameters(of proto: SymbolID, in dynType: TypeID) -> Arguments {
+        guard case .dynBound(let bounds) = program.types[dynType], case .protocol(let p) = program.symbols[proto],
+              let args = bounds.lazy.compactMap({ self.program.rules.protocolArguments(of: proto, within: $0) }).first
+        else { return [:] }
+        return program.rules.buildSubstitution(params: p.genericParams, args: args)
+    }
+
     /// What a requirement's signature says for a value behind `dynType`.
     func requirementArguments(_ symbol: SymbolID, _ dynType: TypeID) -> Arguments {
         guard case .func(let f) = program.symbols[symbol], let owner = f.ownerType else { return [:] }
         var found: Arguments = [owner: .type(dynType)]
-        if case .dynBound(let bounds) = program.types[dynType] {
-            for bound in bounds {
-                if case .nominal(let sym, let args) = program.types[bound], sym == owner,
-                   case .protocol(let p) = program.symbols[sym] {
-                    found.merge(program.rules.buildSubstitution(params: p.genericParams, args: args)) { $1 }
-                }
-            }
-        }
+        found.merge(parameters(of: owner, in: dynType)) { $1 }
         return found
     }
 

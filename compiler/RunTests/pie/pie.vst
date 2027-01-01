@@ -133,6 +133,11 @@ extension Line: Shape {
 }
 
 /// A call through a method table, which holds no address.
+// A view of `Shape` made from one of what refines it, which in a `pie` image is
+// found by how far its table is (§7.3, §13.2).
+protocol Solid: Shape {}
+extension Square: Solid {}
+@inline(.never) func narrowed(_ solid: dyn Solid) -> Int { measure(solid) }
 @inline(.never) func measure(_ shape: dyn Shape) -> Int { shape.area() * 100 + shape.kind() }
 
 /// A `match` of addresses, which is not made a table of them.
@@ -222,7 +227,7 @@ static NAMES: [2]StrConst = ["first", "second"]
     // Before the records are applied: what reads no such `static` works.
     text(name(2).str())
     put(10)
-    line("dyn", measure(Square(side: 3)) + measure(Line(length: 7)))
+    line("dyn", narrowed(Square(side: 3)) + measure(Line(length: 7)))
     line("fiber", pingPong())
     before()
     line("applied", if relocate() > 0 { 1 } else { 0 })

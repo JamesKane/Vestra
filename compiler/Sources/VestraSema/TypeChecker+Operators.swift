@@ -260,6 +260,34 @@ extension TypeChecker {
         return isSameType(src, dst)
     }
 
+    /// The protocols of a `dyn` type that have a table: not the built-in
+    /// markers, which add nothing to it.
+    func tabled(_ bounds: [TypeID]) -> [TypeID] {
+        bounds.filter { bound in
+            guard case .nominal(let sym, _) = types[bound], case .protocol(let p) = symbols[sym] else { return true }
+            return !p.isBuiltin
+        }
+    }
+
+    /// The `dyn` type that `src`, itself one, becomes where `dst` is expected:
+    /// one of a protocol that it is or refines (§7.3). `nil` where it cannot.
+    func otherView(_ src: TypeID, wanted dst: TypeID) -> TypeID? {
+        var dst = dst
+        while case .optional(let inner) = types[dst] { dst = inner }
+        guard src != dst, case .dynBound(let have) = types[src], case .dynBound(let wanted) = types[dst],
+              tabled(wanted).count == 1 || tabled(wanted) == tabled(have) else { return nil }
+        let meets = wanted.allSatisfy { bound in
+            guard case .nominal(let sym, let args) = types[bound],
+                  rules.conforms(src, to: sym, typeParamBounds: typeParamBounds),
+                  rules.matchesProtocolArguments(src, bound, typeParamBounds: typeParamBounds) else { return false }
+            return args.allSatisfy { arg in
+                guard case .pin(let name, let value) = arg else { return true }
+                return rules.pin(name, of: sym, on: src) == value
+            }
+        }
+        return meets ? dst : nil
+    }
+
     func isAssignable(from src: TypeID, to dst: TypeID) -> Bool {
         let src = brandedAs(dst, src)
         if src == dst || src == types.errorType || dst == types.errorType || src == types.neverType {
@@ -275,7 +303,8 @@ extension TypeChecker {
         // `dyn P` / `some P` existential & opaque coercion (§7.3)
         if case .dynBound(let bounds) = types[dst] {
             // The table of a `dyn B` is not that of a `dyn A`, whatever `B`
-            // refines: its methods would be taken for others.
+            // refines: the one view is made into the other only where
+            // `checkExpr` records it (`otherView`), never inside another type.
             if case .dynBound = types[src] { return false }
             // Branded values cannot be erased into `dyn P` (§7.4).
             if !activeSkolems.isEmpty && typeContainsAnySymbol(src, in: activeSkolems) {
@@ -518,7 +547,7 @@ extension TypeChecker {
             while case .optional(let inner) = types[given] { given = inner }
             while case .optional(let inner) = types[wanted] { wanted = inner }
             if case .dynBound = types[given], case .dynBound = types[wanted], given != wanted {
-                hint = "; a `dyn` view is not yet made from another one"
+                hint = "; one `dyn` view is made from another only as a value of its own, into a single protocol that the other is or refines (§7.3)"
             }
             // `nil`, or a branch that is, with nothing to say what it is empty of.
             var isUntypedNil = false

@@ -76,7 +76,12 @@ extension ComptimeEvaluator {
         switch value {
         case .int(let source):
             if kind == .float32 {
-                made = .float32(rounded(source, to: Float.self).bitPattern)
+                let narrow = rounded(source, to: Float.self)
+                if narrow.isInfinite {
+                    if member == "toChecked" { return optional(nil) }
+                    throw EvalSignal.fail(tag: .comptimeAssert, message: "integer value \(source) out of range for `\(kind.rawValue)`", span: span)
+                }
+                made = .float32(narrow.bitPattern)
             } else if kind == .float64 {
                 made = .float64(rounded(source, to: Double.self).bitPattern)
             } else {
@@ -94,7 +99,13 @@ extension ComptimeEvaluator {
             else if case .float64(let b) = value { source = Double(bitPattern: b) }
             else { source = 0 }
             if kind == .float32 {
-                if case .float32 = value { made = value } else { made = float32(Float(source)) }
+                if case .float32 = value { made = value } else {
+                    if source.isFinite && Float(source).isInfinite {
+                        if member == "toChecked" { return optional(nil) }
+                        throw EvalSignal.fail(tag: .comptimeAssert, message: "\(source) is out of range for `\(kind.rawValue)`", span: span)
+                    }
+                    made = float32(Float(source))
+                }
             } else if kind == .float64 {
                 if case .float64 = value { made = value } else { made = float64(source) }
             } else {

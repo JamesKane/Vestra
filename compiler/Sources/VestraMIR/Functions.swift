@@ -57,7 +57,6 @@ extension FunctionBuilder {
     private mutating func formDyn(_ expr: ExprID, _ target: TypeID, into destination: MIRPlace) throws {
         let span = ast.arena[expr].span
         let source = type(of: expr)
-        if case .dynBound = types[source] { throw Unlowered(span: span, what: "a `dyn` view of another `dyn` view") }
         let data: MIRPlace
         if let place = try place(of: expr) {
             data = place
@@ -65,7 +64,28 @@ extension FunctionBuilder {
             data = .local(temporary(source, span))
             try lowerUnwrapped(expr, into: data)
         }
+        if case .dynBound = types[source] { return try otherView(of: data, source, as: target, into: destination, span) }
         emit(.assign(destination, .makeDyn(data: data, table: try lowering.table(source, target, span: span))), span)
+    }
+
+    /// The `dyn` view in `pair`, of type `source`, as one of type `target`: the
+    /// same value, with the table that the old table names for it.
+    mutating func otherView(
+        of pair: MIRPlace, _ source: TypeID, as target: TypeID, into destination: MIRPlace, _ span: SourceSpan
+    ) throws {
+        guard let index = lowering.parentSlot(source, target) else {
+            // Its table is the same where only a marker differs.
+            if lowering.tableRequirements(source).map(\.symbol) == lowering.tableRequirements(target).map(\.symbol) {
+                emit(.assign(destination, .reinterpret(.copy(pair), target)), span)
+                return
+            }
+            throw Unlowered(span: span, what: "this `dyn` view of another `dyn` view")
+        }
+        let old = scratch(pointerType, span), table = scratch(pointerType, span)
+        emit(.assign(.local(old), .use(.copy(pair.appending(.word(1))))), span)
+        emit(.assign(.local(table), .tableSlot(.copy(.local(old)), index: index)), span)
+        emit(.assign(destination, .reinterpret(.copy(pair), target)), span)
+        emit(.assign(destination.appending(.word(1)), .use(.copy(.local(table)))), span)
     }
 
     /// The function `expr` names, if it names one.
@@ -1042,15 +1062,7 @@ extension MIRLowering {
                   function.genericParams.isEmpty else {
                 throw Unlowered(span: span, what: "this method table")
             }
-            var found: Arguments = [:]
-            if case .dynBound(let bounds) = program.types[dynType] {
-                for bound in bounds {
-                    if case .nominal(let sym, let args) = program.types[bound], sym == proto,
-                       case .protocol(let p) = program.symbols[sym] {
-                        found = program.rules.buildSubstitution(params: p.genericParams, args: args)
-                    }
-                }
-            }
+            let found = parameters(of: proto, in: dynType)
             let target = try implementation(of: requirement, function, protocol: proto, for: type, found, span)
             let witness = Witness(
                 requirement: requirement, dynType: dynType, symbol: target.symbol, arguments: target.arguments, receiver: type)
@@ -1063,6 +1075,7 @@ extension MIRLowering {
             methods.append(method)
         }
         out.witnessTables[id].methods = methods
+        out.witnessTables[id].parents = try tableParents(dynType).map { try table(type, $0, span: span) }
         return id
     }
 }

@@ -1455,7 +1455,10 @@ private final class FnLowerCtx {
         let source = exprType(exprID)
         var views = false
         switch builder.program.types[wrapped] {
-        case .dynBound: if case .dynBound = builder.program.types[source] {} else { views = true }
+        // One `dyn` view made into another is another pair of words. Passed
+        // `inout` it is a temporary, as one formed at the call is (§5.4); else
+        // it is a copy, with the bound of the first.
+        case .dynBound: if case .dynBound = builder.program.types[source] { views = mode == .inout && source != wrapped } else { views = true }
         case .nominal(let sym, _) where sym == builder.program.symbols.spanSym:
             if case .nominal(let from, _) = builder.program.types[source] { views = from == builder.program.symbols.mutSpanSym }
         default: break

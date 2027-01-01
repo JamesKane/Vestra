@@ -43,6 +43,8 @@ extension TypeChecker {
             checkFunctionValueViewBounds(exprID: exprID, targetType: ty, at: currentAST.arena[exprID].span)
         }
         checkUncalledMethod(exprID, type: ty)
+        // A view made into another is, from here on, of that type.
+        if let expected, let view = otherView(ty, wanted: expected) { return view }
         return ty
     }
 
@@ -107,7 +109,11 @@ extension TypeChecker {
         if source == target || source == types.errorType || source == types.neverType { return false }
         switch types[target] {
         case .dynBound:
-            if case .dynBound = types[source] { return false }
+            // Between views, only where the other has a table of its own.
+            if case .dynBound(let have) = types[source] {
+                guard otherView(source, wanted: target) != nil, case .dynBound(let wanted) = types[target] else { return false }
+                return tabled(have) != tabled(wanted)
+            }
             return true
         case .optional:
             if case .optional = types[source] { return false }

@@ -1347,7 +1347,7 @@ extension FunctionBuilder {
         switch member {
         case .to, .toWrapping, .toSaturating:
             let value = try operand(base)
-            if member == .to && types.isInteger(target) && !trapRules.isLossless(from: source, to: target) {
+            if member == .to && !trapRules.isLossless(from: source, to: target) {
                 try check(.fits(value, target), expected: true, .conversion, span)
             }
             store(.convert(value, target, saturating: member == .toSaturating), &self)

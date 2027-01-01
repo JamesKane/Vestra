@@ -369,6 +369,9 @@ public struct MIRStatic: Sendable {
 public struct MIRWitnessTable: Sendable {
     public var symbolName: String
     public var methods: [InstanceID] = []
+    /// The tables of the same type for the protocols this one refines, which
+    /// follow the methods.
+    public var parents: [Int] = []
 }
 
 public struct MIRProgram: Sendable {

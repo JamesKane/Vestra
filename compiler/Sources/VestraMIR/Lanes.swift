@@ -107,7 +107,7 @@ extension FunctionBuilder {
             let value = try operand(base)
             let result = destination ?? .local(temporary(type(of: expr), span))
             let after = newBlock(span)
-            if types.isInteger(target) && !trapRules.isLossless(from: source, to: target) {
+            if !trapRules.isLossless(from: source, to: target) {
                 let fits = scratch(types.boolType, span)
                 emit(.assign(.local(fits), .fits(value, target)), span)
                 let none = newBlock(span), some = newBlock(span)

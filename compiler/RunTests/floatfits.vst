@@ -1,0 +1,41 @@
+// expect-exit: 0
+// What fits a float type, and what is too large for it (§4.1).
+module floatfits
+
+func wide() -> Float64 { 1.0e39 }
+func near() -> Float64 { 3.0e38 }
+func huge() -> UInt128 { UInt128.max }
+func large() -> UInt128 { 1 << 100 }
+func infinite() -> Float64 {
+    let zero = near() - near()
+    near() / zero
+}
+
+// Every value fits, so none of these can trap.
+@nopanic func widened(_ x: Float32) -> Float64 { x.to[Float64]() }
+@nopanic func floated(_ x: Int64) -> Float32 { x.to[Float32]() }
+@nopanic func doubled(_ x: UInt128) -> Float64 { x.to[Float64]() }
+
+
+func runTime() -> Int32 {
+    if wide().toChecked[Float32]() != nil { return 1 }
+    if (-wide()).toChecked[Float32]() != nil { return 2 }
+    if near().toChecked[Float32]() == nil { return 3 }
+    if huge().toChecked[Float32]() != nil { return 4 }
+    if large().toChecked[Float32]() == nil { return 5 }
+    let y = infinite().to[Float32]()
+    if y.toChecked[Int32]() != nil { return 6 }
+    if widened(floated(3)) != 3.0 { return 7 }
+    if doubled(huge()) <= 0.0 { return 8 }
+    0
+}
+
+comptime func compiled() -> Bool {
+    1.0e39.toChecked[Float32]() == nil && UInt128.max.toChecked[Float32]() == nil
+}
+const COMPILED = compiled()
+
+func main() -> Int32 {
+    if !COMPILED { return 20 }
+    runTime()
+}

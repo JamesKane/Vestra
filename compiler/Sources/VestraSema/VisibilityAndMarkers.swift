@@ -358,7 +358,7 @@ public struct SemaRules {
     }
 
     /// The arguments `protoSym` is given by a bound on it or on a refinement.
-    private func protocolArguments(of protoSym: SymbolID, within bound: TypeID, visited: Set<SymbolID> = []) -> [TypeArg]? {
+    public func protocolArguments(of protoSym: SymbolID, within bound: TypeID, visited: Set<SymbolID> = []) -> [TypeArg]? {
         guard case .nominal(let sym, let args) = types[bound], case .protocol(let p) = symbols[sym] else { return nil }
         let positional = args.filter { if case .pin = $0 { return false }; return true }
         if sym == protoSym { return positional }

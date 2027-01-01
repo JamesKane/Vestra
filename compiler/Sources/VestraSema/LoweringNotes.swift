@@ -14,7 +14,16 @@ extension TypeChecker {
             checkFunctionValueViewBounds(exprID: expr, targetType: function, at: currentAST.arena[expr].span)
         }
         let isLiteral = source == types.intLiteralType || source == types.floatLiteralType
-        let steps = conversionSteps(from: source, to: target)
+        var steps = conversionSteps(from: source, to: target)
+        // One already made into another view is told of that view from then on,
+        // which must not lose how it was made.
+        var source = source
+        if let old = tables.conversions[currentFile]?[expr], old.source != source, old.steps.first == .formDyn,
+           case .dynBound = types[source], otherView(old.source, wanted: old.target) == source {
+            if old.target == target { return }
+            steps = old.steps.filter { $0 != .wrapOptional } + steps
+            source = old.source
+        }
         guard !steps.isEmpty || isLiteral && target != source && target != types.errorType else { return }
         tables.conversions[currentFile, default: [:]][expr] = Coercion(source: source, target: target, steps: steps)
     }
@@ -34,7 +43,11 @@ extension TypeChecker {
         if source == target || source == types.errorType || source == types.neverType { return [] }
         switch types[target] {
         case .dynBound:
-            if case .dynBound = types[source] { return [] }
+            // A view that has the same table is the same two words.
+            if case .dynBound(let have) = types[source] {
+                guard otherView(source, wanted: target) != nil, case .dynBound(let wanted) = types[target],
+                      tabled(have) != tabled(wanted) else { return [] }
+            }
             return [.formDyn]
         case .optional(let inner):
             // An optional is wrapped again where more layers are wanted.

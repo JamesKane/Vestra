@@ -59,12 +59,34 @@ struct SpecGapTests {
             b &+= a }
         func main() {}
         """),
-        ("a `dyn` view made from another one, whose table differs", """
+        ("a `dyn` view made into what refines it", """
         protocol Z { func a() -> Int }
         protocol A { func m() -> Int }
         protocol B: Z, A {}
-        func useA(_ x: dyn A) -> Int { x.m() }
-        func pass(_ y: dyn B) -> Int { useA(y) }
+        func pass(_ x: dyn A) -> dyn B { x }
+        func main() {}
+        """),
+        ("a `dyn` view inside a tuple made into another", """
+        protocol Z { func a() -> Int }
+        protocol A { func m() -> Int }
+        protocol B: Z, A {}
+        func pass(_ p: (dyn B, Int)) -> (dyn A, Int) { p }
+        func main() {}
+        """),
+        ("an optional `dyn` view made into another", """
+        protocol Z { func a() -> Int }
+        protocol A { func m() -> Int }
+        protocol B: Z, A {}
+        func pass(_ p: (dyn B)?) -> (dyn A)? { p }
+        func main() {}
+        """),
+        ("one `dyn` view made into two protocols", """
+        protocol Z { func a() -> Int }
+        protocol A { func m() -> Int }
+        protocol B: Z, A {}
+        protocol L { func l() }
+        func use(_ x: dyn A & L) {}
+        func pass(_ y: dyn B) { use(y) }
         func main() {}
         """),
         ("a `linear` value written over in a run-once closure that only borrows it", """
@@ -81,6 +103,21 @@ struct SpecGapTests {
                 x })
             _ = r + use(p.b) }
         """),
+        ("a constant too large for `Float32`", """
+        const X: Float32 = 1.0e39.to[Float32]()
+        func main() { _ = X }
+        """),
+        ("a conversion that can trap in `@nopanic`", """
+        @nopanic func f(_ x: Float64) -> Float32 { x.to[Float32]() }
+        func main() {}
+        """),
+        ("a result that views the pair made for a converted `&` argument", """
+        protocol A { func m() -> Int }
+        protocol B: A {}
+        func take(_ x: inout dyn A) -> Span[dyn A] { Span.of(x) }
+        func pass(_ y: inout dyn B) -> Span[dyn A] { take(&y) }
+        func main() {}
+        """),
     ]
 
     @Test(arguments: refused)
@@ -91,6 +128,27 @@ struct SpecGapTests {
         let file = dir.appendingPathComponent("refused.vst")
         try ("module refused\n" + body + "\n").write(to: file, atomically: true, encoding: .utf8)
         #expect(Driver.run(arguments: ["check", file.path]) == 1, "\(what)")
+    }
+
+    /// §4.1: a finite value too large for a float does not fit it.
+    @Test(arguments: [
+        "func make() -> Float64 { 1.0e39 }",
+        "func make() -> UInt128 { UInt128.max }",
+    ])
+    func aValueTooLargeForAFloatTraps(_ make: String) throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vestra-trap-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("trap.vst")
+        let out = dir.appendingPathComponent("out")
+        let main = "func main() -> Int32 { let y = make().to[Float32]()\n if y > 0.0 { return 0 }\n 1 }"
+        try "module trap\n\(make)\n\(main)\n".write(to: file, atomically: true, encoding: .utf8)
+        #expect(Driver.run(arguments: ["build", file.path, "-o", out.path]) == 0)
+        let process = Process()
+        process.executableURL = out
+        try process.run()
+        process.waitUntilExit()
+        #expect(process.terminationReason == .uncaughtSignal)
     }
 
     /// §12.3: what gives way to a definition can be read or called as it.

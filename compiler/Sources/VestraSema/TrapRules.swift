@@ -67,8 +67,13 @@ public struct TrapRules {
 
     /// Every value of `source` fits `target`.
     public func isLossless(from source: TypeID, to target: TypeID) -> Bool {
-        guard program.types.isInteger(source), program.types.isInteger(target),
-              let from = program.rules.layout(of: source), let to = program.rules.layout(of: target) else { return false }
+        guard let from = program.rules.layout(of: source), let to = program.rules.layout(of: target) else { return false }
+        if program.types.isFloat(target) {
+            if program.types.isFloat(source) { return from.size <= to.size }
+            // `UInt128.max` alone of the integers rounds past what `Float32` holds.
+            return program.types.isInteger(source) && (isSigned(source) || from.size < 16 || to.size > 4)
+        }
+        guard program.types.isInteger(source), program.types.isInteger(target) else { return false }
         if isSigned(source) == isSigned(target) { return from.size <= to.size }
         return !isSigned(source) && from.size < to.size
     }

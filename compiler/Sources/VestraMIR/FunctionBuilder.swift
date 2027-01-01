@@ -465,8 +465,11 @@ struct FunctionBuilder {
         let dynType = lowering.capabilityValueType(capability)
         let pair = scratch(dynType, span)
         if case .dynBound = types[type] {
-            guard type == dynType else { throw Unlowered(span: span, what: "this capability's value") }
-            emit(.assign(.local(pair), .use(.copy(source))), span)
+            if type == dynType {
+                emit(.assign(.local(pair), .use(.copy(source))), span)
+            } else {
+                try otherView(of: source, type, as: dynType, into: .local(pair), span)
+            }
         } else {
             emit(.assign(.local(pair), .makeDyn(data: source, table: try lowering.table(type, dynType, span: span))), span)
         }
