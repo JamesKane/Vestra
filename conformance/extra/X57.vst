@@ -1,0 +1,27 @@
+// X57: a function-type bound implies `Escapable`, which a `nonescaping` function
+// value is not
+module probe.boundescapes
+
+func id[F: () -> Int](_ f: sink F) -> F { f }
+func opaque(_ f: sink some () -> Int) -> Int { f() }
+
+func given(_ h: sink nonescaping () -> Int) -> Int {
+    let f = id(h) // @bad
+    0
+}
+
+func hidden(_ h: sink nonescaping () -> Int) -> Int {
+    opaque(h) // @bad
+}
+
+func result(_ h: sink nonescaping () -> Int) -> some () -> Int {
+    h // @bad
+}
+
+func own() -> Int {
+    let f = id({ 1 }) // @ok
+    let n = opaque({ 2 }) // @ok
+    f() + n
+}
+
+public func caseBody() {}

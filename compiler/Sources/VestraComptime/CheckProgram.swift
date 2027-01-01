@@ -31,6 +31,9 @@ public func checkProgram(
             destroyed.formUnion(evaluator.destroyedAt)
         }
         if !progressed {
+            // A length with no value for that reason mismatches every type: the
+            // reason is what is said.
+            if !destroyed.isEmpty { found.removeAll(where: { $0.message.contains("[len]") }) }
             diagnostics.absorb(found)
             for span in destroyed.sorted(by: { $0.start < $1.start }) {
                 diagnostics.error(

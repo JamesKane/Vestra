@@ -115,6 +115,10 @@ public final class DiagnosticEngine {
         deferred += other.deferred
     }
 
+    public func removeAll(where unwanted: (Diagnostic) -> Bool) {
+        diagnostics.removeAll(where: unwanted)
+    }
+
     public func removeAll() {
         diagnostics = []
     }

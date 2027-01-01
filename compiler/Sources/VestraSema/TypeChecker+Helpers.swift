@@ -880,6 +880,15 @@ extension TypeChecker {
             for b in bounds {
                 if case .function = types[b] {
                     let wanted = rules.substitute(b, with: subst)
+                    // The bound implies `Escapable`, which a `nonescaping` value is not (§7.4).
+                    if case .function(_, _, true, _, _, _, _, _) = types[argTy] {
+                        diagnostics.error(
+                            .typeMismatch,
+                            "a `nonescaping` function value does not meet the bound `\(types.format(wanted, symbols: symbols))`, which implies `Escapable` (§7.4)",
+                            at: span
+                        )
+                        continue
+                    }
                     if !isAssignable(from: argTy, to: wanted) {
                         diagnostics.error(
                             .typeMismatch,

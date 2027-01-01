@@ -293,7 +293,7 @@ extension TypeChecker {
             if case .someBound(_, let from?) = types[src], from.function == opaqueOwner, from.parameter == nil { isOwnType = true }
             if let origin, origin.arguments != hiddenArguments, !isOwnType { return false }
             let meets = bounds.allSatisfy { b in
-                if case .function = types[b] { return isAssignable(from: src, to: b) }
+                if case .function = types[b] { return !isNonescapingFunction(src) && isAssignable(from: src, to: b) }
                 if case .nominal(let pSym, _) = types[b] {
                     return rules.conforms(src, to: pSym, typeParamBounds: typeParamBounds)
                         && rules.matchesProtocolArguments(src, b, typeParamBounds: typeParamBounds)
@@ -409,7 +409,7 @@ extension TypeChecker {
                 && zip(p1, p2).allSatisfy { $0.mode == $1.mode && isSameType($0.type, $1.type) }
                 && isSameType(r1, r2)
         }
-        if case .function = types[src], let bound = functionBound(of: dst) {
+        if case .function = types[src], !isNonescapingFunction(src), let bound = functionBound(of: dst) {
             return isAssignable(from: src, to: bound)
         }
         return false
@@ -450,6 +450,12 @@ extension TypeChecker {
         default:
             return false
         }
+    }
+
+    /// A function-type bound implies `Escapable`, which a `nonescaping` value is not (§7.4).
+    private func isNonescapingFunction(_ type: TypeID) -> Bool {
+        if case .function(_, _, true, _, _, _, _, _) = types[type] { return true }
+        return false
     }
 
     /// The function type among the bounds of a type parameter or `some` type.

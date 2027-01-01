@@ -126,18 +126,65 @@ public final class MIRLowering {
     private var endless: SourceSpan?
     private static let endlessMessage = "this needs instances at larger and larger arguments, without end (§7.2)"
 
-    private func depth(of type: TypeID, _ level: Int = 1) -> Int {
-        if level > 64 { return level }
+    /// The instance whose body is being lowered, and which body asked for each.
+    private var current: InstanceID?
+    private var parents: [InstanceID: InstanceID] = [:]
+    private var instanceCounts: [SymbolID: Int] = [:]
+    private var extents: [TypeID: (depth: Int, size: Int)] = [:]
+
+    /// §7.2: instances at ever larger arguments never end. What the checker does
+    /// not see that way, a table, a closure or a `deinit` may. Where `key` is one
+    /// such, the instance to stand for it while lowering stops.
+    private func runaway(_ key: InstanceKey) -> InstanceID? {
+        let symbol: SymbolID
+        let found: [SymbolID: TypeArg]
+        switch key {
+        case .function(let s, let a), .deinitBody(let s, let a): (symbol, found) = (s, a)
+        default: return nil
+        }
+        guard !found.isEmpty else { return nil }
+        // The same function, however far back along the chain that asked.
+        var chain = 0
+        var nearest: InstanceID?
+        var step = current
+        while let id = step {
+            if case .function(let s)? = origins[id], s == symbol { chain += 1; nearest = nearest ?? id }
+            if case .deinitBody(let s)? = origins[id], s == symbol { chain += 1; nearest = nearest ?? id }
+            step = parents[id]
+        }
+        instanceCounts[symbol, default: 0] += 1
+        let tooLarge = found.values.contains {
+            guard case .type(let type) = $0 else { return false }
+            let extent = extent(of: type)
+            return extent.depth > 64 || extent.size > 10_000
+        }
+        guard chain >= 64 || tooLarge || instanceCounts[symbol, default: 0] > 4096 else { return nil }
+        return nearest ?? current
+    }
+
+    /// How deep a type nests and how many types it is written with, each counted
+    /// once however often it is repeated.
+    private func extent(of type: TypeID) -> (depth: Int, size: Int) {
+        if let known = extents[type] { return known }
+        extents[type] = (1, 1)
         let parts: [TypeID]
         switch program.types[type] {
         case .optional(let inner): parts = [inner]
         case .array(let element, _): parts = [element]
         case .tuple(let elements): parts = elements
         case .nominal(_, let args): parts = args.compactMap { if case .type(let t) = $0 { return t } else { return nil } }
-        case .function(_, _, _, _, let params, _, _, let result): parts = params.map(\.type) + [result]
+        case .function(_, _, _, _, let params, _, let thrown, let result):
+            parts = params.map(\.type) + [result] + (thrown.map { [$0] } ?? [])
+        case .errorSet(let members): parts = Array(members)
         default: parts = []
         }
-        return parts.map { depth(of: $0, level + 1) }.max() ?? level
+        var result = (depth: 1, size: 1)
+        for part in parts {
+            let inner = extent(of: part)
+            result = (max(result.depth, inner.depth + 1), min(result.size + inner.size, 1_000_000))
+        }
+        extents[type] = result
+        return result
     }
 
     /// §10: a `comptime` block in a generic body runs for every instantiation.
@@ -166,7 +213,9 @@ public final class MIRLowering {
     private func checkThreadbound(into found: DiagnosticEngine) {
         for (id, origin) in origins.sorted(by: { $0.key < $1.key }) {
             guard case .function(let symbol) = origin, let substitution = arguments[id], !substitution.isEmpty,
-                  let held = program.threadboundObligations[symbol] else { continue }
+                  let held = program.threadboundObligations[symbol],
+                  // An instance whose rows leave it nothing to suspend with holds nothing across.
+                  out.functions[id].suspendLocal != nil else { continue }
             for abstract in held.sorted(by: { $0.rawValue < $1.rawValue }) {
                 let type = program.rules.substitute(abstract, with: substitution)
                 guard program.rules.isThreadbound(type) else { continue }
@@ -215,18 +264,7 @@ public final class MIRLowering {
             }
         }
         while let (key, id) = pending.popLast() {
-            // §7.2: instances at ever larger arguments never end. What the
-            // checker does not see that way, a table or a `deinit` may.
-            if let found = arguments[id], found.values.contains(where: {
-                if case .type(let t) = $0 { return depth(of: t) > 64 }
-                return false
-            }) {
-                let span = out.functions[id].span
-                endless = span
-                diagnostics.error(.typeMismatch, Self.endlessMessage, at: span)
-                pending.removeAll()
-                return out
-            }
+            current = id
             do {
                 switch key {
                 case .function(let symbol, let arguments): try lowerFunction(symbol, id, arguments)
@@ -247,6 +285,11 @@ public final class MIRLowering {
                 diagnostics.error(.unimplemented, "code generation does not yet handle \(error.what)", at: error.span)
             } catch {
                 diagnostics.error(.unimplemented, "code generation failed: \(error)")
+            }
+            if let endless {
+                diagnostics.error(.typeMismatch, Self.endlessMessage, at: endless)
+                pending.removeAll()
+                return out
             }
         }
         // What the checker found a budget for, in every instance of it.
@@ -312,7 +355,10 @@ public final class MIRLowering {
 
     func instance(_ key: InstanceKey, span: SourceSpan) -> InstanceID {
         if let known = instances[key] { return known }
+        // Before anything walks or names the types of an instance without end.
+        if let enough = runaway(key) { endless = span; return enough }
         let id = out.functions.count
+        if let current { parents[id] = current }
         instances[key] = id
         switch key {
         case .function(let symbol, let found):

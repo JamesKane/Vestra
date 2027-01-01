@@ -1,0 +1,15 @@
+// X58: endless instances are refused where only a `const` argument grows
+module probe.endlessconst
+
+protocol P { func go() -> Int }
+struct C[const N: Int] { var x: Int }
+extension[const N: Int] C[N]: P { func go() -> Int {
+    let y = C[N + 1](x: 1) // @bad
+    let y = C[N](x: 1) // @ok
+    let d: dyn P = y
+    d.go()
+} }
+
+public func h() -> Int { C[1](x: 1).go() }
+
+public func caseBody() {}
