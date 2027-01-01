@@ -148,21 +148,41 @@ public final class MIRLowering {
         var chain = 0
         var nearest: InstanceID?
         var step = current
+        var sizes: [Int] = [largest(found)]
         while let id = step {
+            sizes.append(largest(arguments[id] ?? [:]))
             if case .function(let s)? = origins[id], s == symbol { chain += 1; nearest = nearest ?? id }
             if case .deinitBody(let s)? = origins[id], s == symbol { chain += 1; nearest = nearest ?? id }
             step = parents[id]
         }
         instanceCounts[symbol, default: 0] += 1
-        let tooLarge = found.values.contains {
+        let size = sizes[0]
+        let tooLarge = size > 10_000 || found.values.contains {
             guard case .type(let type) = $0 else { return false }
-            let extent = extent(of: type)
-            return extent.depth > 64 || extent.size > 10_000
+            return extent(of: type).depth > 64
         }
-        // Without a chain, however large or however many, the instances end.
-        guard chain >= 64 || chain >= 8 && (tooLarge || instanceCounts[symbol, default: 0] > 4096) else { return nil }
+        // How often the chain, from its root to here, made the types larger.
+        var growth = 0
+        var most = 0
+        for one in sizes.reversed() {
+            if one > most {
+                if most > 0 { growth += 1 }
+                most = one
+            }
+        }
+        // Without a chain, however large or however many, the instances end: a
+        // large type handed on unchanged is not growth.
+        let growing = tooLarge && (chain >= 8 || growth >= 3 || size >= 1_000_000)
+        guard chain >= 64 || growing || chain >= 8 && instanceCounts[symbol, default: 0] > 4096 else { return nil }
         // The same function, so of the same shape, stands in while lowering stops.
         return nearest
+    }
+
+    private func largest(_ arguments: [SymbolID: TypeArg]) -> Int {
+        arguments.values.reduce(0) {
+            guard case .type(let type) = $1 else { return $0 }
+            return max($0, extent(of: type).size)
+        }
     }
 
     /// How deep a type nests and how many types it is written with, each counted
@@ -225,7 +245,9 @@ public final class MIRLowering {
             guard case .function(let symbol) = origin, let substitution = arguments[id], !substitution.isEmpty,
                   let held = program.threadboundObligations[symbol],
                   suspending.contains(id) else { continue }
-            for abstract in held.sorted(by: { $0.rawValue < $1.rawValue }) {
+            // Where only a closure suspends, what the function's own frame holds is not held across.
+            let idle = out.functions[id].suspendLocal == nil ? program.threadboundOwnOnly[symbol] ?? [] : []
+            for abstract in held.subtracting(idle).sorted(by: { $0.rawValue < $1.rawValue }) {
                 let type = program.rules.substitute(abstract, with: substitution)
                 guard program.rules.isThreadbound(type) else { continue }
                 found.error(

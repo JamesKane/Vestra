@@ -581,7 +581,7 @@ public struct SemaRules {
             }
             if let signature = need.signature {
                 let substitution = need.positions.compactMapValues { $0 < args.count ? args[$0] : nil }
-                return fits(found, substitute(signature, with: substitution), typeParamBounds: typeParamBounds)
+                return meetsFunctionBound(found, substitute(signature, with: substitution), typeParamBounds: typeParamBounds)
             }
             if let wanted = need.equals { return found == wanted }
             guard let marker = need.marker else { return true }
@@ -589,22 +589,75 @@ public struct SemaRules {
         }
     }
 
-    /// Whether a value of `type` meets the function-type bound `wanted`: it is
-    /// escaping, takes and gives the same, and needs no more (§7.4).
-    private func fits(_ type: TypeID, _ wanted: TypeID, typeParamBounds: [SymbolID: [TypeID]]) -> Bool {
-        if type == types.errorType { return true }
-        var signature = types.closureInfo(type)?.signature ?? type
-        if case .typeParam(let param) = types[type] {
-            signature = typeParamBounds[param]?.first { if case .function = types[$0] { return true }; return false } ?? type
-        } else if !conforms(type, to: symbols.escapableProtoSym, typeParamBounds: typeParamBounds) {
-            return false
+    /// Whether a closure or a function value of `src` can be used as the function
+    /// type `dst` (§8.2, §9, §12.3).
+    public func functionFits(_ src: TypeID, _ dst: TypeID, same: (TypeID, TypeID) -> Bool) -> Bool {
+        if case .closure(let index) = types[src] {
+            let info = types.closures[index]
+            guard case .function(var t, let np, let ne, let br, let ps, let row, let th, let r) = types[dst] else { return false }
+            // A linear closure never becomes ordinary; only one with no captures is an `fn`.
+            if info.isLinear && !t.contains(.linear) { return false }
+            if t.contains(.pointer) && !info.captures.isEmpty { return false }
+            // The captures say whether it may cross threads (§7.3).
+            if t.contains(.sendable) && !isSendable(src) { return false }
+            if t.contains(.shareable) && !isShareable(src) { return false }
+            t.subtract([.sendable, .shareable])
+            let target = types.function(
+                traits: t, isNoPanic: np, isNonescaping: ne, brands: br, params: ps, capabilities: row,
+                throwsType: th, returnType: r)
+            return functionFits(info.signature, target, same: same)
         }
-        guard case .function(_, let np1, let ne1, _, let p1, let row1, let th1, let r1) = types[signature],
-              case .function(_, let np2, _, _, let p2, let row2, let th2, let r2) = types[wanted] else { return false }
-        return !ne1 && (np1 || !np2) && r1 == r2 && p1.count == p2.count
-            && zip(p1, p2).allSatisfy { $0.mode == $1.mode && $0.type == $1.type }
-            && row1.allSatisfy { need in row2.contains { $0.cap == need.cap && ($0.isInout || !need.isInout) } }
-            && Set(types.errorMembers(th1)).isSubset(of: types.errorMembers(th2))
+        guard case .function(let t1, let np1, let ne1, _, let p1, let row1, let th1, let r1) = types[src],
+              case .function(let t2, let np2, _, _, let p2, let row2, let th2, let r2) = types[dst],
+              p1.count == p2.count else { return false }
+        if t1.contains(.linear) && !t2.contains(.linear) { return false }
+        if t2.contains(.nofp) && !t1.contains(.nofp) { return false }
+        // What is declared to be a named function takes no other value: it can
+        // convert to what a closure or an `fn` value cannot (§8.2, §12.3).
+        if t2.contains(.named) && !t1.contains(.named) { return false }
+        // A marked function fits where an unmarked one is expected, never the reverse (§8.5).
+        if !types.without(of: t2).isSubset(of: types.without(of: t1)) { return false }
+        // The convention is part of an `fn` type, and two different ones never match
+        // (§12.3). A `nonescaping` value is not an `fn`, and can adapt a named function.
+        if t1.convention != t2.convention && (t2.contains(.pointer) || !(t1.contains(.named) && t2.convention == 0)) { return false }
+        // A named function and an `fn` pointer capture nothing.
+        if t1.isDisjoint(with: [.named, .pointer]) {
+            if t2.contains(.sendable) && !t1.contains(.sendable) { return false }
+            if t2.contains(.shareable) && !t1.contains(.shareable) { return false }
+        }
+        if t1.contains(.interrupt) != t2.contains(.interrupt) { return false }
+        // A smaller budget fits where a larger one is expected (§12.7).
+        if let have = t1.budget, let wanted = t2.budget, have > wanted { return false }
+        let rowFits = row1.allSatisfy { need in
+            row2.contains { $0.cap == need.cap && ($0.isInout || !need.isInout) }
+        }
+        let throwsFits = Set(types.errorMembers(th1)).isSubset(of: types.errorMembers(th2))
+        if t2.contains(.pointer) {
+            if ne1 || !(t1.contains(.named) || t1.contains(.pointer)) { return false }
+            // Only a named function converts to a larger row or set (§8.2).
+            if !t1.contains(.named) && (row1 != row2 || types.errorMembers(th1) != types.errorMembers(th2)) { return false }
+        }
+        return rowFits && throwsFits && (np1 || !np2)
+            && zip(p1, p2).allSatisfy { $0.mode == $1.mode && same($0.type, $1.type) }
+            && same(r1, r2)
+    }
+
+    /// Whether a value of `type` meets the function-type bound `wanted`, which it
+    /// does as a type argument only where it is escaping (§7.4).
+    private func meetsFunctionBound(_ type: TypeID, _ wanted: TypeID, typeParamBounds: [SymbolID: [TypeID]]) -> Bool {
+        if type == types.errorType { return true }
+        func same(_ a: TypeID, _ b: TypeID) -> Bool { a == b || a == types.neverType || a == types.errorType }
+        func own(_ bounds: [TypeID]) -> Bool {
+            bounds.first { if case .function = types[$0] { return true }; return false }
+                .map { functionFits($0, wanted, same: same) } ?? false
+        }
+        switch types[type] {
+        case .typeParam(let param): return own(typeParamBounds[param] ?? [])
+        case .someBound(let bounds, _): return own(bounds)
+        default:
+            return conforms(type, to: symbols.escapableProtoSym, typeParamBounds: typeParamBounds)
+                && functionFits(type, wanted, same: same)
+        }
     }
 
     private func hasExplicitConformance(target: ConformanceTarget, protoSym: SymbolID) -> Bool {

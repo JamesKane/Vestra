@@ -355,59 +355,14 @@ extension TypeChecker {
             return zip(e1, e2).allSatisfy { isSameType($0, $1) }
         }
         // Function compatibility (§8.2, §9).
-        if case .closure(let index) = types[src] {
-            let info = types.closures[index]
-            if case .function(let traits, _, _, _, _, _, _, _) = types[dst] {
-                // A linear closure never becomes ordinary; only one with no captures is an `fn`.
-                if info.isLinear && !traits.contains(.linear) { return false }
-                if traits.contains(.pointer) && !info.captures.isEmpty { return false }
-                var target = dst
-                if case .function(var t, let np, let ne, let br, let ps, let row, let th, let r) = types[dst] {
-                    // The captures say whether it may cross threads (§7.3).
-                    if t.contains(.sendable) && !rules.isSendable(src) { return false }
-                    if t.contains(.shareable) && !rules.isShareable(src) { return false }
-                    t.subtract([.sendable, .shareable])
-                    target = types.function(
-                        traits: t, isNoPanic: np, isNonescaping: ne, brands: br, params: ps, capabilities: row,
-                        throwsType: th, returnType: r)
-                }
-                return isAssignable(from: info.signature, to: target)
-            }
+        if case .closure = types[src] {
+            if case .function = types[dst] { return rules.functionFits(src, dst, same: isSameType) }
             if let bound = functionBound(of: dst) { return isAssignable(from: src, to: bound) }
         }
-        if case .function(let t1, let np1, let ne1, _, let p1, let row1, let th1, let r1) = types[src],
-           case .function(let t2, let np2, _, _, let p2, let row2, let th2, let r2) = types[dst],
-           p1.count == p2.count {
-            if t1.contains(.linear) && !t2.contains(.linear) { return false }
-            if t2.contains(.nofp) && !t1.contains(.nofp) { return false }
-            // What is declared to be a named function takes no other value: it can
-            // convert to what a closure or an `fn` value cannot (§8.2, §12.3).
-            if t2.contains(.named) && !t1.contains(.named) { return false }
-            // A marked function fits where an unmarked one is expected, never the reverse (§8.5).
-            if !types.without(of: t2).isSubset(of: types.without(of: t1)) { return false }
-            // The convention is part of an `fn` type, and two different ones never match
-            // (§12.3). A `nonescaping` value is not an `fn`, and can adapt a named function.
-            if t1.convention != t2.convention && (t2.contains(.pointer) || !(t1.contains(.named) && t2.convention == 0)) { return false }
-            // A named function and an `fn` pointer capture nothing.
-            if t1.isDisjoint(with: [.named, .pointer]) {
-                if t2.contains(.sendable) && !t1.contains(.sendable) { return false }
-                if t2.contains(.shareable) && !t1.contains(.shareable) { return false }
-            }
-            if t1.contains(.interrupt) != t2.contains(.interrupt) { return false }
-            // A smaller budget fits where a larger one is expected (§12.7).
-            if let have = t1.budget, let wanted = t2.budget, have > wanted { return false }
-            let rowFits = row1.allSatisfy { need in
-                row2.contains { $0.cap == need.cap && ($0.isInout || !need.isInout) }
-            }
-            let throwsFits = Set(types.errorMembers(th1)).isSubset(of: types.errorMembers(th2))
-            if t2.contains(.pointer) {
-                if ne1 || !(t1.contains(.named) || t1.contains(.pointer)) { return false }
-                // Only a named function converts to a larger row or set (§8.2).
-                if !t1.contains(.named) && (row1 != row2 || types.errorMembers(th1) != types.errorMembers(th2)) { return false }
-            }
-            return rowFits && throwsFits && (np1 || !np2)
-                && zip(p1, p2).allSatisfy { $0.mode == $1.mode && isSameType($0.type, $1.type) }
-                && isSameType(r1, r2)
+        if case .function = types[src], case .function = types[dst] {
+            if rules.functionFits(src, dst, same: isSameType) { return true }
+            if case .function(_, _, _, _, let p1, _, _, _) = types[src], case .function(_, _, _, _, let p2, _, _, _) = types[dst],
+               p1.count == p2.count { return false }
         }
         if case .function = types[src], !isNonescapingFunction(src), let bound = functionBound(of: dst) {
             return isAssignable(from: src, to: bound)

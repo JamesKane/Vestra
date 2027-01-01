@@ -271,3 +271,4 @@ X56	extra/X56.vst	reject	extra	pass	view-escapes	5.4	Storing the number was refu
 X57	extra/X57.vst	reject	extra	pass	type-mismatch	7.4	A view escaped and the program crashed. Added 2026-12-31.
 X58	extra/X58.vst	reject	extra	pass	type-mismatch	7.2	Would hang. Added 2026-12-31.
 X59	extra/X59.vst	reject	extra	pass	threadbound-suspend	12.7	Was accepted through a bound. Added 2026-12-31.
+X60	extra/X60.vst	reject	extra	pass	type-mismatch	7.2	Hung. Added 2026-12-31.

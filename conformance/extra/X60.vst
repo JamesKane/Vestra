@@ -1,0 +1,19 @@
+// X60: endless growth that goes round three functions is refused
+module probe.growthcycle
+
+protocol Hop { static func go[T: Trivial](_ x: T, _ n: Int) }
+struct A {}
+struct B {}
+func callA[U: Trivial](_ x: U, _ n: Int) { A.go(x, n) }
+func callB[U: Trivial](_ x: U, _ n: Int) { B.go(x, n) }
+func callC[U: Trivial](_ x: U, _ n: Int) { C.go(x, n) }
+struct C {}
+extension A: Hop { static func go[T: Trivial](_ x: T, _ n: Int) {
+    if n > 0 { callB((copy x, copy x), n - 1) } // @bad
+} }
+extension B: Hop { static func go[T: Trivial](_ x: T, _ n: Int) { if n > 0 { callC((copy x, copy x), n - 1) } } }
+extension C: Hop { static func go[T: Trivial](_ x: T, _ n: Int) { if n > 0 { callA((copy x, copy x), n - 1) } } }
+
+public func start() { callA(1, 3) }
+
+public func caseBody() {}

@@ -49,9 +49,35 @@ func other() -> Int {
     0 // @ok
 }
 
+// Nor does a conformance take what a type argument would not: a `linear`
+// closure, or a function without `@nofp`.
+protocol Pure { @nofp func get() -> Int }
+struct N[F] { var f: F }
+extension[F: @nofp () -> Int] N[F]: Pure { @nofp func get() -> Int { (self.f)() } }
+@nofp func usePure[T: Pure](_ t: T) -> Int { t.get() }
+func named() -> Int { 1 }
+struct Token { var n: Int
+    deinit {} }
+func eat(_ t: sink Token) -> Int { t.n }
+
+func floating() -> Int {
+    usePure(N(f: named)) // @bad
+    0 // @ok
+}
+
+func once() -> Int {
+    let t = Token(n: 1)
+    let g: some linear () -> Int = { eat(t) }
+    use(S(f: g)) // @bad
+    g() // @ok
+}
+
+// What is hidden behind `some` meets the bound it states.
+func make() -> some () -> Int { { 3 } }
+
 func fitting() -> Int {
     let s = S(f: { 1 })
-    s.call() + use(S(f: { 2 })) // @ok
+    s.call() + use(S(f: { 2 })) + use(S(f: make())) // @ok
 }
 
 public func caseBody() {}

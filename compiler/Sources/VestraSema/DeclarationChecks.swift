@@ -534,6 +534,7 @@ extension TypeChecker {
         var done: Set<Instance> = []
         var chain: [SymbolID: Set<[SymbolID: TypeArg]>] = [:]
         var failed = false
+        var depths: [TypeID: Int] = [:]
         func follow(_ instance: Instance) {
             guard !failed, done.count < 5000, done.insert(instance).inserted else { return }
             for call in calls[instance.function] ?? [] where !failed {
@@ -544,7 +545,7 @@ extension TypeChecker {
                         diagnostics.error(.typeMismatch, "`\(symbols.name(of: call.callee))` takes the least or greatest lane, and there are none here (§11)", at: call.span)
                     }
                 }
-                let tooDeep = arguments.values.contains { if case .type(let t) = $0 { return depth(of: t) > 64 } else { return false } }
+                let tooDeep = arguments.values.contains { if case .type(let t) = $0 { return depth(of: t, &depths) > 64 } else { return false } }
                 let seen = chain[call.callee]?.contains(arguments) ?? false
                 if tooDeep || (!seen && (chain[call.callee]?.count ?? 0) >= 64) {
                     failed = true
@@ -562,8 +563,11 @@ extension TypeChecker {
         }
     }
 
-    private func depth(of type: TypeID, _ level: Int = 1) -> Int {
-        if level > 64 { return level }
+    /// How deep a type nests, each type worked out once however often it is
+    /// repeated: a tuple of pairs is walked as many times as it has leaves.
+    private func depth(of type: TypeID, _ known: inout [TypeID: Int]) -> Int {
+        if let found = known[type] { return found }
+        known[type] = 1
         let parts: [TypeID]
         switch types[type] {
         case .optional(let inner): parts = [inner]
@@ -574,7 +578,9 @@ extension TypeChecker {
         case .function(_, _, _, _, let params, _, _, let result): parts = params.map(\.type) + [result]
         default: parts = []
         }
-        return parts.map { depth(of: $0, level + 1) }.max() ?? level
+        let result = parts.map { depth(of: $0, &known) + 1 }.max() ?? 1
+        known[type] = result
+        return result
     }
 }
 

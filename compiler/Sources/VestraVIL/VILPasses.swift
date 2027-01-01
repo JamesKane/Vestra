@@ -24,12 +24,15 @@ public final class VILVerifier {
         }
         checkInstantiations(functions)
         program.threadboundObligations = obligations
+        program.threadboundOwnOnly = ownHeld.reduce(into: [:]) { $0[$1.key] = $1.value.subtracting(closureHeld[$1.key] ?? []) }
         checkBudgets(functions)
     }
 
     /// The type parameters each function, its closures included, needs not to be
     /// thread-bound.
     private var obligations: [SymbolID: Set<TypeID>] = [:]
+    private var ownHeld: [SymbolID: Set<TypeID>] = [:]
+    private var closureHeld: [SymbolID: Set<TypeID>] = [:]
     private var opaqueHolders: Set<SymbolID> = []
     private var verifying: SymbolID? = nil
 
@@ -221,7 +224,14 @@ public final class VILVerifier {
             }
         )
         suspend.run()
-        if let verifying { obligations[verifying, default: []].formUnion(suspend.mustNotBeThreadbound) }
+        if let verifying {
+            obligations[verifying, default: []].formUnion(suspend.mustNotBeThreadbound)
+            if fn.isClosure {
+                closureHeld[verifying, default: []].formUnion(suspend.mustNotBeThreadbound)
+            } else {
+                ownHeld[verifying, default: []].formUnion(suspend.mustNotBeThreadbound)
+            }
+        }
         if let verifying, suspend.holdsOpaque { opaqueHolders.insert(verifying) }
         if !fn.isClosure, let sym = fn.symbol { keptAcross[sym] = suspend.keptAcross }
         if fn.isClosure { closureKept[fn.span] = suspend.keptAcross }

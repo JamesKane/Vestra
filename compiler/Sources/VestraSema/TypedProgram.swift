@@ -131,6 +131,8 @@ public final class TypedProgram {
     /// The abstract types each function holds across a suspending call, filled by
     /// the VIL passes (§12.7).
     public var threadboundObligations: [SymbolID: Set<TypeID>] = [:]
+    /// Those of them that only the function's own frame holds, not a closure in it.
+    public var threadboundOwnOnly: [SymbolID: Set<TypeID>] = [:]
     /// The suspending closures a suspending call is given to run (§12.7).
     public var closureArguments: [SourceSpan: [SourceSpan]] = [:]
     /// Values stored into a `@bits` field that are checked when the program runs.
