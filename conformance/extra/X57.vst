@@ -12,10 +12,12 @@ func given(_ h: sink nonescaping () -> Int) -> Int {
 
 func hidden(_ h: sink nonescaping () -> Int) -> Int {
     opaque(h) // @bad
+    0 // @ok
 }
 
 func result(_ h: sink nonescaping () -> Int) -> some () -> Int {
     h // @bad
+    { 0 } // @ok
 }
 
 func own() -> Int {
@@ -34,14 +36,17 @@ func use[T: Get](_ t: T) -> Int { t.get() }
 func member(_ h: sink nonescaping () -> Int) -> Int {
     let s = S(f: h)
     s.call() // @bad
+    0 // @ok
 }
 
 func conforming(_ h: sink nonescaping () -> Int) -> Int {
     use(S(f: h)) // @bad
+    0 // @ok
 }
 
 func other() -> Int {
     use(S(f: 1)) // @bad
+    0 // @ok
 }
 
 func fitting() -> Int {

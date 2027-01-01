@@ -28,6 +28,7 @@ func viewed() -> Int {
         held = x.span()
     }
     held[0] // @bad
+    0 // @ok
 }
 
 public func caseBody() {}
