@@ -10,6 +10,10 @@ extension FunctionBuilder {
         let type = type(of: expr), span = ast.arena[expr].span
         // A block that gives nothing has been run already, where its instance was checked.
         if type == types.unitType || type == types.neverType, case .comptimeBlock = ast.arena[expr].kind { return }
+        if isReflectionValue(type) {
+            lowering.diagnostics.error(.typeMismatch, "a `\(types.format(type, symbols: symbols))` exists only at compile time (§10)", at: span)
+            return
+        }
         guard let value = lowering.evaluator.evaluateValue(expr, in: ast.fileID, expected: type, typeSubst: arguments) else {
             // The evaluator has said why, unless it could not.
             if lowering.diagnostics.hasErrors { return }
@@ -17,6 +21,13 @@ extension FunctionBuilder {
         }
         if type == types.unitType { return }
         try store(value, of: type, as: nil, into: destination, span)
+    }
+
+    /// A `Type`, a `Field` or a `Case`, or a list of them.
+    private func isReflectionValue(_ type: TypeID) -> Bool {
+        guard case .nominal(let sym, let args) = types[type] else { return false }
+        if sym == program.symbols.spanSym, case .type(let element)? = args.first { return isReflectionValue(element) }
+        return sym == program.symbols.typeSym || sym == program.symbols.fieldSym || sym == program.symbols.caseSym
     }
 
     /// A large value that the compiler can work out is copied to its place from

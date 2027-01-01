@@ -151,6 +151,23 @@ struct SpecGapTests {
         #expect(process.terminationReason == .uncaughtSignal)
     }
 
+    /// §10: what only the compiler has, and what only the program knows.
+    @Test(arguments: [
+        "func n(_ f: Span[Field]) -> Int { f.count }\nfunc main() { _ = n(Type.of(R).fields) }",
+        "func main() { var n = 0\n for f in Type.of(R).fields { n += f.offset }\n _ = n }",
+        "func n(_ s: StrConst) -> Int { Type.of(R).field(s).offset }\nfunc main() { _ = n(\"x\") }",
+        "func n(_ i: Int) -> Int { Type.of(R).fields[i].offset }\nfunc main() { _ = n(0) }",
+        "func main() { _ = Type.of(R).field(\"none\").offset }",
+    ])
+    func reflectionThatCannotBeWorkedOutIsRefused(_ body: String) throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vestra-reflect-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("reflect.vst")
+        try "module reflect\nstruct R { var x: Int }\n\(body)\n".write(to: file, atomically: true, encoding: .utf8)
+        #expect(Driver.run(arguments: ["build", file.path, "-o", dir.appendingPathComponent("out").path]) == 1)
+    }
+
     /// §12.3: what gives way to a definition can be read or called as it.
     @Test(arguments: [
         """

@@ -1,0 +1,34 @@
+// expect-exit: 0
+// What is read off a type outside compile time: plain values, worked out by
+// the compiler (§10).
+module reflectrun
+
+struct Record { var tag: UInt8; var word: UInt32; var wide: UInt64 }
+@repr(packed) struct Bits { @bits(3) var low: UInt8; @bits(5) var high: UInt8 }
+enum Shape { case none, square(Int) }
+
+func offsetOf[T]() -> Int { Type.of(T).field("word").offset }
+
+// What the compiler says where it is asked at compile time.
+const WORD = Type.of(Record).field("word").offset
+const WIDE = Type.of(Record).field("wide").offset
+
+func same(_ a: Str, _ b: Str) -> Bool { a == b }
+
+func main() -> Int32 {
+    if Type.of(Record).field("word").offset != WORD || WORD % 4 != 0 { return 1 }
+    if offsetOf[Record]() != WORD { return 2 }
+    if Type.of(Record).field("word").size != 4 { return 3 }
+    if !same(Type.of(Record).name, "Record") { return 4 }
+    if !same(Type.of(Record).field("wide").name, "wide") { return 5 }
+    if Type.of(Record).fields.count != 3 { return 6 }
+    if Type.of(Record).fields[0].size != 1 { return 7 }
+    if Type.of(Record).field("tag").type.size != 1 { return 8 }
+    if Type.of(Record).kind != .record { return 9 }
+    if Type.of([3]Int).count != 3 || Type.of([3]Int).element.size != 8 { return 10 }
+    if Type.of(Shape).cases.count != 2 || !same(Type.of(Shape).cases[1].name, "square") { return 11 }
+    if Type.of(Bits).field("high").bitOffset != 3 || Type.of(Bits).field("high").bitSize != 5 { return 12 }
+    let offset = Type.of(Record).field("wide").offset
+    if offset != WIDE || WIDE % 8 != 0 { return 13 }
+    0
+}

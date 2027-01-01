@@ -611,7 +611,7 @@ extension FunctionBuilder {
             return
         case .builtin(.count):
             guard case .member(let base, _) = node.kind else { break }
-            if try lowerCount(base, into: destination, node.span) { return }
+            if !isReflected(base), try lowerCount(base, into: destination, node.span) { return }
         case .builtin(.address), .builtin(.pointer), .builtin(.baseAddress):
             guard case .builtin(let member)? = program.lowering.members[file]?[expr] else { break }
             if try lowerPointerBuiltin(member, expr, named: expr, args: [], into: destination) { return }
@@ -632,7 +632,22 @@ extension FunctionBuilder {
             try store(value, of: type, as: symbol, into: destination, node.span)
             return
         }
+        // What is read off a type, such as `Type.of(T).field("x").offset`, is a
+        // plain value that the compiler works out (§10).
+        if isReflected(expr) { return try lowerComptimeValue(expr, into: destination) }
+        // What this was read from has been refused already.
+        if lowering.diagnostics.hasErrors { return }
         throw Unlowered(span: node.span, what: "this name")
+    }
+
+    /// Whether what is written is read off `Type.of(...)`.
+    private func isReflected(_ expr: ExprID) -> Bool {
+        switch ast.arena[expr].kind {
+        case .typeOf: return true
+        case .member(let base, _), .bracketApply(let base, _): return isReflected(base)
+        case .call(let callee, _): return isReflected(callee)
+        default: return false
+        }
     }
 
     // MARK: - Checks and arithmetic (§9.1)
