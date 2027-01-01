@@ -313,6 +313,10 @@ extension MIRLowering {
             return type
         case .closure(let index):
             if closureInstances[type] != nil || closureLiterals[type] == nil { return type }
+            // One that an argument brings was written outside this body.
+            if arguments.values.contains(where: { if case .type(let given) = $0 { return mentions(given, type) }; return false }) {
+                return type
+            }
             let key = ClosureKey(origin: type, arguments: arguments)
             if let known = closureTypes[key] { return known }
             let info = types.closures[index]
@@ -333,6 +337,18 @@ extension MIRLowering {
         case .tuple(let elements): return types.intern(.tuple(elements.map(inner)))
         case .array(let element, let count): return types.array(element: inner(element), count: count)
         default: return type
+        }
+    }
+
+    private func mentions(_ type: TypeID, _ part: TypeID) -> Bool {
+        if type == part { return true }
+        switch program.types[type] {
+        case .nominal(_, let args):
+            return args.contains { if case .type(let t) = $0 { return mentions(t, part) }; return false }
+        case .optional(let wrapped): return mentions(wrapped, part)
+        case .tuple(let elements): return elements.contains { mentions($0, part) }
+        case .array(let element, _): return mentions(element, part)
+        default: return false
         }
     }
 

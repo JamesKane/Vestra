@@ -823,7 +823,10 @@ extension TypeChecker {
                 let payloads = c.payloads.map { ($0.label, resolveType($0.type)) }
                 // §6.2: every case of a raw type states its value. One that does not is
                 // still counted on, so that it alone is reported.
-                var rv = c.rawValue.flatMap { evalConstExpr($0, as: sym.rawType) }
+                var rv = c.rawValue.flatMap { written -> ConstArgValue? in
+                    if let raw = sym.rawType, isWide(raw) { return currentAST.flatMap { WideLiteral(written, in: $0)?.twosComplement } }
+                    return evalConstExpr(written, as: sym.rawType)
+                }
                 if let written = c.rawValue, rv == nil, let raw = sym.rawType, !isWide(raw) {
                     diagnostics.error(.typeMismatch, "a raw value is a constant that fits its raw type (§6.2)", at: currentAST.arena[written].span)
                 }
@@ -865,6 +868,11 @@ extension TypeChecker {
 
         currentSelfType = savedSelf
         genericScope = savedGen
+
+        // §7.3: a case is a member, so nothing else of the type has its name.
+        for one in cases where methods[one.name] != nil || staticMethods[one.name] != nil || consts[one.name] != nil {
+            diagnostics.error(.duplicateMember, "`\(sym.name)` already has a member `\(one.name)` (§7.3)", at: one.span)
+        }
 
         sym.cases = cases
         sym.methods = methods
@@ -1868,6 +1876,13 @@ extension TypeChecker {
         if !build.noFloat && reqFn.attributes.contains(where: { $0.name == "nofp" }) && !implFn.attributes.contains(where: { $0.name == "nofp" }) {
             diagnostics.error(.typeMismatch, "`\(implFn.name)` must be `@nofp`, as its requirement is", at: implFn.span)
         }
+        // §12.3: a call through the requirement asks for no more than it says.
+        if let ast = allASTs[implFn.declFileID] {
+            let named = allASTs[reqFn.declFileID].map { namedFeatures(reqFn.attributes, in: $0) } ?? []
+            if !namedFeatures(implFn.attributes, in: ast).isSubset(of: named) {
+                diagnostics.error(.forbiddenCapability, "`\(implFn.name)` is `@cpu`, and a call through `\(protoName)` would not ask for `Asm`", at: implFn.span)
+            }
+        }
         if reqFn.attributes.contains(where: { $0.name == "nopanic" }) && !implFn.attributes.contains(where: { $0.name == "nopanic" }) {
             diagnostics.error(.noPanicViolation, "`\(implFn.name)` must be `@nopanic`, as its requirement is", at: implFn.span)
         }
@@ -2553,6 +2568,8 @@ extension TypeChecker {
                     let why: String
                     if !f.genericParams.isEmpty {
                         why = "has generic parameters of its own"
+                    } else if f.params.contains(where: { takesSome($0.type) }) {
+                        why = "has a `some` parameter, which is a generic one"
                     } else if (f.params.map(\.type) + [f.returnType]).contains(where: { mentions(sym, in: $0) }) {
                         why = "mentions `Self` outside its receiver"
                     } else {
@@ -2564,6 +2581,11 @@ extension TypeChecker {
                 }
             }
         }
+    }
+
+    private func takesSome(_ type: TypeID) -> Bool {
+        if case .someBound = types[type] { return true }
+        return rules.directHeldTypes(of: type).contains { takesSome($0) }
     }
 
     private func mentions(_ symbol: SymbolID, in type: TypeID) -> Bool {

@@ -2,8 +2,8 @@ import Foundation
 import Testing
 @testable import VestraDriver
 
-/// An `Int128` literal that a constant operand cannot carry is refused, not
-/// compiled as another number.
+/// An `Int128` literal is compiled as the number written, over its whole range
+/// (`RunTests/rawwide.vst` checks the values).
 @Suite("128-bit literals")
 struct WideIntegerTests {
     private func exit(_ body: String) throws -> Int32 {
@@ -22,9 +22,9 @@ struct WideIntegerTests {
         #expect(try exit("f(-0x8000_0000_0000_0000)") == 0)
     }
 
-    @Test func literalsPastItAreRefused() throws {
-        #expect(try exit("f(0x8000_0000_0000_0000)") != 0)
-        #expect(try exit("f(0xffff_ffff_ffff_ffff)") != 0)
-        #expect(try exit("f(-0x8000_0000_0000_0001)") != 0)
+    @Test func literalsPastItBuild() throws {
+        #expect(try exit("f(0x8000_0000_0000_0000)") == 0)
+        #expect(try exit("f(0xffff_ffff_ffff_ffff)") == 0)
+        #expect(try exit("f(-0x8000_0000_0000_0001)") == 0)
     }
 }

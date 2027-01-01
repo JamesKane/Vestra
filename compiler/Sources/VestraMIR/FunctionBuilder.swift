@@ -11,6 +11,8 @@ struct FunctionBuilder {
             case deferred(Block, [TypeID: Binding])
             /// The elements a consuming loop has not reached (§5.5).
             case remaining(LocalID, LocalID)
+            /// The elements a repeat literal has made so far (§11).
+            case built(LocalID, LocalID)
         }
         /// A block's locals outlive the statements in it; the rest end with one.
         let isBlock: Bool
@@ -56,8 +58,6 @@ struct FunctionBuilder {
     var expectedTypes: [ExprID: TypeID] = [:]
     /// Inside a call through `?.`: the receiver's expression stands for what its
     /// Optional holds, and the call's for what it gives when there is one.
-    /// The outermost frame left since this was last reset.
-    var lowestExit = Int.max
     var chainedReceivers: [ExprID: (place: MIRPlace, type: TypeID)] = [:]
     var chainedCalls: [ExprID: TypeID] = [:]
     /// The type of `self` where the closure being lowered is written.
@@ -211,7 +211,6 @@ struct FunctionBuilder {
     /// Destroys what the frames above `depth` hold, innermost first. The frames
     /// stay: an exit is one path of several.
     mutating func leave(to depth: Int, _ span: SourceSpan) throws {
-        lowestExit = min(lowestExit, depth)
         var index = frames.count - 1
         while index >= depth {
             for (position, item) in frames[index].items.enumerated().reversed() {
@@ -220,6 +219,8 @@ struct FunctionBuilder {
                     if case .value = f.locals[local].type { try drop(.local(local), span) }
                 case .remaining(let array, let cursor):
                     try dropRemaining(array, from: cursor, span)
+                case .built(let array, let cursor):
+                    try dropBuilt(array, below: cursor, span)
                 case .deferred(let block, let written):
                     // As if written here, with what was declared before it.
                     let saved = frames, inScope = capabilities

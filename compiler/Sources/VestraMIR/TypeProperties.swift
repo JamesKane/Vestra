@@ -126,20 +126,39 @@ public final class TypeProperties {
         return e.cases.map { c in c.payloads.map { program.rules.substitute($0.type, with: subst) } }
     }
 
+    /// The type a tag of `type` is read into: a word, or the raw type where that
+    /// is wider (§9.6).
+    public func tagWord(of type: TypeID) -> TypeID {
+        guard case .nominal(let sym, _) = types[type], case .enum(let e) = symbols[sym], let raw = e.rawType,
+              isWide(raw) else { return types.intType }
+        return raw
+    }
+
+    public func isWide(_ type: TypeID) -> Bool {
+        if case .primitive(let p) = types[type] { return p == .int128 || p == .uint128 }
+        return false
+    }
+
+    /// A number in a tag, as a constant of `type`.
+    public func constant(_ tag: Tag, _ type: TypeID) -> Constant {
+        isWide(type) ? .wide(tag, type) : .int(tag.low, type)
+    }
+
     /// The tag of each case: its raw value, or its index (§9.6).
-    public func tags(of type: TypeID) -> [UInt64] {
+    public func tags(of type: TypeID) -> [Tag] {
         if case .optional = types[type] { return [0, 1] }
-        if case .errorSet = types[type] { return members(type).indices.map { UInt64($0) } }
+        if case .errorSet = types[type] { return members(type).indices.map { Tag(UInt64($0)) } }
         guard case .nominal(let sym, _) = types[type], case .enum(let e) = symbols[sym] else { return [] }
         return e.cases.enumerated().map { index, c in
             if e.rawType != nil {
                 switch c.rawValue {
-                case .int(let value): return UInt64(bitPattern: Int64(value))
-                case .uint(let value): return value
+                case .int(let value): return Tag(UInt64(bitPattern: value), high: value < 0 ? .max : 0)
+                case .uint(let value): return Tag(value)
+                case .wide(let high, let low): return Tag(low, high: high)
                 default: break
                 }
             }
-            return UInt64(index)
+            return Tag(UInt64(index))
         }
     }
 

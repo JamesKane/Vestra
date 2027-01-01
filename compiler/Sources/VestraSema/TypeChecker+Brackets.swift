@@ -296,6 +296,12 @@ extension TypeChecker {
                 return namedType(sym, [], at: node.span)
             }
             return types.errorType
+        case .unitLiteral:
+            return types.unitType
+        case .tuple(let elements):
+            // `(Int, Bool)` written inside brackets.
+            let parts = elements.map { resolveExprAsType($0) }
+            return parts.contains(types.errorType) ? types.errorType : types.intern(.tuple(parts))
         case .binary(.bitOr, let lhs, let rhs):
             // An error set, as in `Result[T, A | B]` written in an expression (§9).
             let members = [resolveExprAsType(lhs), resolveExprAsType(rhs)]

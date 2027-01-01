@@ -160,7 +160,7 @@ extension FunctionBuilder {
         let tag = scratch(types.intType, span)
         emit(.assign(.local(tag), .discriminant(optional)), span)
         let some = newBlock(span), none = newBlock(span)
-        terminate(.switchInt(.copy(.local(tag)), [(1 as UInt64, some)], otherwise: none))
+        terminate(.switchInt(.copy(.local(tag)), [(1 as Tag, some)], otherwise: none))
         return (some, none)
     }
 
@@ -177,11 +177,13 @@ extension FunctionBuilder {
         if chainedReceivers[expr] != nil { return nil }
         let node = ast.arena[expr]
         let type = type(of: expr)
-        if let value = program.constantNames[file]?[expr] { return .int(UInt64(bitPattern: value), type) }
+        if let value = program.constantNames[file]?[expr], types.isInteger(type) { return .int(UInt64(bitPattern: value), type) }
         if case .constParameter(let param)? = program.lowering.names[file]?[expr], case .const(let value)? = arguments[param] {
             if let number = value.asInt { return .int(UInt64(bitPattern: Int64(number)), type) }
             if case .string(let bytes) = value { return .string(bytes, type) }
         }
+        // Of a 128-bit type, all of it is carried.
+        if properties.isWide(type), let written = WideLiteral(expr, in: ast) { return .wide(written.tag, type) }
         switch node.kind {
         case .intLiteral(let text):
             if let p = primitive(type), p == .float32 || p == .float64 {
@@ -982,15 +984,13 @@ extension FunctionBuilder {
         }
     }
 
-    /// `[value; count]` of what is not copied, built an element at a time. It is
-    /// built in a local that nothing destroys, so a value that leaves early,
-    /// which would leave the elements made so far, is refused.
+    /// `[value; count]` of what is not copied, built an element at a time. An
+    /// element that leaves early, as by `try`, destroys those made before it.
     private mutating func repeatInLoop(
         _ value: ExprID, count: Int, of type: TypeID, into destination: MIRPlace?, _ span: SourceSpan
     ) throws {
-        let outer = lowestExit, depth = frames.count
-        lowestExit = Int.max
-        let built = MIRPlace.local(scratch(type, span))
+        let array = scratch(type, span)
+        let built = MIRPlace.local(array)
         // The first fills the array, and each later one is written over a copy.
         try scoped(block: false, span) {
             let first = try $0.consume(value)
@@ -998,6 +998,8 @@ extension FunctionBuilder {
         }
         let cursor = scratch(indexType, span)
         emit(.assign(.local(cursor), .use(.constant(.int(1, indexType)))), span)
+        frames.append(Frame(isBlock: false))
+        frames[frames.count - 1].items.append(.built(array, cursor))
         let head = newBlock(span), inside = newBlock(span), after = newBlock(span)
         go(to: head)
         let more = scratch(types.boolType, span)
@@ -1013,10 +1015,7 @@ extension FunctionBuilder {
         emit(.assign(.local(cursor), .binary(.add, .copy(.local(cursor)), .constant(.int(1, indexType)), mode: .wrapping)), span)
         terminate(.goto(head))
         current = after
-        guard lowestExit >= depth else {
-            throw Unlowered(span: span, what: "repeating more than 1024 times a value that may leave early, as by `try`,")
-        }
-        lowestExit = min(outer, lowestExit)
+        frames.removeLast()
         if let destination { emit(.assign(destination, .use(consumption(built))), span) }
     }
 
@@ -1302,7 +1301,7 @@ extension FunctionBuilder {
             let entry = current
             let none = newBlock(span), after = newBlock(span)
             let tags = properties.tags(of: enumType)
-            var cases: [(UInt64, BlockID)] = []
+            var cases: [(Tag, BlockID)] = []
             for (index, tag) in tags.enumerated() {
                 let hit = newBlock(span)
                 cases.append((tag, hit))

@@ -963,7 +963,30 @@ public struct SemaRules {
         case .nominal(let sym, _) where sym == symbols.spanSym:
             return true
         default:
-            return isTrivial(type) && (size(type) ?? 0) <= 64
+            return isTrivial(type) && (size(type) ?? 0) - uncountedBytes(type, size: size) <= 64
+        }
+    }
+
+    /// The canonical size counts a `StrConst` as 8 bytes, as it does a pointer
+    /// (§5.2): what a value takes beyond that.
+    private func uncountedBytes(_ type: TypeID, depth: Int = 0, size: (TypeID) -> Int?) -> Int {
+        if case .primitive(.strConst) = types[type] { return max((size(type) ?? 8) - 8, 0) }
+        // What is held without end has no size either.
+        if depth > 16 { return 0 }
+        func sum(_ parts: [TypeID]) -> Int { parts.reduce(0) { $0 + uncountedBytes($1, depth: depth + 1, size: size) } }
+        switch types[type] {
+        case .array(let element, let count):
+            let (bytes, overflows) = uncountedBytes(element, depth: depth + 1, size: size)
+                .multipliedReportingOverflow(by: count.asInt ?? 0)
+            return overflows ? 0 : bytes
+        case .nominal(let sym, _):
+            // Of the payloads of an enum, only the largest takes room.
+            if case .enum(let e) = symbols[sym] {
+                return e.cases.map { sum($0.payloads.map(\.type)) }.max() ?? 0
+            }
+            return sum(directHeldTypes(of: type))
+        default:
+            return sum(directHeldTypes(of: type))
         }
     }
 
@@ -1217,6 +1240,14 @@ public struct SemaRules {
             return
         }
         if targetOnly { return }
+        if holdsUnion(source) {
+            diagnostics.error(
+                .invalidCast,
+                "cannot bit-cast from `\(types.format(source, symbols: symbols))`: it holds a `@repr(union)`, whose bytes may be uninitialized past the active field",
+                at: span
+            )
+            return
+        }
         if srcLayout.size != dstLayout.size {
             // `as` keeps the bits. Between two numbers, it is the value that was meant.
             var instead = ""
@@ -1344,6 +1375,8 @@ public struct SemaRules {
         case .primitive(.bool): return "Bool"
         case .primitive(.strConst): return "StrConst"
         case .optional: return "Optional"
+        // Any bits would be called.
+        case .function: return "a function pointer"
         case .nominal(let sym, _):
             if sym == symbols.ptrSym { return "Ptr" }
             if sym == symbols.mutPtrSym { return "MutPtr" }
@@ -1370,6 +1403,12 @@ public struct SemaRules {
             }
             return nil
         }
+    }
+
+    private func holdsUnion(_ typeID: TypeID, visited: Set<TypeID> = []) -> Bool {
+        if visited.contains(typeID) { return false }
+        if case .nominal(let sym, _) = types[typeID], case .struct(let s) = symbols[sym], s.isUnion { return true }
+        return directHeldTypes(of: typeID).contains { holdsUnion($0, visited: visited.union([typeID])) }
     }
 
     private func firstInaccessibleStructField(

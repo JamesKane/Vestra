@@ -6,6 +6,9 @@ import VestraSema
 // its type, and stored from one: the value must fit, or the program panics
 // (§9.1), and only its own bits are written.
 extension CodeGenerator {
+    /// Room for a field of 128 bits that starts at any bit of a byte.
+    private var gatheredBits: Int { 136 }
+
     struct BitField {
         /// Where the field's first byte is in the struct.
         let offset: Int
@@ -41,7 +44,7 @@ extension CodeGenerator {
 
     /// The field's value, from the struct at `whole`, into `destination`.
     func loadBits(_ field: BitField, from whole: LLVMValueRef, into destination: LLVMValueRef) {
-        let gathered = intType(72)
+        let gathered = intType(gatheredBits)
         var all: LLVMValueRef = constant(gathered, 0)
         for byte in 0..<field.bytes {
             let one = load(byteType, gep(whole, field.offset + byte), 1)
@@ -72,7 +75,7 @@ extension CodeGenerator {
             callPanic(currentSpan)
             LLVMPositionBuilderAtEnd(builder, next)
         }
-        let gathered = intType(72)
+        let gathered = intType(gatheredBits)
         let shift = constant(gathered, UInt64(field.shift))
         let narrow: LLVMValueRef = LLVMBuildTrunc(builder, value, intType(field.width), "")
         let moved: LLVMValueRef = LLVMBuildShl(builder, LLVMBuildZExt(builder, narrow, gathered, ""), shift, "")

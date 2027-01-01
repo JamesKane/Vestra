@@ -1,4 +1,3 @@
-import Foundation
 import VestraCore
 import VestraDiagnostics
 import VestraSema
@@ -69,7 +68,7 @@ public final class ComptimeEvaluator {
     private var constEvaluating: Set<SymbolID> = []
     private var expandedDerives: [ExpandedDerive] = []
 
-    private enum EvalSignal: Error {
+    enum EvalSignal: Error {
         case returnValue(ComptimeValue)
         case breakLoop(label: String?)
         case continueLoop(label: String?)
@@ -78,14 +77,14 @@ public final class ComptimeEvaluator {
         case thrown(ComptimeValue, span: SourceSpan)
     }
 
-    private final class EvalScope {
+    final class EvalScope {
         var values: [String: ComptimeValue]
         /// The names that stand for a place elsewhere: what is bound `inout`.
         var aliases: [String: Place] = [:]
         init(_ values: [String: ComptimeValue] = [:]) { self.values = values }
     }
 
-    private final class EvalFrame {
+    final class EvalFrame {
         let fileID: FileID
         let ast: SourceFileAST
         let moduleID: ModuleID
@@ -135,7 +134,7 @@ public final class ComptimeEvaluator {
     }
 
     /// A closure's code and what it captured.
-    private struct ClosureValue {
+    struct ClosureValue {
         let fileID: FileID
         let ast: SourceFileAST
         let moduleID: ModuleID
@@ -151,7 +150,7 @@ public final class ComptimeEvaluator {
     }
 
     /// Somewhere a value can be stored: a local, or a part of one.
-    private struct Place {
+    struct Place {
         enum Step {
             case field(String)
             case index(Int)
@@ -682,7 +681,7 @@ public final class ComptimeEvaluator {
         let frame = EvalFrame(fileID: fileID, ast: ast, moduleID: cSym.declModuleID)
         defer { steps = savedSteps; budget = savedBudget; deinitMade = savedMade }
         do {
-            let val = try evalExpr(cDecl.value, frame: frame, expectedType: cSym.type)
+            let val = held(try evalExpr(cDecl.value, frame: frame, expectedType: cSym.type), as: cSym.type)
             try checkDestroyed(val, at: cSym.span)
             constCache[symID] = val
             return val
@@ -692,6 +691,17 @@ public final class ComptimeEvaluator {
         } catch {
             return nil
         }
+    }
+
+    /// A value as `type` holds it: a `T` given where a `T?` is wanted is held
+    /// by one, whether or not the conversion was written down. One that was
+    /// written down may name the type of a literal, which is set right here.
+    private func held(_ value: ComptimeValue, as type: TypeID) -> ComptimeValue {
+        guard case .optional(let inner) = program.types[type] else { return value }
+        if case .optional(_, let box) = value {
+            return .optional(innerType: inner, value: box.map { Box(held($0.value, as: inner)) })
+        }
+        return .optional(innerType: inner, value: Box(held(value, as: inner)))
     }
 
     // MARK: - Values with a `deinit`
@@ -732,7 +742,7 @@ public final class ComptimeEvaluator {
     }
 
     /// The kind of a callee, `a?.f` being `a.f` once `a` is known to be held.
-    private func calleeKind(_ expr: ExprID, _ frame: EvalFrame) -> ExprKind {
+    func calleeKind(_ expr: ExprID, _ frame: EvalFrame) -> ExprKind {
         let kind = frame.ast.arena[expr].kind
         if case .optionalMember(let base, let name) = kind, frame.chained[base] != nil { return .member(base: base, name: name) }
         return kind
@@ -750,12 +760,12 @@ public final class ComptimeEvaluator {
         return f.throwsType != nil
     }
 
-    private func staticType(of expr: ExprID, frame: EvalFrame) -> TypeID? {
+    func staticType(of expr: ExprID, frame: EvalFrame) -> TypeID? {
         if let held = frame.chained[expr] { return held.type }
         return program.exprTypes[frame.fileID]?[expr].map { substitute($0, frame: frame) }
     }
 
-    private func unsupported(_ what: String, at span: SourceSpan) -> EvalSignal {
+    func unsupported(_ what: String, at span: SourceSpan) -> EvalSignal {
         .fail(tag: .comptimeAssert, message: "\(what) cannot be evaluated at compile time (§10)", span: span)
     }
 
@@ -1152,7 +1162,7 @@ public final class ComptimeEvaluator {
     /// A present Optional is the value it holds, except in an Optional of an
     /// Optional, where it is boxed so that it differs from `nil` (§9). The boxes
     /// are made where the checker recorded a `T` being made a `T?`.
-    private func evalExpr(_ exprID: ExprID, frame: EvalFrame, expectedType: TypeID?) throws -> ComptimeValue {
+    func evalExpr(_ exprID: ExprID, frame: EvalFrame, expectedType: TypeID?) throws -> ComptimeValue {
         let wraps = program.lowering.conversions[frame.fileID]?[exprID]?.steps.filter { $0 == .wrapOptional }.count ?? 0
         guard wraps > 0, var type = staticType(of: exprID, frame: frame) else {
             return try evalUnwrapped(exprID, frame: frame, expectedType: expectedType)
@@ -2142,28 +2152,13 @@ public final class ComptimeEvaluator {
             return .optional(innerType: inner, value: nil)
         }
 
-        // The checked, saturating and wrapping methods of an integer, and the
-        // two conversions that do not trap (§4.1, §4.2).
-        if let value = try evalIntegerMethod(calleeExpr: calleeExpr, args: args, frame: frame, span: span) {
+        if let value = try evalNumericMethod(calleeExpr: calleeExpr, args: args, frame: frame, span: span) {
             return value
         }
 
-        // 4. `.to[T]()` / `.toWrapping[T]()` numeric conversions
-        if case .bracketApply(let innerCallee, let bArgs) = frame.ast.arena[calleeExpr].kind,
-           case .member(let recvExpr, let mName) = calleeKind(innerCallee, frame),
-           (mName == "to" || mName == "toWrapping"),
-           let b0 = bArgs.first
-        {
-            let recvVal = try evalExpr(recvExpr, frame: frame, expectedType: nil)
-            let dstTy = resolveBracketArgAsType(b0, frame: frame)
-            guard case .primitive(let dstPrim) = program.types[dstTy], dstPrim.isInteger,
-                  case .int(let srcInt) = recvVal else {
-                throw EvalSignal.fail(tag: .comptimeAssert, message: "unsupported `.\(mName)` conversion in `comptime`", span: span)
-            }
-            guard let converted = srcInt.converted(to: dstPrim, wrapping: mName == "toWrapping", pointerBits: layout.target.pointerBits) else {
-                throw EvalSignal.fail(tag: .comptimeAssert, message: "integer value \(srcInt) out of range for `\(dstPrim.rawValue)`", span: span)
-            }
-            return .int(converted)
+        // The checked, saturating and wrapping methods of an integer (§4.2).
+        if let value = try evalIntegerMethod(calleeExpr: calleeExpr, args: args, frame: frame, span: span) {
+            return value
         }
 
         // 5. Primitive literal constructor `UInt32(42)` / `Int64(-1)`
@@ -2288,24 +2283,6 @@ public final class ComptimeEvaluator {
             return false
         }
         let bits = layout.target.pointerBits
-
-        if case .bracketApply(let inner, let typeArgs) = frame.ast.arena[calleeExpr].kind,
-           case .member(let receiver, let name) = calleeKind(inner, frame),
-           name == "toChecked" || name == "toSaturating", let first = typeArgs.first,
-           let receiverType = staticType(of: receiver, frame: frame), isInteger(receiverType) {
-            let target = resolveBracketArgAsType(first, frame: frame)
-            guard case .primitive(let kind) = program.types[target], kind.isInteger,
-                  case .int(let value) = try evalExpr(receiver, frame: frame, expectedType: receiverType) else {
-                throw unsupported("this `.\(name)` conversion", at: span)
-            }
-            let converted = value.converted(to: kind, wrapping: false, pointerBits: bits)
-            if name == "toChecked" {
-                return .optional(innerType: target, value: converted.map { Box(.int($0)) })
-            }
-            let limit = value.isNegative
-                ? TargetInt.minValue(kind: kind, pointerBits: bits) : TargetInt.maxValue(kind: kind, pointerBits: bits)
-            return .int(converted ?? limit)
-        }
 
         let names: Set<String> = [
             "addingChecked", "subtractingChecked", "multiplyingChecked",
@@ -2819,6 +2796,7 @@ public final class ComptimeEvaluator {
             switch c.rawValue {
             case .int(let v): arg = .int(v); next = v &+ 1
             case .uint(let v): arg = .uint(v); next = Int64(truncatingIfNeeded: v &+ 1)
+            case .wide(let high, let low): arg = .wide(high: high, low: low)
             default: arg = .int(next); next = next &+ 1
             }
             if c.name == name { return constArgToValue(arg, expectedType: raw) }
@@ -2869,7 +2847,7 @@ public final class ComptimeEvaluator {
 
     // MARK: - Binary Ops & Bit-Cast
 
-    private func evalBinaryOp(
+    func evalBinaryOp(
         _ op: BinaryOp,
         _ lhs: ComptimeValue,
         _ rhs: ComptimeValue,
@@ -2882,7 +2860,7 @@ public final class ComptimeEvaluator {
         if op == .eq || op == .neq { return .bool(try equal(lhs, rhs, frame: frame, span: span) == (op == .eq)) }
         if op == .lt || op == .lte || op == .gt || op == .gte {
             switch lhs {
-            case .struct, .enum:
+            case .struct, .enum, .bool, .string:
                 let order = try compare(lhs, rhs, frame: frame, span: span)
                 return .bool(op == .lt ? order < 0 : op == .lte ? order <= 0 : op == .gt ? order > 0 : order >= 0)
             default:
@@ -2951,15 +2929,16 @@ public final class ComptimeEvaluator {
             }
         }
 
-        // IEEE-754 Float32 ops
+        // IEEE-754 Float ops
         if case .float32(let aBits) = lhs, case .float32(let bBits) = rhs {
             let a = Float(bitPattern: aBits)
             let b = Float(bitPattern: bBits)
             switch op {
-            case .add: return .float32((a + b).bitPattern)
-            case .sub: return .float32((a - b).bitPattern)
-            case .mul: return .float32((a * b).bitPattern)
-            case .div: return .float32((a / b).bitPattern)
+            case .add: return float32(a + b)
+            case .sub: return float32(a - b)
+            case .mul: return float32(a * b)
+            case .div: return float32(a / b)
+            case .rem: return float32(a.truncatingRemainder(dividingBy: b))
             case .lt: return .bool(a < b)
             case .lte: return .bool(a <= b)
             case .gt: return .bool(a > b)
@@ -2968,21 +2947,29 @@ public final class ComptimeEvaluator {
             }
         }
 
-        // IEEE-754 Float64 ops
+        // IEEE-754 Double ops
         if case .float64(let aBits) = lhs, case .float64(let bBits) = rhs {
             let a = Double(bitPattern: aBits)
             let b = Double(bitPattern: bBits)
             switch op {
-            case .add: return .float64((a + b).bitPattern)
-            case .sub: return .float64((a - b).bitPattern)
-            case .mul: return .float64((a * b).bitPattern)
-            case .div: return .float64((a / b).bitPattern)
+            case .add: return float64(a + b)
+            case .sub: return float64(a - b)
+            case .mul: return float64(a * b)
+            case .div: return float64(a / b)
+            case .rem: return float64(a.truncatingRemainder(dividingBy: b))
             case .lt: return .bool(a < b)
             case .lte: return .bool(a <= b)
             case .gt: return .bool(a > b)
             case .gte: return .bool(a >= b)
             default: break
             }
+        }
+
+        // Lane by lane (§11).
+        if case .array(let element, let a) = lhs, case .array(_, let b) = rhs, a.count == b.count {
+            return .array(elementType: element, elements: try zip(a, b).map {
+                try evalBinaryOp(op, $0, $1, frame: frame, span: span)
+            })
         }
 
         throw EvalSignal.fail(tag: .comptimeAssert, message: "unsupported binary operator `\(op)` in `comptime`", span: span)
@@ -3098,6 +3085,8 @@ public final class ComptimeEvaluator {
             return name == "less" ? -1 : name == "greater" ? 1 : 0
         }
         switch (a, b) {
+        case (.bool(let x), .bool(let y)):
+            return x == y ? 0 : y ? -1 : 1
         case (.int(let x), .int(let y)):
             return x.compare(to: y)
         case (.float32(let x), .float32(let y)):
@@ -3118,10 +3107,12 @@ public final class ComptimeEvaluator {
             if c1 == c2 { return try parts(p1, p2) }
             guard let (symbol, _) = nominal(type), case .enum(let e) = program.symbols[symbol] else { break }
             // Cases rank by raw value if they have one, and else in the order declared.
-            func rank(_ name: String) -> Int64 {
-                let index = e.cases.firstIndex { $0.name == name } ?? 0
-                return e.cases[index].rawValue?.asInt.map { Int64($0) } ?? Int64(index)
+            if let raw = e.rawType, case .int(let x) = try rawValue(of: c1, in: e, raw),
+               case .int(let y) = try rawValue(of: c2, in: e, raw) {
+                if x.isSigned && (x.hi >> 63) != (y.hi >> 63) { return x.hi >> 63 == 1 ? -1 : 1 }
+                return (x.hi, x.lo) < (y.hi, y.lo) ? -1 : 1
             }
+            func rank(_ name: String) -> Int { e.cases.firstIndex { $0.name == name } ?? 0 }
             return rank(c1) < rank(c2) ? -1 : 1
         default:
             break
@@ -3315,6 +3306,11 @@ public final class ComptimeEvaluator {
         // The rest take what the Optional holds.
         guard let held else { return false }
         switch pat.kind {
+        case .floatLiteral(let text):
+            // As `==` compares them: a `NaN` matches nothing, and `-0.0` is `0.0`.
+            let written = text.filter { $0 != "_" }
+            if case .float32(let bits) = held, let wanted = Float(written) { return Float(bitPattern: bits) == wanted }
+            if case .float64(let bits) = held, let wanted = Double(written) { return Double(bitPattern: bits) == wanted }
         case .boolLiteral(let b):
             if case .bool(let v) = held { return v == b }
         case .intLiteral(let text, let isNeg):
@@ -3406,7 +3402,7 @@ public final class ComptimeEvaluator {
         frame.typeSubst.isEmpty ? ty : program.rules.substitute(ty, with: frame.typeSubst)
     }
 
-    private func lookupSymbol(name: String, in frame: EvalFrame) -> SymbolID? {
+    func lookupSymbol(name: String, in frame: EvalFrame) -> SymbolID? {
         if let sym = program.symbols[frame.moduleID].members[name] { return sym }
         if let sym = program.symbols[program.symbols.coreModuleID].members[name] { return sym }
         return nil
@@ -3570,7 +3566,7 @@ public final class ComptimeEvaluator {
         return program.types.errorMembers(program.types.errorSet(resolved))
     }
 
-    private func resolveBracketArgAsType(_ arg: BracketArg, frame: EvalFrame) -> TypeID {
+    func resolveBracketArgAsType(_ arg: BracketArg, frame: EvalFrame) -> TypeID {
         switch arg.kind {
         case .type(let t): return resolveTypeExpr(t, frame: frame)
         case .arg(let a): return resolveExprAsType(a.expr, frame: frame)
@@ -3651,6 +3647,9 @@ public final class ComptimeEvaluator {
         case .uint(let u):
             let kind = resolveIntKind(from: expectedType)
             return .int(TargetInt(unsigned: u, kind: kind, pointerBits: ptrBits))
+        case .wide(let high, let low):
+            let kind = resolveIntKind(from: expectedType)
+            return .int(TargetInt(lo: low, hi: high, kind: kind, pointerBits: ptrBits))
         case .bool(let b):
             return .bool(b)
         case .list(let values):
@@ -3811,7 +3810,7 @@ public final class ComptimeEvaluator {
             case .param(let s): return program.symbols.name(of: s)
             case .unevaluated(let s): return s
             case .string: return c.description
-            case .list, .op: return c.description
+            case .list, .op, .wide: return c.description
             }
         }
     }

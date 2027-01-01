@@ -48,6 +48,7 @@ extension CodeGenerator {
         }
         var function = LLVMGetFirstFunction(made)
         while let one = function {
+            if LLVMCountBasicBlocks(one) > 0 && noFloat { attribute(one, functionIndex, "noimplicitfloat") }
             if LLVMCountBasicBlocks(one) > 0 && redZoneForbidden { attribute(one, functionIndex, "noredzone") }
             if LLVMCountBasicBlocks(one) > 0 && !targetFeatures.isEmpty {
                 attribute(one, functionIndex, "target-features", targetFeatures)

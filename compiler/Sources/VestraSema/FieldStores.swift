@@ -48,15 +48,26 @@ extension TypeChecker {
     /// A value stored in `N` bits must fit: a constant that does not is an error, and
     /// any other that is not seen to fit is checked when the program runs.
     func checkBitsStore(_ value: ExprID, into info: FieldInfo) {
-        guard let width = bitWidth(of: info), width < 64, types.isInteger(info.type) else { return }
+        guard let width = bitWidth(of: info), types.isInteger(info.type), width < typeWidth(info.type) ?? 64 else { return }
         let signed = isSigned(info.type)
         let span = currentAST.arena[value].span
+        func refuse(_ written: String) {
+            diagnostics.error(.typeMismatch, "\(written) does not fit in \(width) bits (§6.3)", at: span)
+        }
         if let constant = integerConstant(value) {
-            let low: Int64 = signed ? -(1 << (width - 1)) : 0
-            let high: Int64 = signed ? (1 << (width - 1)) - 1 : (1 << width) - 1
-            if constant < low || constant > high {
-                diagnostics.error(.typeMismatch, "\(constant) does not fit in \(width) bits (§6.3)", at: span)
+            // What `Int64` cannot tell apart from the width is in range of it.
+            let low: Int64 = signed ? (width > 63 ? .min : -(1 << (width - 1))) : 0
+            let high: Int64 = width > (signed ? 63 : 62) ? .max : signed ? (1 << (width - 1)) - 1 : (1 << width) - 1
+            if constant < low || constant > high { refuse("\(constant)") }
+        } else if let written = WideLiteral(value, in: currentAST) {
+            // Every bit from the field's top on is zero, or repeats the sign.
+            let (low, high) = (written.tag.low, written.tag.high)
+            let from = signed ? width - 1 : width
+            let negative = signed && high >> 63 == 1
+            let above = (from..<128).allSatisfy { bit in
+                ((bit < 64 ? low >> bit : high >> (bit - 64)) & 1 == 1) == negative
             }
+            if !above { refuse("this number") }
         } else if !isSeenToFit(value, width: width, signed: signed) {
             trappingStores.insert(span)
         }
@@ -84,7 +95,7 @@ extension TypeChecker {
         }
         guard !signed, case .binary(let op, let lhs, let rhs) = currentAST.arena[expr].kind else { return false }
         if op == .bitAnd {
-            return [lhs, rhs].contains { integerConstant($0).map { $0 >= 0 && $0 < (1 << width) } ?? false }
+            return [lhs, rhs].contains { integerConstant($0).map { $0 >= 0 && (width > 62 || $0 < (1 << width)) } ?? false }
         }
         if op == .shr, let shift = integerConstant(rhs), let bits = typeWidth(type) {
             return Int64(bits) - shift <= Int64(width)

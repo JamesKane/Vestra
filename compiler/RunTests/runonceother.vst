@@ -1,9 +1,8 @@
 module runonceother
 
-// SPEC §7.4: what a closure that runs once does not move it borrows, which this
-// compiler does not yet do for part of a variable it takes another part of. It
-// read what `once` was given `inout`, and destroyed it twice.
-// error: this compiler does not yet handle a closure that runs once, moves part of `v` and uses more of it
+// SPEC §7.4: what a closure that runs once does not move it borrows, also the
+// rest of a variable it takes a part of, so the other argument may not change it.
+// error: one argument of this call views `v` while another changes it
 
 @extern("C") func putchar(_ c: Int32) -> Int32
 

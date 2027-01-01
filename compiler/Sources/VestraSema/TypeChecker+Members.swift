@@ -84,6 +84,9 @@ extension TypeChecker {
         case .array(let elem, let count):
             // §11: lane-wise comparisons and reductions of numeric arrays.
             if types.isNumeric(elem) {
+                let laneWise = ["laneEq", "laneNe", "laneLt", "laneLe", "laneGt", "laneGe", "sum", "min", "max",
+                                "addingSaturating", "subtractingSaturating", "shiftedWrapping", "mulAdd", "shuffle"]
+                if laneWise.contains(name) { requireNoLanes(at: span) }
                 if ["laneEq", "laneNe", "laneLt", "laneLe", "laneGt", "laneGe"].contains(name) {
                     return types.function(
                         isNoPanic: true,

@@ -66,8 +66,14 @@ extension TypeChecker {
 
     /// `expr`, computed in `type`, when all of it is constant.
     func checkConstantRange(_ expr: ExprID, _ type: TypeID) {
-        guard !isInComptimeContext, let range = bounds(of: type), let value = exactValue(expr),
-              value < range.low || value > range.high else { return }
+        guard !isInComptimeContext, let range = bounds(of: type) else { return }
+        // `MIN % -1` is zero, and overflows nonetheless (§4.1).
+        if case .binary(.rem, let lhs, let rhs) = currentAST.arena[expr].kind, range.low < 0,
+           exactValue(lhs) == range.low, exactValue(rhs) == -1 {
+            diagnostics.error(.typeMismatch, "`MIN % -1` overflows `\(range.name)` (§4.1)", at: currentAST.arena[expr].span)
+            return
+        }
+        guard let value = exactValue(expr), value < range.low || value > range.high else { return }
         diagnostics.error(.typeMismatch, "this constant is \(value), which does not fit `\(range.name)` (§4.1)", at: currentAST.arena[expr].span)
     }
 
@@ -79,9 +85,11 @@ extension TypeChecker {
 
     /// The amount of a shift, where it is constant.
     func checkConstantShift(_ amount: ExprID, of type: TypeID) {
-        guard !isInComptimeContext, let range = bounds(of: type), let value = exactValue(amount) else { return }
-        let width = NSDecimalNumber(decimal: range.high - range.low + 1).doubleValue.binade.exponent
-        if value < 0 || value >= Decimal(Int(width)) {
+        guard !isInComptimeContext, case .primitive(let p) = types[type], p.isInteger, let value = exactValue(amount) else { return }
+        let width = p.rawValue.hasSuffix("128") ? 128 : bounds(of: type).map {
+            Int(NSDecimalNumber(decimal: $0.high - $0.low + 1).doubleValue.binade.exponent)
+        } ?? 64
+        if value < 0 || value >= Decimal(width) {
             diagnostics.error(.typeMismatch, "a shift amount is below the width, \(width) (§4.1)", at: currentAST.arena[amount].span)
         }
     }

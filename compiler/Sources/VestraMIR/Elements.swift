@@ -433,4 +433,23 @@ extension FunctionBuilder {
         }
         emit(.dissolve(.local(array)), span)
     }
+
+    /// Destroys the elements of `array` below `cursor`, the last made first.
+    mutating func dropBuilt(_ array: LocalID, below cursor: LocalID, _ span: SourceSpan) throws {
+        let (element, _) = properties.array(f.locals[array].type.type)!
+        if properties.needsDrop(element) {
+            let next = scratch(indexType, span), more = scratch(types.boolType, span)
+            emit(.assign(.local(next), .use(.copy(.local(cursor)))), span)
+            let head = newBlock(span), inside = newBlock(span), after = newBlock(span)
+            go(to: head)
+            emit(.assign(.local(more), .binary(.gt, .copy(.local(next)), .constant(.int(0, indexType)), mode: .wrapping)), span)
+            terminate(.branch(.copy(.local(more)), then: inside, else: after))
+            current = inside
+            emit(.assign(.local(next), .binary(.sub, .copy(.local(next)), .constant(.int(1, indexType)), mode: .wrapping)), span)
+            try drop(MIRPlace.local(array).appending(.index(next)), span)
+            terminate(.goto(head))
+            current = after
+        }
+        emit(.dissolve(.local(array)), span)
+    }
 }

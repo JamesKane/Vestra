@@ -149,72 +149,18 @@ extension TypeChecker {
         }
     }
 
-    /// The raw values of a 128-bit enum, which no `ConstArgValue` holds.
     private func checkWideRawValues(_ e: EnumDecl, signed: Bool, name: String) {
-        struct Wide: Hashable {
-            var negative = false, high: UInt64 = 0, low: UInt64 = 0, overflowed = false
-
-            /// The value times `factor`, plus `digit`, as a magnitude.
-            mutating func append(_ digit: UInt64, radix factor: UInt64) {
-                let (carry, product) = low.multipliedFullWidth(by: factor)
-                let (sum, lowCarry) = product.addingReportingOverflow(digit)
-                let (scaled, tooWide) = high.multipliedReportingOverflow(by: factor)
-                let (top, topCarry) = scaled.addingReportingOverflow(carry + (lowCarry ? 1 : 0))
-                (high, low) = (top, sum)
-                overflowed = overflowed || tooWide || topCarry
-            }
-
-            func fits(signed: Bool) -> Bool {
-                if overflowed { return false }
-                if !signed { return !negative || (high == 0 && low == 0) }
-                return high < 1 << 63 || negative && high == 1 << 63 && low == 0
-            }
-
-            var next: Wide {
-                var value = self
-                if negative {
-                    value.low &-= 1
-                    if low == 0 { value.high &-= 1 }
-                    value.negative = value.high != 0 || value.low != 0
-                } else {
-                    value.append(1, radix: 1)
-                }
-                return value
-            }
-        }
-        func literal(_ expr: ExprID) -> Wide? {
-            switch currentAST.arena[expr].kind {
-            case .intLiteral(let raw):
-                var digits = Substring(raw.replacingOccurrences(of: "_", with: ""))
-                let radix: UInt64 = digits.hasPrefix("0x") ? 16 : digits.hasPrefix("0o") ? 8 : digits.hasPrefix("0b") ? 2 : 10
-                if radix != 10 { digits = digits.dropFirst(2) }
-                var value = Wide()
-                for digit in digits {
-                    guard let n = digit.hexDigitValue else { return nil }
-                    value.append(UInt64(n), radix: radix)
-                }
-                return value
-            case .unary(.negate, let inner):
-                guard var value = literal(inner) else { return nil }
-                value.negative = !value.negative && (value.high != 0 || value.low != 0)
-                return value
-            default:
-                return nil
-            }
-        }
-        var next = Wide()
-        var used: Set<Wide> = []
-        var wrong = false
-        // A tag is a word: a larger value would be replaced by another, and a
-        // negative one is not extended to 128 bits.
-        var unheld: SourceSpan?
+        var next = WideLiteral()
+        var used: Set<WideLiteral> = []
         for case .case(let c) in e.members {
-            let value = c.rawValue.flatMap(literal) ?? next
+            let value = c.rawValue.flatMap { WideLiteral($0, in: currentAST) } ?? next
+            if let written = c.rawValue, WideLiteral(written, in: currentAST) == nil {
+                diagnostics.error(.unimplemented, "a 128-bit raw value that is not written as a number", at: currentAST.arena[written].span)
+                continue
+            }
             if !c.payloads.isEmpty {
                 diagnostics.error(.typeMismatch, "a case of an enum with a raw type carries no payload", at: c.span)
             }
-            wrong = wrong || !value.fits(signed: signed) || used.contains(value)
-            if unheld == nil && (value.negative || value.high != 0 || value.low > UInt64(Int64.max)) { unheld = c.span }
             if !value.fits(signed: signed) {
                 diagnostics.error(.typeMismatch, "the raw value of `\(c.name)` does not fit `\(name)`", at: c.span)
             }
@@ -222,9 +168,6 @@ extension TypeChecker {
                 diagnostics.error(.typeMismatch, "two cases of `\(e.name)` have the same raw value", at: c.span)
             }
             next = value.next
-        }
-        if !wrong, let unheld {
-            diagnostics.error(.unimplemented, "a 128-bit raw value that is negative or does not fit 63 bits", at: unheld)
         }
     }
 
@@ -633,5 +576,76 @@ extension TypeChecker {
             default: break
             }
         }
+    }
+}
+
+/// A number of up to 128 bits as written, for a raw value (§6.2).
+    public struct WideLiteral: Hashable {
+        var negative = false, high: UInt64 = 0, low: UInt64 = 0, overflowed = false
+
+        /// The value times `factor`, plus `digit`, as a magnitude.
+        mutating func append(_ digit: UInt64, radix factor: UInt64) {
+            let (carry, product) = low.multipliedFullWidth(by: factor)
+            let (sum, lowCarry) = product.addingReportingOverflow(digit)
+            let (scaled, tooWide) = high.multipliedReportingOverflow(by: factor)
+            let (top, topCarry) = scaled.addingReportingOverflow(carry + (lowCarry ? 1 : 0))
+            (high, low) = (top, sum)
+            overflowed = overflowed || tooWide || topCarry
+        }
+
+        func fits(signed: Bool) -> Bool {
+            if overflowed { return false }
+            if !signed { return !negative || (high == 0 && low == 0) }
+            return high < 1 << 63 || negative && high == 1 << 63 && low == 0
+        }
+
+        var next: WideLiteral {
+            var value = self
+            if negative {
+                value.low &-= 1
+                if low == 0 { value.high &-= 1 }
+                value.negative = value.high != 0 || value.low != 0
+            } else {
+                value.append(1, radix: 1)
+            }
+            return value
+        }
+
+    /// A literal, negated or not, and nothing else.
+    public init?(_ expr: ExprID, in ast: SourceFileAST) {
+        switch ast.arena[expr].kind {
+        case .intLiteral(let raw):
+            self.init(digits: raw, negative: false)
+        case .unary(.negate, let inner):
+            guard let value = WideLiteral(inner, in: ast) else { return nil }
+            self = value
+            negative = !value.negative && (value.high != 0 || value.low != 0)
+        default:
+            return nil
+        }
+    }
+
+    init() {}
+
+    public init?(digits text: String, negative: Bool) {
+        var digits = Substring(text.replacingOccurrences(of: "_", with: ""))
+        let radix: UInt64 = digits.hasPrefix("0x") ? 16 : digits.hasPrefix("0o") ? 8 : digits.hasPrefix("0b") ? 2 : 10
+        if radix != 10 { digits = digits.dropFirst(2) }
+        for digit in digits {
+            guard let n = digit.hexDigitValue else { return nil }
+            append(UInt64(n), radix: radix)
+        }
+        self.negative = negative && (high != 0 || low != 0)
+    }
+
+    public var tag: Tag {
+        guard case .wide(let high, let low) = twosComplement else { return 0 }
+        return Tag(low, high: high)
+    }
+
+    /// As a tag holds it: a negative one in two's complement.
+    public var twosComplement: ConstArgValue {
+        if !negative { return .wide(high: high, low: low) }
+        return .wide(high: ~high &+ (low == 0 ? 1 : 0), low: 0 &- low)
     }
 }

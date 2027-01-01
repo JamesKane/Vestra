@@ -158,7 +158,10 @@ extension TypeChecker {
             return types.floatLiteralType
 
         case .stringLiteral:
-            if expected == types.strType { return types.strType }
+            // Also where a `Str?` is expected, which the `Str` is then wrapped for.
+            var wanted = expected
+            while let outer = wanted, case .optional(let inner) = types[outer] { wanted = inner }
+            if wanted == types.strType { return types.strType }
             return types.strConstType
 
         case .byteStringLiteral(let raw):
@@ -366,7 +369,10 @@ extension TypeChecker {
                 let armTy: TypeID
                 joinNextBlock()
                 switch arm.body {
-                case .stmt(let s): armTy = checkStmt(s, expectedExprType: resultTy)
+                case .stmt(let s):
+                    let found = checkStmt(s, expectedExprType: resultTy)
+                    // A `while true` with no `break` is never got past (§7.1).
+                    if case .while = currentAST.arena[s].kind, !completes(s) { armTy = types.neverType } else { armTy = found }
                 case .block(let b): armTy = checkBlock(b, expected: resultTy)
                 }
                 popScope()
@@ -393,7 +399,10 @@ extension TypeChecker {
             if case .with = currentAST.arena[stmt].kind {
                 return checkStmt(stmt, expectedExprType: expected)
             }
-            return checkStmt(stmt, expectedExprType: nil)
+            let type = checkStmt(stmt, expectedExprType: nil)
+            // A `while true` with no `break` is never got past (§7.1).
+            if case .while = currentAST.arena[stmt].kind, !completes(stmt) { return types.neverType }
+            return type
 
         case .closure(let closureBrands, let params, let body):
             // What a `static` holds runs at run time: its body is not `comptime` code (§4.3).

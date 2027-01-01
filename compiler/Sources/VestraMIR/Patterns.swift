@@ -113,6 +113,11 @@ extension FunctionBuilder {
             return
         case .inoutBinding(let inner):
             try test(inner, place, else: fail)
+        case .intLiteral(let text, let isNegative) where properties.isWide(type):
+            guard let written = WideLiteral(digits: text, negative: isNegative) else {
+                throw Unlowered(span: span, what: "this literal")
+            }
+            equals(.wide(written.tag, type), &self)
         case .intLiteral(let text, let isNegative):
             let digits = text.filter { $0 != "_" }
             var value: UInt64? = nil
@@ -193,7 +198,7 @@ extension FunctionBuilder {
         let type = properties.type(of: place, in: f)
         guard let cases = properties.cases(of: type) else { throw Unlowered(span: span, what: "this pattern") }
         if cases.count == 1 { return }
-        let tag = scratch(types.intType, span)
+        let tag = scratch(properties.tagWord(of: type), span)
         emit(.assign(.local(tag), .discriminant(place)), span)
         let next = newBlock(span)
         terminate(.switchInt(.copy(.local(tag)), [(properties.tags(of: type)[index], next)], otherwise: fail))

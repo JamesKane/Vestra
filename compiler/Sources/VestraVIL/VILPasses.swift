@@ -512,7 +512,7 @@ public final class VILVerifier {
                             )
                         }
                     } else if !program.rules.conforms(pType, to: program.symbols.discardableProtoSym, typeParamBounds: fn.typeParamBounds)
-                        && !isEmptied(p, type: pType, state: state, fn: fn) {
+                        && !isEmptied(p, type: pType, state: state, fn: fn, atExit: false) {
                         diagnostics.error(
                             .linearNotConsumed,
                             "cannot assign over live `linear` place `\(formatPlace(p, in: fn))` (§5.5)",
@@ -762,7 +762,7 @@ public final class VILVerifier {
                         if case .optional = program.types[info.type], st.nilMap[place] == .knownNil {
                             continue
                         }
-                        if initSt == .initialized && isEmptied(place, type: info.type, state: st, fn: fn) {
+                        if initSt == .initialized && isEmptied(place, type: info.type, state: st, fn: fn, atExit: true) {
                             continue
                         }
                         reportedLocals.insert(lid)
@@ -783,7 +783,13 @@ public final class VILVerifier {
 
     /// §5.5: a struct, tuple or array that is linear only through what it holds is
     /// consumed once every linear part has been moved out of it, or holds nothing.
-    private func isEmptied(_ place: Place, type: TypeID, state: DataflowState, fn: VILFunction) -> Bool {
+    private func isEmptied(_ place: Place, type: TypeID, state: DataflowState, fn: VILFunction, atExit: Bool) -> Bool {
+        // A part that a closure only borrows is its writer's to consume, and so
+        // is not one to leave. Writing over it still loses what it holds.
+        if atExit, let owned = fn.ownedParts[place.root],
+           !owned.contains(where: { place.projections.starts(with: $0) || $0.starts(with: place.projections) }) {
+            return true
+        }
         let parts: [(PlaceProjection, TypeID)]
         switch program.types[type] {
         case .nominal(let sym, let args):
@@ -805,7 +811,7 @@ public final class VILVerifier {
             let part = place.appending(projection)
             if case .moved = state.initState(of: part) { return true }
             if case .optional = program.types[partType], state.nilMap[part] == .knownNil { return true }
-            return isEmptied(part, type: partType, state: state, fn: fn)
+            return isEmptied(part, type: partType, state: state, fn: fn, atExit: atExit)
         }
     }
 

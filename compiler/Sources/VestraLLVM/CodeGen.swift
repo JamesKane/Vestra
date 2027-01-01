@@ -107,6 +107,13 @@ public final class CodeGenerator {
         return LLVMConstInt(type, value, signed && width > 64 ? 1 : 0)
     }
 
+    /// An enum's tag, which has up to 128 bits.
+    func constant(_ type: LLVMTypeRef, _ tag: Tag) -> LLVMValueRef {
+        if Int(LLVMGetIntTypeWidth(type)) <= 64 { return constant(type, tag.low) }
+        var words = [tag.low, tag.high]
+        return LLVMConstIntOfArbitraryPrecision(type, 2, &words)
+    }
+
     func functionType(_ result: LLVMTypeRef, _ parameters: [LLVMTypeRef], variadic: Bool = false) -> LLVMTypeRef {
         var list: [LLVMTypeRef?] = parameters
         return LLVMFunctionType(result, &list, UInt32(list.count), variadic ? 1 : 0)
@@ -619,6 +626,8 @@ public final class CodeGenerator {
             attribute(function, functionIndex, "nounwind")
             // Or the loop is turned back into a call of itself.
             attribute(function, functionIndex, "no-builtins", "")
+            // Nor may a copy use a vector register where the whole build is `@nofp`.
+            if noFloat { attribute(function, functionIndex, "noimplicitfloat") }
             if redZoneForbidden { attribute(function, functionIndex, "noredzone") }
             if !targetFeatures.isEmpty { attribute(function, functionIndex, "target-features", targetFeatures) }
             LLVMSetLinkage(function, LLVMWeakAnyLinkage)
@@ -887,7 +896,15 @@ public final class CodeGenerator {
             type = LLVMTypeOf(made)
         }
         if one.isExternal, let existing = LLVMGetNamedGlobal(module.module, one.symbolName) { return existing }
+        // The definition of what was declared before it takes its place.
+        let declared = one.isExternal ? nil : LLVMGetNamedGlobal(module.module, one.symbolName)
         let made = LLVMAddGlobal(module.module, type, one.symbolName)!
+        if let declared, LLVMGetInitializer(declared) == nil {
+            statics = statics.map { $0 == declared ? made : $0 }
+            LLVMReplaceAllUsesWith(declared, made)
+            LLVMDeleteGlobal(declared)
+            LLVMSetValueName2(made, one.symbolName, one.symbolName.utf8.count)
+        }
         LLVMSetAlignment(made, UInt32(one.alignment))
         if let initial {
             LLVMSetInitializer(made, initial)
@@ -1117,6 +1134,9 @@ public final class CodeGenerator {
         case .int(let value, let type):
             guard let scalar = scalar(type) else { return }
             store(self.constant(scalar, value, signed: isSigned(type)), destination, alignment(type))
+        case .wide(let value, let type):
+            guard let scalar = scalar(type) else { return }
+            store(self.constant(scalar, value), destination, alignment(type))
         case .float(let value, let type):
             guard let scalar = scalar(type) else { return }
             store(LLVMConstReal(scalar, value), destination, alignment(type))
@@ -1140,7 +1160,7 @@ public final class CodeGenerator {
     func type(of operand: Operand, _ frame: Frame) -> TypeID {
         switch operand {
         case .copy(let p), .move(let p): return properties.type(of: p, in: frame.function)
-        case .constant(.int(_, let t)), .constant(.float(_, let t)), .constant(.string(_, let t)): return t
+        case .constant(.int(_, let t)), .constant(.wide(_, let t)), .constant(.float(_, let t)), .constant(.string(_, let t)): return t
         case .constant(.bool): return types.boolType
         case .constant(.unit): return types.unitType
         }
@@ -1426,9 +1446,10 @@ public final class CodeGenerator {
             guard let destination = op.destination else { return }
             store(made, gep(self.address(of: destination, frame).0, offset), width)
         }
-        // A double word, `[2]UInt`, is accessed as one integer of 128 bits.
-        let double: LLVMTypeRef? = scalar(element) == nil ? LLVMInt128TypeInContext(context) : nil
-        let access = double == nil ? width : 16
+        // A double word, `[2]UInt`, is accessed as one integer of 128 bits, and an
+        // optional pointer as the one integer it takes up.
+        let double: LLVMTypeRef? = scalar(element) == nil ? intType(size(element) * 8) : nil
+        let access = double == nil ? width : size(element)
         func word(_ operand: Operand) -> LLVMValueRef {
             guard let double else { return value(operand, frame) }
             guard case .copy(let place) = operand else {

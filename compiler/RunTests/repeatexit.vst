@@ -1,0 +1,40 @@
+// A repeat literal of more than 1,024 values that are not copied, left early:
+// the elements already made are destroyed, once each and the last first (§11).
+module repeatexit
+
+enum Bad { case full }
+
+static GONE: Atomic[Int] = Atomic(0)
+static LAST: Atomic[Int] = Atomic(0)
+static WRONG: Atomic[Int] = Atomic(0)
+
+unique struct Slot {
+    var n: Int
+    comptime static func next(_ i: inout Int, _ stop: Int) throws(Bad) -> Slot {
+        if i == stop { throw Bad.full }
+        i += 1
+        Slot(n: i)
+    }
+    deinit {
+        if GONE.fetchAdd(1, order: .relaxed) > 0 && self.n != LAST.load(order: .relaxed) - 1 { _ = WRONG.fetchAdd(1, order: .relaxed) }
+        LAST.store(self.n, order: .relaxed)
+    }
+}
+
+comptime func fill(_ stop: Int) throws(Bad) -> Int {
+    var i = 0
+    let slots: [2000]Slot = [try Slot.next(&i, stop); 2000]
+    slots[1999].n
+}
+
+func main() -> Int32 {
+    for stop in [0, 1, 1700, 1999] {
+        GONE.store(0, order: .relaxed)
+        if (try? fill(stop)) != nil { return 1 }
+        if GONE.load(order: .relaxed) != stop || WRONG.load(order: .relaxed) != 0 { return 2 }
+    }
+    GONE.store(0, order: .relaxed)
+    if (try? fill(2000)) != 2000 { return 3 }
+    if GONE.load(order: .relaxed) != 2000 { return 4 }
+    0
+}

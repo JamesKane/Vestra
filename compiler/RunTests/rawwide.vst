@@ -1,0 +1,102 @@
+// A raw value of a 128-bit enum, over the whole of its range (§6.2, §9.6).
+module rawwide
+
+enum Big: UInt128 {
+    case zero = 0
+    case one = 1
+    /// The same low 64 bits as `one`, which only the high ones tell apart.
+    case high = 0x1_0000_0000_0000_0001
+    case top = 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff
+}
+derive(Eq, Ord) for Big
+
+enum Signed: Int128 {
+    case low = -170141183460469231731687303715884105728
+    case minus = -1
+    case zero = 0
+    case far = 170141183460469231731687303715884105727
+}
+derive(Eq, Ord) for Signed
+
+comptime func number(_ b: Big) -> Int {
+    match b {
+    case .zero: 0
+    case .one: 1
+    case .high: 2
+    case .top: 3
+    }
+}
+
+comptime func checks() -> Int {
+    var wrong = 0
+    if Big.top.rawValue != UInt128.max { wrong += 1 }
+    if Big.high.rawValue != 0x1_0000_0000_0000_0001 { wrong += 1 }
+    if Signed.minus.rawValue != -1 { wrong += 1 }
+    if !(Big.one < Big.high) { wrong += 1 }
+    if !(Signed.low < Signed.minus) || !(Signed.zero < Signed.far) { wrong += 1 }
+    if number(Big.from(raw: 0x1_0000_0000_0000_0001) ?? .zero) != 2 { wrong += 1 }
+    wrong
+}
+
+static WIDE: Int128 = -0x8000_0000_0000_0001
+
+func below(_ v: Int128) -> Bool { v < -0x8000_0000_0000_0000 }
+
+/// Literals that 64 bits do not carry: passed, matched and kept in a `static`.
+func literals() -> Int {
+    var wrong = 0
+    let high: UInt128 = 0x1_0000_0000_0000_0000
+    if high != 1 << 64 { wrong += 1 }
+    if !below(-0x8000_0000_0000_0001) || below(0x8000_0000_0000_0000) { wrong += 1 }
+    if WIDE != -0x8000_0000_0000_0001 { wrong += 1 }
+    match high {
+    case 0: wrong += 1
+    case 0x1_0000_0000_0000_0000: {}
+    case _: wrong += 1
+    }
+    wrong
+}
+
+func running() -> Int {
+    var wrong = 0
+    let all: [4]Big = [.zero, .one, .high, .top]
+    for i in 0..<4 {
+        if number(all[i]) != i { wrong += 1 }
+        if number(Big.from(raw: all[i].rawValue) ?? .zero) != i { wrong += 1 }
+        for j in 0..<4 {
+            if (all[i] == all[j]) != (i == j) || (all[i] < all[j]) != (i < j) { wrong += 1 }
+        }
+    }
+    wrong
+}
+
+func converted() -> Int {
+    var wrong = 0
+    if Big.from(raw: 2) != nil { wrong += 1 }
+    if Big.from(raw: 0x1_0000_0000_0000_0000) != nil { wrong += 1 }
+    if Big.top.rawValue != UInt128.max { wrong += 1 }
+    wrong
+}
+
+func signedOnes() -> Int {
+    var wrong = 0
+    let signed: [4]Signed = [.low, .minus, .zero, .far]
+    for i in 0..<4 {
+        for j in 0..<4 {
+            if (signed[i] < signed[j]) != (i < j) { wrong += 1 }
+        }
+    }
+    if Signed.low.rawValue != Int128.min || Signed.minus.rawValue != -1 { wrong += 1 }
+    if Signed.from(raw: -1) != .minus { wrong += 1 }
+    wrong
+}
+
+static TOP: Big = .top
+const AT_COMPILE_TIME = checks()
+
+func main() -> Int32 {
+    if AT_COMPILE_TIME != 0 { return 1 }
+    if TOP != .top { return 2 }
+    if literals() + running() + converted() + signedOnes() != 0 { return 3 }
+    0
+}

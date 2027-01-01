@@ -17,7 +17,7 @@ extension MIRLowering {
     func isCompound(_ type: TypeID) -> Bool {
         switch program.types[type] {
         case .tuple, .array, .optional: return true
-        case .primitive(let p): return p == .str || p == .strConst
+        case .primitive(let p): return p == .str || p == .strConst || type == program.types.unitType
         case .nominal(let sym, _):
             guard sym != program.symbols.ptrSym, sym != program.symbols.mutPtrSym else { return false }
             switch program.symbols[sym] {
@@ -167,6 +167,7 @@ extension MIRLowering {
             if let raw = rawType, case .primitive(let p) = program.types[raw], p.rawValue.hasPrefix("UInt") {
                 tagType = program.types.intern(.primitive(.uint64))
             }
+            if let raw = rawType, properties.isWide(raw) { tagType = raw }
             let tagA = local(tagType), tagB = local(tagType), same = local(boolType)
             emit(.assign(.local(tagA), .discriminant(a)))
             emit(.assign(.local(tagB), .discriminant(b)))
@@ -183,7 +184,7 @@ extension MIRLowering {
                 answer(.copy(.local(ranked)))
             }
             current = alike
-            var targets: [(UInt64, BlockID)] = []
+            var targets: [(Tag, BlockID)] = []
             let equal = block()
             for (index, payloads) in cases.enumerated() where !payloads.isEmpty {
                 let start = block()

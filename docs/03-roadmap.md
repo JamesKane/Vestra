@@ -4,11 +4,11 @@ This roadmap sequences `vestrac` into **8 incremental phases**. A core goal is t
 
 ---
 
-## 3.0 Status and handoff (2026-12-31)
+## 3.0 Status and handoff (2027-01-01)
 
-**All eight phases have reached their exit criteria.** The phase descriptions below are the original plan, kept as a record. At `86fc035`, all 273 conformance programs and all 395 run tests pass on macOS. Linux was last run at `940336a`, on `x86_64`: all conformance programs, once two cases of the suite were corrected, all 230 run tests that apply there, and `swift test`. VestraBSD checks and builds for its three architectures. What is built, and how, is in [09-backend.md](09-backend.md) (its §9.12 is the list to trust) and [10-fibers.md](10-fibers.md).
+**All eight phases have reached their exit criteria.** The phase descriptions below are the original plan, kept as a record. With the changes of the branch `finish-language`, all 273 conformance programs, all 425 run tests and `swift test` pass on macOS; on `x86_64` and `aarch64` Linux all conformance programs, the run tests that apply there and `swift test` pass. VestraBSD checks and builds for its three architectures once the second definitions of `memcpy`, `memmove`, `memset` and `memcmp` in its `modules/vb_ko_rt/src/rt.vst` are removed, which has not been done in its repository. What is built, and how, is in [09-backend.md](09-backend.md) (its §9.12 is the list to trust) and [10-fibers.md](10-fibers.md).
 
-**Latest milestone:** C libraries (SPEC §13). Vellum ([16](16-vellum-roadmap.md)) does not start until the language is feature complete.
+**Latest milestone:** finishing the language apart from dynamic linking. What a check of it against SPEC §3 to §14 left is in the table below. Vellum ([16](16-vellum-roadmap.md)) does not start until the language is feature complete.
 
 ### What is left in the compiler
 
@@ -19,15 +19,17 @@ This roadmap sequences `vestrac` into **8 incremental phases**. A core goal is t
 | **Other targets** | `x86_64` freestanding has not been booted. `riscv64-linux`, Windows, `arm` and `wasm32` are not built. |
 | **C libraries** (§13) | Built 2026-12-31, for macOS and Linux, and tested on `aarch64` and `x86_64`. **Not met:** a symbol is not looked for only in the libraries that the manifest names, since the C and maths libraries are linked too, and ELF looks through everything loaded. **To decide:** whether a `c-library` exports the `public` functions of its dependencies; now it does not. |
 | **`pie` images and `uefi` targets** (§13.2, [RFD 8](rfd/0008-pie-and-uefi.md)) | Built 2026-12-29 and booted under QEMU; not run on hardware. |
-| **Runtime symbols with `--emit-object`** (§13) | The object lacks `memcpy` and the others, which §13 says the toolchain offers. |
 | **`@interrupt` entered by the hardware** | On `riscv64` only; refused elsewhere, as §12.3 allows. |
-| **Floats at compile time** | Computed with the host's arithmetic, not in software as §10 asks. |
-| **Enum raw values** | 128-bit raw types take only values from 0 to 2^63 - 1. |
-| **Language not yet supported**, reported as such | When the program runs: a closure that runs once, moves part of a variable and uses more of it (§7.4 says the rest is borrowed), and a repeat literal of more than 1024 values that are not copied where the value may leave early, as by `try`. |
+| **`const` parameters of other types** (§7.2) | Only integer and `StrConst` parameters can be used as values. One of type `Bool`, enum, struct, tuple or array is declared and then refused where it is read or passed on, and an `asm` `const:` takes no expression over one. |
+| **Function values** (§7.3, §10) | No `static` or `const` holds one. A static method of a generic type, a named function as a fiber's body, and a `using Suspend` function bound without a written type are refused. |
+| **One `dyn` view from another** (§7.3) | A `dyn B` is refused where a `dyn A` is wanted: the tables differ in order. It was accepted, and called the wrong method, until 2026-12-31. Needs each table to hold those of the protocols it refines. |
+| **Not yet supported**, reported as such | Ranges as values; `!` moving a value out; `?.` on a built-in property; `clone` of an array of values that are not copied; a `some` parameter in a requirement; `Type.of(T).name`, `.fields` and `.field` at run time; an index of 128 bits; a run-once closure that uses the value holding a part it moved; a closure that is `Copyable` (§7.4); `&Rng`, a bare capability, as `inout dyn`; a custom target with an unknown `os`. |
+| **Compile time** (§10) | No `mutSpan` or other views, function values, calls through `dyn`, `Iterator` loops, or `as` between arrays. A reflected field is not a constant in `comptime if` for `.size`, `.offset` or `.name`. `derive` of a protocol with no reflective default asks the fields to conform. |
+| **Internal errors** | A default argument on a protocol requirement, called through a bound, stops in LLVM emission. `Type.of` of a `fn` or `dyn` type written directly is an error type. |
+| **Accepted and should not be** | 128-bit constant arithmetic that overflows (it traps at run time); an `asm` that writes a register it does not declare, or pins a value of another width; a `where` predicate that names no parameter; some discards in an inactive `comptime if` branch. |
+| **Refused and should not be** | A `linear` closure forgets that an `Optional` it captured was `nil`. A 128-bit raw value that is not written as a number. A type argument larger than 100,000 types. |
+| **To decide** | Whether `x.to[Float32]()` traps when the value is too large (§4.1 names only `NaN` and conversions to integers); now it gives infinity. The specification does not yet say that two definitions of one external name are refused unless one is `@weak`, nor what bits a `NaN` has at compile time. |
 | **Dynamic linking** (§13.1, §13.3–§13.5) | Specified, not started. **It waits for the owner's go-ahead.** C libraries (§13) are built. |
-| **Endless generics** (§7.2) | Growth that goes round more than four functions, each widening a type twelvefold or more, might still hang. Argued, not tested. |
-| **Two definitions of one name** | Outside the exports of a `c-library`, one of two `@extern("C")` definitions of a name is renamed without a word. VestraBSD's kernel modules have two each of `memcpy`, `memmove` and `memset`. |
-| **`some` arguments** | One form ends in `internal error: MIR rule 2`: a `some () -> Int` parameter put into a struct field. |
 
 ### Before a release candidate
 
@@ -41,7 +43,7 @@ This roadmap sequences `vestrac` into **8 incremental phases**. A core goal is t
 
 ### Where to start
 
-Ask the owner about the rest of dynamic linking.
+Ask the owner which of the rows above to take next, and about the rest of dynamic linking.
 
 ### How to check the compiler
 

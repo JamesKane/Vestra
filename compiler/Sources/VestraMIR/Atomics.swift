@@ -77,11 +77,11 @@ extension FunctionBuilder {
             body(&self, value)
         case .variable(let tag):
             let after = newBlock(span), otherwise = newBlock(span)
-            let arms = valid.map { (UInt64($0), newBlock(span)) }
+            let arms = valid.map { (Tag(UInt64($0)), newBlock(span)) }
             terminate(.switchInt(.copy(.local(tag)), arms, otherwise: otherwise))
             for (value, block) in arms {
                 current = block
-                body(&self, Int(value))
+                body(&self, Int(value.low))
                 terminate(.goto(after))
             }
             current = otherwise

@@ -412,6 +412,9 @@ public final class VILFunction {
     /// The captures a closure owns, having moved or copied them in: each by its
     /// local here, with the name and the local it was taken from (§7.4).
     public var ownedCaptures: [LocalID: (name: String, outer: LocalID)] = [:]
+    /// Of such a capture, the parts that are owned, where not the whole is: the
+    /// rest is borrowed, and is not this function's to consume (§7.4).
+    public var ownedParts: [LocalID: [[PlaceProjection]]] = [:]
     public var capturedOuterAccesses: [(outerName: String, mode: BorrowMode, isMoved: Bool, span: SourceSpan)] = []
 
     public var entryBlock: BlockID { BlockID(0) }

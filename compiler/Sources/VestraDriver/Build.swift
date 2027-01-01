@@ -105,6 +105,70 @@ struct Build {
         return 0
     }
 
+    /// A name has one definition, except that a `@weak` one gives way to one
+    /// that is not (§12.3). The code generator would rename one of two, and what
+    /// is meant by the name could not be known.
+    private func oneDefinitionOfEachName(_ program: inout MIRProgram) {
+        var functions: [String: [Int]] = [:]
+        for (index, function) in program.functions.enumerated()
+        where function.isExported && !function.blocks.isEmpty && !function.isShape {
+            functions[function.symbolName, default: []].append(index)
+        }
+        var statics: [String: [Int]] = [:]
+        for (index, one) in program.statics.enumerated() where one.isExported && !one.isExternal {
+            statics[one.symbolName, default: []].append(index)
+        }
+        func shape(_ f: MIRFunction) -> [String] {
+            ["\(f.convention)", "\(String(describing: f.foreign))", "\(f.result.rawValue)", "\(f.returnsNever)", "\(f.isVariadic)"]
+                + f.parameters.map { "\(f.locals[$0.local].type.type.rawValue) \($0.byPointer)" }
+        }
+        func refuse(_ name: String, _ what: String, at span: SourceSpan) {
+            diagnostics.error(.duplicateMember, "`\(name)` \(what) (§12.3)", at: span)
+        }
+        // The program's entry is a `main` of the compiler's own, unless the
+        // program's is itself called that.
+        if let main = program.main, let index = functions["main"]?.first(where: { $0 != Int(main) }) {
+            refuse("main", "is the name of the entry that the compiler makes for `main`", at: program.functions[index].span)
+        }
+        for (name, found) in functions.sorted(by: { $0.value[0] < $1.value[0] }) {
+            if statics[name] != nil {
+                refuse(name, "is defined both as a function and as a `static`", at: program.functions[found[0]].span)
+            } else if found.count > 1 {
+                let strong = found.filter { !program.functions[$0].isWeak }
+                guard strong.count == 1 else {
+                    refuse(name, "is defined twice: one of the two has to be `@weak`", at: program.functions[found.last!].span)
+                    continue
+                }
+                // What is meant for one type cannot be read or called as another.
+                let wanted = shape(program.functions[strong[0]])
+                if found.contains(where: { shape(program.functions[$0]) != wanted }) {
+                    refuse(name, "has a `@weak` definition and one of another signature", at: program.functions[found.last!].span)
+                    continue
+                }
+                // What gives way is only declared, and the other takes its place.
+                for index in found where index != strong[0] {
+                    program.functions[index].blocks = []
+                    program.functions[index].isWeak = false
+                }
+            }
+        }
+        for (name, found) in statics.sorted(by: { $0.value[0] < $1.value[0] }) where found.count > 1 {
+            let strong = found.filter { !program.statics[$0].isWeak }
+            guard strong.count == 1 else {
+                diagnostics.error(.duplicateMember, "`\(name)` is defined twice: one of the two has to be `@weak` (§12.3)")
+                continue
+            }
+            if found.contains(where: { program.statics[$0].type != program.statics[strong[0]].type }) {
+                diagnostics.error(.duplicateMember, "`\(name)` has a `@weak` definition and one of another type (§12.3)")
+                continue
+            }
+            for index in found where index != strong[0] {
+                program.statics[index].isWeak = false
+                program.statics[index].isExternal = true
+            }
+        }
+    }
+
     private func build(_ plan: Plan, run: Bool) -> Int32 {
 
         let lowering = MIRLowering(program: plan.typed, diagnostics: diagnostics)
@@ -112,6 +176,8 @@ struct Build {
         var program = lowering.lower(files: plan.files, main: plan.main)
         if diagnostics.hasErrors { return report(1) }
         lowering.checkInstances(into: diagnostics)
+        if diagnostics.hasErrors { return report(1) }
+        oneDefinitionOfEachName(&program)
         if diagnostics.hasErrors { return report(1) }
         // A `@weak` export is defined as any other: on macOS a weak one is
         // shared with every image that has the name, and each library is a
@@ -121,20 +187,6 @@ struct Build {
             for index in program.functions.indices where program.functions[index].isLibraryExport {
                 program.functions[index].isWeak = false
             }
-        }
-        // A name a `c-library` exports has one definition: of two, one would be
-        // renamed, and what is meant by the name could not be known.
-        if plan.isLibrary {
-            let exported = Set(program.functions.filter { $0.isLibraryExport && plan.ownFiles.contains($0.span.fileID) }.map(\.symbolName))
-            var seen: Set<String> = []
-            for function in program.functions where function.isExported && !function.blocks.isEmpty && exported.contains(function.symbolName) {
-                if !seen.insert(function.symbolName).inserted {
-                    diagnostics.error(
-                        .typeMismatch, "a `c-library` exports `\(function.symbolName)`, which two functions are defined as (§13)",
-                        at: function.span)
-                }
-            }
-            if diagnostics.hasErrors { return report(1) }
         }
         if plan.target.isUEFI {
             // What COFF has in an image (§13.2).

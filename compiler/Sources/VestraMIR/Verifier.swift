@@ -285,11 +285,20 @@ public struct MIRVerifier {
     /// The locals that may be read after `scopeEnd` and before a whole write.
     private func readAfterEnd(_ f: MIRFunction) -> [LocalID] {
         var bad: Set<LocalID> = []
+        // A drop of what is certainly not there is taken out later, and reads
+        // nothing: an exit may leave before a temporary is written.
+        let tree = MoveTree(function: f, properties: properties)
+        let flow = InitFlow(function: f, tree: tree)
         var entry = [Set<LocalID>?](repeating: nil, count: f.blocks.count)
         entry[0] = []
         var work: [BlockID] = [0]
         while let id = work.popLast() {
             var ended = entry[id]!
+            var state = flow.entry[id] ?? []
+            func dropped(_ place: MIRPlace) {
+                if !state.isEmpty, let (node, _) = tree.find(place), !flow.state(of: node, in: state).contains(.maybeInit) { return }
+                read([place])
+            }
             func read(_ places: [MIRPlace]) {
                 for place in places { bad.formUnion(ended.intersection(FrameStorage.locals(place))) }
             }
@@ -304,7 +313,7 @@ public struct MIRVerifier {
                 case .call(let call, let destination):
                     read([call.value].compactMap { $0 })
                     if let destination { write(destination) }
-                case .drop(let p), .dissolve(let p), .forget(let p): read([p])
+                case .drop(let p), .dissolve(let p), .forget(let p): dropped(p)
                 case .volatileStore(let p, _), .storeUnaligned(let p, _): write(p)
                 case .atomic(let a):
                     read([a.place])
@@ -313,6 +322,7 @@ public struct MIRVerifier {
                 case .scopeEnd(let locals): ended.formUnion(locals)
                 case .fence: break
                 }
+                if !state.isEmpty { flow.apply(statement, to: &state) }
             }
             read(f.blocks[id].terminator.operands.compactMap(\.place))
             for next in f.blocks[id].terminator.successors {

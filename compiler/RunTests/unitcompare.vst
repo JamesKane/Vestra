@@ -1,0 +1,18 @@
+// expect-exit: 0
+// `Unit` is `Eq`, `Hash`, `Ord` and `Clone` (§7.3): every value is the one value.
+module unitcompare
+
+func nothing() {}
+func same[T: Eq](_ a: T, _ b: T) -> Bool { a == b }
+func less[T: Ord](_ a: T, _ b: T) -> Bool { a < b }
+
+
+func main() -> Int32 {
+    if () != () { return 1 }
+    let a = nothing()
+    if !(a == a) || a < a || !(a <= a) || a > a { return 2 }
+    if !same((), ()) || less((), ()) { return 3 }
+    let pair = (1, ())
+    if pair != (1, ()) { return 4 }
+    0
+}

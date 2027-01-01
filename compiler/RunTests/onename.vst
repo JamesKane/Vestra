@@ -1,0 +1,33 @@
+// expect-exit: 0
+// A name with a `@weak` definition and another has the other (§12.3).
+module onename
+
+// Safety: nothing else in the program defines these names.
+@extern("C") @weak func onename_pick() -> Int32 { 1 }
+@extern("C") @symbol("onename_pick") func strong() -> Int32 { 7 }
+
+// The other order.
+@extern("C") @symbol("onename_other") func first() -> Int32 { 3 }
+@extern("C") @weak func onename_other() -> Int32 { 4 }
+
+@symbol("onename_word") static STRONG: Int32 = 5
+@symbol("onename_word") @weak static GIVES: Int32 = 9
+@symbol("onename_late") @weak static EARLY: Int32 = 9
+@symbol("onename_late") static LATE: Int32 = 6
+
+// A declaration of what is defined here is that definition.
+@extern("C") static onename_held: Int32
+@symbol("onename_held") static HELD: Int32 = 8
+
+func main() -> Int32 {
+    if onename_pick() != 7 || strong() != 7 { return 1 }
+    if onename_other() != 3 || first() != 3 { return 2 }
+    if STRONG != 5 || GIVES != 5 { return 3 }
+    if EARLY != 6 || LATE != 6 { return 4 }
+    if HELD != 8 { return 5 }
+    // Safety: the two are one word, which nothing writes.
+    with Mmio {
+        if volatileLoad(addr(onename_held)) != 8 { return 6 }
+    }
+    0
+}

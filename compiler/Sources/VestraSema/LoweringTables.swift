@@ -123,6 +123,9 @@ public struct Capture: Sendable, Equatable {
     /// The parts moved, where a closure that runs once moves less than the whole.
     /// The VIL builder writes this.
     public var movedParts: [[CaptureStep]] = []
+    /// The other parts of such a variable that the body uses, which the closure
+    /// borrows. The VIL builder writes this.
+    public var borrowedParts: [[CaptureStep]] = []
 }
 
 public struct LoweringTables: Sendable {

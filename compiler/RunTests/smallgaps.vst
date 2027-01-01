@@ -1,0 +1,30 @@
+// expect-exit: 0
+// Rules that were once refused (§7.1, §10).
+module smallgaps
+
+comptime func less[T: Ord](_ a: T, _ b: T) -> Bool { a < b }
+
+comptime func order(_ a: Bool, _ s: Str) -> Int {
+    var n = 0
+    if false < a { n += 1 }
+    if less(false, a) { n += 2 }
+    if s < "b" && "b" >= s { n += 4 }
+    if less(s, "b") { n += 8 }
+    n
+}
+
+const ORDER: Int = order(true, "a")
+
+// A `while true` with no `break` completes no more as an arm than elsewhere.
+func pick(_ x: Int) -> Int {
+    match x {
+    case 0: return 1
+    case _: while true {}
+    }
+}
+
+func main() -> Int32 {
+    if ORDER != 15 || order(true, "a") != 15 { return 1 }
+    if pick(0) != 1 { return 2 }
+    0
+}

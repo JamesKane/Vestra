@@ -1,0 +1,60 @@
+// expect-exit: 0
+// `@bits` fields of every width, and from compile time (§6.3).
+module bitwidths
+
+enum Mode: UInt8 { case off = 0, on = 1 }
+
+@repr(packed) struct Narrow { @bits(63) var a: UInt64; @bits(1) var on: Bool }
+@repr(packed) struct Skewed { @bits(3) var low: UInt8; @bits(127) var wide: UInt128; @bits(6) var rest: UInt8 }
+@repr(packed) struct Signed { @bits(5) var pad: UInt8; @bits(80) var x: Int128; @bits(1) var on: Bool }
+@repr(packed) struct Flags { @bits(1) var mode: Mode; @bits(7) var rest: UInt8 }
+
+comptime func skewed() -> Skewed {
+    var s = Skewed(low: 5, wide: 1, rest: 63)
+    s.wide = UInt128(1) << 100
+    s
+}
+
+const AT: Skewed = skewed()
+static KEPT: Skewed = Skewed(low: 5, wide: 1267650600228229401496703205376, rest: 63)
+static FLAGS: Flags = Flags(mode: .on, rest: 3)
+
+func narrow() -> Int32 {
+    var n = Narrow(a: 9223372036854775807, on: true)
+    if n.a != 9223372036854775807 || !n.on { return 1 }
+    n.a = 5
+    if n.a != 5 || !n.on { return 2 }
+    0
+}
+
+func skew() -> Int32 {
+    let made = skewed()
+    if made.low != 5 || made.wide != UInt128(1) << 100 || made.rest != 63 { return 3 }
+    if AT.wide != made.wide || AT.low != 5 || AT.rest != 63 { return 4 }
+    if KEPT.wide != made.wide || KEPT.low != 5 || KEPT.rest != 63 { return 5 }
+    0
+}
+
+func signs() -> Int32 {
+    var s = Signed(pad: 31, x: -1, on: false)
+    if s.x != -1 || s.pad != 31 || s.on { return 6 }
+    s.x = 123456789012345678
+    if s.x != 123456789012345678 || s.pad != 31 || s.on { return 7 }
+    0
+}
+
+func flags() -> Int32 {
+    if FLAGS.rest != 3 { return 8 }
+    if FLAGS.mode.rawValue != 1 { return 9 }
+    0
+}
+
+func main() -> Int32 {
+    let a = narrow()
+    if a != 0 { return a }
+    let b = skew()
+    if b != 0 { return b }
+    let c = signs()
+    if c != 0 { return c }
+    flags()
+}

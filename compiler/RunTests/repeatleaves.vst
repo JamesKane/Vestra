@@ -1,8 +1,7 @@
 module repeatleaves
 
-// SPEC §11: more than 1024 elements are built one at a time, which this compiler
-// does not do for a value that may leave early.
-// error: code generation does not yet handle repeating more than 1024 times a value that may leave early
+// SPEC §11: more than 1024 elements are built one at a time, also where the
+// value may leave early (`repeatexit.vst` leaves).
 
 struct Bad { let code: Int }
 

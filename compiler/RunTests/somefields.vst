@@ -1,0 +1,34 @@
+// A `some` argument kept in a generic value: the closure it is was written by
+// the caller, and stays that one (§7.2, §7.4).
+module somefields
+
+struct Holder[F: () -> Int] { let f: F }
+struct Two[F: () -> Int, G: () -> Int] { let f: F; let g: G }
+
+func keep(_ g: sink some () -> Int) -> Int {
+    let h = Holder(f: g)
+    h.f()
+}
+
+func both(_ a: sink some () -> Int, _ b: sink some () -> Int) -> Int {
+    let two = Two(f: a, g: b)
+    let inner = { 100 }
+    let h = Holder(f: inner)
+    two.f() * 10 + two.g() + h.f()
+}
+
+func through[F: () -> Int](_ f: sink F) -> Int { keep(f) }
+
+func generic[T: Copyable & Discardable](_ value: sink T, _ n: Int) -> Int {
+    let own = { n + 1 }
+    keep(own)
+}
+
+func main() -> Int32 {
+    let x = 7
+    if keep({ x }) != 7 { return 1 }
+    if both({ 1 }, { 2 }) != 112 { return 2 }
+    if through({ x + 1 }) != 8 { return 3 }
+    if generic(true, 4) + generic(x, 5) != 11 { return 4 }
+    0
+}

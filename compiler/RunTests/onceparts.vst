@@ -1,0 +1,118 @@
+// A closure that runs once moves what it moves out of, and borrows the rest,
+// also the rest of the same variable (§7.4). Each value is destroyed once.
+module onceparts
+
+static GONE: Atomic[Int] = Atomic(0)
+
+unique struct U {
+    var n: Int
+    deinit { _ = GONE.fetchAdd(self.n, order: .relaxed) }
+}
+
+struct P {
+    var a: U
+    var b: U
+    var c: Int
+}
+
+struct Outer {
+    var p: P
+    var d: U
+}
+
+linear struct T { var n: Int }
+struct Pair { var a: T; var b: T }
+
+func take(_ u: sink U) {}
+func use(_ t: sink T) -> Int {
+    let T(n: n) = t
+    n
+}
+func bump(_ u: inout U) { u.n += 1 }
+func read(_ u: U) -> Int { u.n }
+func run(_ f: sink nonescaping linear () -> Int) -> Int { f() }
+
+/// Reads a part it does not move, which the caller still has.
+func reads() -> Int {
+    var p = P(a: U(n: 1), b: U(n: 20), c: 300)
+    let r = run({
+        take(p.a)
+        read(p.b) + p.c
+    })
+    r + read(p.b)
+}
+
+/// Changes a part it does not move.
+func writes() -> Int {
+    var p = P(a: U(n: 1), b: U(n: 20), c: 300)
+    let r = run({
+        take(p.a)
+        bump(&p.b)
+        p.c += 1
+        read(p.b)
+    })
+    r + p.b.n + p.c
+}
+
+/// A part of a part, beside its sibling and another field.
+func deeper() -> Int {
+    var o = Outer(p: P(a: U(n: 1), b: U(n: 20), c: 300), d: U(n: 4000))
+    let r = run({
+        take(o.p.a)
+        read(o.p.b) + o.p.c + read(o.d)
+    })
+    r + read(o.d)
+}
+
+/// Two parts moved, one of them given back.
+func back() -> Int {
+    var p = P(a: U(n: 1), b: U(n: 20), c: 300)
+    let r = run({
+        take(p.a)
+        p.a = U(n: 5)
+        read(p.a) + read(p.b)
+    })
+    r + read(p.b)
+}
+
+/// The closure within a closure.
+func nested() -> Int {
+    var p = P(a: U(n: 1), b: U(n: 20), c: 300)
+    let r = run({
+        let inner = run({
+            take(p.a)
+            bump(&p.b)
+            p.c
+        })
+        inner + read(p.b)
+    })
+    r + p.b.n
+}
+
+/// A `linear` part that is only borrowed is the caller's to consume.
+func linearBeside() -> Int {
+    var p = Pair(a: T(n: 1), b: T(n: 20))
+    let r = run({
+        use(p.a) + p.b.n
+    })
+    r + use(p.b)
+}
+
+func main() -> Int32 {
+    if reads() != 340 { return 1 }
+    if GONE.load(order: .relaxed) != 21 { return 2 }
+    GONE.store(0, order: .relaxed)
+    if writes() != 21 + 21 + 301 { return 3 }
+    if GONE.load(order: .relaxed) != 22 { return 4 }
+    GONE.store(0, order: .relaxed)
+    if deeper() != 4320 + 4000 { return 5 }
+    if GONE.load(order: .relaxed) != 4021 { return 6 }
+    GONE.store(0, order: .relaxed)
+    if back() != 25 + 20 { return 7 }
+    if GONE.load(order: .relaxed) != 26 { return 8 }
+    GONE.store(0, order: .relaxed)
+    if nested() != 300 + 21 + 21 { return 9 }
+    if GONE.load(order: .relaxed) != 22 { return 10 }
+    if linearBeside() != 41 { return 11 }
+    0
+}

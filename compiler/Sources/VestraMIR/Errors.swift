@@ -41,11 +41,11 @@ extension FunctionBuilder {
         let tag = scratch(types.intType, span)
         emit(.assign(.local(tag), .discriminant(.local(source))), span)
         let after = newBlock(span), impossible = newBlock(span)
-        var targets: [(UInt64, BlockID)] = []
+        var targets: [(Tag, BlockID)] = []
         let entry = current
         for (index, member) in had.enumerated() where wanted.contains(member) {
             let block = newBlock(span)
-            targets.append((UInt64(index), block))
+            targets.append((Tag(UInt64(index)), block))
             current = block
             // The set ends and what it held is taken.
             if properties.needsDrop(from) || properties.isLinear(from) { emit(.dissolve(.local(source)), span) }
@@ -144,7 +144,7 @@ extension FunctionBuilder {
             succeed(into: destination, &self)
         case .propagate:
             let bad = newBlock(span), good = newBlock(span)
-            terminate(.switchInt(.copy(.local(tag)), [(1 as UInt64, bad)], otherwise: good))
+            terminate(.switchInt(.copy(.local(tag)), [(1 as Tag, bad)], otherwise: good))
             current = bad
             if parts.error == types.neverType {
                 terminate(.unreachable)
@@ -160,7 +160,7 @@ extension FunctionBuilder {
             let wanted = self.type(of: expr)
             let target = destination ?? .local(temporary(wanted, span))
             let bad = newBlock(span), good = newBlock(span), after = newBlock(span)
-            terminate(.switchInt(.copy(.local(tag)), [(1 as UInt64, bad)], otherwise: good))
+            terminate(.switchInt(.copy(.local(tag)), [(1 as Tag, bad)], otherwise: good))
             current = good
             if properties.needsDrop(whole) || properties.isLinear(whole) { emit(.dissolve(.local(result)), span) }
             let value: Operand

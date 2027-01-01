@@ -133,6 +133,11 @@ struct DecisionAuditTests {
         errors + "func f() -> Int { do { try fe() } catch { 0 } catch .a { 1 } }",
         errors + "func f() -> Int { do { 1 } catch { 0 } }",
         "func f() -> StrConst { \"\\xff\" }",
+        // §7.4: what a closure that runs once borrows is still borrowed, and
+        // what it moves out of is gone.
+        "unique struct U { var n: Int; deinit {} }\nstruct P { var a: U; var b: U }\nfunc take(_ u: sink U) {}\nfunc run(_ f: sink nonescaping linear () -> Unit) { f() }\nfunc g() { var p = P(a: U(n: 1), b: U(n: 2))\n run({\n take(p.a)\n _ = p.b.n\n })\n _ = p.a.n }",
+        "unique struct U { var n: Int; deinit {} }\nstruct P { var a: U; var b: U }\nfunc take(_ u: sink U) {}\nfunc run(_ f: sink nonescaping linear () -> Unit, _ u: inout U) { f() }\nfunc g() { var p = P(a: U(n: 1), b: U(n: 2))\n run({\n take(p.a)\n _ = p.b.n\n }, &p.b) }",
+        "linear struct T { var n: Int }\nstruct P { var a: T; var b: T }\nfunc take(_ t: sink T) { let T(n: _) = t }\nfunc run(_ f: sink nonescaping linear () -> Unit) { f() }\nfunc g() { var p = P(a: T(n: 1), b: T(n: 2))\n run({\n take(p.a)\n _ = p.b.n\n }) }",
         "enum E: Int128 { case a = 170141183460469231731687303715884105727, b = 170141183460469231731687303715884105727 + 1 }",
         "enum E: UInt128 { case a = 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff, b = 0x1_0000_0000_0000_0000_0000_0000_0000_0000 }",
     ])

@@ -1,0 +1,21 @@
+// expect-exit: 0
+// An `Atomic` of an optional pointer is one word (§12.2).
+module atomicoptional
+
+static VALUE: Int = 7
+static OTHER: Int = 9
+
+func main() -> Int32 {
+    let slot: Atomic[Ptr[Int]?] = Atomic(nil)
+    if slot.load(order: .seqCst) != nil { return 1 }
+    let first = addr(VALUE)
+    slot.store(first, order: .release)
+    if slot.load(order: .acquire) != first { return 2 }
+    let old = slot.exchange(addr(OTHER), order: .acqRel)
+    if old != first { return 3 }
+    let (swapped, seen) = slot.compareExchange(expected: first, desired: nil, success: .seqCst, failure: .relaxed)
+    if swapped || seen != addr(OTHER) { return 4 }
+    let (now, _) = slot.compareExchange(expected: addr(OTHER), desired: nil, success: .seqCst, failure: .relaxed)
+    if !now || slot.load(order: .relaxed) != nil { return 5 }
+    0
+}

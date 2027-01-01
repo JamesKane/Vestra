@@ -1,0 +1,14 @@
+// A string literal where a `Str?` is expected is a `Str`, then wrapped (§4.1).
+module stroptional
+
+struct P { var s: Str?; var t: Str?? }
+func take(_ s: Str?) -> Int { if let v = s { v.bytes().count } else { 0 } }
+func main() -> Int32 {
+    let p = P(s: "ab", t: "abc")
+    let list: [2]Str? = ["x", nil]
+    var n = take("four") + take(p.s) + (if let inner = p.t { take(inner) } else { 0 })
+    n += take(list[0]) + take(list[1])
+    let c: StrConst? = "const"
+    if c == nil { return 2 }
+    if n == 10 { 0 } else { 1 }
+}

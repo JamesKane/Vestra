@@ -1,0 +1,20 @@
+// A `try` that leaves a loop before a temporary is written: the drop of it
+// that the exit has is of nothing (§5.5).
+module tryloop
+
+enum Bad { case no }
+unique struct S {
+    var n: Int
+    deinit {}
+}
+func make(_ i: Int) throws(Bad) -> S {
+    if i == 2 { throw Bad.no }
+    S(n: i)
+}
+func take(_ s: sink S) {}
+func run() throws(Bad) {
+    for i in 0..<4 {
+        take(try make(i))
+    }
+}
+func main() -> Int32 { if (try? run()) == nil { 0 } else { 1 } }

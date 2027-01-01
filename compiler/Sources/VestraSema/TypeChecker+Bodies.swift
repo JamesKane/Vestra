@@ -954,6 +954,7 @@ extension TypeChecker {
             // §11: on vectors, `+ - * /` of floats and `/ % & | ^` of integers.
             var lane: TypeID? = nil
             if op != .assign, case .array(let element, _) = types[targetTy] { lane = element }
+            if lane != nil { requireNoLanes(at: node.span) }
             let laneAllowed = lane.map { element in
                 types.isFloat(element) ? [.addAssign, .subAssign, .mulAssign, .divAssign].contains(op)
                     : types.isInteger(element) && [.divAssign, .remAssign, .bitAndAssign, .bitOrAssign, .bitXorAssign, .wrapAddAssign, .wrapSubAssign, .wrapMulAssign].contains(op)

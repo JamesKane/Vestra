@@ -1,0 +1,88 @@
+// expect-exit: 0
+// Floats at compile time are what the program computes (§10), to the bit, but
+// for a `NaN` that arithmetic makes: its bits are fixed here and not at run time.
+module comptimefloats
+
+comptime func bits(_ x: Float64) -> UInt64 { if x != x { 1 } else { x as UInt64 } }
+comptime func bits32(_ x: Float32) -> UInt32 { if x != x { 1 } else { x as UInt32 } }
+
+comptime func made(_ zero: Float64) -> [2]UInt64 {
+    let n = zero / zero
+    [n as UInt64, n.to[Float32]().to[Float64]() as UInt64]
+}
+
+comptime func arithmetic(_ zero: Float64) -> [8]UInt64 {
+    let x = 6.5
+    let y: Float32 = 2.5
+    let n = zero / zero
+    [bits(x % 4.0), bits(x.mulAdd(2.0, 1.0)), bits(n), bits(n + 1.0),
+     bits(x * n), bits(y.to[Float64]()), bits(x / zero), bits(-n)]
+}
+
+comptime func narrow(_ zero: Float64) -> [4]UInt32 {
+    let x = 0.1
+    let n = zero / zero
+    let y: Float32 = 2.5
+    [bits32(x.to[Float32]()), bits32(n.to[Float32]()), bits32(y.mulAdd(y, y)), bits32(y % 2.0)]
+}
+
+// Rounded once, to the nearest and then to even.
+comptime func fromIntegers(_ zero: Int) -> [4]UInt64 {
+    let odd: UInt64 = 0x20_0000_0000_0001 + zero.to[UInt64]()
+    let big: UInt128 = UInt128.max - zero.to[UInt128]()
+    let one: UInt128 = 1
+    let sticky: UInt128 = (one << 100) + (one << 47) + one
+    let least: Int128 = Int128.min + zero.to[Int128]()
+    [odd.to[Float64]() as UInt64, big.to[Float64]() as UInt64,
+     sticky.to[Float64]() as UInt64, least.to[Float64]() as UInt64]
+}
+
+comptime func toIntegers(_ zero: Float64) -> [6]Int {
+    let n = zero / zero
+    let x = -2.75 + zero
+    [x.to[Int](), n.toSaturating[Int](), (1.0e300 + zero).toSaturating[Int8]().to[Int](),
+     (-1.0e300 + zero).toSaturating[UInt8]().to[Int](),
+     if x.toChecked[UInt]() == nil { 1 } else { 0 },
+     (-0.5 + zero).to[UInt]().to[Int]()]
+}
+
+comptime func lanes(_ zero: Float64) -> [4]UInt64 {
+    let v: [4]Float64 = [1.0, -0.0, zero, 4.0]
+    let w = v + v * v
+    let tiny: [3]Float64 = [1.0e16, 1.0, 1.0]
+    let signs: [2]Float64 = [zero, -zero]
+    [w.sum() as UInt64, tiny.sum() as UInt64, signs.min() as UInt64, signs.max() as UInt64]
+}
+
+comptime func choices(_ zero: Float64) -> Int {
+    let v: [4]Float64 = [1.0, 2.0, 3.0, 4.0]
+    let mask = v.laneLt(v.shuffle[[3, 2, 1, 0]]())
+    let picked = select(mask, v, v + v)
+    let matched = match zero - zero {
+    case -1.5: 1
+    case 0.0: 2
+    case _: 3
+    }
+    picked.sum().to[Int]() * 10 + matched
+}
+
+const MADE: [2]UInt64 = made(0.0)
+const ARITHMETIC: [8]UInt64 = arithmetic(0.0)
+const NARROW: [4]UInt32 = narrow(0.0)
+const FROM: [4]UInt64 = fromIntegers(0)
+const TO: [6]Int = toIntegers(0.0)
+const LANES: [4]UInt64 = lanes(0.0)
+const CHOICES = choices(0.0)
+
+func main() -> Int32 {
+    if ARITHMETIC != arithmetic(0.0) { return 1 }
+    if NARROW != narrow(0.0) { return 2 }
+    if FROM != fromIntegers(0) { return 3 }
+    if TO != toIntegers(0.0) { return 4 }
+    if LANES != lanes(0.0) { return 5 }
+    if CHOICES != choices(0.0) { return 6 }
+    if CHOICES != 172 { return 7 }
+    if FROM[0] != 0x4340_0000_0000_0000 { return 8 }
+    if MADE[0] != 0x7ff8_0000_0000_0000 || MADE[1] != 0x7ff8_0000_0000_0000 { return 9 }
+    0
+}

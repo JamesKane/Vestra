@@ -1,0 +1,33 @@
+// expect-exit: 0
+// A `const` of an optional type holds its value at run time (§4.3, §9).
+module constoptional
+
+const ONE: Int = 4
+const LITERAL: Int? = 4
+const NAMED: Int? = ONE
+const SMALL: UInt8? = 200
+const NONE: Int? = nil
+const DEEP: Int?? = 5
+const EMPTY: Int?? = nil
+const PAIR: [2]Int? = [7, nil]
+static KEPT: Int? = NAMED
+
+struct S { let a: Int? }
+const HELD: S = S(a: 9)
+
+func main() -> Int32 {
+    if LITERAL != 4 { return 1 }
+    if NAMED != 4 { return 2 }
+    if SMALL != 200 { return 3 }
+    if NONE != nil { return 4 }
+    if DEEP == nil { return 5 }
+    if let inner = DEEP { if inner != 5 { return 6 } }
+    if EMPTY != nil { return 7 }
+    if PAIR[0] != 7 || PAIR[1] != nil { return 8 }
+    if KEPT != 4 { return 9 }
+    if HELD.a != 9 { return 10 }
+    let copied: Int? = LITERAL
+    if copied != 4 { return 11 }
+    comptime { assert(LITERAL == 4, "at compile time") }
+    0
+}

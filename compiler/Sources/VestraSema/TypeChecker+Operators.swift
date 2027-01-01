@@ -81,6 +81,9 @@ extension TypeChecker {
                     let adopted = if case .optional = types[r] { checkExpr(lhs, expected: r) } else { adoptLiteral(lhs, l, from: r) }
                     checkAssignable(from: adopted, to: r, at: currentAST.arena[lhs].span)
                 }
+            } else if case .stringLiteral = currentAST.arena[lhs].kind, r == types.strType {
+                // A literal on the left is text of the same kind as the right.
+                _ = checkExpr(lhs, expected: r)
             } else {
                 checkAssignable(from: r, to: l, at: currentAST.arena[rhs].span)
             }
@@ -142,6 +145,7 @@ extension TypeChecker {
             let r = checkExpr(rhs, expected: rExp)
             let result = adoptLiteral(lhs, l, from: r)
             // `[N]T` is lane-wise (§11).
+            if laneType(result) != result { requireNoLanes(at: span) }
             if result != types.errorType && !types.isInteger(laneType(result)) {
                 diagnostics.error(.typeMismatch, "operator `\(op.rawValue)` requires integer operands, found `\(types.format(result, symbols: symbols))`", at: span)
             } else if l != types.intLiteralType {
@@ -158,6 +162,7 @@ extension TypeChecker {
             // Integer lanes wrap: only `/` and `%` of these apply to them (§11).
             let lanes = laneType(result)
             let isLaneWise = lanes != result && (types.isFloat(lanes) ? op != .rem : (op == .div || op == .rem))
+            if isLaneWise { requireNoLanes(at: span) }
             if result != types.errorType && !(lanes == result ? types.isNumeric(result) : isLaneWise) {
                 diagnostics.error(.typeMismatch, "arithmetic operator `\(op.rawValue)` requires numeric operands, found `\(types.format(result, symbols: symbols))`", at: span)
             } else if l != types.intLiteralType && l != types.floatLiteralType {
@@ -269,6 +274,9 @@ extension TypeChecker {
         if holdsOpenSome(dst), fills(src, dst) { return true }
         // `dyn P` / `some P` existential & opaque coercion (§7.3)
         if case .dynBound(let bounds) = types[dst] {
+            // The table of a `dyn B` is not that of a `dyn A`, whatever `B`
+            // refines: its methods would be taken for others.
+            if case .dynBound = types[src] { return false }
             // Branded values cannot be erased into `dyn P` (§7.4).
             if !activeSkolems.isEmpty && typeContainsAnySymbol(src, in: activeSkolems) {
                 return false
@@ -505,6 +513,12 @@ extension TypeChecker {
             var hint = unmarked ? "; a call that can throw must be marked with `try`, `try?`, or `try!`" : ""
             if case .someBound(_, let have?) = types[src], case .someBound(_, let wanted?) = types[dst], have != wanted {
                 hint = have.parameter != nil || wanted.parameter != nil ? "; each `some` parameter is its own type (§7.3)" : "; the first is `\(symbols.name(of: have.function))`'s result and the second `\(symbols.name(of: wanted.function))`'s, and each is its own type (§7.3)"
+            }
+            var given = src, wanted = dst
+            while case .optional(let inner) = types[given] { given = inner }
+            while case .optional(let inner) = types[wanted] { wanted = inner }
+            if case .dynBound = types[given], case .dynBound = types[wanted], given != wanted {
+                hint = "; a `dyn` view is not yet made from another one"
             }
             // `nil`, or a branch that is, with nothing to say what it is empty of.
             var isUntypedNil = false

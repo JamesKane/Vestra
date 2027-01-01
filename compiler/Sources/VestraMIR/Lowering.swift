@@ -124,6 +124,8 @@ public final class MIRLowering {
 
     /// Where lowering gave up on instances without end.
     private var endless: SourceSpan?
+    /// How many types one type of an instance may be written with.
+    private static let largestInstance = 100_000
     private static let endlessMessage = "this needs instances at larger and larger arguments, without end (§7.2)"
 
     /// The instance whose body is being lowered, and which body asked for each.
@@ -136,7 +138,7 @@ public final class MIRLowering {
     /// §7.2: instances at ever larger arguments never end. What the checker does
     /// not see that way, a table, a closure or a `deinit` may. Where `key` is one
     /// such, the instance to stand for it while lowering stops.
-    private func runaway(_ key: InstanceKey) -> InstanceID? {
+    private func runaway(_ key: InstanceKey, at span: SourceSpan) -> InstanceID? {
         let symbol: SymbolID
         let found: [SymbolID: TypeArg]
         switch key {
@@ -173,6 +175,11 @@ public final class MIRLowering {
         // Without a chain, however large or however many, the instances end: a
         // large type handed on unchanged is not growth.
         let growing = tooLarge && (chain >= 8 || growth >= 3 || size >= 1_000_000)
+        // A type of this size is written by sharing its parts, and no name can be
+        // given to it. Where no function has come round yet, as in a long ring of
+        // them through tables, there is nothing to stand in: lowering stops after
+        // the body in hand.
+        if size >= Self.largestInstance && nearest == nil { endless = span }
         guard chain >= 64 || growing || chain >= 8 && instanceCounts[symbol, default: 0] > 4096 else { return nil }
         // The same function, so of the same shape, stands in while lowering stops.
         return nearest
@@ -388,7 +395,7 @@ public final class MIRLowering {
     func instance(_ key: InstanceKey, span: SourceSpan) -> InstanceID {
         if let known = instances[key] { return known }
         // Before anything walks or names the types of an instance without end.
-        if let enough = runaway(key) { endless = span; return enough }
+        if let enough = runaway(key, at: span) { endless = span; return enough }
         let id = out.functions.count
         if let current { parents[id] = current }
         if case .closure = key { closures.insert(id) }
@@ -803,9 +810,9 @@ public final class MIRLowering {
         } else if let cases = properties.cases(of: type) {
             if cases.contains(where: { $0.contains { properties.needsDrop($0) } }) {
                 let tag = f.locals.count
-                f.locals.append(MIRLocal(type: .value(program.types.intType), kind: .temporary, span: span))
+                f.locals.append(MIRLocal(type: .value(properties.tagWord(of: type)), kind: .temporary, span: span))
                 f.blocks[0].statements.append((.assign(.local(tag), .discriminant(value)), span))
-                var targets: [(UInt64, BlockID)] = []
+                var targets: [(Tag, BlockID)] = []
                 let end = 1
                 f.blocks.append(MIRBlock(span: span))
                 f.blocks[end].terminator = .returnNormally

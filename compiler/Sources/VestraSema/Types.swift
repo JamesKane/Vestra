@@ -78,10 +78,19 @@ public enum PrimitiveKind: String, Hashable, Sendable, CaseIterable {
     }
 }
 
+/// The number in an enum's tag, in two's complement (§9.6).
+public struct Tag: Hashable, Sendable, ExpressibleByIntegerLiteral {
+    public let low: UInt64, high: UInt64
+    public init(_ low: UInt64, high: UInt64 = 0) { (self.low, self.high) = (low, high) }
+    public init(integerLiteral value: UInt64) { self.init(value) }
+}
+
 /// Compile-time constant value used in const-generic arguments and array lengths.
 public indirect enum ConstArgValue: Hashable, Sendable, CustomStringConvertible {
     case int(Int64)
     case uint(UInt64)
+    /// The raw value of a 128-bit enum, in two's complement (§6.2).
+    case wide(high: UInt64, low: UInt64)
     case bool(Bool)
     case param(SymbolID)
     case list([ConstArgValue])
@@ -159,6 +168,7 @@ public indirect enum ConstArgValue: Hashable, Sendable, CustomStringConvertible 
     public var description: String {
         switch self {
         case .int(let v): return "\(v)"
+        case .wide(let high, let low): return high == 0 ? "\(low)" : "0x" + String(high, radix: 16) + String(repeating: "0", count: 16 - String(low, radix: 16).count) + String(low, radix: 16)
         case .uint(let v): return "\(v)"
         case .bool(let b): return b ? "true" : "false"
         case .param(let sym): return "const#\(sym.rawValue)"

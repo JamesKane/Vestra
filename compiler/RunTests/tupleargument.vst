@@ -1,0 +1,21 @@
+// expect-exit: 0
+// A tuple written as a type argument (§7.2).
+module tupleargument
+
+func id[T](_ x: sink T) -> T { x }
+struct B[T] { let t: T? }
+func size[T]() -> Int { Type.of(T).size }
+comptime func kind[T]() -> Bool { Type.of(T).kind == .tuple }
+
+const TUPLE = kind[(Int, Int)]()
+
+func main() -> Int32 {
+    let a = id[(Int, Bool)]((1, true))
+    let (x, flag) = a
+    if x != 1 || !flag { return 1 }
+    let b = B[(Int, Int)](t: (1, 2))
+    if b.t == nil { return 2 }
+    if size[(Int, Int)]() != 16 { return 3 }
+    if !TUPLE { return 4 }
+    0
+}

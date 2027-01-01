@@ -77,6 +77,8 @@ public struct MIRPlace: Hashable, Sendable {
 public enum Constant: Hashable, Sendable {
     /// The low bits of the value, in two's complement.
     case int(UInt64, TypeID)
+    /// One of a 128-bit type that 64 bits do not carry.
+    case wide(Tag, TypeID)
     case float(Double, TypeID)
     case bool(Bool)
     case unit
@@ -217,7 +219,7 @@ public enum Statement: Sendable {
 public enum Terminator: Sendable {
     case goto(BlockID)
     case branch(Operand, then: BlockID, else: BlockID)
-    case switchInt(Operand, [(UInt64, BlockID)], otherwise: BlockID)
+    case switchInt(Operand, [(Tag, BlockID)], otherwise: BlockID)
     /// A trap of §9.1: panic unless the operand is `expected`.
     case check(Operand, expected: Bool, TrapKind, then: BlockID)
     case panic
@@ -340,6 +342,8 @@ public struct MIRStatic: Sendable {
     public var symbolName: String
     public var size: Int
     public var alignment: Int
+    /// What a declared `static` is; `nil` for what the compiler makes.
+    public var type: TypeID? = nil
     /// Empty where nothing is written here: `@noinit`, or defined elsewhere.
     public var bytes: [UInt8] = []
     public var strings: [StringReference] = []

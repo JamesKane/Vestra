@@ -167,10 +167,10 @@ extension MIRLowering {
             if case .nominal(let sym, _) = program.types[type], case .enum = program.symbols[sym] { isSum = true }
             if case .optional = program.types[type] { isSum = true }
             if isSum, let cases = properties.cases(of: type) {
-                let tag = body.local(.value(program.types.intType))
+                let tag = body.local(.value(properties.tagWord(of: type)))
                 body.emit(.assign(.local(tag), .discriminant(source)))
                 let start = body.current
-                var targets: [(UInt64, BlockID)] = []
+                var targets: [(Tag, BlockID)] = []
                 for (index, payloads) in cases.enumerated() {
                     let block = body.block()
                     targets.append((properties.tags(of: type)[index], block))
@@ -286,10 +286,10 @@ extension MIRLowering {
             if case .nominal(let sym, _) = types[type], case .enum(let e) = symbols[sym] { (raw, isSum) = (e.rawType, true) }
             if case .optional = types[type] { isSum = true }
             if isSum, let cases = properties.cases(of: type) {
-                let tag = body.local(.value(word))
+                let tag = body.local(.value(properties.tagWord(of: type)))
                 body.emit(.assign(.local(tag), .discriminant(value)))
                 let start = body.current, done = body.block()
-                var targets: [(UInt64, BlockID)] = []
+                var targets: [(Tag, BlockID)] = []
                 for (index, payloads) in cases.enumerated() {
                     let block = body.block()
                     targets.append((properties.tags(of: type)[index], block))
@@ -297,8 +297,8 @@ extension MIRLowering {
                     // The case first: its raw value, or else its position.
                     let caseType = raw ?? word
                     let first = body.local(.value(caseType))
-                    let written = raw == nil ? UInt64(index) : properties.tags(of: type)[index]
-                    body.emit(.assign(.local(first), .use(.constant(.int(written, caseType)))))
+                    let written = raw == nil ? Tag(UInt64(index)) : properties.tags(of: type)[index]
+                    body.emit(.assign(.local(first), .use(.constant(properties.constant(written, caseType)))))
                     try scalar(.local(first), caseType)
                     for (i, partType) in payloads.enumerated() { try part(value.appending(.payload(case: index, field: i)), partType) }
                     body.end(.goto(done))

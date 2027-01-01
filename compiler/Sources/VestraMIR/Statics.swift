@@ -26,6 +26,7 @@ extension MIRLowering {
             guard asked.minAlign > 1 || isAlignOne(one, in: file) else { throw Unlowered(span: span, what: "this `@repr`") }
             made.alignment = max(made.alignment, asked.minAlign)
         }
+        made.type = s.type
         made.section = attribute("section", decl.attributes, in: file)
         made.visibility = visibility(decl.attributes, in: file)
         made.isWeak = s.isWeak
@@ -180,13 +181,20 @@ extension MIRLowering {
                 for field in layout.fields {
                     guard let found = values[field.name] else { continue }
                     if let bit = field.bitOffset, let width = field.bitWidth {
-                        let raw: UInt64
+                        let raw: (low: UInt64, high: UInt64)
                         switch found {
-                        case .int(let v): raw = v.lo
-                        case .bool(let v): raw = v ? 1 : 0
+                        case .int(let v): raw = (v.lo, v.hi)
+                        case .bool(let v): raw = (v ? 1 : 0, 0)
+                        // A case of a raw-value enum is its value.
+                        case .enum(_, let name, _):
+                            guard case .nominal(let inner, _) = program.types[fields[field.declIndex]],
+                                  case .enum(let e) = program.symbols[inner],
+                                  let index = e.cases.firstIndex(where: { $0.name == name }) else { throw failure }
+                            let tag = properties.tags(of: fields[field.declIndex])[index]
+                            raw = (tag.low, tag.high)
                         default: throw failure
                         }
-                        for i in 0..<width where raw >> i & 1 == 1 {
+                        for i in 0..<width where (i < 64 ? raw.low >> i : raw.high >> (i - 64)) & 1 == 1 {
                             let at = (offset + field.offset) * 8 + bit + i
                             image.bytes[at / 8] |= 1 << (at % 8)
                         }
@@ -197,7 +205,7 @@ extension MIRLowering {
             case .enum(let e):
                 guard case .enum(_, let name, let payloads) = value, let index = e.cases.firstIndex(where: { $0.name == name }),
                       let shape = properties.layout.enumShape(of: type), let cases = properties.cases(of: type) else { throw failure }
-                if shape.tagSize > 0 { image.put(properties.tags(of: type)[index], 0, at: offset, size: shape.tagSize) }
+                if shape.tagSize > 0 { image.put(properties.tags(of: type)[index].low, properties.tags(of: type)[index].high, at: offset, size: shape.tagSize) }
                 let fields = properties.layout.enumCaseFields(enumSym: sym, typeArgs: args, caseIndex: index)
                 for (i, payload) in payloads.enumerated() {
                     try write(payload, cases[index][i], at: offset + shape.payloadOffset + fields[i].offset, into: &image, span)

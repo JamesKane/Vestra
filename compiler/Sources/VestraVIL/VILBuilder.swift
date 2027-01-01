@@ -3034,33 +3034,40 @@ private final class FnLowerCtx {
         // Read before the moved captures become locals, which it no longer sees.
         let named = isOnce ? captureLog(closureFn) : []
         let moved = isOnce ? ownMovedCaptures(closureFn) : []
+        // The parts of a variable that has parts moved, other than those.
+        var lent: [(name: String, projections: [PlaceProjection], mode: BorrowMode)] = []
         if isOnce, var captures = builder.program.lowering.closureCaptures[fileID]?[exprID] {
+            func steps(_ path: [PlaceProjection]) -> [CaptureStep]? {
+                let steps: [CaptureStep] = path.compactMap {
+                    switch $0 {
+                    case .field(let name, let index): return .field(name: name, index: index)
+                    case .constIndex(let index): return .element(index)
+                    case .dynIndex, .deref: return nil
+                    }
+                }
+                return steps.count == path.count ? steps : nil
+            }
             for index in captures.indices {
                 let name = captures[index].name
                 let places = moved.filter { $0.name == name }.map(\.projections)
                 captures[index].isMoved = !places.isEmpty
                 captures[index].movedParts = []
+                captures[index].borrowedParts = []
                 guard !places.isEmpty, !places.contains([]) else { continue }
-                // The rest of the variable is not the closure's, and this
-                // compiler does not yet borrow it into one that moves a part.
-                let other = named.contains { access in
-                    access.name == name && !places.contains { access.projections.starts(with: $0) }
-                }
-                if other {
-                    builder.diagnostics.error(
-                        .unimplemented,
-                        "this compiler does not yet handle a closure that runs once, moves part of `\(name)` and uses more of it: move those parts into locals first (§7.4)",
-                        at: span)
-                }
-                captures[index].movedParts = places.compactMap { path in
-                    let steps: [CaptureStep] = path.compactMap {
-                        switch $0 {
-                        case .field(let name, let index): return .field(name: name, index: index)
-                        case .constIndex(let index): return .element(index)
-                        case .dynIndex, .deref: return nil
-                        }
+                captures[index].movedParts = places.compactMap(steps)
+                for access in named where access.name == name && !places.contains(where: { access.projections.starts(with: $0) }) {
+                    // A value that a part was moved out of, used as one after
+                    // the part is given back, is not yet borrowed around it.
+                    guard !places.contains(where: { $0.starts(with: access.projections) }),
+                          let path = steps(access.projections) else {
+                        builder.diagnostics.error(
+                            .unimplemented,
+                            "this compiler does not yet handle a closure that runs once, moves part of `\(name)` and uses the value that holds it: move the part into a local first (§7.4)",
+                            at: span)
+                        break
                     }
-                    return steps.count == path.count ? steps : nil
+                    captures[index].borrowedParts.append(path)
+                    lent.append(access)
                 }
             }
             builder.program.lowering.closureCaptures[fileID]?[exprID] = captures
@@ -3070,6 +3077,8 @@ private final class FnLowerCtx {
             if moved.contains(where: { $0.name == local.name }), cCtx.captureLocals[local.name] == local.id,
                let outer = lookupLocal(local.name) {
                 closureFn.ownedCaptures[local.id] = (local.name, outer)
+                let paths = moved.filter { $0.name == local.name }.map(\.projections)
+                if !paths.contains([]) { closureFn.ownedParts[local.id] = paths }
             }
         }
 
@@ -3078,7 +3087,7 @@ private final class FnLowerCtx {
         var closureLocal: LocalID? = nil
         if info == nil {
             var captures: [LoanCapture] = []
-            for access in captureLog(closureFn, skipping: Set(moved.map(\.name))) {
+            for access in captureLog(closureFn, skipping: Set(moved.map(\.name))) + lent {
                 guard let outer = lookupLocal(access.name) else { continue }
                 captures.append(LoanCapture(place: Place(root: outer, projections: access.projections), mode: access.mode))
             }

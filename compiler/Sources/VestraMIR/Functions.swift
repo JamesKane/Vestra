@@ -381,12 +381,10 @@ extension FunctionBuilder {
                         captured.append(source)
                     }
                 case .part(let root, let path):
-                    if item.isMoved {
-                        source = try partPlace(root, path, "a capture", span)
-                    } else if let held = capturedParts[root]?.first(where: { $0.path == path }) {
+                    if !item.isMoved, let held = capturedParts[root]?.first(where: { $0.path == path }) {
                         source = bindingPlace(held.binding)
                     } else {
-                        throw Unlowered(span: span, what: "this capture")
+                        source = try partPlace(root, path, "a capture", span)
                     }
                 case .capability(let capability):
                     guard let binding = capabilities[capability] else { throw Unlowered(span: span, what: "this capability") }
@@ -441,6 +439,11 @@ extension FunctionBuilder {
                     let type = properties.type(of: try partPlace(capture.root, path, capture.name, span), in: f)
                     out.items.append(.init(kind: .part(capture.root, path), isMoved: true, type: type))
                     parts.append((path, type, true))
+                }
+                for path in capture.borrowedParts {
+                    let type = properties.type(of: try partPlace(capture.root, path, capture.name, span), in: f)
+                    out.items.append(.init(kind: .part(capture.root, path), isMoved: false, type: pointerType))
+                    parts.append((path, type, false))
                 }
                 lowering.closureParts[key, default: [:]][capture.root] = parts
             } else if once && capture.isMoved {
@@ -759,7 +762,7 @@ extension FunctionBuilder {
         let tag = scratch(types.intType, span)
         emit(.assign(.local(tag), .discriminant(.local(subject))), span)
         let ok = newBlock(span), bad = newBlock(span), after = newBlock(span)
-        terminate(.switchInt(.copy(.local(tag)), [(0 as UInt64, ok)], otherwise: bad))
+        terminate(.switchInt(.copy(.local(tag)), [(0 as Tag, ok)], otherwise: bad))
         func take(_ builder: inout FunctionBuilder, _ index: Int) -> Operand {
             if builder.properties.needsDrop(from) { builder.emit(.dissolve(.local(subject)), span) }
             return builder.consumption(MIRPlace(.local(subject), [.payload(case: index, field: 0)]))
@@ -837,7 +840,7 @@ extension FunctionBuilder {
                 let tag = b.scratch(b.types.intType, span)
                 b.emit(.assign(.local(tag), .discriminant(.local(raw))), span)
                 let okBlock = b.newBlock(span), errBlock = b.newBlock(span), merge = b.newBlock(span)
-                b.terminate(.switchInt(.copy(.local(tag)), [(0 as UInt64, okBlock)], otherwise: errBlock))
+                b.terminate(.switchInt(.copy(.local(tag)), [(0 as Tag, okBlock)], otherwise: errBlock))
                 let innerParts = b.properties.result(header.result)
                 let dissolveRaw = b.properties.needsDrop(header.result) || b.properties.isLinear(header.result)
                 b.current = okBlock
@@ -1117,7 +1120,7 @@ extension FunctionBuilder {
             let tag = scratch(types.intType, span)
             emit(.assign(.local(tag), .discriminant(.local(made))), span)
             let ok = newBlock(span), bad = newBlock(span), after = newBlock(span)
-            terminate(.switchInt(.copy(.local(tag)), [(0 as UInt64, ok)], otherwise: bad))
+            terminate(.switchInt(.copy(.local(tag)), [(0 as Tag, ok)], otherwise: bad))
             current = ok
             if properties.needsDrop(callee.result) || properties.isLinear(callee.result) { emit(.dissolve(.local(made)), span) }
             let value: Operand = had.ok == types.unitType ? .constant(.unit)

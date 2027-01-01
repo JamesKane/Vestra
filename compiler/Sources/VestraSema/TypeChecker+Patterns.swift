@@ -196,6 +196,11 @@ extension TypeChecker {
                             ? "a field of a union cannot be bound `inout`: the fields overlap"
                             : "`\(fInfo.name)` is a `let` field and cannot be bound `inout` (§6.1)", at: fp.span)
                     }
+                    // §6.3: nor is a field that may be misaligned, or anything inside it.
+                    if inInoutPattern && s.isPacked && (isMutable && !isWildcard(fp.pattern) || bindsInout(fp.pattern))
+                        && (bitWidth(of: fInfo) != nil || (rules.layout(of: fInfo.type)?.align ?? .max) > s.packLimit) {
+                        diagnostics.error(.misalignedBorrow, "`\(fInfo.name)` may be misaligned in `\(s.name)`: it can be copied or assigned, not borrowed (§6.3)", at: fp.span)
+                    }
                     bindPattern(fp.pattern, type: rules.substitute(fInfo.type, with: subst), isMutable: isMutable)
                 } else {
                     diagnostics.error(.noMember, "struct `\(s.name)` has no field `\(fp.name)`", at: fp.span)
@@ -257,6 +262,22 @@ extension TypeChecker {
         checkVisibility(of: constant, name: name, at: span)
         checkAssignable(from: c.type, to: type, at: span)
         checkConstantComparison(c.type, at: span)
+    }
+
+    private func isWildcard(_ patID: PatternID) -> Bool {
+        if case .wildcard = currentAST.arena[patID].kind { return true }
+        return false
+    }
+
+    /// Whether the pattern, at any depth, binds `inout`.
+    private func bindsInout(_ patID: PatternID) -> Bool {
+        switch currentAST.arena[patID].kind {
+        case .inoutBinding: return true
+        case .optionalSome(let inner), .typedMember(_, _, let inner): return bindsInout(inner)
+        case .tuple(let elements), .enumCase(_, let elements): return elements.contains(where: bindsInout)
+        case .structPattern(_, let fields, _): return fields.contains { bindsInout($0.pattern) }
+        default: return false
+        }
     }
 
     func isInoutPattern(_ patID: PatternID) -> Bool {

@@ -32,6 +32,13 @@ extension TypeChecker {
         diagnostics.error(.typeMismatch, "a `@nofp` function may not use `\(types.format(type, symbols: symbols))` (§12.3)", at: span)
     }
 
+    /// Lanes are operated on in vector registers.
+    func requireNoLanes(at span: SourceSpan) {
+        guard isInNoFloatFunction, !reportedFloat else { return }
+        reportedFloat = true
+        diagnostics.error(.typeMismatch, "a `@nofp` function may not use lane-wise operations (§12.3)", at: span)
+    }
+
     /// It calls only `@nofp` functions, directly or through a function type or
     /// requirement so marked.
     func requireNoFloatCallee(_ calleeExpr: ExprID, type: TypeID, at span: SourceSpan) {
