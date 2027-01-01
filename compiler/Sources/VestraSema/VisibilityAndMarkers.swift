@@ -579,10 +579,32 @@ public struct SemaRules {
                     found = types.intern(.assocType(base: found, protocolSym: step.protocolSym, name: step.name))
                 }
             }
+            if let signature = need.signature {
+                let substitution = need.positions.compactMapValues { $0 < args.count ? args[$0] : nil }
+                return fits(found, substitute(signature, with: substitution), typeParamBounds: typeParamBounds)
+            }
             if let wanted = need.equals { return found == wanted }
             guard let marker = need.marker else { return true }
             return conforms(found, to: marker, typeParamBounds: typeParamBounds)
         }
+    }
+
+    /// Whether a value of `type` meets the function-type bound `wanted`: it is
+    /// escaping, takes and gives the same, and needs no more (§7.4).
+    private func fits(_ type: TypeID, _ wanted: TypeID, typeParamBounds: [SymbolID: [TypeID]]) -> Bool {
+        if type == types.errorType { return true }
+        var signature = types.closureInfo(type)?.signature ?? type
+        if case .typeParam(let param) = types[type] {
+            signature = typeParamBounds[param]?.first { if case .function = types[$0] { return true }; return false } ?? type
+        } else if !conforms(type, to: symbols.escapableProtoSym, typeParamBounds: typeParamBounds) {
+            return false
+        }
+        guard case .function(_, let np1, let ne1, _, let p1, let row1, let th1, let r1) = types[signature],
+              case .function(_, let np2, _, _, let p2, let row2, let th2, let r2) = types[wanted] else { return false }
+        return !ne1 && (np1 || !np2) && r1 == r2 && p1.count == p2.count
+            && zip(p1, p2).allSatisfy { $0.mode == $1.mode && $0.type == $1.type }
+            && row1.allSatisfy { need in row2.contains { $0.cap == need.cap && ($0.isInout || !need.isInout) } }
+            && Set(types.errorMembers(th1)).isSubset(of: types.errorMembers(th2))
     }
 
     private func hasExplicitConformance(target: ConformanceTarget, protoSym: SymbolID) -> Bool {

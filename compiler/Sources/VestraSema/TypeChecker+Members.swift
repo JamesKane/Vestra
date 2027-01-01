@@ -809,6 +809,13 @@ extension TypeChecker {
         for (param, bounds) in f.extensionBounds {
             guard case .type(let argument) = subst[param] else { continue }
             for bound in bounds {
+                if case .function = types[bound] {
+                    let wanted = rules.substitute(bound, with: subst)
+                    if isNonescapingFunction(argument) || !isAssignable(from: argument, to: wanted) {
+                        diagnostics.error(.noMember, "`\(name)` needs `\(types.format(argument, symbols: symbols))` to meet the bound `\(types.format(wanted, symbols: symbols))`, which implies `Escapable` (§7.4)", at: span)
+                    }
+                    continue
+                }
                 checkPins(of: argument, against: bound, at: span)
                 guard case .nominal(let proto, _) = types[bound],
                       !rules.conforms(argument, to: proto, typeParamBounds: typeParamBounds) else { continue }

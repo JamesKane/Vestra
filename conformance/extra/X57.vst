@@ -24,4 +24,29 @@ func own() -> Int {
     f() + n
 }
 
+// The bound of an extension's parameter is met the same way.
+protocol Get { func get() -> Int }
+struct S[F] { var f: F }
+extension[F: () -> Int] S[F] { func call() -> Int { (self.f)() } }
+extension[F: () -> Int] S[F]: Get { func get() -> Int { (self.f)() } }
+func use[T: Get](_ t: T) -> Int { t.get() }
+
+func member(_ h: sink nonescaping () -> Int) -> Int {
+    let s = S(f: h)
+    s.call() // @bad
+}
+
+func conforming(_ h: sink nonescaping () -> Int) -> Int {
+    use(S(f: h)) // @bad
+}
+
+func other() -> Int {
+    use(S(f: 1)) // @bad
+}
+
+func fitting() -> Int {
+    let s = S(f: { 1 })
+    s.call() + use(S(f: { 2 })) // @ok
+}
+
 public func caseBody() {}

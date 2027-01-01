@@ -453,7 +453,7 @@ extension TypeChecker {
     }
 
     /// A function-type bound implies `Escapable`, which a `nonescaping` value is not (§7.4).
-    private func isNonescapingFunction(_ type: TypeID) -> Bool {
+    func isNonescapingFunction(_ type: TypeID) -> Bool {
         if case .function(_, _, true, _, _, _, _, _) = types[type] { return true }
         return false
     }

@@ -129,6 +129,7 @@ public final class MIRLowering {
     /// The instance whose body is being lowered, and which body asked for each.
     private var current: InstanceID?
     private var parents: [InstanceID: InstanceID] = [:]
+    private var closures: Set<InstanceID> = []
     private var instanceCounts: [SymbolID: Int] = [:]
     private var extents: [TypeID: (depth: Int, size: Int)] = [:]
 
@@ -158,8 +159,10 @@ public final class MIRLowering {
             let extent = extent(of: type)
             return extent.depth > 64 || extent.size > 10_000
         }
-        guard chain >= 64 || tooLarge || instanceCounts[symbol, default: 0] > 4096 else { return nil }
-        return nearest ?? current
+        // Without a chain, however large or however many, the instances end.
+        guard chain >= 64 || chain >= 8 && (tooLarge || instanceCounts[symbol, default: 0] > 4096) else { return nil }
+        // The same function, so of the same shape, stands in while lowering stops.
+        return nearest
     }
 
     /// How deep a type nests and how many types it is written with, each counted
@@ -211,11 +214,17 @@ public final class MIRLowering {
     /// §12.7: what a function holds across a suspension may be abstract, and a
     /// table or a bound reaches it without a call that names its arguments.
     private func checkThreadbound(into found: DiagnosticEngine) {
+        // An instance whose rows leave it nothing to suspend with holds nothing
+        // across, unless a closure it makes does: the checker counts that too.
+        var suspending: Set<InstanceID> = []
+        for (id, function) in out.functions.enumerated() where function.suspendLocal != nil {
+            var step = id
+            while suspending.insert(step).inserted, closures.contains(step), let parent = parents[step] { step = parent }
+        }
         for (id, origin) in origins.sorted(by: { $0.key < $1.key }) {
             guard case .function(let symbol) = origin, let substitution = arguments[id], !substitution.isEmpty,
                   let held = program.threadboundObligations[symbol],
-                  // An instance whose rows leave it nothing to suspend with holds nothing across.
-                  out.functions[id].suspendLocal != nil else { continue }
+                  suspending.contains(id) else { continue }
             for abstract in held.sorted(by: { $0.rawValue < $1.rawValue }) {
                 let type = program.rules.substitute(abstract, with: substitution)
                 guard program.rules.isThreadbound(type) else { continue }
@@ -292,6 +301,7 @@ public final class MIRLowering {
                 return out
             }
         }
+        if let endless { diagnostics.error(.typeMismatch, Self.endlessMessage, at: endless) }
         // What the checker found a budget for, in every instance of it.
         for obligation in program.budgetObligations {
             for (id, origin) in origins.sorted(by: { $0.key < $1.key }) {
@@ -359,6 +369,7 @@ public final class MIRLowering {
         if let enough = runaway(key) { endless = span; return enough }
         let id = out.functions.count
         if let current { parents[id] = current }
+        if case .closure = key { closures.insert(id) }
         instances[key] = id
         switch key {
         case .function(let symbol, let found):

@@ -164,6 +164,8 @@ public struct AssertedNeed: Sendable {
     /// The members of the argument the need is about, and the type one must be.
     public var steps: [(protocolSym: SymbolID, name: String)] = []
     public var equals: TypeID? = nil
+    /// The function type a function-type bound asks the argument to fit (§7.4).
+    public var signature: TypeID? = nil
     /// A `const` predicate, and the argument each parameter it may name stands for.
     public var predicate: ExprID? = nil
     public var file: FileID? = nil

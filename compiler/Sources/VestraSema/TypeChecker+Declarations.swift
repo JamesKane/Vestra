@@ -1002,6 +1002,9 @@ extension TypeChecker {
         for (param, list) in bounds {
             guard let position = at[param] else { continue }
             for bound in list {
+                if case .function = types[bound] {
+                    needs.append(AssertedNeed(argument: position, marker: nil, signature: bound, positions: at))
+                }
                 guard case .nominal(let sym, let pins) = types[bound] else { continue }
                 needs.append(AssertedNeed(argument: position, marker: sym))
                 for case .pin(let name, .type(let wanted)) in pins {

@@ -1,0 +1,34 @@
+// X59: a thread-bound value held in a fiber a function starts is refused though
+// the function itself suspends with nothing
+module probe.threadboundfiber
+
+@threadbound struct G { var n: Int }
+protocol P { type Item: Discardable & Escapable
+  static func mk() -> Item }
+struct M { var x: Int }
+extension M: P { type Item = G
+  static func mk() -> G { G(n: 9) } }
+@noinit @repr(align(16)) static MEMORY: [20000]UInt64
+func stack() -> MutPtr[UInt8] {
+    // Safety: room below.
+    with RawMemory { addr(MEMORY[512]).cast[UInt8]() }
+}
+protocol Q { func run() }
+struct W[T] { var t: T }
+extension[T: P & Sendable & Escapable & Discardable] W[T]: Q { func run() {
+    // Safety: the stack is larger than the body needs.
+    with RawMemory {
+        var next: Fiber? = Fiber.start(stack(), { =>
+            let v = T.mk()
+            Fiber.pause()
+            let w = v
+        })
+        while let fiber = sink next.take() { next = fiber.resume() }
+    }
+} }
+func drive[R: Q](_ r: R) { r.run() }
+func go() {
+    drive(W(t: M(x: 1))) // @bad
+}
+
+public func caseBody() {}
