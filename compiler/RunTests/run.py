@@ -103,6 +103,12 @@ def freestanding(
         capture_output=True, text=True)
     if built.returncode != 0:
         return [f"does not build without a system\n{built.stderr}{built.stdout}"]
+    # The object supplies the runtime symbols itself, weakly (§13).
+    defined = subprocess.run(
+        [LLVM / "llvm-nm", "--defined-only", "-j", made], capture_output=True, text=True, check=True).stdout.split()
+    missing = {one for one in RUNTIME if one not in defined}
+    if missing:
+        return [f"{arch}: `--emit-object` leaves out {missing}"]
     listed = subprocess.run([LLVM / "llvm-nm", "-u", "-j", made], capture_output=True, text=True, check=True)
     declared = set(re.findall(r'@extern\("C"\)\s+func\s+(\w+)', text))
     allowed = subprocess.run(
@@ -645,6 +651,67 @@ def clibrary(vestrac: str, scratch: str) -> list:
     return [] if ran.returncode == 0 else [f"status {ran.returncode}\n{ran.stderr}"]
 
 
+def clibraries(vestrac: str, here: pathlib.Path, scratch: str) -> list:
+    """A `c-library` built from Vestra, called from C and from Vestra (SPEC §13)."""
+    root = pathlib.Path(scratch, "vmath")
+    mac = HOST_OS == "macos"
+    file = "libvmath.dylib" if mac else "libvmath.so"
+    for package, source, image in [
+            ("lib", "vmath.vst", 'name = "vmath"\nkind = "c-library"\npanic = "abort"\n'),
+            ("app", "app.vst", 'name = "app"\nkind = "program"\nmain = "app.main"\npanic = "abort"\n'
+             'c-libraries = ["vmath"]\n')]:
+        (root / package).mkdir(parents=True)
+        shutil.copy(here / "clib" / source, root / package / source)
+        module = source.removesuffix(".vst")
+        (root / package / "Vestra.toml").write_text(
+            f'[package]\nname = "{module}"\n\n[modules]\n"{module}" = ["{source}"]\n\n'
+            '[dependencies]\nstd = { toolchain = true }\n\n[[image]]\n' + image)
+    env = dict(os.environ, LIBRARY_PATH=str(root), DYLD_LIBRARY_PATH=str(root), LD_LIBRARY_PATH=str(root))
+
+    def run(*command):
+        return subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=120)
+
+    problems = []
+    for flags in [[], ["--release"]]:
+        build = "release" if flags else "debug"
+        made = run(vestrac, "build", "--package", "lib", *flags)
+        if made.returncode != 0:
+            return [f"{build}: the library does not build\n{made.stderr}{made.stdout}"]
+        listed = run(*(["nm", "-gU", file] if mac else ["nm", "-D", "--defined-only", file])).stdout.split("\n")
+        exported = {line.split()[-1].removeprefix("_" if mac else "") for line in listed if line.strip()}
+        wanted = {"vm_add", "vm_args", "vm_big", "vm_fiber"}
+        if exported != wanted:
+            problems.append(f"{build}: exports {sorted(exported)}, not {sorted(wanted)}")
+        host = run("cc", str(here / "clib" / "host.c"), "-L.", "-lvmath", "-lpthread", "-o", "host")
+        if host.returncode != 0:
+            return [f"{build}: the C program does not link\n{host.stderr}"]
+        ran = run("./host")
+        if ran.returncode != 0 or ran.stdout.strip() != "add=5 args=0 bad=0":
+            problems.append(f"{build}: from C, status {ran.returncode}\n{ran.stdout}{ran.stderr}")
+        panicked = run("./host", "overflow")
+        if panicked.returncode == 0 or "panic at" not in panicked.stderr or "returned" in panicked.stdout:
+            problems.append(f"{build}: a panic came back to C, status {panicked.returncode}\n{panicked.stderr}")
+
+    made = run(vestrac, "build", "--package", "app", "-o", "app.bin")
+    if made.returncode != 0:
+        return problems + [f"the program that uses it does not build\n{made.stderr}{made.stdout}"]
+    ran = run("./app.bin")
+    if ran.returncode != 0:
+        problems.append(f"from Vestra, status {ran.returncode}\n{ran.stderr}")
+    # Without the symbol, and then without the library, it does not start.
+    good = root / "good"
+    (root / file).rename(good)
+    (root / "other.c").write_text("int vm_other(void) { return 0; }\n")
+    run("cc", "-shared", "-fPIC", *(["-install_name", f"@rpath/{file}"] if mac else [f"-Wl,-soname,{file}"]),
+        "other.c", "-o", file)
+    for what in ["the symbol", "the library"]:
+        ran = run("./app.bin")
+        if ran.returncode == 0:
+            problems.append(f"it starts without {what}")
+        (root / file).unlink(missing_ok=True)
+    return problems
+
+
 def effects(vestrac: str, here: pathlib.Path, scratch: str, driver: pathlib.Path, arch="aarch64") -> list:
     """A program of `conformance/effects` with the `main` of `effects/`. A
     debug build has room for its frames; a release build has the budgets as
@@ -935,6 +1002,12 @@ def main() -> int:
             if problems:
                 failed += 1
                 print("clib: " + "\n  ".join(problems))
+        if not wanted or "clibraries" in wanted:
+            total += 1
+            problems = clibraries(vestrac, here, scratch)
+            if problems:
+                failed += 1
+                print("clibraries: " + "\n  ".join(problems))
         if not wanted or "emit" in wanted:
             total += 1
             problems = emitted(vestrac, here / "control.vst", scratch)

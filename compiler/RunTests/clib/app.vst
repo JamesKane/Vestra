@@ -1,0 +1,44 @@
+// A program that uses the library of `vmath.vst`, both as a library it names
+// and by opening it while it runs (SPEC §13).
+module app
+
+@extern("C") func vm_add(_ a: Int32, _ b: Int32) -> Int32
+@extern("C") func dlopen(_ path: Ptr[UInt8], _ mode: Int32) -> Ptr[UInt8]?
+@extern("C") func dlsym(_ library: Ptr[UInt8], _ name: Ptr[UInt8]) -> Ptr[UInt8]?
+/// In no library: a `@weak` `static` may be missing.
+@weak @extern("C") static vm_missing: Int32
+
+// "libvmath.dylib" and a zero byte.
+static FILE_DYLIB: [15]UInt8 = [108, 105, 98, 118, 109, 97, 116, 104, 46, 100, 121, 108, 105, 98, 0]
+// "libvmath.so" and a zero byte.
+static FILE_SO: [12]UInt8 = [108, 105, 98, 118, 109, 97, 116, 104, 46, 115, 111, 0]
+// "vm_add" and a zero byte.
+static NAME: [7]UInt8 = [118, 109, 95, 97, 100, 100, 0]
+
+func opened() -> Bool {
+    // Safety: both names end with a zero byte, and the symbol is a function of
+    // that type.
+    with RawMemory, Extern {
+        let file = if cfg.os == .macos { addr(FILE_DYLIB[0]).cast[UInt8]() } else { addr(FILE_SO[0]).cast[UInt8]() }
+        if let library = dlopen(file, 2) {
+            if let found = dlsym(library, addr(NAME[0]).cast[UInt8]()) {
+                let add = found.asFunction[@extern("C") fn(Int32, Int32) using Extern -> Int32]()
+                add(20, 3) == 23
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    }
+}
+
+func main() -> Int32 {
+    // Safety: the library's function takes two numbers, and the weak static is
+    // only looked for.
+    with RawMemory, Extern {
+        if addr(vm_missing) != nil { return 2 }
+        if vm_add(2, 3) != 5 { return 3 }
+    }
+    if opened() { 0 } else { 4 }
+}

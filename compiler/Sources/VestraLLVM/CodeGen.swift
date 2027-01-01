@@ -611,6 +611,10 @@ public final class CodeGenerator {
         func define(_ name: String, _ result: LLVMTypeRef, _ parameters: [LLVMTypeRef]) -> LLVMValueRef? {
             let existing = LLVMGetNamedFunction(module.module, name)
             if let existing, LLVMCountBasicBlocks(existing) > 0 { return nil }
+            // Nor one that module-level `asm` has.
+            if program.assembly.contains(where: { text in
+                text.split(whereSeparator: \.isNewline).contains { $0.trimmingCharacters(in: .whitespaces).hasPrefix("\(name):") }
+            }) { return nil }
             let function = existing ?? LLVMAddFunction(module.module, name, functionType(result, parameters))!
             attribute(function, functionIndex, "nounwind")
             // Or the loop is turned back into a call of itself.

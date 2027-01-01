@@ -284,6 +284,9 @@ public struct MIRFunction: Sendable {
     /// Block 0 is the entry. A function declared elsewhere has none.
     public var blocks: [MIRBlock] = []
     public var isNoPanic = false
+    /// A `public` function with a C convention that is not hidden, which a
+    /// `c-library` of its package exports (§13).
+    public var isLibraryExport = false
     public var isExported = false
     public var isPanicHandler = false
     /// The C ABI that `convention` `.c` follows.

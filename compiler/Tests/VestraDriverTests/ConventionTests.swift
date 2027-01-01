@@ -37,7 +37,8 @@ struct ConventionTests {
         let asm = try String(contentsOfFile: out.path + ".s", encoding: .utf8)
         let start = try #require(asm.range(of: "\ngiven:"))
         let rest = asm[start.upperBound...]
-        let body = rest[..<(rest.range(of: "-- End function")?.lowerBound ?? rest.endIndex)]
+        // `_start` follows it, and the runtime symbols the object supplies after that.
+        let body = rest[..<(rest.range(of: "\n_start:")?.lowerBound ?? rest.endIndex)]
         #expect(body.contains("rcx"), "\(body)")
         #expect(!body.contains("rdi"), "\(body)")
     }

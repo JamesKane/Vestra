@@ -4,9 +4,11 @@ This roadmap sequences `vestrac` into **8 incremental phases**. A core goal is t
 
 ---
 
-## 3.0 Status and handoff (2026-12-28)
+## 3.0 Status and handoff (2026-12-31)
 
-**All eight phases have reached their exit criteria.** The compiler branch `compiler-effects` was merged into `main` at `7768b53`. The phase descriptions below are the original plan, kept as a record. On a fresh build of that commit, all 246 conformance programs and all 243 run tests pass. That commit includes the fixes from a late review of release optimization, `x86_64` fibers, the runtime helpers, compile-time evaluation and SIMD, which found real bugs. What is built, and how, is in [09-backend.md](09-backend.md) (its §9.12 is the list to trust) and [10-fibers.md](10-fibers.md).
+**All eight phases have reached their exit criteria.** The phase descriptions below are the original plan, kept as a record. At `86fc035`, all 273 conformance programs and all 395 run tests pass on macOS. Linux was last run at `940336a`, on `x86_64`: all conformance programs, once two cases of the suite were corrected, all 230 run tests that apply there, and `swift test`. VestraBSD checks and builds for its three architectures. What is built, and how, is in [09-backend.md](09-backend.md) (its §9.12 is the list to trust) and [10-fibers.md](10-fibers.md).
+
+**Latest milestone:** C libraries (SPEC §13). Vellum ([16](16-vellum-roadmap.md)) does not start until the language is feature complete.
 
 ### What is left in the compiler
 
@@ -15,14 +17,17 @@ This roadmap sequences `vestrac` into **8 incremental phases**. A core goal is t
 | **Stack need in debug builds** | A budget written for release needs a `stack-factor` in debug, as SPEC §12.7 intends. In release, F1 to F8 of `conformance/effects` build and run without one. R5's accepted variant needs exactly the 256 bytes that it declares, so a small change in frames could break it. |
 | **Linux** | `x86_64` and `aarch64` programs link, through `zig cc` against glibc, and were first run on 2026-12-31: the bundle that `compiler/RunTests/linux_bundle.py` builds passed in Debian trixie under Apple's `container`, 346 programs on `aarch64` and 340 on `x86_64`, the latter translated by Rosetta, and the same 340 passed on an `x86_64` machine under Fedora 45. There `vestrac` also built with Swift 6.3.1 and LLVM 23.1.8, unchanged, and passed all 259 conformance programs, all 212 run tests and `swift test`. On `aarch64` Linux (Ubuntu 24.04 under `container`, from `compiler/RunTests/linux.Containerfile`) it passed all 259 conformance programs, all 210 run tests that do not need `zig`, and `swift test`. **Not done:** real `aarch64` hardware, and another C library. |
 | **Other targets** | `x86_64` freestanding has not been booted. `riscv64-linux`, Windows, `arm` and `wasm32` are not built. |
-| **`c-library` images** (§13) | Not built. |
+| **C libraries** (§13) | Built 2026-12-31, for macOS and Linux, and tested on `aarch64` and `x86_64`. **Not met:** a symbol is not looked for only in the libraries that the manifest names, since the C and maths libraries are linked too, and ELF looks through everything loaded. **To decide:** whether a `c-library` exports the `public` functions of its dependencies; now it does not. |
 | **`pie` images and `uefi` targets** (§13.2, [RFD 8](rfd/0008-pie-and-uefi.md)) | Built 2026-12-29 and booted under QEMU; not run on hardware. |
 | **Runtime symbols with `--emit-object`** (§13) | The object lacks `memcpy` and the others, which §13 says the toolchain offers. |
 | **`@interrupt` entered by the hardware** | On `riscv64` only; refused elsewhere, as §12.3 allows. |
 | **Floats at compile time** | Computed with the host's arithmetic, not in software as §10 asks. |
 | **Enum raw values** | 128-bit raw types take only values from 0 to 2^63 - 1. |
 | **Language not yet supported**, reported as such | When the program runs: a closure that runs once, moves part of a variable and uses more of it (§7.4 says the rest is borrowed), and a repeat literal of more than 1024 values that are not copied where the value may leave early, as by `try`. |
-| **Dynamic linking** (§13.1, §13.3–§13.5) | Specified, not started. **It waits for the owner's go-ahead.** |
+| **Dynamic linking** (§13.1, §13.3–§13.5) | Specified, not started. **It waits for the owner's go-ahead.** C libraries (§13) are built. |
+| **Endless generics** (§7.2) | Growth that goes round more than four functions, each widening a type twelvefold or more, might still hang. Argued, not tested. |
+| **Two definitions of one name** | Outside the exports of a `c-library`, one of two `@extern("C")` definitions of a name is renamed without a word. VestraBSD's kernel modules have two each of `memcpy`, `memmove` and `memset`. |
+| **`some` arguments** | One form ends in `internal error: MIR rule 2`: a `some () -> Int` parameter put into a struct field. |
 
 ### Before a release candidate
 
@@ -36,10 +41,7 @@ This roadmap sequences `vestrac` into **8 incremental phases**. A core goal is t
 
 ### Where to start
 
-The bugs that the VectraOS spikes found come first: [11-spike-backlog.md](11-spike-backlog.md). After them:
-
-1. Review the wording named above, now that fibers can be run to test it.
-2. Ask the owner about dynamic linking.
+Ask the owner about the rest of dynamic linking.
 
 ### How to check the compiler
 

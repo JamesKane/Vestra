@@ -562,6 +562,7 @@ public final class MIRLowering {
             header.isExported = external != nil || linkName != nil
             header.isPanicHandler = f.attributes.contains { $0.name == "panic_handler" }
             apply(f.attributes, of: f.declFileID, to: &header, span: f.span)
+            header.isLibraryExport = external != nil && f.visibility == .public && header.visibility != "hidden"
             if let external {
                 let written = string(of: external, in: f.declFileID) ?? "C"
                 header.isNamedConvention = written != "C"

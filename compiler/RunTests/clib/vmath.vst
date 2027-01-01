@@ -1,0 +1,37 @@
+// A `c-library` (SPEC §13): what it exports, and that C can call it from any
+// thread. Built and called by `clibraries` in `run.py`.
+module vmath
+
+import std.process
+
+@extern("C") public func vm_add(_ a: Int32, _ b: Int32) -> Int32 { a + b }
+@extern("C") public func vm_args() -> Int32 { process.CommandLine.arguments().count.toWrapping[Int32]() }
+@extern("C") public func vm_big(_ n: Int32) -> Int32 {
+    var room: [40000]UInt8 = [1; 40000]
+    room[100] = n.toWrapping[UInt8]()
+    room[100].to[Int32]() + room[39999].to[Int32]()
+}
+@extern("C") @visibility(.hidden) public func vm_hidden() -> Int32 { 1 }
+@extern("C") func vm_private() -> Int32 { 2 }
+public func vm_native() -> Int32 { 3 }
+
+@extern("C") func malloc(_ n: Int) -> MutPtr[UInt8]?
+@extern("C") func free(_ p: MutPtr[UInt8])
+
+/// Runs a fiber on a stack of this call's own, and pauses it once.
+@extern("C") public func vm_fiber(_ n: Int32) -> Int32 {
+    var total = n
+    // Safety: the fiber ends before the stack is freed, and the stack is this
+    // call's alone.
+    with RawMemory, Extern {
+        let stack = malloc(65536)!
+        var next: Fiber? = Fiber.startBorrowed(stack, { =>
+            total += 1
+            Fiber.pause()
+            total += 1
+        })
+        while let fiber = sink next.take() { next = fiber.resume() }
+        free(stack)
+    }
+    total
+}
