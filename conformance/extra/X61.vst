@@ -1,0 +1,42 @@
+// X61: a value consumed before a call that does not return may be used after the branch
+module probe.neverreturns
+
+public linear struct Pin {
+    let n: Int
+    public sink func release() { let Pin(n: _) = self }
+}
+func make() -> Pin { Pin(n: 1) }
+func stop() -> Never { while true {} }
+func exitWith(_ p: sink Pin) -> Never {
+    p.release()
+    stop()
+}
+
+func released(_ b: Bool) {
+    let p = make()
+    if b { p.release(); stop() }
+    p.release()
+}
+
+func handedOver(_ b: Bool) {
+    let p = make()
+    if b { exitWith(p) }
+    p.release()
+}
+
+// A panic is no exit, and neither is a loop that keeps what it holds.
+func panics(_ b: Bool) {
+    let p = make()
+    if b { panic("b") }
+    p.release()
+}
+func serves(_ p: sink Pin) -> Never { while true {} }
+
+func empty(_ b: Bool) {
+    var held: Pin? = nil
+    if b { stop() }
+    held = make()
+    if let p = held.take() { p.release() }
+}
+
+public func caseBody() {}

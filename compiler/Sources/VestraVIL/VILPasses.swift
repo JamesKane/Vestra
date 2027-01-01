@@ -741,7 +741,9 @@ public final class VILVerifier {
                         )
                     }
 
-                case .scopeExit(let locals, let span):
+                case .scopeExit(let locals, let span), .neverReturns(let locals, let span):
+                    var ending = "before scope exit"
+                    if case .neverReturns = inst { ending = "before a call that does not return" }
                     for lid in locals {
                         guard !reportedLocals.contains(lid) else { continue }
                         let info = fn.locals[lid.rawValue]
@@ -768,7 +770,7 @@ public final class VILVerifier {
                         reportedLocals.insert(lid)
                         diagnostics.error(
                             .linearNotConsumed,
-                            "`linear` binding `\(info.name)` of type `\(program.types.format(info.type, symbols: program.symbols))` is not consumed before scope exit (§5.5)",
+                            "`linear` binding `\(info.name)` of type `\(program.types.format(info.type, symbols: program.symbols))` is not consumed \(ending) (§5.5)",
                             at: span,
                             labels: [DiagnosticLabel(span: info.declSpan, message: "linear value created here")]
                         )

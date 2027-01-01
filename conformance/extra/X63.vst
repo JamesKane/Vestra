@@ -1,0 +1,25 @@
+// X63: a `linear` value held by an unfinished expression, or a consuming loop, at a call that does not return
+module probe.neverreturns
+
+public linear struct Pin {
+    let n: Int
+    public sink func release() { let Pin(n: _) = self }
+}
+func make() -> Pin { Pin(n: 1) }
+func stop() -> Never { while true {} }
+func two(_ p: sink Pin, _ n: Int) { p.release() }
+
+func unfinished(_ x: Int?) {
+    two(make(), x ?? stop()) // @bad
+    two(make(), x ?? 0) // @ok
+}
+
+func loop(_ b: Bool) {
+    let all = [make(), make()]
+    for p in sink all {
+        p.release()
+        if b { stop() } // @bad
+    }
+}
+
+public func caseBody() {}

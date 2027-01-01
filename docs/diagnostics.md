@@ -220,7 +220,7 @@ A file could not be read, or no file was given.
 
 A `linear` value must be used up exactly once on every path, and on some path it is not (§5.5).
 
-**Fix:** Pass it on to a `sink` parameter or call its `sink` method, on each path; `defer` does it for all of them.
+**Fix:** Pass it on to a `sink` parameter or call its `sink` method, on each path. `defer` does it for all of them but one that ends in a call that does not return: consume it before that call, or pass it on.
 
 Gets this code:
 

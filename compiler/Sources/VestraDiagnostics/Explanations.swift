@@ -108,7 +108,7 @@ extension DiagnosticTag {
         case .linearNotConsumed:
             return Explanation(
                 "A `linear` value must be used up exactly once on every path, and on some path it is not (§5.5).",
-                fix: "Pass it on to a `sink` parameter or call its `sink` method, on each path; `defer` does it for all of them.",
+                fix: "Pass it on to a `sink` parameter or call its `sink` method, on each path. `defer` does it for all of them but one that ends in a call that does not return: consume it before that call, or pass it on.",
                 wrong: "linear struct T { let x: Int }\nfunc end(_ t: sink T) { let T(x: _) = t }\nfunc f(_ early: Bool) {\n    let t = T(x: 1)\n    if early { return }\n    end(t)\n}",
                 right: "linear struct T { let x: Int }\nfunc end(_ t: sink T) { let T(x: _) = t }\nfunc f(_ early: Bool) {\n    let t = T(x: 1)\n    if early { end(t); return }\n    end(t)\n}")
         case .exclusivity:

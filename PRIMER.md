@@ -312,7 +312,7 @@ public linear struct Loan {
 }
 ```
 
-The rule for a `linear` value is simple and strict: **you must finish it on every single path out of the function** — normal return, early `return`, `if`/`else`, `throw`, and the error branch of every `try`. Letting it fall out of scope is a compile error.
+The rule for a `linear` value is simple and strict: **you must finish it on every single path out of the function** — normal return, early `return`, `if`/`else`, `throw`, and the error branch of every `try` — and before calling a function that never returns (`-> Never`), other than `panic`. Letting it fall out of scope is a compile error.
 
 There are only three ways to satisfy the compiler:
 1. **Hand it off** (return it, or pass it to a `sink` parameter like `loan.retire()`).

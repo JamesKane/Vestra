@@ -575,6 +575,24 @@ private final class FnLowerCtx {
             builder.diagnostics.error(.linearNotConsumed, "`\(exit)` here would strand a `linear` value already moved toward a call or aggregate (§5.5)", at: span)
         }
     }
+
+    /// The path ends at what does not return, which is an exit that runs nothing:
+    /// no `defer` and no `deinit` (§5.5).
+    func endPath(at span: SourceSpan) {
+        guard !currentBlockTerminated else { return }
+        if pendingLinear > 0 {
+            builder.diagnostics.error(
+                .linearNotConsumed,
+                "this does not return, and would strand a `linear` value already moved toward a call or aggregate (§5.5)", at: span)
+        }
+        if loopStack.contains(where: { $0.isConsuming }) {
+            builder.diagnostics.error(
+                .linearNotConsumed, "a call that does not return cannot stand inside a consuming `for ... in sink` loop (§5.5)", at: span)
+        }
+        let owned = scopeLocals.joined().filter { fn.locals[$0.rawValue].kind != .temp }
+        emit(.neverReturns(locals: owned, span: span))
+        terminate(.unreachable)
+    }
     var nextBorrowID: Int = 0
     var nextLoopID: Int = 0
     var activeWithDepth: Int? = nil
@@ -1300,8 +1318,7 @@ private final class FnLowerCtx {
                 }
             }
             if args.contains(where: { if case .options(let names) = $0.kind { return names.contains("noreturn") }; return false }) {
-                // Control never leaves it.
-                terminate(.unreachable)
+                endPath(at: node.span)
             }
             return nil
 
@@ -1701,6 +1718,11 @@ private final class FnLowerCtx {
             } else if kind == .optional {
                 // `try?` requires error type to be Discardable (§5.5)
             }
+            // Only the error comes back.
+            if ty == builder.program.types.neverType {
+                endPath(at: node.span)
+                return LoweredValue(operand: .unit, type: ty)
+            }
             return v
 
         case .throw(let errExpr):
@@ -1790,7 +1812,9 @@ private final class FnLowerCtx {
             return LoweredValue(operand: .local(tmp), type: ty, localID: tmp, isNilLiteral: v.isNilLiteral)
 
         case .call(let calleeExpr, let args):
-            return lowerCall(calleeExpr: calleeExpr, args: args, resultType: ty, span: node.span)
+            let made = lowerCall(calleeExpr: calleeExpr, args: args, resultType: ty, span: node.span)
+            if ty == builder.program.types.neverType { endPath(at: node.span) }
+            return made
 
         case .if(let cond, let thenBlock, let elseBranch):
             if let choice = activeChoice(exprID) {

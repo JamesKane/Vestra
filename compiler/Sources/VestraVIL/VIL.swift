@@ -329,6 +329,8 @@ public enum VILInstruction: Sendable {
     case splitOrChunks(span: SourceSpan)
     case atomicOp(isDynamicOrder: Bool, span: SourceSpan)
     case panicCall(span: SourceSpan)
+    /// A call, or an `asm`, that does not return: what of `locals` is live is stranded (§5.5).
+    case neverReturns(locals: [LocalID], span: SourceSpan)
 
     // Scope, loop, and deinit markers
     case scopeExit(locals: [LocalID], span: SourceSpan)
@@ -547,6 +549,7 @@ public enum VILPrinter {
         case .splitOrChunks: return "split_or_chunks"
         case .atomicOp(let dyn, _): return "atomic_op\(dyn ? " [dynamic_order]" : "")"
         case .panicCall: return "panic_call"
+        case .neverReturns(let ls, _): return "never_returns [\(ls.map(\.description).joined(separator: ", "))]"
         case .scopeExit(let ls, _): return "scope_exit [\(ls.map(\.description).joined(separator: ", "))]"
         case .loopHead(let id, _): return "loop_head #\(id)"
         case .consumingLoopBegin(let p, _): return "consuming_loop_begin \(p)"

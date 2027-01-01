@@ -1,0 +1,39 @@
+// X62: a `linear` value is live at a call that does not return, in the block of the call and outside it
+module probe.neverreturns
+
+public linear struct Pin {
+    let n: Int
+    public sink func release() { let Pin(n: _) = self }
+}
+func make() -> Pin { Pin(n: 1) }
+func stop() -> Never { while true {} }
+
+func outer(_ b: Bool) {
+    let p = make()
+    if b { stop() } // @bad
+    if b { p.release(); stop() } // @ok
+    p.release()
+}
+
+func inner(_ b: Bool) {
+    if b {
+        let p = make()
+        p.release() // @ok
+        stop()
+    }
+}
+
+func parameter(_ p: sink Pin) -> Never {
+    p.release() // @ok
+    stop()
+}
+
+// No `defer` runs at such a call.
+func deferred(_ b: Bool) {
+    let p = make()
+    defer { p.release() } // @bad
+    if b { stop() } // @bad
+    p.release() // @ok
+}
+
+public func caseBody() {}

@@ -1,0 +1,51 @@
+// stdout: 1
+// stdout: 2
+// stdout: 10
+// expect-exit: 0
+// A call that does not return ends its path, so what it took is still there on
+// the other one (§5.5, §5.7).
+module neverreturns
+
+// Safety: the C library's; `exit` does not return.
+@extern("C") func putchar(_ c: Int32) -> Int32
+// Safety: the C library's.
+@extern("C") func exit(_ c: Int32) -> Never
+
+func line(_ n: Int) {
+    if n >= 10 { digit(n / 10) }
+    digit(n % 10)
+    digit(-38)
+}
+func digit(_ n: Int) {
+    // Safety: writes one byte.
+    with Extern { _ = putchar((48 + n).to[Int32]()) }
+}
+
+linear struct Pin {
+    let n: Int
+    sink func release() { let Pin(n: n) = self; line(n) }
+}
+unique struct Noisy { let n: Int
+    deinit { line(self.n) } }
+
+func leave(_ p: sink Pin, _ code: Int32) -> Never {
+    p.release()
+    // Safety: ends the process.
+    with Extern { exit(code) }
+}
+
+func step(_ n: Int, _ last: Bool) {
+    let p = Pin(n: n)
+    let quiet = Noisy(n: 99)
+    if last { leave(p, 0) }
+    // Given away here, so that only the path that leaves still has it.
+    let Noisy(n: _) = quiet
+    p.release()
+}
+
+func main() -> Int32 {
+    step(1, false)
+    step(2, false)
+    step(10, true)
+    1
+}

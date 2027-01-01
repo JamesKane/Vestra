@@ -299,6 +299,7 @@ func regs(of lease: read Lease) -> RegisterView { ... }
 A `struct` or `enum` may be declared `linear`:
 
 - A `linear` value **must be consumed on every non-panicking control-flow path** before its scope ends. Reaching scope exit with a live `linear` binding is a compile error. Every exit counts as a path: `return`, `break`, `continue`, `throw`, and the error path of each `try`. What a `static` keeps has no scope to end (§4.3).
+- **A call that does not return is an exit too:** any call of type `Never`, also through a function value, a `try` of that type, and an `asm` with `noreturn` (§12.3). What the function owns must be consumed before it, or moved into it as a `sink` argument. It runs no `defer` and no `deinit`, so a `defer` consumes nothing there. `panic` and a trap are not exits, and neither is a loop without an end, which keeps what it holds. Only the function that makes the call is checked: a caller that holds a `linear` value is not told that what it calls may not come back.
 - **Transitive linearity:** Any type that holds a `linear` value (§5.8) is itself `linear`.
 - **There are exactly three ways to consume a linear value:**
   1. **Transfer it:** return it, pass it to a `sink` parameter, move it into a `linear` closure that captures it (§7.4), or, for a `linear` function value, call it. The obligation moves with it; a call discharges the function value's own.
@@ -313,8 +314,8 @@ A `struct` or `enum` may be declared `linear`:
   - A case pattern written without its payload list covers the whole payload.
   - An `if let` or `while let` over an owned value must bind the whole wrapped value (§5.6).
   - `try?`, and a `catch` without a pattern, require an error type that is `Discardable`.
-  - No `try` or other early exit may occur while a linear value is held by an unfinished expression: a temporary, or a binding already moved into a call, tuple, array or initializer that has not yet completed.
-- **Aggregates.** A linear array is consumed element by element with a consuming loop, `for x in sink table { ... }`, which moves each element into `x`; the body must consume `x`, and no `break`, `return`, `throw` or `try` may leave such a loop early. A linear struct or tuple is consumed by destructuring it and consuming each linear field. One that is linear only because of what it holds is also consumed once every linear field has been moved out of it or is known to be `nil` (§5.7). One declared `linear` is not: its own obligation ends only by a transfer or by destructuring it whole.
+  - No `try`, call that does not return, or other early exit may occur while a linear value is held by an unfinished expression: a temporary, or a binding already moved into a call, tuple, array or initializer that has not yet completed.
+- **Aggregates.** A linear array is consumed element by element with a consuming loop, `for x in sink table { ... }`, which moves each element into `x`; the body must consume `x`, and no `break`, `return`, `throw`, `try` or call that does not return may leave such a loop early. A linear struct or tuple is consumed by destructuring it and consuming each linear field. One that is linear only because of what it holds is also consumed once every linear field has been moved out of it or is known to be `nil` (§5.7). One declared `linear` is not: its own obligation ends only by a transfer or by destructuring it whole.
 - **Storage discipline for tables (`Optional[Linear]`):**
   - Reading an `Optional` slot with `if let x = slot` borrows `x` (`read`).
   - Moving out uses `if let x = slot.take()` (leaves `slot` as `nil`, yields owned `x`).
@@ -334,7 +335,7 @@ A `struct` or `enum` may be declared `linear`:
   - So a view of a local declared below it, stored in a variable declared above it, cannot be used in the block: its source is gone (§5.4). Several run last to first. The value of a `return`, a `throw` or the block itself is evaluated first, and is live while the block runs.
   - Until the exit, what the block uses is an ordinary live binding: it may be borrowed, and may be consumed only by the `defer`, since consuming it earlier would make the exit a use after move.
   - Names and capabilities mean what they mean where the `defer` is written. The block has type `Unit`, and may not contain a `return`, `throw`, `try`, `break` or `continue` that leaves it; a `try` or `throw` caught by a `do`/`catch` inside it is fine.
-  - `panic` runs no `defer`.
+  - `panic` runs no `defer`, and neither does a call that does not return.
 
   ```vestra
   let guard = lock.acquire()          // linear nonescaping
@@ -356,7 +357,7 @@ A `struct` or `enum` may be declared `linear`:
 
 ### 5.7 Initialization state
 
-The compiler tracks, at every point of a function, whether each **place** — a local, a parameter, or a field path of one — is initialised. The analysis follows control flow; it never depends on a run-time value. A statement that control cannot reach (§7.1) is an error. A loop is analysed until what is known at its head no longer changes, with no limit on rounds.
+The compiler tracks, at every point of a function, whether each **place** — a local, a parameter, or a field path of one — is initialised. The analysis follows control flow; it never depends on a run-time value. A path ends at an expression of type `Never` (§7.1), so what was moved or assigned on it has no effect on the code after the branch. A statement that control cannot reach (§7.1) is an error. A loop is analysed until what is known at its head no longer changes, with no limit on rounds.
 
 - **Using** a place requires it to be initialised on **every** path that reaches the use.
 - **Declaring without a value.** `var x: T` and `let x: T` begin uninitialised. The first value is assigned to the whole binding, never field by field: a field may be assigned alone only to change it, or to refill one that was moved out. A `let` declared this way is assigned once on each path before it is used, and never again.
@@ -647,7 +648,7 @@ Inside `body`, `Device[Brand]` and any `Queue[Brand]` created from it share the 
   1. a range (`a..<b`, `a..b`): binds each integer value in order (`@nopanic`);
   2. a fixed array `[N]T`, `Span[T]`, or `MutSpan[T]`: borrows each element `read` (or `inout` when written `for inout x in expr` over a mutable array or `MutSpan`), `@nopanic`, with no bounds traps. The loop holds the whole array or span with the same access until it ends, also between two rounds, so a body that changes the array must leave the loop before the next round;
   3. `MutChunks[T]` (§5.3 rule 5): yields each disjoint `MutSpan[T]` chunk in order (`@nopanic`);
-  4. `for x in sink arr` over a fixed array `[N]T` (including linear elements, §5.5): moves each element into `x`, consuming the array; no `break`, `return`, `throw` or `try` may leave a consuming loop over a `linear` element type;
+  4. `for x in sink arr` over a fixed array `[N]T` (including linear elements, §5.5): moves each element into `x`, consuming the array; no `break`, `return`, `throw`, `try` or call that does not return may leave a consuming loop over a `linear` element type;
   5. any type conforming to the standard `Iterator` protocol (`protocol Iterator { type Element; inout func next() -> Element? }`): repeatedly calls `next()` until `nil`. (`for` over a `linear` iterator requires the iterator to be consumed after exhaustion.)
 
   In forms 3 to 5 the loop's variable owns what it is given, as a `sink` parameter does (§5.3 rule 3): `for c in chunks { c[0] = 1 }` may write through `c`, though not assign `c`. A `MutChunks` or iterator that is named in the header is held `inout` until the loop ends, so it must be a place that can be changed. A `sink` parameter is not one: the program moves it into a `var` first.
@@ -1801,6 +1802,7 @@ For every well-formed Vestra program (outside discharged `RawMemory`/`Mmio`/`Asm
 - *Accepted (2026-12-27), from an audit of the compiler's checker, not independently reviewed:* what makes a place known to be `nil`, and a struct whose linear fields are all `nil` (§5.5, §5.7; the second is in the model and proved); one conformance for a type constructor and a protocol, and the visibility of conforming methods (§7.3); `==` on an `enum` needs a conformance (§7.3); equal last parts of imports (§13); constant indexes and shift amounts for each lane (§11); float literals too large for their type (§4.1); `sink` and `Extern` in C signatures (§12.3); arms that can never be taken (§6.2), `nil` without a context (§9), and the depth of `comptime` calls (§10).
 - *Corrected (2026-12-31) after an independent review, which found each of these unsound:* a `match` scrutinee is borrowed while guards run (§5.6); what holds a suspending `nonescaping` function value is never replaced (§7.4); a requirement called at compile time runs the type's own method (§10); and an enum in a `@bits(N)` field has exactly the cases `0..<2^N` (§6.3). The wording is not independently reviewed.
 - *Accepted (2026-12-31):* `?.` does not wrap a field that is an Optional a second time, `try` does not apply through `?.` (§9), and no `deinit` runs at compile time (§10). The wording is not independently reviewed.
+- *Accepted and built (2027-01-01), RFD 10, an exception to the freeze:* a call that does not return ends its path (§5.7) and is an exit for `linear` values (§5.5). It is not in the core calculus or in `proofs/`, and the wording is not independently reviewed.
 - *Accepted (2027-01-01):* two definitions of one external name are refused unless one is `@weak` (§12.3), and the bits of a `NaN` made at compile time are fixed (§10). The wording is not independently reviewed.
 - *Accepted (2026-12-29), RFDs 1 to 5 (`docs/rfd/`), exceptions to the freeze; the reference compiler has them. The wording was independently reviewed twice; the corrections from the second pass are not reviewed again:* an argument that is copied out conflicts with less (§5.6); `&+=`, `&-=` and `&*=` (§4.1), which were declined on 2026-12-26; counts of bits, `byteSwapped` and saturating lanes (§4.1, §11); `Str.from(utf8:)` (§4.4); and `@when` on a file (§10).
 - *Changed (2026-12-29):* a `Span` of a `const` or a byte-string literal views static data, one copy that lasts as long as the program, and not the fresh value that another use of it gets (§4.3, §5.4). The checker had accepted such spans as if this were so while the compiler made a temporary.
