@@ -509,7 +509,9 @@ extension TypeChecker {
                 inferredRow = savedRow
                 inferredErrors = savedErrors
             } else {
-                argTy = checkExpr(arg.expr, expected: expectedForArg)
+                let open = typeParams.union(rowVars).union(errorVars).filter { inferredSubst[$0] == nil && hint[$0] == nil }
+                argTy = checkExpr(
+                    arg.expr, expected: expectedForArg, partly: (type: rules.substitute(paramTy, with: hint), unknown: open))
                 if case .function(_, _, _, _, _, let row, let thrown, _) = types[callableSignature(argTy)] {
                     bodyRow = row
                     bodyErrors = types.errorMembers(thrown)
@@ -1003,7 +1005,8 @@ extension TypeChecker {
                         wanted = rules.substitute(fieldTy, with: hint)
                     }
                 }
-                let argTy = checkExpr(arg.expr, expected: wanted)
+                let partly = bound == nil ? (type: rules.substitute(fieldTy, with: hint), unknown: unknown.filter { hint[$0] == nil }) : nil
+                let argTy = checkExpr(arg.expr, expected: wanted, partly: partly)
                 if let bound { checkAssignable(from: argTy, to: rules.substitute(bound, with: inferred), at: arg.span) }
                 if isOpen {
                     unifyGeneric(pattern: fieldTy, concrete: types.defaultLiteralType(argTy), genericParams: unknown, subst: &inferred)

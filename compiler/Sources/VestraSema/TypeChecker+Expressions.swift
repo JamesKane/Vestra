@@ -858,13 +858,10 @@ extension TypeChecker {
             return checkAddrExpr(path: path, indexExpr: indexExpr, exprID: exprID, expected: expected, at: node.span)
 
         case .arrayLiteral(let elems):
-            var elemExpected: TypeID? = nil
-            if let exp = expected, case .array(let e, _) = types[unwrapped(exp)] {
-                elemExpected = e
-            }
-            var inferredElem = elemExpected
+            let elemExpected = expectedPart(of: exprID, expected) { if case .array(let e, _) = $0 { return e }; return nil }
+            var inferredElem = elemExpected.known
             for elem in elems {
-                let t = checkExpr(elem, expected: inferredElem)
+                let t = checkPart(elem, expected: (inferredElem, elemExpected.partly))
                 if inferredElem == nil {
                     inferredElem = types.defaultLiteralType(t)
                 } else {
@@ -874,30 +871,45 @@ extension TypeChecker {
             return types.array(element: inferredElem ?? types.errorType, count: .int(Int64(elems.count)))
 
         case .arrayRepeat(let valExpr, let countExpr):
-            var elemExpected: TypeID? = nil
-            if let exp = expected, case .array(let e, _) = types[unwrapped(exp)] {
-                elemExpected = e
-            }
-            let vTy = types.defaultLiteralType(checkExpr(valExpr, expected: elemExpected))
+            let elemExpected = expectedPart(of: exprID, expected) { if case .array(let e, _) = $0 { return e }; return nil }
+            let vTy = types.defaultLiteralType(checkPart(valExpr, expected: elemExpected))
             _ = checkExpr(countExpr, expected: types.intType)
             let count = arrayLength(countExpr)
             if !isInComptimeContext && vTy != types.errorType
                 && !rules.isImplicitlyCopyable(vTy, typeParamBounds: typeParamBounds, size: { rules.layout(of: $0)?.size }) {
                 requireEvaluable(valExpr)
             }
-            return types.array(element: placedType(vTy, in: elemExpected), count: count)
+            return types.array(element: placedType(vTy, in: elemExpected.known), count: count)
 
         case .tuple(let elems):
-            var expElems: [TypeID] = []
-            if let exp = expected, case .tuple(let es) = types[unwrapped(exp)] {
-                expElems = es
-            }
             let tys = elems.enumerated().map { (i, e) -> TypeID in
-                let exp = i < expElems.count ? expElems[i] : nil
-                return placedType(types.defaultLiteralType(checkExpr(e, expected: exp)), in: exp)
+                let exp = expectedPart(of: exprID, expected) { if case .tuple(let es) = $0, i < es.count { return es[i] }; return nil }
+                return placedType(types.defaultLiteralType(checkPart(e, expected: exp)), in: exp.known)
             }
             return types.intern(.tuple(tys))
         }
+    }
+
+    private typealias ExpectedPart = (known: TypeID?, partly: (type: TypeID, unknown: Set<SymbolID>)?)
+
+    /// What is wanted of a part of the literal `expr`: the type of it, or as much
+    /// of that as is known while the rest is inferred from the literal.
+    private func expectedPart(of expr: ExprID, _ expected: TypeID?, _ part: (TypeKind) -> TypeID?) -> ExpectedPart {
+        if let expected { return (part(types[unwrapped(expected)]), nil) }
+        guard let (type, unknown) = partlyExpected[expr], let found = part(types[unwrapped(type)]) else { return (nil, nil) }
+        return typeContainsAnySymbol(found, in: unknown) ? (nil, (found, unknown)) : (found, nil)
+    }
+
+    private func checkPart(_ expr: ExprID, expected: ExpectedPart) -> TypeID {
+        checkExpr(expr, expected: expected.known, partly: expected.partly)
+    }
+
+    /// Checks `expr`, of whose type only a part may be known yet.
+    func checkExpr(_ expr: ExprID, expected: TypeID?, partly: (type: TypeID, unknown: Set<SymbolID>)?) -> TypeID {
+        guard expected == nil, let partly else { return checkExpr(expr, expected: expected) }
+        partlyExpected[expr] = partly
+        defer { partlyExpected[expr] = nil }
+        return checkExpr(expr, expected: nil)
     }
 
     /// The value of a repeat literal of values that are not copied is evaluated

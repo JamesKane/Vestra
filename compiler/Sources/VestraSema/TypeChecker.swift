@@ -47,6 +47,9 @@ public final class TypeChecker {
     /// Where a value is wrapped in an `Optional` or viewed as a `dyn P` or a
     /// `Span`, and the type it takes there.
     var coercions: [FileID: [ExprID: TypeID]] = [:]
+    /// What is wanted of an array or tuple literal while parameters in that type
+    /// are still to be inferred from it: `[0; N]` for a `[N]UInt8` (§7.2).
+    var partlyExpected: [ExprID: (type: TypeID, unknown: Set<SymbolID>)] = [:]
     var suspendCallees: [SourceSpan: SuspendCallee] = [:]
     var budgetObligations: [BudgetObligation] = []
     var handledThreadbound: Set<SourceSpan> = []

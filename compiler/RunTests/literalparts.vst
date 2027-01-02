@@ -1,0 +1,43 @@
+// exit: 63
+// A literal takes the type of its elements from a type whose length is still to
+// be inferred (§7.2).
+module literalparts
+
+struct Bytes[const N: Int] { var all: [N]UInt8 }
+struct Rows[const N: Int, const M: Int] { var all: [M][N]UInt8 }
+struct Of[T, const N: Int] { var all: [N]T }
+struct Pair[T] { var all: (T, UInt8) }
+
+func zeros[const N: Int]() -> Bytes[N] { Bytes(all: [0; N]) }
+func rows[const N: Int, const M: Int]() -> Rows[N, M] { Rows(all: [[7; N]; M]) }
+func halves[const N: Int]() -> Of[Float32, N] { Of(all: [0.5; N]) }
+func count[const N: Int](_ x: [N]UInt8) -> Int { N + x[0].to[Int]() }
+func through[const N: Int]() -> Int { count([2; N]) }
+func again[const N: Int](_ x: [N]UInt8, _ n: Int) -> Int { if n == 0 { x[0].to[Int]() } else { again([x[0]; N], n - 1) } }
+func maybe[const N: Int](_ x: [N]UInt16?) -> Int { if let v = x[0] { v.to[Int]() } else { 0 } }
+func first[T: Discardable](_ x: T, _ y: sink (T, UInt8)) -> UInt8 {
+    let (_, n) = y
+    n
+}
+
+func main() -> Int32 {
+    let a: Bytes[3] = zeros()
+    let b = Bytes(all: [1, 2, 3])
+    let c: Rows[2, 3] = rows()
+    let d: Of[Float32, 4] = halves()
+    let e = Pair(all: (true, 5))
+    let f = Rows(all: [[1, 2], [3, 4]])
+    var n = a.all[0].to[Int]() + a.all.count                // 3
+    n += b.all[2].to[Int]()                                 // 6
+    n += c.all[2][1].to[Int]() + c.all.count                // 16
+    if d.all[3] == 0.5 { n += 4 }                           // 20
+    let (_, five) = e.all
+    n += five.to[Int]()                                     // 25
+    n += f.all[1][1].to[Int]()                              // 29
+    n += through[5]()                                       // 36
+    n += again([9, 1], 2)                                   // 45
+    n += maybe([6, nil])                                    // 51
+    n += first(true, (false, 8)).to[Int]()                  // 59
+    n += count([1; 3])                                      // 63
+    n.to[Int32]()
+}
