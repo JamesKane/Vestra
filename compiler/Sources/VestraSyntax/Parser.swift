@@ -15,6 +15,8 @@ public struct Parser {
     private var errorSetStart: Int = 0
     /// The `// Safety:` comment above the current statement, for a `with` inside it.
     private var statementSafetyComment: String?
+    /// The file is an interface (§13.1): a `deinit` may be without its body.
+    private var isInterface = false
 
     public init(file: SourceFile, tokens: [Token], diagnostics: DiagnosticEngine) {
         self.file = file
@@ -22,11 +24,20 @@ public struct Parser {
         self.diagnostics = diagnostics
     }
 
-    public static func parse(file: SourceFile, diagnostics: DiagnosticEngine) -> SourceFileAST {
+    public static func parse(file: SourceFile, diagnostics: DiagnosticEngine, interface: Bool = false) -> SourceFileAST {
         var lexer = Lexer(file: file, diagnostics: diagnostics)
         let tokens = lexer.lexAll()
         var parser = Parser(file: file, tokens: tokens, diagnostics: diagnostics)
-        return parser.parseFile()
+        parser.isInterface = interface
+        var ast = parser.parseFile()
+        ast.isInterface = interface
+        return ast
+    }
+
+    /// The body of a `deinit`, which an interface leaves out.
+    private mutating func parseDeinitBody() -> Block {
+        if isInterface && current.kind != .lBrace { return Block(statements: [], span: previous.span) }
+        return parseBlock()
     }
 
     // MARK: - Token Stream Helpers
@@ -716,7 +727,7 @@ public struct Parser {
                         span: mStart.merged(with: previous.span)
                     )))
                 } else if match(.kwDeinit) {
-                    let body = parseBlock()
+                    let body = parseDeinitBody()
                     members.append(.deinit(attributes: mAttrs, visibility: mVis, body: body, span: mStart.merged(with: body.span)))
                 } else if current.kind == .kwConst {
                     let c = parseConstDecl(attrs: mAttrs, vis: mVis, startSpan: mStart)
@@ -782,7 +793,7 @@ public struct Parser {
                 let mAttrs = parseAttributes()
                 let mVis = parseVisibility()
                 if match(.kwDeinit) {
-                    let body = parseBlock()
+                    let body = parseDeinitBody()
                     members.append(.deinit(attributes: mAttrs, visibility: mVis, body: body, span: mStart.merged(with: body.span)))
                 } else if current.kind == .kwConst {
                     members.append(.decl(parseConstDecl(attrs: mAttrs, vis: mVis, startSpan: mStart)))

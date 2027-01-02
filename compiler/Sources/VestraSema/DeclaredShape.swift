@@ -15,7 +15,8 @@ extension TypeChecker {
             }
         }
         let named = Set(fn.attributes.map(\.name))
-        if fn.body == nil && !named.contains("extern") {
+        // An interface leaves out the bodies that are in another image (§13.1).
+        if fn.body == nil && !named.contains("extern") && allASTs[sym.declFileID]?.isInterface != true {
             diagnostics.error(.typeMismatch, "`\(fn.name)` needs a body, or `@extern` to refer to a foreign one", at: fn.span)
         }
         for attribute in fn.attributes {

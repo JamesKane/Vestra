@@ -300,7 +300,7 @@ extension TypeChecker {
                 isInStaticInitializer = false
                 isInComptimeContext = savedComptime
                 checkAssignable(from: got, to: expected, at: currentAST.arena[val].span)
-            } else if !isNoInit && !isExtern {
+            } else if !isNoInit && !isExtern && !currentAST.isInterface {
                 diagnostics.error(.typeMismatch, "`static` `\(st.name)` needs an initializer (§4.3)", at: st.span)
             }
 

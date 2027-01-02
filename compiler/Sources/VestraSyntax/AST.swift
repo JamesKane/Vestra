@@ -844,6 +844,9 @@ public struct SourceFileAST: Sendable {
     public var fileGates: [Attribute] = []
     /// All of the file, where it is gated.
     public var gatedSpan: SourceSpan?
+    /// Read from an interface file: a function, `deinit` or `static` without its
+    /// body or value is in another image (§13.1).
+    public var isInterface = false
 
     public init(
         fileID: FileID,

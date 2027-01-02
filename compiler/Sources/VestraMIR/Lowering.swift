@@ -442,8 +442,7 @@ public final class MIRLowering {
     /// Whether users of the package call this function in this image: a `public`
     /// one that they do not compile themselves (§13.1).
     private func isOpaqueItem(_ f: FuncSymbol, _ symbol: SymbolID) -> Bool {
-        guard exportedFiles.contains(f.declFileID), f.visibility == .public, !f.isComptime, !f.isForeign, !isGeneric(f),
-              bodies[symbol]?.decl.body != nil else { return false }
+        guard exportedFiles.contains(f.declFileID), f.visibility == .public, !isCompiledByUsers(symbol) else { return false }
         if let owner = f.ownerType {
             switch program.symbols[owner] {
             case .struct(let s) where s.visibility != .public: return false
@@ -451,7 +450,15 @@ public final class MIRLowering {
             default: break
             }
         }
-        return !f.attributes.contains { one in
+        return true
+    }
+
+    /// Whether whoever uses a function compiles its body (§13.1), or there is none
+    /// here to call. The others are compiled once, in the image of their package.
+    public func isCompiledByUsers(_ symbol: SymbolID) -> Bool {
+        guard case .func(let f) = program.symbols[symbol], !f.isComptime, !f.isForeign, !isGeneric(f),
+              bodies[symbol]?.decl.body != nil else { return true }
+        return f.attributes.contains { one in
             guard one.name == "inline", let ast = program.asts[f.declFileID], let arg = one.args.first,
                   case .implicitMember("always") = ast.arena[arg.expr].kind else { return false }
             return true
