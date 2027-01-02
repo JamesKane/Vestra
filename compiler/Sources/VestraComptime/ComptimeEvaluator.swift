@@ -89,6 +89,9 @@ public final class ComptimeEvaluator {
         /// The file number under which the tables of the check are: that of a
         /// field's copy in a walk of a reflective default (§10), else `fileID`.
         var reading: FileID
+        /// Whether this is in a walk. What a walk within it does is read as the
+        /// outer one's field has it: only that field is known to the check.
+        var isWalking = false
         let ast: SourceFileAST
         let moduleID: ModuleID
         var locals: [EvalScope]
@@ -142,6 +145,7 @@ public final class ComptimeEvaluator {
     struct ClosureValue {
         let fileID: FileID
         let reading: FileID
+        let isWalking: Bool
         let ast: SourceFileAST
         let moduleID: ModuleID
         let typeSubst: [SymbolID: TypeArg]
@@ -522,6 +526,7 @@ public final class ComptimeEvaluator {
             instantiationLabel: instantiationLabel
         )
         for (name, value) in locals { frame.bind(name, value) }
+        frame.isWalking = !locals.isEmpty
         do {
             let value = try evalBlock(block, frame: frame)
             try checkDestroyed(value, at: block.span)
@@ -559,6 +564,7 @@ public final class ComptimeEvaluator {
             fileID: fileID, reading: reading, ast: ast, moduleID: module, typeSubst: typeSubst,
             selfType: selfType ?? enclosingSelf(at: ast.arena[expr].span, typeSubst: typeSubst))
         for (name, value) in locals { frame.bind(name, value) }
+        frame.isWalking = !locals.isEmpty
         func reported(_ head: ExprID, _ expected: TypeID?) -> ComptimeValue? {
             do {
                 let value = try evalExpr(head, frame: frame, expectedType: expected)
@@ -670,6 +676,7 @@ public final class ComptimeEvaluator {
             fileID: fileID, reading: reading, ast: ast, moduleID: module, typeSubst: typeSubst,
             selfType: enclosingSelf(at: ast.arena[expr].span, typeSubst: typeSubst))
         for (name, value) in locals { frame.bind(name, value) }
+        frame.isWalking = !locals.isEmpty
         do {
             let value = try evalExpr(expr, frame: frame, expectedType: expected)
             try checkDestroyed(value, at: ast.arena[expr].span)
@@ -994,9 +1001,10 @@ public final class ComptimeEvaluator {
             switch iterVal {
             case .array(_, let elements):
                 // The body of a walk is checked once for each field (§10).
-                let outer = frame.reading
-                defer { frame.reading = outer }
-                let isWalk = isFieldsOfSelf(iterExpr, of: frame.ast)
+                let outer = frame.reading, wasWalking = frame.isWalking
+                defer { (frame.reading, frame.isWalking) = (outer, wasWalking) }
+                let isWalk = !wasWalking && isFieldsOfSelf(iterExpr, of: frame.ast)
+                if isWalk { frame.isWalking = true }
                 for element in elements {
                     if isWalk, case .fieldValue(let owner, let field) = element {
                         frame.reading = copy(for: field, of: owner, at: body.span) ?? outer
@@ -2638,7 +2646,7 @@ public final class ComptimeEvaluator {
     private func makeClosure(_ expr: ExprID, params: [String], body: Block, frame: EvalFrame) -> ComptimeValue {
         let changed = Set((program.lowering.closureCaptures[frame.reading]?[expr] ?? []).filter(\.isMutated).map(\.name))
         closures.append(ClosureValue(
-            fileID: frame.fileID, reading: frame.reading, ast: frame.ast, moduleID: frame.moduleID, typeSubst: frame.typeSubst,
+            fileID: frame.fileID, reading: frame.reading, isWalking: frame.isWalking, ast: frame.ast, moduleID: frame.moduleID, typeSubst: frame.typeSubst,
             selfType: frame.selfType, label: frame.instantiationLabel, params: params, body: body,
             copied: Set(frame.locals.flatMap { Array($0.values.keys) + Array($0.aliases.keys) })
                 .reduce(into: [:]) { all, name in all[name] = lookup(name, frame) },
@@ -2654,6 +2662,7 @@ public final class ComptimeEvaluator {
         let frame = EvalFrame(
             fileID: closure.fileID, reading: reading ?? closure.reading, ast: closure.ast, moduleID: closure.moduleID, typeSubst: closure.typeSubst,
             selfType: closure.selfType, instantiationLabel: closure.label)
+        frame.isWalking = closure.isWalking || reading != nil
         let captured = EvalScope(closure.copied)
         for (name, origin) in closure.shared {
             if let place = origin.aliases[name] {

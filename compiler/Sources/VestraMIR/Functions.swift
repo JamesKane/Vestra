@@ -657,7 +657,7 @@ extension FunctionBuilder {
                 throw Unlowered(span: span, what: "this argument")
             }
             let parameter = header.parameters[skip + index]
-            operands.append(try copying(writes && program.copiedArguments.contains(args[position].span)) {
+            operands.append(try copying(writes && program.copiedArguments.contains(Written(args[position].span, in: file))) {
                 try $0.argument(
                     args[position].expr, mode: modes[index], byPointer: parameter.byPointer,
                     expected: header.locals[parameter.local].type.type)
@@ -754,7 +754,7 @@ extension FunctionBuilder {
         for (position, source) in info.parameters.enumerated() {
             guard case .written(let written) = source else { throw Unlowered(span: span, what: "a default through `dyn`") }
             let parameter = header.parameters[position + 1]
-            operands.append(try copying(writes && program.copiedArguments.contains(args[written].span)) {
+            operands.append(try copying(writes && program.copiedArguments.contains(Written(args[written].span, in: file))) {
                 try $0.argument(
                     args[written].expr, mode: function.params[position].mode, byPointer: parameter.byPointer,
                     expected: header.locals[parameter.local].type.type)

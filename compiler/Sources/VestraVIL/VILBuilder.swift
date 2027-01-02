@@ -11,9 +11,9 @@ public final class VILBuilder {
     public let layout: TargetLayout
     public let diagnostics: DiagnosticEngine
 
-    /// While the copy of a reflective default that one field has is built (§10):
-    /// the protocol, whose `Self` is the type that adopted it.
-    private var adopting: (protocolSym: SymbolID, type: TypeID)?
+    /// While a reflective default is built for a type that adopts it (§10): the
+    /// protocol, whose `Self` is that type, and where each field's tables are.
+    fileprivate private(set) var adopting: (protocolSym: SymbolID, type: TypeID, copies: [FileID])?
     /// What the types that adopt the default being built say of their parameters.
     private var adopterBounds: [SymbolID: [TypeID]] = [:]
 
@@ -127,21 +127,24 @@ public final class VILBuilder {
                    fn.body != nil,
                    let mSymID = program.declSymbols[fileID]?[mDeclID]
                 {
-                    // The body as written has the types of one field. Each field's
-                    // copy is checked with its own, and with the type that adopts it.
+                    // The body as written has the types of one field. Each type that
+                    // adopts it is checked with its own fields, one after another.
                     let adopters = program.reflectiveCopies.filter { $0.key.protocolSym == symID && $0.key.name == fn.name }
-                    adopterBounds = adopters.keys.reduce(into: [:]) { all, key in
-                        all.merge(program.reflectiveAdopters[key]?.bounds ?? [:]) { first, _ in first }
+                        .sorted { $0.key.target.rawValue < $1.key.target.rawValue }
+                    adopterBounds = adopters.reduce(into: [:]) { all, one in
+                        all.merge(program.reflectiveAdopters[one.key]?.bounds ?? [:]) { first, _ in first }
                     }
                     defer { adopterBounds = [:] }
                     out.append(buildFunction(fn, symID: mSymID, ownerType: selfTy, fileID: fileID, ast: ast, moduleID: moduleID))
-                    for copy in Set(adopters.values.flatMap(\.values)).sorted(by: { $0.rawValue < $1.rawValue }) {
-                        guard let key = adopters.first(where: { $0.value.values.contains(copy) })?.key,
-                              let adopter = program.reflectiveAdopters[key] else { continue }
+                    for (key, fields) in adopters {
+                        let copies = fields.sorted { $0.key < $1.key }.map(\.value)
+                        guard let adopter = program.reflectiveAdopters[key], let first = copies.first else { continue }
                         let count = diagnostics.diagnostics.count
-                        adopting = (symID, adopter.type)
-                        let made = buildFunction(fn, symID: mSymID, ownerType: adopter.type, fileID: copy, ast: ast, moduleID: moduleID)
-                        made.isFieldCopy = true
+                        adopting = (symID, adopter.type, copies)
+                        // As code generation does, it reads the first field's tables
+                        // for what is in no walk.
+                        let made = buildFunction(fn, symID: mSymID, ownerType: adopter.type, fileID: first, ast: ast, moduleID: moduleID)
+                        made.isAdopted = true
                         out.append(made)
                         adopting = nil
                         diagnostics.dropRepeats(from: count)
@@ -502,7 +505,10 @@ private final class FnLowerCtx {
     let builder: VILBuilder
     let fn: VILFunction
     let ast: SourceFileAST
-    let fileID: FileID
+    /// Under which number the tables are: in a walk, those of the field it is at.
+    private(set) var fileID: FileID
+    /// Whether this is in a walk of the fields that `adopting` has.
+    private var isWalking = false
     let moduleID: ModuleID
     let typeParamBounds: [SymbolID: [TypeID]]
     let outerScopes: [[String: (type: TypeID, isMutable: Bool)]]?
@@ -513,7 +519,7 @@ private final class FnLowerCtx {
     var scopeLocals: [[LocalID]] = [[]]
     /// The `defer` blocks in force: the scope each is in, how many of its locals
     /// were declared above it, and the names visible where it is written.
-    var defers: [(depth: Int, localsAbove: Int, names: [[String: LocalID]], body: Block)] = []
+    var defers: [(depth: Int, localsAbove: Int, names: [[String: LocalID]], body: Block, file: FileID, isWalking: Bool)] = []
     var loopStack: [LoopTargets] = []
     /// The enclosing `do` blocks: where an error goes and which scopes it leaves.
     var handlerStack: [(dispatch: BlockID, depth: Int, pending: Int, error: LocalID)] = []
@@ -771,7 +777,10 @@ private final class FnLowerCtx {
         scopeLocals = Array(savedLocals.prefix(entry.depth + 1))
         scopeLocals[entry.depth] = Array(scopeLocals[entry.depth].prefix(entry.localsAbove))
         defers = Array(savedDefers.prefix(index))
+        let savedTables = (fileID, isWalking)
+        (fileID, isWalking) = (entry.file, entry.isWalking)
         _ = lowerBlock(entry.body, expectedResult: false)
+        (fileID, isWalking) = savedTables
         scopes = savedScopes
         scopeLocals = savedLocals
         defers = savedDefers
@@ -866,7 +875,7 @@ private final class FnLowerCtx {
         _ value: LoweredValue, mode: ParamMode, declaredType: TypeID, contribution: Contribution, span: SourceSpan,
         copied: Bool = false
     ) -> LoanArg {
-        if copied { builder.program.copiedArguments.insert(span) }
+        if copied { builder.program.copiedArguments.insert(Written(span, in: fileID)) }
         // What is copied out views nothing, whatever view it was read through.
         var passed = copied ? nil : value.loanFrom.first
         let root = value.place?.root ?? value.localID ?? value.closureLocal
@@ -1375,7 +1384,7 @@ private final class FnLowerCtx {
             return nil
 
         case .defer(let body):
-            defers.append((scopeDepth, scopeLocals[scopeDepth].count, scopes, body))
+            defers.append((scopeDepth, scopeLocals[scopeDepth].count, scopes, body, fileID, isWalking))
             return nil
 
         case .declare(let isMutable, let name, _):
@@ -1485,26 +1494,45 @@ private final class FnLowerCtx {
         if yielded != nil, iterVal.place == nil, let iterator = iterVal.localID {
             emit(.readPlace(Place(root: iterator), span: span))
         }
-        terminate(.condBr(thenBlock: bodyBB, elseBlock: exitBB))
+        // The body of a walk is there once for each type of field. Which comes
+        // next is left open, as for moves it counts as the body of a loop (§10).
+        let outerTables = (fileID, isWalking)
+        defer { (fileID, isWalking) = outerTables }
+        var copies = [fileID]
+        if let adopting = builder.adopting, !isWalking, isFieldsOfSelf(iterExpr) {
+            copies = Set(adopting.copies).sorted { $0.rawValue < $1.rawValue }
+            isWalking = true
+        }
+        var bodies = [bodyBB]
+        for _ in copies.dropFirst() {
+            let other = fn.addBlock(label: "for.field"), body = fn.addBlock(label: "for.body")
+            terminate(.condBr(thenBlock: bodies.last!, elseBlock: other))
+            switchToBlock(other)
+            bodies.append(body)
+        }
+        terminate(.condBr(thenBlock: bodies.last!, elseBlock: exitBB))
 
-        switchToBlock(bodyBB)
-        if let sequence { emit(.loanUse(sequence, span: span)) }
-        pushScope()
-        let elemLocal = makeTemp(type: elemTy, span: span)
-        let elemVal = LoweredValue(operand: .local(elemLocal), type: elemTy, localID: elemLocal)
-        derive(elemLocal, from: [iterVal], span: span)
-        bindPattern(patID, value: elemVal, isMutable: false, isBorrowed: !isSink && yielded == nil, borrowSource: yielded == nil ? source : nil, span: span,
-                    holder: isInoutBinding(patID) ? sequence : nil)
-        loopStack.append(LoopTargets(label: label, headerBlock: headerBB, exitBlock: exitBB, scopeDepth: scopeDepth,
-                                     // Only linear elements must all be taken (§7.5).
-                                     isConsuming: isSink && builder.isLinearType(elemTy, typeParamBounds: typeParamBounds)))
-        _ = lowerBlock(body, expectedResult: false)
-        loopStack.removeLast()
-        if !currentBlockTerminated {
-            popScope(span: span.closing)
-            terminate(.br(headerBB))
-        } else {
-            scopes.removeLast(); scopeLocals.removeLast()
+        for (copy, start) in zip(copies, bodies) {
+            fileID = copy
+            switchToBlock(start)
+            if let sequence { emit(.loanUse(sequence, span: span)) }
+            pushScope()
+            let elemLocal = makeTemp(type: elemTy, span: span)
+            let elemVal = LoweredValue(operand: .local(elemLocal), type: elemTy, localID: elemLocal)
+            derive(elemLocal, from: [iterVal], span: span)
+            bindPattern(patID, value: elemVal, isMutable: false, isBorrowed: !isSink && yielded == nil, borrowSource: yielded == nil ? source : nil, span: span,
+                        holder: isInoutBinding(patID) ? sequence : nil)
+            loopStack.append(LoopTargets(label: label, headerBlock: headerBB, exitBlock: exitBB, scopeDepth: scopeDepth,
+                                         // Only linear elements must all be taken (§7.5).
+                                         isConsuming: isSink && builder.isLinearType(elemTy, typeParamBounds: typeParamBounds)))
+            _ = lowerBlock(body, expectedResult: false)
+            loopStack.removeLast()
+            if !currentBlockTerminated {
+                popScope(span: span.closing)
+                terminate(.br(headerBB))
+            } else {
+                scopes.removeLast(); scopeLocals.removeLast()
+            }
         }
 
         switchToBlock(exitBB)
@@ -2234,12 +2262,45 @@ private final class FnLowerCtx {
         }
     }
 
+    /// Whether `expr` is `Type.of(Self).fields`.
+    private func isFieldsOfSelf(_ expr: ExprID) -> Bool {
+        guard case .member(let typeOf, "fields") = ast.arena[expr].kind, case .typeOf(let type) = ast.arena[typeOf].kind,
+              case .named(let path, let args) = ast.arena[type].kind else { return false }
+        return path.joined == "Self" && args.isEmpty
+    }
+
+    /// Whether this is `Self.make({ f => ... })`.
+    private func isMakeOfSelf(_ callee: ExprID, _ args: [CallArg]) -> Bool {
+        guard builder.program.calleeFuncSymbols[fileID]?[callee] == nil, args.count == 1,
+              case .member(let base, "make") = ast.arena[callee].kind,
+              ast.arena[base].kind == .selfUpper || ast.arena[base].kind == .ident("Self"),
+              case .closure = ast.arena[args[0].expr].kind else { return false }
+        return true
+    }
+
     private func lowerCall(
         calleeExpr: ExprID,
         args: [CallArg],
         resultType: TypeID,
         span: SourceSpan
     ) -> LoweredValue {
+        // `Self.make` runs its closure once for each field, in order, and each
+        // gives a part of what is made (§10).
+        if let adopting = builder.adopting, !isWalking, isMakeOfSelf(calleeExpr, args) {
+            let outerTables = fileID, held = pendingLinear
+            isWalking = true
+            let values = adopting.copies.map { copy in
+                fileID = copy
+                let part = lowerCall(calleeExpr: calleeExpr, args: args, resultType: resultType, span: span)
+                hold(part)
+                return part
+            }
+            (fileID, isWalking, pendingLinear) = (outerTables, false, held)
+            let whole = makeTemp(type: resultType, span: span)
+            build(whole, from: values, span: span)
+            emit(.initPlace(Place(root: whole), value: .unit, isNilInit: false, span: span))
+            return LoweredValue(operand: .local(whole), type: resultType, localID: whole)
+        }
         // 1. Check built-in method calls on a receiver: `.span()`, `.mutSpan()`, `.split(at:)`, `.chunks(n)`, `.take()`, `.put(v)`, `.replace(v)`, `.to[T]()`, `.toWrapping[T]()`, `.str()`, `Span.raw`, `MutSpan.raw`, `panic(...)`
         if case .ident("panic") = ast.arena[calleeExpr].kind {
             for a in args { _ = lowerExpr(a.expr, mode: .read) }
@@ -2498,14 +2559,9 @@ private final class FnLowerCtx {
 
         // `Self.make` in a reflective default: what its closure gives is a part of
         // the result (§10).
-        var made: (span: SourceSpan, captures: [LoanCapture])?
-        var isMake = false
-        if calleeSym == nil, args.count == 1, case .member(let base, "make") = ast.arena[calleeExpr].kind,
-           ast.arena[base].kind == .selfUpper || ast.arena[base].kind == .ident("Self"),
-           case .closure = ast.arena[args[0].expr].kind {
-            isMake = true
-            fn.makeClosures.insert(ast.arena[args[0].expr].span)
-        }
+        var made: (closure: Written, captures: [LoanCapture])?
+        let isMake = isMakeOfSelf(calleeExpr, args)
+        if isMake { fn.makeClosures.insert(Written(ast.arena[args[0].expr].span, in: fileID)) }
 
         let heldBefore = pendingLinear
         // Calling a `linear` function value consumes it (§7.4).
@@ -2744,7 +2800,7 @@ private final class FnLowerCtx {
 
         emit(.loanCall(args: loanArgs, dest: dst, resultType: resultType, span: span, call: call, parent: parent))
         if let made, let dst {
-            emit(.loanMade(dest: dst, closure: made.span, captures: made.captures, span: span))
+            emit(.loanMade(dest: dst, closure: made.closure, captures: made.captures))
         }
 
         // End all argument borrows after the call returns (§5.6)
@@ -3109,6 +3165,7 @@ private final class FnLowerCtx {
             typeParamBounds: typeParamBounds,
             outerScopes: outerSnap
         )
+        cCtx.isWalking = isWalking
 
         cCtx.pushScope()
         // A `linear` closure owns what it captured, and must consume the `linear` part.
@@ -3211,7 +3268,7 @@ private final class FnLowerCtx {
             let frame = anchor("$frame", depth: scopeDepth, span: span)
             captures.append(LoanCapture(place: Place(root: frame), mode: .read))
             let dest = makeTemp(type: closureType, span: span)
-            emit(.loanClosure(dest: dest, captures: captures, span: span))
+            emit(.loanClosure(dest: dest, captures: captures, closure: closureFn.written))
             closureLocal = dest
         }
 

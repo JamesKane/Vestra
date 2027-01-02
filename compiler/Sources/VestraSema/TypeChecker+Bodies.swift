@@ -781,7 +781,8 @@ extension TypeChecker {
         var reported = false
         for (idx, stmtID) in block.statements.enumerated() {
             let isLast = (idx == block.statements.count - 1)
-            if !reachable && !reported {
+            // Judged on the body as written, not on a field's copy of it (§10).
+            if !reachable && !reported && reflectedField == nil {
                 diagnostics.error(.unreachable, "control cannot reach this statement (§5.7, §7.1)", at: currentAST.arena[stmtID].span)
                 reported = true
             }

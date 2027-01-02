@@ -1,0 +1,22 @@
+// exit: 5
+// What one field's copy of a body copies out, another's borrows (§5.6, §10).
+module walkviews
+forbid RawMemory, Mmio, Asm, Extern
+struct Buf { let b: [2]UInt8 }
+extension Buf { func view() -> Span[UInt8] { self.b.span() } }
+extension UInt16 { func view() -> Span[UInt8] { "abc".bytes() } }
+func clobber(_ n: Int) -> Int { var a: [64]Int = [n; 64]; for i in 0..<64 { a[i] += i }; a[n] }
+protocol W {
+  comptime func first() -> Span[UInt8] {
+    for f in Type.of(Self).fields { return self[f].view() }
+    "zz".bytes()
+  }
+}
+struct P { let a: Buf; let n: UInt16; let c: Buf }
+derive(W) for P
+func main() -> Int32 {
+  let p = P(a: Buf(b: [5, 6]), n: 1, c: Buf(b: [5, 6]))
+  let v = p.first()
+  let q = clobber(7)
+  v[0].to[Int32]() + (q - q).to[Int32]()
+}

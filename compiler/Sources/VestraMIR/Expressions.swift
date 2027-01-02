@@ -970,7 +970,7 @@ extension FunctionBuilder {
             if let receiver = received {
                 guard let base else { throw Unlowered(span: span, what: "this receiver") }
                 let parameter = parameters.removeFirst()
-                operands.append(try copying(writes && copied.contains(ast.arena[base].span)) {
+                operands.append(try copying(writes && copied.contains(Written(ast.arena[base].span, in: file))) {
                     try $0.argument(base, mode: receiver.mode, byPointer: parameter.byPointer)
                 })
             }
@@ -980,7 +980,7 @@ extension FunctionBuilder {
                 switch source {
                 case .written(let position):
                     let local = parameters[parameters.startIndex + index].local
-                    operands.append(try copying(writes && copied.contains(args[position].span)) {
+                    operands.append(try copying(writes && copied.contains(Written(args[position].span, in: file))) {
                         try $0.argument(
                             args[position].expr, mode: mode, byPointer: pointer, expected: header.locals[local].type.type)
                     })

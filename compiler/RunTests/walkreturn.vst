@@ -1,0 +1,19 @@
+// exit: 7
+// What follows a `return` in one field's branch is reached in another's (§10).
+module walkreturn
+forbid RawMemory, Mmio, Asm, Extern
+nonescaping struct Sp { let s: Span[UInt8] }
+protocol Look: Discardable { func look() -> Int }
+// field of adopted walk unreachable-in-copy code
+protocol W { comptime func go() -> Int {
+  for f in Type.of(Self).fields {
+    comptime if f.type.kind == .primitive { return 4 } else { }
+    let z = f.name.count
+    if z == 100 { return 9 }
+  }
+  3 } }
+struct P { let a: Int; let b: UInt8 }
+derive(W) for P
+struct Q { let a: Int? }
+derive(W) for Q
+func main() -> Int32 { let n: Int? = nil; (P(a: 1, b: 2).go() + Q(a: n).go()).to[Int32]() }

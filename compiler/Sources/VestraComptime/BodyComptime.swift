@@ -116,7 +116,7 @@ extension ComptimeEvaluator {
             var copy = context
             copy.walked = context.walked ?? [:]
             if let name = walk.name { copy.walked?[name] = .fieldValue(ownerType: owner, field: field) }
-            copy.reading = self.copy(for: field, of: owner, at: walk.body) ?? context.reading
+            copy.reading = context.walked != nil ? context.reading : self.copy(for: field, of: owner, at: walk.body) ?? context.reading
             copy.label = context.label.map { "\($0), field \(field.name)" }
             let reported = diagnostics.diagnostics.count
             runComptime(within: walk.body, copy)

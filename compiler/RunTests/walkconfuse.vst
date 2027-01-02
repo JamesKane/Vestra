@@ -1,0 +1,19 @@
+// exit: 231
+// A value of the outer walk's field keeps its type in an inner walk (§10).
+module walkconfuse
+forbid RawMemory, Mmio, Asm, Extern
+nonescaping struct Sp { let s: Span[UInt8] }
+protocol Look: Discardable { func look() -> Int }
+protocol Sz { func size() -> Int }
+extension Int: Sz { comptime func size() -> Int { 1 } }
+extension UInt8: Sz { comptime func size() -> Int { 10 } }
+comptime func sz[T: Sz](_ x: T) -> Int { x.size() }
+protocol W { comptime func go() -> Int { var n = 0
+  for f in Type.of(Self).fields { let k = self[f]
+    for g in Type.of(Self).fields { comptime if g.name == "a" { n += sz(k) } }
+  }
+  n } }
+struct P { let a: Int; let b: UInt8 }
+derive(W) for P
+const A: Int = P(a: 1, b: 2).go()
+func main() -> Int32 { let r = P(a: 1, b: 2).go(); (A * 20 + r).to[Int32]() }

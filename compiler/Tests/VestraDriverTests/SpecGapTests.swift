@@ -126,6 +126,120 @@ struct SpecGapTests {
         func new[T]() -> T { while true {} }
         protocol All { comptime static func all() -> Self { Self.make({ f => new[f.type]() }) } }
         """),
+        ("a local's view made for one field and returned for another", """
+        forbid RawMemory, Mmio, Asm, Extern
+        nonescaping struct Sp { let s: Span[UInt8] }
+        protocol Look: Discardable { func look() -> Int }
+        protocol Wire { @bounded(by: m) static func read(_ m: Span[UInt8]) -> Self }
+        extension UInt32: Wire { @bounded(by: m) static func read(_ m: Span[UInt8]) -> UInt32 { m[0].to[UInt32]() } }
+        nonescaping struct Bytes { let all: Span[UInt8] }
+        extension Bytes: Wire { @bounded(by: m) static func read(_ m: Span[UInt8]) -> Bytes { Bytes(all: m) } }
+        @bounded(by: m) func take[T: Wire](_ m: Span[UInt8]) -> T { T.read(m) }
+        protocol Decode: Discardable {
+          @bounded(by: m) comptime static func go(_ m: Span[UInt8]) -> Self {
+            let own: [4]UInt8 = [5; 4]
+            let v = own.span()
+            let x: Self = Self.make({ f => take(v) })
+            for f in Type.of(Self).fields { comptime if f.type.kind == .primitive { return x } else { } }
+            Self.make({ f => take(m) })
+          } }
+        nonescaping struct P { let body: Bytes; let id: UInt32 }
+        derive(Decode) for P
+        func clobber(_ n: Int) -> Int { var a: [64]Int = [n; 64]; for i in 0..<64 { a[i] += i }; a[n] }
+        func main() -> Int32 { let a: [4]UInt8 = [3; 4]; let p: P = P.go(a.span()); let q = clobber(7); p.body.all[0].to[Int32]() + (q - q).to[Int32]() }
+        """),
+        ("a source changed for one field while another's view of it lives", """
+        forbid RawMemory, Mmio, Asm, Extern
+        nonescaping struct Sp { let s: Span[UInt8] }
+        protocol Look: Discardable { func look() -> Int }
+        protocol Wire { @bounded(by: m) static func read(_ m: Span[UInt8]) -> Self }
+        extension UInt32: Wire { @bounded(by: m) static func read(_ m: Span[UInt8]) -> UInt32 { m[0].to[UInt32]() } }
+        nonescaping struct Bytes { let all: Span[UInt8] }
+        extension Bytes: Wire { @bounded(by: m) static func read(_ m: Span[UInt8]) -> Bytes { Bytes(all: m) } }
+        @bounded(by: m) func take[T: Wire](_ m: Span[UInt8]) -> T { T.read(m) }
+        protocol Decode: Discardable { func look() -> Int
+          comptime static func go() -> Int {
+            var own: [4]UInt8 = [5; 4]
+            let v = own.span()
+            let x: Self = Self.make({ f => take(v) })
+            var n = 0
+            for f in Type.of(Self).fields { comptime if f.type.kind == .primitive { own[0] = 99; n = x.look() } else { } }
+            n
+          } }
+        nonescaping struct P { let body: Bytes; let id: UInt32 }
+        extension P { func look() -> Int { self.body.all[0].to[Int]() } }
+        derive(Decode) for P
+        func main() -> Int32 { P.go().to[Int32]() }
+        """),
+        ("a field's view kept in a walk while another field's turn changes it", """
+        forbid RawMemory, Mmio, Asm, Extern
+        struct Buf { var b: [100]UInt8 }
+        extension Buf { func view() -> Span[UInt8] { self.b.span() } }
+        extension UInt16 { func view() -> Span[UInt8] { "abc".bytes() } }
+        protocol W {
+          inout func reset()
+          comptime inout func go() -> Int {
+            var hold: Span[UInt8] = "zz".bytes()
+            var n = 0
+            for f in Type.of(Self).fields {
+              comptime if f.type.kind == .optional { self.reset(); n = hold[0].to[Int]() }
+              else { hold = self[f].view() }
+            }
+            n
+          }
+        }
+        struct P { var a: Buf; var o: Int?; var b: UInt16 }
+        extension P { inout func reset() { self.a.b[0] = 99 } }
+        derive(W) for P
+        func main() -> Int32 { var p = P(a: Buf(b: [5; 100]), o: nil, b: 2);  p.go().to[Int32]() }
+        """),
+        ("a value moved for one field and used for another", """
+        @extern("C") func putchar(_ c: Int32) -> Int32
+        // Safety: putchar
+        func put(_ c: Int) { 
+            // Safety: putchar only writes a byte.
+            with Extern { _ = putchar(c.to[Int32]()) } }
+        struct Noisy { var n: Int
+          deinit { put(48 + self.n); put(10) } }
+        extension UInt8 { func eat(_ x: sink Noisy) {} }
+        extension UInt16 { func eat(_ x: Noisy) {} }
+        protocol W {
+          comptime func go() -> Int {
+            let x = Noisy(n: 3)
+            for f in Type.of(Self).fields {
+              comptime if f.type.kind == .optional { } else { self[f].eat(x); break }
+            }
+            var n = 0
+            for f in Type.of(Self).fields {
+              comptime if f.type.kind == .optional { n += x.n } else { }
+            }
+            n
+          }
+        }
+        struct P { let a: UInt8; let o: Int?; let b: UInt16 }
+        derive(W) for P
+        func main() -> Int32 { P(a: 1, o: nil, b: 2).go().to[Int32]() }
+        """),
+        ("`Self.make` in a walk", """
+        forbid RawMemory, Mmio, Asm, Extern
+        nonescaping struct Sp { let s: Span[UInt8] }
+        protocol Look: Discardable { func look() -> Int }
+        protocol Mk { static func new() -> Self }
+        extension Int: Mk { static func new() -> Int { 1 } }
+        struct R { let n: Int }
+        extension R: Mk { static func new() -> R { R(n: 2) } }
+        func new[T: Mk]() -> T { T.new() }
+        protocol W: Discardable { func sum() -> Int
+         comptime static func go() -> Int { var n = 0
+          for f in Type.of(Self).fields { comptime if f.type.kind == .primitive { } else {
+            let z: Self = Self.make({ g => new() })
+            n += z.sum() } }
+          n } }
+        struct P { let a: R; let b: Int }
+        extension P { func sum() -> Int { self.a.n * 10 + self.b } }
+        derive(W) for P
+        func main() -> Int32 { P.go().to[Int32]() }
+        """),
     ]
 
     @Test(arguments: refused)

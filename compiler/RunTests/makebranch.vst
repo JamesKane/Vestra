@@ -1,0 +1,10 @@
+// exit: 33
+// A `comptime if` in `Self.make` gives a `T` for a field of type `T?` (§10).
+module makebranch
+forbid RawMemory, Mmio, Asm, Extern
+nonescaping struct Sp { let s: Span[UInt8] }
+protocol Look: Discardable { func look() -> Int }
+protocol W { comptime static func go(_ m: Int) -> Self { Self.make({ f => comptime if f.type.kind == .optional { m } else { m } }) } }
+struct P { let a: Int; let b: Int? }
+derive(W) for P
+func main() -> Int32 { let p: P = P.go(3); let b = if let b = p.b { b } else { 0 }; (p.a * 10 + b).to[Int32]() }

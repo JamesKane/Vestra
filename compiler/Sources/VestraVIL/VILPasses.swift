@@ -22,7 +22,7 @@ public final class VILVerifier {
         for fn in functions {
             let count = diagnostics.diagnostics.count
             verify(fn)
-            if fn.isFieldCopy { diagnostics.dropRepeats(from: count) }
+            if fn.isAdopted { diagnostics.dropRepeats(from: count) }
         }
         checkInstantiations(functions)
         program.threadboundObligations = obligations
@@ -172,32 +172,32 @@ public final class VILVerifier {
     }
 
     /// Where each closure that is lent in `fn` is written.
-    private func lentClosures(of fn: VILFunction) -> Set<SourceSpan> {
-        Set(fn.blocks.flatMap(\.instructions).compactMap { inst -> SourceSpan? in
-            if case .loanClosure(_, _, let span) = inst { return span }
+    private func lentClosures(of fn: VILFunction) -> Set<Written> {
+        Set(fn.blocks.flatMap(\.instructions).compactMap { inst -> Written? in
+            if case .loanClosure(_, _, let closure) = inst { return closure }
             return nil
         })
     }
 
-    private func captureStores(lentIn fn: VILFunction) -> [SourceSpan: [CaptureStore]] {
+    private func captureStores(lentIn fn: VILFunction) -> [Written: [CaptureStore]] {
         let lent = lentClosures(of: fn)
-        var stores: [SourceSpan: [CaptureStore]] = [:]
-        for closure in fn.nestedClosures where lent.contains(closure.span) {
+        var stores: [Written: [CaptureStore]] = [:]
+        for closure in fn.nestedClosures where lent.contains(closure.written) {
             closure.computePredecessors()
             var inner = loanAnalysis(of: closure, reporting: DiagnosticEngine())
             inner.isLent = true
             inner.lentStores = captureStores(lentIn: closure)
             inner.lentOwned = owned(lentIn: closure)
             inner.run()
-            stores[closure.span, default: []] += inner.captureStores
+            stores[closure.written, default: []] += inner.captureStores
         }
         return stores
     }
 
-    private func owned(lentIn fn: VILFunction) -> [SourceSpan: [String: LocalID]] {
-        var owned: [SourceSpan: [String: LocalID]] = [:]
+    private func owned(lentIn fn: VILFunction) -> [Written: [String: LocalID]] {
+        var owned: [Written: [String: LocalID]] = [:]
         for closure in fn.nestedClosures {
-            for capture in closure.ownedCaptures.values { owned[closure.span, default: [:]][capture.name] = capture.outer }
+            for capture in closure.ownedCaptures.values { owned[closure.written, default: [:]][capture.name] = capture.outer }
         }
         return owned
     }
@@ -241,7 +241,7 @@ public final class VILVerifier {
         runPass5NoPanicAndDeinit(fn, stateAtInst: pass1)
 
         for closure in fn.nestedClosures {
-            verify(closure, isLent: lent.contains(closure.span))
+            verify(closure, isLent: lent.contains(closure.written))
         }
     }
 
@@ -474,7 +474,8 @@ public final class VILVerifier {
             for k in Array(state.nilMap.keys) where root.isPrefix(of: k) { state.nilMap[k] = nil }
             state.initMap[root] = .uninit
 
-        case .loanClosure(_, let captures, let span):
+        case .loanClosure(_, let captures, let closure):
+            let span = closure.span
             if emitDiagnostics {
                 // Places nothing has been said about are the closure's own.
                 for capture in captures where state.initMap[Place(root: capture.place.root)] != nil {

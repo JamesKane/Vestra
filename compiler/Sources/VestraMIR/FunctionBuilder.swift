@@ -7,8 +7,9 @@ struct FunctionBuilder {
     struct Frame {
         enum Item {
             case local(LocalID)
-            /// With the capabilities in scope where it was written.
-            case deferred(Block, [TypeID: Binding])
+            /// With the capabilities in scope where it was written, and the
+            /// walks it is in with the tables that go with them.
+            case deferred(Block, [TypeID: Binding], Reflection?, FileID)
             /// The elements a consuming loop has not reached (§5.5).
             case remaining(LocalID, LocalID)
             /// The elements a repeat literal has made so far (§11).
@@ -221,11 +222,11 @@ struct FunctionBuilder {
                     try dropRemaining(array, from: cursor, span)
                 case .built(let array, let cursor):
                     try dropBuilt(array, below: cursor, span)
-                case .deferred(let block, let written):
+                case .deferred(let block, let written, let walks, let tables):
                     // As if written here, with what was declared before it.
-                    let saved = frames, inScope = capabilities
-                    capabilities = written
-                    defer { capabilities = inScope }
+                    let saved = frames, inScope = (capabilities, reflection, file)
+                    (capabilities, reflection, file) = (written, walks, tables)
+                    defer { (capabilities, reflection, file) = inScope }
                     frames = Array(frames[0...index])
                     frames[index].items = Array(frames[index].items[0..<position])
                     try lowerBlock(block, into: nil)
@@ -420,7 +421,7 @@ struct FunctionBuilder {
 
         case .defer(let block):
             let index = frames.lastIndex { $0.isBlock }!
-            frames[index].items.append(.deferred(block, capabilities))
+            frames[index].items.append(.deferred(block, capabilities, reflection, file))
 
         case .asm(let args, let templates):
             try scoped(block: false, span) { try $0.lowerAsm(args, templates: templates, span) }

@@ -289,9 +289,9 @@ public enum VILInstruction: Sendable {
     /// A value is stored at `dest`, which may be reached through a view.
     case loanStore(dest: Place, value: LocalID?, span: SourceSpan)
     /// `dest` is a nonescaping closure that holds these borrows.
-    case loanClosure(dest: LocalID, captures: [LoanCapture], span: SourceSpan)
+    case loanClosure(dest: LocalID, captures: [LoanCapture], closure: Written)
     /// `dest` was made field by field, from what the closure at `closure` gave.
-    case loanMade(dest: LocalID, closure: SourceSpan, captures: [LoanCapture], span: SourceSpan)
+    case loanMade(dest: LocalID, closure: Written, captures: [LoanCapture])
     /// A function value is used, which is an `inout` access to the place that holds it.
     case loanLend(dest: LocalID, place: Place, span: SourceSpan)
     /// The result of a call takes its sources from the arguments.
@@ -386,10 +386,10 @@ public final class VILFunction {
     /// The capabilities of `@without`.
     public var without: [TypeID] = []
     public var isNoFloat = false
-    /// Whether this is a reflective default as one field of one type has it.
-    public var isFieldCopy = false
+    /// Whether this is a reflective default as one type that adopts it has it.
+    public var isAdopted = false
     /// The closures given to `Self.make` here.
-    public var makeClosures: Set<SourceSpan> = []
+    public var makeClosures: Set<Written> = []
     /// Temporaries whose value became part of another, so that nothing is left to destroy.
     public var consumedTemps: Set<LocalID> = []
     /// Temporaries whose value goes on as that of an `if`, a `match` or a `do`;
@@ -426,6 +426,8 @@ public final class VILFunction {
     public var capturedOuterAccesses: [(outerName: String, mode: BorrowMode, isMoved: Bool, span: SourceSpan)] = []
 
     public var entryBlock: BlockID { BlockID(0) }
+    /// What a `loanClosure` of this closure names.
+    var written: Written { Written(span, in: fileID) }
 
     public init(
         name: String,
@@ -533,7 +535,7 @@ public enum VILPrinter {
         case .loanStore(let d, let v, _): return "loan_store \(d) <- \(v.map(\.description) ?? "-")"
         case .loanClosure(let d, let cs, _):
             return "loan_closure \(d) <- [\(cs.map { "\($0.mode.rawValue) \($0.place)" }.joined(separator: ", "))]"
-        case .loanMade(let d, _, _, _): return "loan_made \(d)"
+        case .loanMade(let d, _, _): return "loan_made \(d)"
         case .loanLend(let d, let p, _): return "loan_lend \(d) = \(p)"
         case .callOpen(let call, _): return "call_open \(call)"
         case .loanCopy(let d, let p, _): return "loan_copy \(d) = \(p)"

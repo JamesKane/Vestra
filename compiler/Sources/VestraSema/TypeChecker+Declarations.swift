@@ -1178,9 +1178,11 @@ extension TypeChecker {
         default:
             switch types[targetTy] {
             case .optional, .array, .tuple, .function, .dynBound, .someBound:
+                // Nothing finds such a conformance; methods alone are harmless.
+                guard !ext.conformances.isEmpty else { break }
                 diagnostics.error(
                     .typeMismatch,
-                    "only a struct, an enum or a primitive type is extended, not `\(types.format(targetTy, symbols: symbols))`: wrap it in a struct of your own (§7.2)",
+                    "only a struct, an enum or a primitive type is made to conform to a protocol, not `\(types.format(targetTy, symbols: symbols))`: wrap it in a struct of your own (§7.2)",
                     at: ext.span)
                 return
             default: break

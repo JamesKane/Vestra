@@ -303,7 +303,11 @@ extension TypeChecker {
                     case nil: break
                     }
                 }
-                return elseBranch == nil ? types.unitType : branchTy
+                if elseBranch == nil { return types.unitType }
+                // What it gives was converted there, as in any other `if`.
+                if let expected, expected != types.unitType, expected != types.errorType, branchTy != types.neverType,
+                   isAssignable(from: branchTy, to: expected) { return expected }
+                return branchTy
             }
             pushScope()
             switch cond {

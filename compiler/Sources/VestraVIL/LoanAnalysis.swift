@@ -93,9 +93,9 @@ struct LoanAnalysis {
     var isLent = false
     private(set) var captureStores: [CaptureStore] = []
     /// Those of the closures lent in this function, by where each is written.
-    var lentStores: [SourceSpan: [CaptureStore]] = [:]
+    var lentStores: [Written: [CaptureStore]] = [:]
     /// What each of them owns of this function's locals, by the name captured.
-    var lentOwned: [SourceSpan: [String: LocalID]] = [:]
+    var lentOwned: [Written: [String: LocalID]] = [:]
     private var state = LoanState()
     private var reporting = false
     private var reported: Set<LocalID> = []
@@ -203,7 +203,8 @@ struct LoanAnalysis {
                 bound.formUnion(copiedOut(of: source, into: dest))
             }
             state.locals[dest] = LocalLoans(bound: bound)
-        case .loanClosure(let dest, let captures, let span):
+        case .loanClosure(let dest, let captures, let closure):
+            let span = closure.span
             var bound: Set<Held> = []
             for capture in captures {
                 let passed = access(capture.place, capture.mode, forming: true, at: span)
@@ -212,9 +213,9 @@ struct LoanAnalysis {
             // A closure cannot change what another of its captures views,
             // whichever of the two its body names first.
             for capture in captures { use(capture.place.root, at: span) }
-            for store in lentStores[span] ?? [] where !isMadeOf(store, by: span, captures) { check(store, captures, at: span) }
+            for store in lentStores[closure] ?? [] where !isMadeOf(store, by: closure, captures) { check(store, captures, at: closure) }
             state.locals[dest] = LocalLoans(bound: bound)
-        case .loanMade(let dest, let closure, let captures, _):
+        case .loanMade(let dest, let closure, let captures):
             for store in lentStores[closure] ?? [] where isMadeOf(store, by: closure, captures) {
                 for source in store.from {
                     guard case .own(let name) = source, let root = captured(name, captures, by: closure) else { continue }
@@ -593,7 +594,7 @@ struct LoanAnalysis {
     }
 
     /// The store a closure lent here makes: each source is in the destination's bound.
-    private mutating func check(_ store: CaptureStore, _ captures: [LoanCapture], at closure: SourceSpan) {
+    private mutating func check(_ store: CaptureStore, _ captures: [LoanCapture], at closure: Written) {
         guard let into = store.into else { return checkLeaving(store, captures, at: closure) }
         func captured(_ name: String) -> LocalID? {
             captures.first { fn.locals[$0.place.root.rawValue].name == name }?.place.root
@@ -625,16 +626,16 @@ struct LoanAnalysis {
         }
     }
 
-    private func captured(_ name: String, _ captures: [LoanCapture], by closure: SourceSpan) -> LocalID? {
+    private func captured(_ name: String, _ captures: [LoanCapture], by closure: Written) -> LocalID? {
         captures.first(where: { fn.locals[$0.place.root.rawValue].name == name })?.place.root ?? lentOwned[closure]?[name]
     }
 
     /// Whether `store` is what the closure of a `Self.make` gives for a field, and
     /// may be: what captured views view, as the bound of what is made. The closure
     /// runs once for each field, so a view that could write would be there twice (§10).
-    private func isMadeOf(_ store: CaptureStore, by closure: SourceSpan, _ captures: [LoanCapture]) -> Bool {
+    private func isMadeOf(_ store: CaptureStore, by closure: Written, _ captures: [LoanCapture]) -> Bool {
         guard store.into == nil, fn.makeClosures.contains(closure),
-              let body = fn.nestedClosures.first(where: { $0.span == closure }) else { return false }
+              let body = fn.nestedClosures.first(where: { $0.written == closure }) else { return false }
         return (body.returnType == program.types.errorType || program.rules.conforms(body.returnType, to: program.symbols.copyableProtoSym, typeParamBounds: fn.typeParamBounds))
             && store.from.allSatisfy {
                 if case .own(let name) = $0 { return captured(name, captures, by: closure) != nil }
@@ -645,7 +646,7 @@ struct LoanAnalysis {
     /// A closure lent here returns or throws what it captured, or a copy of it:
     /// each captured view has to view static data, so that nothing is left in its
     /// bound, or be a capture of this closure's in turn.
-    private mutating func checkLeaving(_ store: CaptureStore, _ captures: [LoanCapture], at closure: SourceSpan) {
+    private mutating func checkLeaving(_ store: CaptureStore, _ captures: [LoanCapture], at closure: Written) {
         var passedOn: [CaptureStore.Source] = []
         var isMet = true
         for source in store.from {

@@ -17,6 +17,18 @@ public struct ReflectiveDefaultKey: Hashable, Sendable {
     }
 }
 
+/// Something written in a body, as one copy of it has it: `file` is the number
+/// under which the tables of that copy are.
+public struct Written: Hashable, Sendable {
+    public let span: SourceSpan
+    public let file: FileID
+
+    public init(_ span: SourceSpan, in file: FileID) {
+        self.span = span
+        self.file = file
+    }
+}
+
 /// The tables of one file as they were after one check of a default.
 struct ReflectiveCopy {
     let source: FileID

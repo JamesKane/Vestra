@@ -1,0 +1,40 @@
+// exit: 42
+// A walk within a walk, in a `defer` and in a closure, each with its own field (§10).
+module walknest
+forbid RawMemory, Mmio, Asm, Extern
+// walks in walks, in a defer and in a closure; a return that runs a defer with a walk in it
+protocol Num { func num() -> Int }
+extension Int: Num { func num() -> Int { self } }
+extension Bool: Num { func num() -> Int { if self { 100 } else { 7 } } }
+extension UInt8: Num { func num() -> Int { self.to[Int]() * 2 } }
+func num[T: Num](_ x: T) -> Int { x.num() }
+func call(_ f: nonescaping () -> Int) -> Int { f() }
+protocol W {
+  comptime func inner() -> Int {
+    var n = 0
+    for f in Type.of(Self).fields { let k = self[f]; for g in Type.of(Self).fields { n += num(k) + g.name.bytes().count } }
+    n
+  }
+  comptime func late(_ out: inout Int) -> Int {
+    defer { for f in Type.of(Self).fields { out += num(self[f]) } }
+    for f in Type.of(Self).fields { comptime if f.type.kind == .primitive { return num(self[f]) } else { } }
+    0
+  }
+  comptime func lent() -> Int {
+    call({ var n = 0; for f in Type.of(Self).fields { n += num(self[f]) }; n })
+  }
+}
+struct P { let a: Bool; let b: Int; let c: UInt8 }
+derive(W) for P
+struct Q { let c: UInt8 }
+derive(W) for Q
+func main() -> Int32 {
+  let p = P(a: true, b: 3, c: 4)          // 100 + 3 + 8 = 111
+  if p.inner() != 3 * 111 + 9 { return 1 }
+  var o = 0
+  if p.late(&o) != 100 { return 2 }
+  if o != 111 { return 3 }
+  if p.lent() != 111 { return 4 }
+  if Q(c: 5).lent() != 10 { return 5 }
+  42
+}

@@ -37,6 +37,13 @@ extension TypeChecker {
         if isInReflectiveDefault, args.count == 1, case .member(let base, "make") = currentAST.arena[calleeExpr].kind,
            isSelfName(base) {
             makeClosure = args[0].expr
+            // The check for each type of field has one field to go by, and this has two.
+            if walkDepth > 0, reflectedField == nil {
+                diagnostics.error(
+                    .unimplemented,
+                    "this compiler does not yet handle `Self.make` inside a walk of the fields: call it before the walk, or in a function of its own (§10)",
+                    at: span)
+            }
         }
         let result = checkPlainCall(calleeExpr: calleeExpr, args: args, expected: expected, at: span)
         // `a?.f()` and `a?.f[T]()` are `nil` when `a` is. A result that is an

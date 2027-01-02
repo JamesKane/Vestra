@@ -71,7 +71,8 @@ extension FunctionBuilder {
             reflection?.fields[binding] = nil
             reflection?.names[binding] = nil
         }
-        file = reflection?.copies[field] ?? saved
+        // Of two walks, one in the other, the check knows the field of the outer.
+        if reflection?.fields.isEmpty == true { file = reflection?.copies[field] ?? saved }
         reflection?.fields[binding] = field
         reflection?.names[binding] = name
         try body(&self)
