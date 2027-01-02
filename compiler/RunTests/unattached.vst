@@ -1,0 +1,6 @@
+// error: the result cannot leave the function: it is `nonescaping` and was made without a view, so it stays in the block that built it (§5.4)
+module unattached
+nonescaping enum Op { case text(Str)
+    case number(Int) }
+func number(_ n: Int) -> Op { .number(n) }
+func main() -> Int32 { 0 }

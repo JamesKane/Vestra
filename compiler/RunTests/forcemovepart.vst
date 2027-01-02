@@ -1,0 +1,9 @@
+// error: moving a part out through `!`: move the whole out first, as `let v = o!`
+// The Optional would destroy the part once more (§5.7).
+module forcemovepart
+unique struct R { let n: Int
+    deinit { _ = self.n } }
+unique struct Two { let a: R; let b: Int }
+func eat(_ r: sink R) -> Int { r.n }
+func main() -> Int32 { let o: Two? = Two(a: R(n: 3), b: 1)
+    eat(o!.a).to[Int32]() }

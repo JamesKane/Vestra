@@ -899,6 +899,8 @@ extension TypeChecker {
         let savedAssoc = protocolAssocScope
         let protoSelf = nominalSelfType(symID: symID, genericParams: sym.genericParams)
         currentSelfType = protoSelf
+        let savedProjections = assumeSelfConforms()
+        defer { rules.projectionBounds = savedProjections }
 
         sym.superProtocols = p.superProtocols.map { resolveType($0) }
 

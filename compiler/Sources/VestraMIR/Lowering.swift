@@ -245,7 +245,15 @@ public final class MIRLowering {
             switch origin {
             case .function(let symbol):
                 guard let (file, decl) = bodies[symbol], let body = decl.body else { continue }
-                evaluator.runInstance(of: body, in: file, typeSubst: substitution, label: path(symbol))
+                var given = ""
+                if case .func(let f) = program.symbols[symbol] {
+                    let types = f.genericParams.compactMap { param -> String? in
+                        if case .type(let type)? = substitution[param.symbol] { return program.types.format(type, symbols: program.symbols) }
+                        return nil
+                    }
+                    if !types.isEmpty { given = "[\(types.joined(separator: ", "))]" }
+                }
+                evaluator.runInstance(of: body, in: file, typeSubst: substitution, label: path(symbol) + given)
             case .deinitBody(let owner):
                 guard let (file, body, _, _) = deinits[owner] else { continue }
                 evaluator.runInstance(of: body, in: file, typeSubst: substitution, label: "\(path(owner)).deinit")

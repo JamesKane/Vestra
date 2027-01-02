@@ -39,11 +39,20 @@ extension FunctionBuilder {
         return steps.filter { $0 == .wrapOptional }.count
     }
 
+    /// The type of a value before it is wrapped. A `StrConst` is a `Str` first
+    /// where that is what the Optional holds.
+    private func unwrappedType(of expr: ExprID) -> TypeID {
+        let found = type(of: expr)
+        guard primitive(found) == .strConst, var target = program.lowering.conversions[file]?[expr]?.target else { return found }
+        while case .optional(let inner) = types[target] { target = inner }
+        return primitive(concrete(target)) == .str ? concrete(target) : found
+    }
+
     /// The type a value has once it is wrapped.
     private func wrappedType(of expr: ExprID) throws -> TypeID {
         // As `lowerConverted` makes it: what the call expects, where it says.
         if isConverted(expr) { return expectedTypes[expr] ?? concrete(program.lowering.conversions[file]![expr]!.target) }
-        var result = type(of: expr)
+        var result = unwrappedType(of: expr)
         for _ in 0..<(try wraps(expr)) { result = types.optional(result) }
         return result
     }
@@ -264,6 +273,33 @@ extension FunctionBuilder {
         return .copy(.local(local))
     }
 
+    /// Whether `expr` is a part of what a named Optional holds, reached by `!`.
+    private func isWithinOptional(_ expr: ExprID) -> Bool {
+        switch ast.arena[expr].kind {
+        case .forceUnwrap(let inner): return isNamed(inner)
+        case .member(let base, _), .bracketApply(let base, _): return isWithinOptional(base)
+        default: return false
+        }
+    }
+
+    private func isNamed(_ expr: ExprID) -> Bool {
+        switch ast.arena[expr].kind {
+        case .ident, .selfLower: return true
+        case .member(let base, _), .bracketApply(let base, _), .forceUnwrap(let base): return isNamed(base)
+        default: return false
+        }
+    }
+
+    /// `place`, which `expr` names, as a value handed over. The Optional that it is
+    /// a part of would still destroy it.
+    private func taking(_ expr: ExprID, _ place: MIRPlace) throws -> Operand {
+        let taken = consumption(place)
+        if case .move = taken, isWithinOptional(expr) {
+            throw Unlowered(span: ast.arena[expr].span, what: "moving a part out through `!`: move the whole out first, as `let v = o!`")
+        }
+        return taken
+    }
+
     /// A value handed over: to a `sink` parameter or into an aggregate.
     mutating func consume(_ expr: ExprID) throws -> Operand {
         // A receiver after `?.` has been worked out: it is not evaluated again.
@@ -323,6 +359,12 @@ extension FunctionBuilder {
         var type = type(of: expr)
         var value = temporary(type, span)
         try lowerUnwrapped(expr, into: .local(value))
+        let held = unwrappedType(of: expr)
+        if held != type {
+            let text = scratch(held, span)
+            emit(.assign(.local(text), .reinterpret(.copy(.local(value)), held)), span)
+            (type, value) = (held, text)
+        }
         for _ in 0..<count {
             type = types.optional(type)
             let outer = temporary(type, span)
@@ -347,7 +389,7 @@ extension FunctionBuilder {
             if case .member(let base, let name) = node.kind,
                try lowerFieldFact(base, name, into: destination, span) { return }
             if let place = try place(of: expr) {
-                if destination != nil { store(.use(consumption(place)), &self) }
+                if destination != nil { store(.use(try taking(expr, place)), &self) }
                 return
             }
             try lowerName(expr, into: destination)
@@ -361,7 +403,7 @@ extension FunctionBuilder {
                 return
             }
             guard let place = try place(of: expr) else { throw Unlowered(span: span, what: "this expression") }
-            if destination != nil { store(.use(consumption(place)), &self) }
+            if destination != nil { store(.use(try taking(expr, place)), &self) }
 
         case .arrayLiteral(let elements):
             let parts = try elements.map { try consume($0) }
@@ -393,12 +435,21 @@ extension FunctionBuilder {
             store(.aggregate(type(of: expr), case: 0, []), &self)
 
         case .forceUnwrap(let inner):
-            if let optional = try place(of: inner) {
+            let isCopied = properties.isCopyable(type(of: expr)) && !properties.needsDrop(type(of: expr))
+            let named = isCopied ? try place(of: inner) : nil
+            if let optional = named {
                 let part = try unwrap(optional, span)
-                guard properties.isCopyable(type(of: expr)) else { throw Unlowered(span: span, what: "moving out with `!`") }
                 store(.use(.copy(part)), &self)
             } else {
-                let optional = try materialize(inner)
+                let optional: MIRPlace
+                if isNamed(inner) {
+                    // The whole Optional is moved, and then what it held (§5.6).
+                    // One that is in another is moved out of that first.
+                    optional = .local(temporary(type(of: inner), span))
+                    try lower(inner, into: optional)
+                } else {
+                    optional = try materialize(inner)
+                }
                 let part = try unwrap(optional, span)
                 // The Optional ends and what it held is taken.
                 if properties.needsDrop(type(of: inner)) { emit(.dissolve(optional), span) }
@@ -803,7 +854,7 @@ extension FunctionBuilder {
         if let place = named, !properties.isCopyable(inner) {
             // The left operand is moved, whether or not it is `nil` (§5.6).
             let taken = temporary(whole, span)
-            emit(.assign(.local(taken), .use(.move(place))), span)
+            emit(.assign(.local(taken), .use(try taking(lhs, place))), span)
             optional = .local(taken)
             named = nil
         }

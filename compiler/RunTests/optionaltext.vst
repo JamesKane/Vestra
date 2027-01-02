@@ -1,0 +1,17 @@
+// exit: 27
+// A `StrConst` is a `Str` where an Optional of one is wanted (§9, §11).
+module optionaltext
+func name() -> StrConst { "a" }
+func two(_ b: Bool) -> Int { let n: Str = if b { name() } else { "cd" }
+    n.count }
+func three(_ b: Int) -> Int { let n: Str? = match b { case 1: name()
+    default: nil }
+    if let n = n { n.count } else { 0 } }
+func four(_ b: Bool) -> Int { let n: Str?? = if b { name() } else { nil }
+    if let m = n { if let k = m { k.count + 4 } else { 0 } } else { 0 } }
+const K: StrConst = "abc"
+func len(_ s: Str?) -> Int { if let s = s { s.count } else { 0 } }
+func five(_ s: StrConst) -> Int { let t = s
+    len(s) + len(t) + len(K) }
+func six() -> Str? { K }
+func main() -> Int32 { (two(true) * 10 + three(1) + four(true) + five("ab") + len(six()) + 1).to[Int32]() }

@@ -1,0 +1,61 @@
+// exit: 7
+// A source of values that a default tells its own type, which it walks at compile
+// time for an alignment: the shape of a wire format (§7.3, §10).
+module wirewalk
+public struct Frame { let at: Int; let alignment: Int }
+public protocol Source {
+    inout func enter[T: Wire](_ m: Span[UInt8]) -> Frame
+    inout func leave(_ m: Span[UInt8], _ f: Frame)
+    inout func number(_ m: Span[UInt8], _ size: Int) -> Int
+    inout func optional[T: Wire](_ m: Span[UInt8]) -> T?
+}
+public protocol Wire: Copyable, Discardable {
+    comptime static func alignment() -> Int { var n = 1
+        for f in Type.of(Self).fields { if f.type.alignment > n { n = f.type.alignment } }
+        n }
+    comptime static func take[S: Source](_ m: Span[UInt8], _ s: inout S) -> Self {
+        let frame = s.enter[Self](m)
+        let v = Self.make({ f => comptime if f.type.kind == .optional { opt(m, &s) } else { part(m, &s) } })
+        s.leave(m, frame)
+        v
+    }
+}
+extension Int32: Wire {
+    comptime static func alignment() -> Int { 4 }
+    comptime static func take[S: Source](_ m: Span[UInt8], _ s: inout S) -> Int32 { s.number(m, 4).to[Int32]() }
+}
+extension UInt8: Wire {
+    comptime static func alignment() -> Int { 1 }
+    comptime static func take[S: Source](_ m: Span[UInt8], _ s: inout S) -> UInt8 { s.number(m, 1).to[UInt8]() }
+}
+comptime func part[T: Wire, S: Source](_ m: Span[UInt8], _ s: inout S) -> T { T.take(m, &s) }
+comptime func opt[T: Wire, S: Source](_ m: Span[UInt8], _ s: inout S) -> T? { s.optional(m) }
+comptime func aligned[T: Wire]() -> Int { T.alignment() }
+struct Dec { var at: Int; var log: Int }
+extension Dec: Source {
+    inout func enter[T: Wire](_ m: Span[UInt8]) -> Frame { let a = comptime aligned[T]()
+        let was = self.at
+        self.at = (self.at + a - 1) / a * a
+        self.log = self.log * 10 + a
+        Frame(at: was, alignment: a) }
+    inout func leave(_ m: Span[UInt8], _ f: Frame) { self.at = (self.at + f.alignment - 1) / f.alignment * f.alignment }
+    inout func number(_ m: Span[UInt8], _ size: Int) -> Int { let v = m[self.at].to[Int]()
+        self.at += size
+        v }
+    inout func optional[T: Wire](_ m: Span[UInt8]) -> T? { if self.number(m, 1) == 0 { return nil }
+        T.take(m, &self) }
+}
+struct In { let a: Int32; let b: UInt8 }
+struct Out { let x: UInt8; let i: In; let o: In?; let y: UInt8 }
+derive(Wire) for In
+derive(Wire) for Out
+func main() -> Int32 {
+    var d = Dec(at: 0, log: 0)
+    let m = b"\x01\0\0\0\x05\0\0\0\x06\0\0\0\x01\0\0\0\x07\0\0\0\x08\0\0\0\x09".span()
+    let v = Out.take(m, &d)
+    let o = if let o = v.o { o.a.to[Int]() * 10 + o.b.to[Int]() } else { 0 }
+    let good = [d.at, d.log, v.x.to[Int](), v.i.a.to[Int](), v.i.b.to[Int](), o, v.y.to[Int]()] == GOOD
+    if good { 7 } else { (d.at + 100).to[Int32]() }
+}
+const GOOD: [7]Int = [GAT, 444, 1, 5, 6, 78, 9]
+const GAT: Int = 28

@@ -42,6 +42,10 @@ public final class ComptimeEvaluator {
     public let cfgOptions: [String: String]
     private var hasRoom = false
     private var checkedTypes: Set<TypeID> = []
+    private var usesOfSelf: [SourceSpan: (types: [(TypeID, SourceSpan)], calls: [GenericCall])] = [:]
+    private var protocolSpans: [FileID: [(SourceSpan, SymbolID)]]?
+    /// The instance of a default that is being checked, for what is said of it.
+    private var instanceChecked: String?
     private var closures: [ClosureValue] = []
     /// How many values that have a `deinit` the evaluation under way has made.
     private var deinitMade = 0
@@ -272,13 +276,34 @@ public final class ComptimeEvaluator {
         checkTypePredicates()
 
         // 5. Evaluate `comptime { ... }` blocks inside every concrete generic instantiation (e.g., E11, E14).
+        checkInstantiations(program.genericInstantiations, runningBlocks: true)
+
+        // 6. Evaluate protocol `comptime { ... }` conformance requirements (§7.3, §10).
+        // Those of a generic target run with its instantiations, in `checkType`.
+        for check in program.protocolComptimeChecks where program.rules.isFixed(.type(check.targetType)) {
+            runRequirements(check, of: check.targetType, at: check.span)
+        }
+
+        // 7. Expand & validate `derive(P) for T` declarations (§10).
+        expandDerives()
+
+        return ComptimeResult(evaluatedConsts: constCache, expandedDerives: expandedDerives)
+    }
+
+    /// Checks what `first` instantiates, and what that does in turn: a generic body
+    /// instantiates what it calls with its own arguments.
+    private func checkInstantiations(_ first: [GenericInstantiation], runningBlocks: Bool) {
         var seenInstantiations: Set<String> = []
-        // A generic body instantiates what it calls with its own arguments, so those follow.
-        var pending = program.genericInstantiations.map { (inst: $0, depth: 0) }
+        var pending = first.map { (inst: $0, depth: 0) }
         var next = 0
         while next < pending.count {
             let (inst, depth) = pending[next]
             next += 1
+            // What the default of a protocol gives its own `Self` waits for the type,
+            // and what it gives the value of a field, for the field.
+            let given = inst.typeArgs + inst.ownerArgs
+            if let owner = protocolAround(inst.span), given.contains(where: { program.rules.names($0, owner) }) { continue }
+            if given.contains(where: { program.rules.mentions($0) { $0 == program.types.errorType } }) { continue }
             guard case .func(let fSym) = program.symbols[inst.symbol],
                   let (declFileID, declID) = program.symbolDecls[inst.symbol],
                   let ast = program.asts[declFileID],
@@ -304,7 +329,11 @@ public final class ComptimeEvaluator {
             }
             subst.merge(program.rules.buildSubstitution(params: fSym.genericParams, args: inst.typeArgs)) { _, n in n }
             checkPredicates(fSym.wherePredicates, in: declFileID, typeSubst: subst, at: inst.span)
-            for type in typesWithin(fnDecl.span, of: declFileID, ast: ast) + fSym.params.map(\.type) + [fSym.returnType] {
+            // In a default without its type, what names `Self` waits for it.
+            var unknown: SymbolID? = nil
+            if let owner = fSym.ownerType, case .protocol = program.symbols[owner] { unknown = owner }
+            func waits(_ argument: TypeArg) -> Bool { unknown.map { program.rules.names(argument, $0) } ?? false }
+            for type in typesWithin(fnDecl.span, of: declFileID, ast: ast) + fSym.params.map(\.type) + [fSym.returnType] where !waits(.type(type)) {
                 checkType(program.rules.substitute(type, with: subst), at: inst.span)
             }
 
@@ -312,38 +341,84 @@ public final class ComptimeEvaluator {
             if depth < 32 {
                 for call in program.genericCalls
                 where call.span.fileID == fnDecl.span.fileID && fnDecl.span.start <= call.span.start && call.span.end <= fnDecl.span.end {
-                    let arguments = call.arguments.mapValues { program.rules.substitute(argument: $0, with: subst) }
-                    guard arguments.values.allSatisfy({ program.rules.isFixed($0) }),
-                          case .func(let callee) = program.symbols[call.callee] else { continue }
-                    var ownerParams: [GenericParamInfo] = []
-                    if let owner = callee.ownerType {
-                        if case .struct(let s) = program.symbols[owner] { ownerParams = s.genericParams }
-                        if case .enum(let e) = program.symbols[owner] { ownerParams = e.genericParams }
-                    }
-                    let typeArgs = callee.genericParams.compactMap { arguments[$0.symbol] }
-                    let ownerArgs = ownerParams.compactMap { arguments[$0.symbol] }
-                    guard typeArgs.count == callee.genericParams.count, ownerArgs.count == ownerParams.count else { continue }
-                    pending.append((GenericInstantiation(symbol: call.callee, typeArgs: typeArgs, ownerArgs: ownerArgs, span: inst.span), depth + 1))
+                    if call.arguments.values.contains(where: waits) { continue }
+                    if let made = instantiation(of: call, subst, at: inst.span) { pending.append((made, depth + 1)) }
                 }
             }
 
+            if !runningBlocks { continue }
             let argDesc = inst.typeArgs.map { formatTypeArg($0) }.joined(separator: ", ")
             let label = "\(fSym.name)[\(argDesc)]"
             runComptime(in: body, BodyContext(
                 file: declFileID, ast: ast, module: fSym.declModuleID, typeSubst: subst, selfType: selfTy,
                 label: label, reportAt: inst.span))
         }
+    }
 
-        // 6. Evaluate protocol `comptime { ... }` conformance requirements (§7.3, §10).
-        // Those of a generic target run with its instantiations, in `checkType`.
-        for check in program.protocolComptimeChecks where program.rules.isFixed(.type(check.targetType)) {
-            runRequirements(check, of: check.targetType, at: check.span)
+    /// In the default of a protocol, what names `Self` or the protocol's parameters
+    /// is checked only here, where the type that conforms is known. The blocks run
+    /// with each instance.
+    func checkUsesOfSelf(in body: Block, file: FileID, ast: SourceFileAST, typeSubst: [SymbolID: TypeArg], label: String) {
+        let saved = instanceChecked
+        instanceChecked = label
+        defer { instanceChecked = saved }
+        let uses = usesOfSelf(in: body, file: file, ast: ast)
+        for (type, span) in uses.types { checkType(program.rules.substitute(type, with: typeSubst), at: span) }
+        checkInstantiations(uses.calls.compactMap { instantiation(of: $0, typeSubst, at: $0.span) }, runningBlocks: false)
+    }
+
+    /// The types and the calls of a default that depend on who adopts it. They are
+    /// the same for each, so they are looked for once.
+    private func usesOfSelf(in body: Block, file: FileID, ast: SourceFileAST) -> (types: [(TypeID, SourceSpan)], calls: [GenericCall]) {
+        if let known = usesOfSelf[body.span] { return known }
+        let owner = protocolAround(body.span)
+        func depends(_ argument: TypeArg) -> Bool {
+            !program.rules.isFixed(argument) || owner.map { program.rules.names(argument, $0) } ?? false
         }
+        var types: [(TypeID, SourceSpan)] = []
+        var seen: Set<TypeID> = []
+        for (expr, type) in (program.exprTypes[file] ?? [:]).sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
+            let span = ast.arena[expr].span
+            guard body.span.start <= span.start, span.end <= body.span.end else { continue }
+            var named = type
+            if case .metatype(let inner) = program.types[type] { named = inner }
+            if depends(.type(named)), seen.insert(named).inserted { types.append((named, span)) }
+        }
+        let calls = program.genericCalls.filter {
+            $0.span.fileID == file && body.span.start <= $0.span.start && $0.span.end <= body.span.end && $0.arguments.values.contains(where: depends)
+        }
+        usesOfSelf[body.span] = (types, calls)
+        return (types, calls)
+    }
 
-        // 7. Expand & validate `derive(P) for T` declarations (§10).
-        expandDerives()
+    /// The protocol in whose declaration `span` is. Its `Self` is unknown there.
+    func protocolAround(_ span: SourceSpan) -> SymbolID? {
+        if protocolSpans == nil {
+            var found: [FileID: [(SourceSpan, SymbolID)]] = [:]
+            for (symbol, (file, decl)) in program.symbolDecls {
+                guard case .protocol = program.symbols[symbol], let ast = program.asts[file] else { continue }
+                found[file, default: []].append((ast.arena[decl].span, symbol))
+            }
+            protocolSpans = found
+        }
+        return protocolSpans?[span.fileID]?.first { $0.0.start <= span.start && span.end <= $0.0.end }?.1
+    }
 
-        return ComptimeResult(evaluatedConsts: constCache, expandedDerives: expandedDerives)
+    /// What `call` instantiates in a body whose own arguments are `subst`, if that
+    /// is known.
+    private func instantiation(of call: GenericCall, _ subst: [SymbolID: TypeArg], at span: SourceSpan) -> GenericInstantiation? {
+        let arguments = call.arguments.mapValues { program.rules.substitute(argument: $0, with: subst) }
+        guard arguments.values.allSatisfy({ program.rules.isFixed($0) }),
+              case .func(let callee) = program.symbols[call.callee] else { return nil }
+        var ownerParams: [GenericParamInfo] = []
+        if let owner = callee.ownerType {
+            if case .struct(let s) = program.symbols[owner] { ownerParams = s.genericParams }
+            if case .enum(let e) = program.symbols[owner] { ownerParams = e.genericParams }
+        }
+        let typeArgs = callee.genericParams.compactMap { arguments[$0.symbol] }
+        let ownerArgs = ownerParams.compactMap { arguments[$0.symbol] }
+        guard typeArgs.count == callee.genericParams.count, ownerArgs.count == ownerParams.count else { return nil }
+        return GenericInstantiation(symbol: call.callee, typeArgs: typeArgs, ownerArgs: ownerArgs, span: span)
     }
 
     // MARK: - Top-Level Entry Helpers
@@ -405,7 +480,7 @@ public final class ComptimeEvaluator {
                 fileID: req.fileID,
                 ast: ast,
                 moduleID: modID,
-                typeSubst: [:],
+                typeSubst: [check.protocolSym: .type(type)],
                 selfType: type,
                 instantiationLabel: label,
                 reportSpanOverride: span
@@ -457,6 +532,7 @@ public final class ComptimeEvaluator {
         case .tuple(let elements): for element in elements { checkType(element, at: span, depth: depth + 1) }
         case .nominal(let symbol, let args):
             guard args.allSatisfy({ program.rules.isFixed($0) }) else { return }
+            if let owner = protocolAround(span), args.contains(where: { program.rules.names($0, owner) }) { return }
             checkedTypes.insert(type)
             for case .type(let argument) in args { checkType(argument, at: span, depth: depth + 1) }
             let params: [GenericParamInfo], predicates: [ExprID], file: FileID, held: [TypeID]
@@ -494,7 +570,7 @@ public final class ComptimeEvaluator {
                 try checkDestroyed(holds, at: ast.arena[predicate].span)
                 guard case .bool(false) = holds,
                       !diagnostics.diagnostics.contains(where: { $0.primarySpan == span }) else { continue }
-                diagnostics.error(.typeMismatch, "these arguments do not satisfy the `where` clause (§7.2)", at: span)
+                diagnostics.error(.typeMismatch, "these arguments do not satisfy the `where` clause\(instanceChecked.map { " in `\($0)`" } ?? "") (§7.2)", at: span)
             } catch EvalSignal.fail(let tag, let message, let inner) {
                 diagnostics.error(tag, message, at: span, labels: [DiagnosticLabel(span: inner, message: "evaluated here")])
             } catch {
@@ -2563,8 +2639,9 @@ public final class ComptimeEvaluator {
 
         // What `Self` stands for in the callee: the type it is called on.
         var owner: TypeID? = nil
-        if case .member(let base, _) = calleeKind(calleeExpr, callerFrame), let baseTy = program.exprTypes[callerFrame.reading]?[base] {
+        if case .member(let base, _) = calleeKind(unbracketed(calleeExpr, callerFrame), callerFrame), let baseTy = program.exprTypes[callerFrame.reading]?[base] {
             if case .metatype(let inner) = program.types[baseTy] { owner = substitute(inner, frame: callerFrame) }
+            else if receiver != nil { owner = substitute(baseTy, frame: callerFrame) }
         }
         if case .struct(let typeID, _) = receiver { owner = typeID }
 
@@ -2602,6 +2679,9 @@ public final class ComptimeEvaluator {
               let body = fnDecl.body else {
             throw EvalSignal.fail(tag: .comptimeAssert, message: "cannot invoke function in `comptime`", span: span)
         }
+        // In a default, `Self` is written as the protocol.
+        var substitution = substitution
+        if let owner = fSym.ownerType, case .protocol = program.symbols[owner], let selfType { substitution[owner] = .type(selfType) }
         let calleeFrame = EvalFrame(
             fileID: declFileID,
             ast: declAST,

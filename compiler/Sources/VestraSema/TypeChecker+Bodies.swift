@@ -76,6 +76,7 @@ extension TypeChecker {
             let savedGen = pushGenericScope(proto.genericParams)
             let savedSelf = currentSelfType, savedBounds = typeParamBounds
             currentSelfType = nominalSelfType(symID: adoption.protocolSym, genericParams: proto.genericParams)
+            let savedProjections = assumeSelfConforms()
             typeParamBounds = adoption.bounds
             forgetOptionalNotes(within: ast.arena[adopted.declID].span)
             let before = diagnostics.diagnostics.count
@@ -99,7 +100,16 @@ extension TypeChecker {
             typeParamBounds = savedBounds
             genericScope = savedGen
             currentSelfType = savedSelf
+            rules.projectionBounds = savedProjections
         }
+    }
+
+    /// In a protocol `Self` is written as the protocol, and is a type that
+    /// conforms to it (§7.3). Gives what was assumed before.
+    func assumeSelfConforms() -> [TypeID: [TypeID]] {
+        let before = rules.projectionBounds
+        if let type = currentSelfType { rules.projectionBounds[type, default: []].append(type) }
+        return before
     }
 
     /// `asm { "..." }` as a declaration (§12.3).
@@ -317,6 +327,8 @@ extension TypeChecker {
             let savedGen = pushGenericScope(pSym.genericParams)
             let savedSelf = currentSelfType
             currentSelfType = nominalSelfType(symID: symID, genericParams: pSym.genericParams)
+            let savedProjections = assumeSelfConforms()
+            defer { rules.projectionBounds = savedProjections }
             for m in p.members {
                 switch m {
                 case .decl(let mDeclID):

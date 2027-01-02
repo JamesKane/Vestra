@@ -1,0 +1,3 @@
+// error: nothing gives the type of the elements of `[]`: bind it first, as `let a: [0]Int = []` (§11)
+module emptyliteral
+func main() -> Int32 { [].span().count.to[Int32]() }

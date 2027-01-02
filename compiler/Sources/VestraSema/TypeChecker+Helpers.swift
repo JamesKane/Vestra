@@ -801,7 +801,11 @@ extension TypeChecker {
     private func checkArgumentKind(_ param: GenericParamInfo, _ argument: TypeArg, at span: SourceSpan) {
         switch (param.kind, argument) {
         case (.type, .const(let value)):
-            if case .unevaluated = value { return }
+            // What is not known to be a type is none, whatever else it is.
+            if case .unevaluated = value {
+                diagnostics.error(.typeMismatch, "`\(param.name)` takes a type, and this argument names none that is known here (§7.2)", at: span)
+                return
+            }
             diagnostics.error(.typeMismatch, "`\(param.name)` takes a type, not a constant (§7.2)", at: span)
         case (.constant, .type(let type)):
             if type != types.errorType {

@@ -1,0 +1,47 @@
+// exit: 90
+// In a default `Self` is a type like another: as a type argument, as what a value
+// of it fills in, and within another type (§7.3, §10).
+module selfargument
+struct Count { var at: Int }
+extension Count {
+    inout func enter[T: Wire]() { self.at += fields[T]() }
+    inout func give[T: Wire](_ v: T) { self.at += fields[T]() }
+    inout func walk[T: Wire]() { var n = 0
+        _ = T.take(&n)
+        self.at += n }
+}
+struct Box[T: Wire] { let v: T }
+protocol Wire: Copyable, Discardable {
+    func boxed() -> Box[Self]
+    comptime static func take(_ c: inout Int) -> Self { Self.make({ f => one(&c) }) }
+    comptime static func measure(_ c: inout Count) -> Self { c.enter[Self]()
+        var n = 0
+        Self.make({ f => one(&n) }) }
+    comptime func go(_ c: inout Count) { c.walk[Self]()
+        c.give(self)
+        c.at += size[Box[Self]]() + size[(Self, Int)]() }
+}
+comptime func one(_ c: inout Int) -> Int { c += 1
+    c }
+comptime func fields[T: Wire]() -> Int { Type.of(T).fields.count }
+comptime func size[T]() -> Int { Type.of(T).size }
+struct P { let a: Int; let b: Int; let c: Int }
+extension P { func boxed() -> Box[P] { Box(v: self) } }
+derive(Wire) for P
+
+protocol Holds {
+    type Item
+    func item() -> Item
+}
+extension P: Holds {
+    type Item = Int32
+    func item() -> Int32 { 1 }
+}
+func held[T: Holds](_ v: T) -> Int { size[T.Item]() + size[(T.Item, T.Item)]() }
+
+func main() -> Int32 {
+    var c = Count(at: 0)
+    let p = P.measure(&c)        // 3 fields, and 1, 2, 3
+    p.boxed().v.go(&c)           // 3, 3, 24 and 32
+    (c.at + p.a + p.b * p.c + held(p) + 6).to[Int32]()
+}

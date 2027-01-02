@@ -29,8 +29,14 @@ extension ComptimeEvaluator {
         of body: Block, in file: FileID, typeSubst: [SymbolID: TypeArg], label: String
     ) {
         guard let ast = program.asts[file], let module = program.fileModules[file] else { return }
+        var label = label
+        let owner = protocolAround(body.span)
+        if let owner, case .type(let adopting)? = typeSubst[owner] {
+            label += " for \(program.types.format(adopting, symbols: program.symbols))"
+        }
         runComptime(in: body, BodyContext(
             file: file, ast: ast, module: module, typeSubst: typeSubst, selfType: nil, label: label))
+        if owner != nil { checkUsesOfSelf(in: body, file: file, ast: ast, typeSubst: typeSubst, label: label) }
     }
 
     func runComptime(in body: Block, _ context: BodyContext) {
@@ -42,7 +48,9 @@ extension ComptimeEvaluator {
     private func runComptime(within body: SourceSpan, _ context: BodyContext) {
         let ast = context.ast
         // The body of a walk is there once for each field (§10).
-        let walks = context.selfType != nil ? self.walks(within: body, of: ast) : []
+        let walks = self.walks(within: body, of: ast)
+        // In a default whose type is not known, what depends on that waits for it.
+        let waiting = context.selfType == nil ? protocolAround(body) : nil
         var found: [(ExprID, SourceSpan)] = []
         for (index, node) in ast.arena.exprs.enumerated() {
             switch node.kind {
@@ -60,12 +68,14 @@ extension ComptimeEvaluator {
             if done.contains(where: { within(span, $0) }) { continue }
             if let walk = walks.first(where: { within(span, $0.body) }) {
                 done.append(walk.body)
+                if context.selfType == nil { continue }
                 runWalk(walk, context)
                 continue
             }
             switch ast.arena[expr].kind {
             case .comptimeBlock(let block):
                 done.append(span)
+                if let waiting, names(waiting, span, ast) { continue }
                 runTopLevelComptimeBlock(
                     block, fileID: context.file, ast: ast, moduleID: context.module, typeSubst: context.typeSubst,
                     selfType: context.selfType, instantiationLabel: context.label, reportSpanOverride: context.reportAt,
@@ -73,9 +83,10 @@ extension ComptimeEvaluator {
             case .comptimeExpr(let inner):
                 switch ast.arena[inner].kind {
                 case .if(.expr, _, _), .match:
-                    done += leftOut(by: inner, context)
+                    if let waiting, names(waiting, span, ast) { done.append(span) } else { done += leftOut(by: inner, context) }
                 default:
                     done.append(span)
+                    if let waiting, names(waiting, span, ast) { continue }
                     guard let type = program.exprTypes[context.reading ?? context.file]?[expr] else { continue }
                     _ = evaluateValue(
                         expr, in: context.file, expected: program.rules.substitute(type, with: context.typeSubst),
@@ -85,6 +96,24 @@ extension ComptimeEvaluator {
                 break
             }
         }
+    }
+
+    /// Whether what is written at `span` names `Self`, `self`, or something else
+    /// that is known only with the type that conforms to the protocol `owner`.
+    private func names(_ owner: SymbolID, _ span: SourceSpan, _ ast: SourceFileAST) -> Bool {
+        guard case .protocol(let p) = program.symbols[owner] else { return false }
+        let unknown = Set(p.genericParams.map(\.name) + p.assocTypes.keys + ["Self", "self"])
+        for node in ast.arena.types where within(node.span, span) {
+            if case .named(let path, _) = node.kind, unknown.contains(path.parts[0]) { return true }
+        }
+        for node in ast.arena.exprs where within(node.span, span) {
+            switch node.kind {
+            case .selfUpper, .selfLower: return true
+            case .ident(let name): if unknown.contains(name) { return true }
+            default: continue
+            }
+        }
+        return false
     }
 
     /// A walk of the fields of `Self`, and the name that each is bound to.

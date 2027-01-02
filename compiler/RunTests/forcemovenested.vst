@@ -1,0 +1,17 @@
+// exit: 31
+// What is moved out through `!!` is destroyed once (§5.7, §9).
+module forcemovenested
+static ENDED: Atomic[Int] = Atomic(0)
+unique struct R { let n: Int
+    deinit { _ = ENDED.fetchAdd(1) } }
+func eat(_ r: sink R) -> Int { r.n }
+func twice() -> Int { let o: R?? = R(n: 3)
+    eat(o!!) }
+func thrice() -> Int { let o: R??? = R(n: 4)
+    eat(o!!!) }
+func again() -> Int { var o: R?? = R(n: 1)
+    let a = eat(o!!)
+    o = R(n: 2)
+    a + eat(o!!) }
+func main() -> Int32 { let n = twice() + thrice() + again()
+    (n + ENDED.load() * 5 + 1).to[Int32]() }

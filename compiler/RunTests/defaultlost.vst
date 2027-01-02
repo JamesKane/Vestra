@@ -1,0 +1,14 @@
+// error: small
+// error: these arguments do not satisfy the `where` clause (§7.2)
+// What a default checks of its own arguments does not wait for a type that adopts
+// it, and a protocol's name elsewhere is no `Self` to wait for (§7.2, §10).
+module defaultlost
+protocol A: Copyable, Discardable {
+    comptime static func a[X]() -> Int { comptime { assert(Type.of(X).size < 4, "small") }
+        1 }
+    comptime static func b() -> Int { Self.a[Int]() }
+}
+protocol Clock { func now() -> Int }
+func f[T, const N: Int]() -> Int where N > 2 { N }
+func g[const N: Int]() -> Int { f[Clock, N]() }
+func main() -> Int32 { g[1]().to[Int32]() }

@@ -970,6 +970,14 @@ struct LoanAnalysis {
             )
             return
         }
+        if escaping, spoil.cause == .gone, isUnattached(spoil.place.root) {
+            diagnostics.error(
+                .viewEscapes,
+                "the result cannot leave the function: it is `nonescaping` and was made without a view, so it stays in the block that built it (§5.4)",
+                at: span,
+                labels: [DiagnosticLabel(span: spoil.at, message: "that block ends here; a case of an `enum` that is not declared `nonescaping` may leave if it holds no view")])
+            return
+        }
         diagnostics.error(
             escaping ? .viewEscapes : tag,
             escaping

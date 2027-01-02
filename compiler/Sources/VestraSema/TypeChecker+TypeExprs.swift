@@ -98,6 +98,7 @@ extension TypeChecker {
                        let cv = resolveConstPath(p, at: garg.span) {
                         return .const(cv)
                     }
+                    refuseOwnProtocol(in: t)
                     return .type(resolveType(t))
                 case .expr(let e):
                     var expected: TypeID? = nil

@@ -1,0 +1,17 @@
+// exit: 86
+// A default gives its `Self` to others the same at compile time as when the program
+// runs (§7.3, §10).
+module selfcompile
+protocol Go: Copyable, Discardable {
+    comptime static func go() -> Int { via[Self]() }
+    comptime static func k() -> Int { Type.of(Self).fields.count }
+    comptime func twice() -> Int { given(copy self) + size[Self]() }
+}
+comptime func via[T: Go]() -> Int { T.k() }
+comptime func given[T: Go](_ v: T) -> Int { T.k() }
+comptime func size[T]() -> Int { Type.of(T).size }
+struct P { let a: Int; let b: Int }
+derive(Go) for P
+const C: Int = P.go()
+const D: Int = P(a: 1, b: 2).twice()
+func main() -> Int32 { (C * 10 + P.go() * 10 + D + P(a: 1, b: 2).twice() + comptime P.go() + P.go() * 4).to[Int32]() }

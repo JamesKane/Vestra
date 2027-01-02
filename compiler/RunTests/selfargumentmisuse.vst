@@ -1,0 +1,25 @@
+// error: `T` takes a type, and this argument names none that is known here (§7.2)
+// error: type `Wire` does not conform to protocol `Other`
+// error: type `Wire?` does not conform to protocol `Discardable`
+// error: type `Plain` does not conform to protocol `Discardable`
+// error: type `Wire` does not conform to protocol `Wire`
+// error: `Wire` is a protocol, and not a type that conforms to it: write `Self`, or `dyn Wire` (§7.3)
+// A value is no type argument, `Self` has only what its protocol states, and a
+// protocol by its name is no type that conforms to it (§7.2, §7.3).
+module selfargumentmisuse
+protocol Other { func o() }
+protocol Wire: Copyable {
+    func box() -> Box[Wire]
+    comptime func go() -> Int { other[Self]() + wire[Wire]() + drop[Self?]() }
+}
+protocol Plain { comptime static func lose(_ t: sink Self) { forget[Self](t) } }
+struct Box[T: Wire] { let v: T }
+func forget[T: Discardable](_ t: sink T) {}
+func drop[T: Discardable]() -> Int { 1 }
+func other[T: Other]() -> Int { 1 }
+func wire[T: Wire]() -> Int { 1 }
+func any[T]() -> Int { 1 }
+func main() -> Int32 {
+    let x = 4
+    (any[x]() + wire[Wire]()).to[Int32]()
+}

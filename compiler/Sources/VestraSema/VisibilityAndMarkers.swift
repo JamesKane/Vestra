@@ -385,7 +385,9 @@ public struct SemaRules {
         case .someBound(let bounds, _), .dynBound(let bounds):
             have = bounds.lazy.compactMap { self.protocolArguments(of: protoSym, within: $0) }.first
         case .nominal(let sym, let targs):
-            have = conformanceArguments(.nominal(sym), protoSym, targs)
+            // A protocol's `Self` has the arguments its bound is written with.
+            have = (projectionBounds[typeID] ?? []).lazy.compactMap { self.protocolArguments(of: protoSym, within: $0) }.first
+                ?? conformanceArguments(.nominal(sym), protoSym, targs)
         case .primitive(let p):
             have = conformanceArguments(.primitive(p), protoSym, [])
         default:
@@ -764,6 +766,9 @@ public struct SemaRules {
                 return !s.hasDeinit && !s.modifiers.contains { $0 == .unique || $0 == .linear || $0 == .capability } && parts()
             case .enum(let e):
                 return !e.hasDeinit && !e.modifiers.contains { $0 == .unique || $0 == .linear } && parts()
+            case .protocol:
+                // `Self` of a default is what the protocol states (§7.3).
+                return boundImpliesMarker(typeID, marker: symbols.copyableProtoSym)
             default:
                 return false
             }
@@ -805,6 +810,7 @@ public struct SemaRules {
         _ typeID: TypeID, typeParamBounds: [SymbolID: [TypeID]] = [:], visited: Set<TypeID> = []
     ) -> Bool {
         if assumes(typeID, symbols.discardableProtoSym) { return true }
+        if isUnknownSelf(typeID) { return boundImpliesMarker(typeID, marker: symbols.discardableProtoSym) }
         if visited.contains(typeID) { return true }
         var nextVisited = visited
         nextVisited.insert(typeID)
@@ -897,6 +903,7 @@ public struct SemaRules {
 
     public func isEscapable(_ typeID: TypeID, visited: Set<TypeID> = []) -> Bool {
         if assumes(typeID, symbols.escapableProtoSym) { return true }
+        if isUnknownSelf(typeID) { return boundImpliesMarker(typeID, marker: symbols.escapableProtoSym) }
         if visited.contains(typeID) { return true }
         var nextVisited = visited
         nextVisited.insert(typeID)
@@ -941,7 +948,7 @@ public struct SemaRules {
         }
         guard case .nominal(let bSym, _) = types[boundTy] else { return false }
         // A raw pointer is `Primitive`, and is neither `Sendable` nor `Shareable`.
-        if bSym == marker || ((bSym == symbols.primitiveProtoSym || bSym == symbols.trivialProtoSym)
+        if bSym == marker || ((protocolInherits(bSym, from: symbols.primitiveProtoSym) || protocolInherits(bSym, from: symbols.trivialProtoSym))
             && marker != symbols.sendableProtoSym && marker != symbols.shareableProtoSym) {
             return true
         }
@@ -1011,6 +1018,7 @@ public struct SemaRules {
     private func isThreadSafe(_ key: ThreadSafetyKey, seen: inout Set<ThreadSafetyKey>, bounds: [SymbolID: [TypeID]]?) -> Bool {
         let marker = key.asShared ? symbols.shareableProtoSym : symbols.sendableProtoSym
         if assumes(key.type, marker) { return true }
+        if isUnknownSelf(key.type) { return false }
         let typeID = key.type
         if let bounds {
             switch types[typeID] {
@@ -1313,6 +1321,38 @@ public struct SemaRules {
         case .pin(_, let value): return isFixed(value)
         }
     }
+
+    /// Whether `argument` names `symbol`: of a protocol, in its own declaration, that
+    /// is `Self`, until the type that conforms is known.
+    public func names(_ argument: TypeArg, _ symbol: SymbolID) -> Bool {
+        mentions(argument) { if case .nominal(symbol, _) = types[$0] { return true }; return false }
+    }
+
+    /// Whether a type that `argument` is made of is one that `found` says.
+    public func mentions(_ argument: TypeArg, _ found: (TypeID) -> Bool) -> Bool {
+        func within(_ type: TypeID) -> Bool {
+            if found(type) { return true }
+            switch types[type] {
+            case .nominal(_, let args): return args.contains { mentions($0, found) }
+            case .metatype(let inner), .assocType(let inner, _, _), .array(let inner, _), .optional(let inner): return within(inner)
+            case .tuple(let parts): return parts.contains(where: within)
+            case .errorSet(let members): return members.contains(where: within)
+            case .function(_, _, _, _, let params, _, let thrown, let result):
+                return params.contains { within($0.type) } || within(result) || (thrown.map(within) ?? false)
+            default: return false
+            }
+        }
+        switch argument {
+        case .type(let type): return within(type)
+        case .errors(let members): return members.contains(where: within)
+        case .pin(_, let value): return mentions(value, found)
+        case .const, .row: return false
+        }
+    }
+
+    /// Whether `type` is `Self` in the protocol being checked. It has the markers
+    /// that the protocol states, and no other (§7.3).
+    private func isUnknownSelf(_ type: TypeID) -> Bool { projectionBounds[type]?.contains(type) == true }
 
     /// `argument` as it reads in an instantiation that fixes `subst`.
     public func substitute(argument: TypeArg, with subst: [SymbolID: TypeArg]) -> TypeArg {

@@ -1,0 +1,23 @@
+// exit: 173
+// `!` moves what cannot be copied out of a named Optional, which ends it: of a
+// local, of a parameter and of a field (§5.7, §9).
+module forcemove
+static ENDED: Atomic[Int] = Atomic(0)
+unique struct R { let n: Int
+    deinit { _ = ENDED.fetchAdd(self.n) } }
+unique struct Plain { let n: Int }
+unique struct Held { let request: R }
+unique struct Pair { let a: R?; let b: Int }
+func make(_ b: Bool) -> R? { if b { R(n: 7) } else { nil } }
+func held(_ r: sink R?) -> Held { Held(request: r!) }
+func plain(_ r: sink Plain?) -> Plain { r! }
+func all() -> Int {
+    let request = make(true)
+    let h = Held(request: request!)
+    let pair = Pair(a: make(true), b: 50)
+    let a = pair.a!
+    let before = ENDED.load()
+    h.request.n + held(make(true)).request.n + plain(Plain(n: 3)).n + a.n + pair.b + before
+}
+func main() -> Int32 { let n = all()
+    (n + ENDED.load() * 4 + 15).to[Int32]() }

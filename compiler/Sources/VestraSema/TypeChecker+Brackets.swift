@@ -249,8 +249,36 @@ extension TypeChecker {
         args.enumerated().map { index, arg in
             var expected: TypeID? = nil
             if index < params.count, case .constant(let type) = params[index].kind { expected = type }
+            if case .type(let written) = arg.kind { refuseOwnProtocol(in: written) }
             return resolveBracketArgAsTypeArg(arg, expected: expected)
         }
+    }
+
+    /// In a protocol its name and `Self` are one type here, and only `Self` is one
+    /// that conforms (§7.3): as a type argument the name is refused.
+    func refuseOwnProtocol(in type: TypeExprID) {
+        let node = currentAST.arena[type]
+        switch node.kind {
+        case .named(let path, _):
+            let found = path.parts.count == 1
+                ? genericScope[path.parts[0]] == nil ? symbols[currentModule].members[path.parts[0]] : nil
+                : fileImports[currentFile]?[path.parts.dropLast().joined(separator: ".")].flatMap { symbols[$0].members[path.parts.last!] }
+            if let found { refuseOwnProtocol(found, at: node.span) }
+        case .optional(let inner), .array(_, let inner): refuseOwnProtocol(in: inner)
+        case .tuple(let parts): parts.forEach(refuseOwnProtocol(in:))
+        case .function(_, _, _, _, _, let params, _, let result):
+            params.forEach { refuseOwnProtocol(in: $0.type) }
+            refuseOwnProtocol(in: result)
+        default: break
+        }
+    }
+
+    @discardableResult
+    func refuseOwnProtocol(_ symbol: SymbolID, at span: SourceSpan) -> Bool {
+        guard let current = currentSelfType, case .nominal(symbol, _) = types[current], case .protocol(let p) = symbols[symbol] else { return false }
+        diagnostics.error(
+            .typeMismatch, "`\(p.name)` is a protocol, and not a type that conforms to it: write `Self`, or `dyn \(p.name)` (§7.3)", at: span)
+        return true
     }
 
     func resolveBracketArgAsTypeArg(_ arg: BracketArg, expected: TypeID? = nil) -> TypeArg {
@@ -271,7 +299,12 @@ extension TypeChecker {
                 return .const(cv)
             }
             let ty = resolveExprAsType(callArg.expr)
-            if ty != types.errorType {
+            // What is wrong with it has been said, perhaps the last time it was read.
+            let written = currentAST.arena[callArg.expr].span
+            func isWithin(_ span: SourceSpan?) -> Bool {
+                span.map { $0.fileID == written.fileID && written.start <= $0.start && $0.end <= written.end } ?? false
+            }
+            if ty != types.errorType || diagnostics.diagnostics.contains(where: { isWithin($0.primarySpan) }) {
                 return .type(ty)
             }
             if case .member(let field, "type") = currentAST.arena[callArg.expr].kind, isWalkField(field) {
@@ -288,10 +321,13 @@ extension TypeChecker {
     func resolveExprAsType(_ exprID: ExprID) -> TypeID {
         let node = currentAST.arena[exprID]
         switch node.kind {
+        case .selfUpper:
+            return currentSelfType ?? types.errorType
         case .ident(let name):
             if let prim = PrimitiveKind(rawValue: name) { return types.primitive(prim) }
             if let gpSym = genericScope[name] { return types.intern(.typeParam(gpSym)) }
             if let sym = symbols[currentModule].members[name] ?? symbols[symbols.coreModuleID].members[name] {
+                if refuseOwnProtocol(sym, at: node.span) { return types.errorType }
                 return namedType(sym, [], at: node.span)
             }
             return types.errorType
@@ -300,7 +336,15 @@ extension TypeChecker {
                let modID = importedModule(modName, at: node.span),
                let sym = symbols[modID].members[name] {
                 checkVisibility(of: sym, name: name, at: node.span)
+                if refuseOwnProtocol(sym, at: node.span) { return types.errorType }
                 return namedType(sym, [], at: node.span)
+            }
+            // `T.Item`, as in a type (§7.3).
+            if let path = dottedName(of: exprID)?.parts, let param = genericScope[path[0]] {
+                if path.count > 2 { return projectionChain(param, Array(path.dropFirst()), at: node.span)?.0 ?? types.errorType }
+                if let bounds = typeParamBounds[param], let owner = protocolDeclaring(name, in: bounds) {
+                    return projection(of: types.intern(.typeParam(param)), protocolSym: owner, name: name, at: node.span)
+                }
             }
             return types.errorType
         case .unitLiteral:

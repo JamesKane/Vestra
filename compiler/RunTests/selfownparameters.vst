@@ -1,0 +1,22 @@
+// exit: 73
+// A default with parameters of its own gives its `Self` to others, called on a type
+// by its name and by a parameter, while the program runs and at compile time; and
+// `Self` has the markers that `Trivial` implies (§7.3, §10).
+module selfownparameters
+func small[T]() -> Int { comptime { assert(Type.of(T).size < 20, "small") }
+    1 }
+comptime func fields[T]() -> Int { Type.of(T).fields.count }
+typealias Same[T] = T
+protocol Go: Trivial {
+    comptime static func go[X]() -> Int { small[Self]() }
+    comptime static func count[X]() -> Int { fields[Self]() + fields[Same[Self]]() }
+    comptime func end() -> Int { forget(copy self)
+        kept[Self]() }
+}
+func forget[T: Discardable](_ t: sink T) {}
+func kept[T: Escapable & Copyable]() -> Int { 2 }
+struct P { let a: Int; let b: Int }
+derive(Go) for P
+func by[T: Go]() -> Int { T.go[Bool]() * 10 + T.count[Bool]() }
+const C: Int = P.count[Int]()
+func main() -> Int32 { (C * 10 + P.count[Int]() + P.go[Int]() + by[P]() + P(a: 1, b: 2).end() + 12).to[Int32]() }

@@ -1,0 +1,14 @@
+// error: small only
+// The blocks of a callee that a default gives its `Self`, and the requirements of
+// a type made with it, are checked for the type that conforms (§7.3, §10).
+module defaultblocks
+protocol Small { comptime { assert(Type.of(Self).size < 10, "small only") } }
+struct Box[T: Copyable] { let v: T }
+extension[T: Copyable] Box[T]: Small {}
+protocol Go: Copyable, Discardable {
+    comptime func go() -> Int { let b: Box[Self]? = nil
+        if b == nil { 1 } else { 2 } }
+}
+struct P { let a: Int; let b: Int }
+derive(Go) for P
+func main() -> Int32 { P(a: 1, b: 1).go().to[Int32]() }

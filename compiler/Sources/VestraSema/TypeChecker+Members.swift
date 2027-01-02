@@ -116,6 +116,10 @@ extension TypeChecker {
                 pendingBuiltinCalls[exprID] = .shuffle(element: elem, lanes: count)
                 return types.function(returnType: types.errorType)
             }
+            if case .member(let base, _) = currentAST.arena[exprID].kind, case .arrayLiteral(let parts) = currentAST.arena[base].kind, parts.isEmpty {
+                diagnostics.error(.typeMismatch, "nothing gives the type of the elements of `[]`: bind it first, as `let a: [0]Int = []` (§11)", at: span)
+                return types.errorType
+            }
             switch name {
             case "count": return types.intType
             case "span":

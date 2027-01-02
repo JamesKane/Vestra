@@ -1,0 +1,20 @@
+// exit: 5
+// A default that nothing adopts, called with its own arguments known: its blocks
+// wait for a type (§10).
+module unadopteddefault
+protocol Source { inout func num() -> Int
+    inout func maybe() -> Int? }
+struct Dec { var at: Int }
+extension Dec: Source {
+    inout func num() -> Int { self.at += 1
+        self.at }
+    inout func maybe() -> Int? { self.at += 1
+        self.at }
+}
+protocol Wire: Copyable, Discardable {
+    comptime static func take[S: Source](_ s: inout S) -> Self {
+        Self.make({ f => comptime if f.type.kind == .optional { s.maybe() } else { s.num() } })
+    }
+}
+func read[T: Wire](_ d: inout Dec) -> T { T.take(&d) }
+func main() -> Int32 { 5 }
