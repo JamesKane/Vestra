@@ -31,10 +31,17 @@ extension TypedProgram {
         // in each build.
         func set(_ parts: [String]) -> String { parts.sorted().joined(separator: ",") }
         func row(_ entries: [CapEntry]) -> String { set(entries.map { ($0.isInout ? "inout " : "") + identity(of: $0.cap) }) }
+        func constant(_ one: ConstArgValue) -> String {
+            switch one {
+            case .string(let bytes): return "text(\(bytes.map(String.init).joined(separator: " ")))"
+            case .list(let parts): return "list(\(parts.map(constant).joined(separator: ",")))"
+            default: return "\(one)"
+            }
+        }
         func argument(_ one: TypeArg) -> String {
             switch one {
             case .type(let t): return identity(of: t)
-            case .const(let c): return "const \(c)"
+            case .const(let c): return "const \(constant(c))"
             case .row(let r): return "using(\(row(r)))"
             case .errors(let e): return "throws(\(set(e.map { identity(of: $0) })))"
             case .pin(let name, let value): return "\(name)=\(argument(value))"
@@ -88,9 +95,21 @@ extension TypeChecker {
     /// What is found in a `loadable` image is a function, and the call says of
     /// which type: nothing but the call describes it (§13.4).
     func checkFoundTypes() {
+        // A package of that name may be the user's own. Of one that is known by
+        // its interface only what it declares can tell.
+        guard build.opensImages else { return }
+        func isLoadError(_ type: TypeID?) -> Bool {
+            guard let type else { return false }
+            return types.errorMembers(type).contains {
+                if case .nominal(let symbol, _) = types[$0], case .struct(let s) = symbols[symbol] {
+                    return s.name == "LoadError" && symbols[s.declModuleID].fullName == "image"
+                }
+                return false
+            }
+        }
         for call in genericCalls {
             guard case .func(let f) = symbols[call.callee], f.name == "find", symbols[f.declModuleID].fullName == "image",
-                  let owner = f.ownerType, symbols.name(of: owner) == "Image", let argument = call.arguments[f.genericParams[0].symbol],
+                  let owner = f.ownerType, symbols.name(of: owner) == "Image", f.genericParams.count == 1, isLoadError(f.throwsType), let argument = call.arguments[f.genericParams[0].symbol],
                   case .type(let type) = argument else { continue }
             if case .function(let traits, _, _, _, _, _, _, _) = types[type], traits.contains(.pointer) { continue }
             if type == types.errorType { continue }

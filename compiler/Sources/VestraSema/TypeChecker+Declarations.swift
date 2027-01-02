@@ -1891,6 +1891,9 @@ extension TypeChecker {
             diagnostics.error(.noPanicViolation, "`\(implFn.name)` must be `@nopanic`, as its requirement is", at: implFn.span)
         }
         if let bytes = reqFn.stackBudget {
+            if let own = implFn.stackBudget, own > bytes {
+                diagnostics.error(.stackBudget, "`\(implFn.name)` declares a budget of \(own), and its requirement in `\(protoName)` has \(bytes) (§12.7)", at: implFn.span)
+            }
             budgetObligations.append(BudgetObligation(function: implFn.span, bytes: bytes))
         }
         for cap in reqFn.without where !implFn.without.contains(cap) {
@@ -2127,9 +2130,10 @@ extension TypeChecker {
         }
         sym.capabilities = resolveRow(fn.effects)
         sym.stackBudget = stackBytes(fn.attributes)
-        // A function that other images can see the signature of alone (§13.1).
+        // A function that other images may see the signature of alone (§13.1). It
+        // need not be `public`, as what users compile may call it.
         if let bytes = sym.stackBudget, let written = fn.attributes.first(where: { $0.name == "stack" }), !fn.isComptime,
-           fn.isOpaque || sym.visibility == .public && sym.genericParams.isEmpty && !isInGenericType(ownerType),
+           fn.isOpaque || sym.genericParams.isEmpty && !isInGenericType(ownerType),
            sym.capabilities.contains(where: { isSuspend($0.cap) }) {
             handledStack.insert(written.span)
             if fn.body != nil { budgetObligations.append(BudgetObligation(function: fn.span, bytes: bytes)) }
@@ -2505,7 +2509,7 @@ extension TypeChecker {
                 if handledStack.contains(attribute.span) {
                     diagnostics.warning(.deferredToCodegen, "this stack budget is checked in full only when code is generated", at: attribute.span)
                 } else {
-                    diagnostics.error(.typeMismatch, "`@stack` is written only on a protocol requirement, before an `fn` type, or on a `public` function that suspends and is not generic (§12.7)", at: attribute.span)
+                    diagnostics.error(.typeMismatch, "`@stack` is written only on a protocol requirement, before an `fn` type, or on a function that suspends and is not generic (§12.7)", at: attribute.span)
                 }
             }
         }

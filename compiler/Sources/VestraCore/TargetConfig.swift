@@ -200,6 +200,8 @@ public struct BuildInputs: Sendable {
     /// Every name `cfg.os` may be compared with.
     public var systems: [String] = []
     /// `[build] nofp`: the whole build is `@nofp`.
+    /// Whether the package `image` is the one of the toolchain (§13.4).
+    public var opensImages = false
     public var noFloat = false
 
     public init() {}

@@ -303,6 +303,43 @@ func section(_ bytes: Span[UInt8]) throws(LoadError) -> (Int, Int, Int) {
     (try known(found), 32 + size, end)
 }
 
+/// The number of 4 bytes at `from`, the largest first.
+func big(_ bytes: Span[UInt8], _ from: Int) throws(LoadError) -> Int {
+    _ = try get(bytes, from, 4)
+    var value = 0
+    for i in 0..<4 { value = value * 256 + bytes[from + i].to[Int]() }
+    value
+}
+
+/// Whether the pages of a file of macOS, its load commands among them, are those
+/// that its signature is of. The system ends a process that reads another one.
+func checkSigned(_ file: Span[UInt8], _ signature: Int) throws(LoadError) {
+    if (try big(file, signature)) != 0xfade_0cc0 { throw failure(.digest) }
+    var found = false
+    for i in 0..<(try big(file, signature + 8)) {
+        let one = signature + (try big(file, signature + 12 + i * 8 + 4))
+        // A list of hashes, here the SHA-256 of each page.
+        if (try big(file, one)) != 0xfade_0c02 { continue }
+        let kind = try big(file, one + 36)
+        if (kind >> 16) & 0xff != 2 { continue }
+        let hashes = one + (try big(file, one + 16))
+        let count = try big(file, one + 28)
+        let shift = kind & 0xff
+        if kind >> 24 != 32 || shift < 12 || shift > 16 { throw failure(.digest) }
+        let page = 1 << shift
+        if (try big(file, one + 32)) != signature || count != (signature + page - 1) / page { throw failure(.digest) }
+        for k in 0..<count {
+            let end = if (k + 1) * page < signature { (k + 1) * page } else { signature }
+            _ = try get(file, hashes + k * 32 + 28, 4)
+            var hash = Digest.start()
+            hash.add(file, from: k * page, to: end, zero: end)
+            if !hash.matches((file.slice(from: hashes + k * 32, to: hashes + k * 32 + 32)!)) { throw failure(.digest) }
+        }
+        found = true
+    }
+    if !found { throw failure(.digest) }
+}
+
 /// The checks of §13.4 on the bytes of a file, without the record of the program.
 @bounded(by: file)
 func recordOf(_ file: Span[UInt8]) throws(LoadError) -> Span[UInt8] {
@@ -326,6 +363,7 @@ func recordOf(_ file: Span[UInt8]) throws(LoadError) -> Span[UInt8] {
     var hash = Digest.start()
     hash.add(file, from: start, to: end, zero: place + header + digest)
     if !hash.matches((record.slice(from: digest, to: digest + 32)!)) { throw failure(.digest) }
+    if kind == 0xfeed_facf && end < file.count { try checkSigned(file, end) }
     record
 }
 

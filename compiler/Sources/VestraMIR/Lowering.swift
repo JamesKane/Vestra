@@ -364,7 +364,7 @@ public final class MIRLowering {
             for (id, origin) in origins.sorted(by: { $0.key < $1.key }) {
                 guard case .function(let symbol) = origin, case .func(let f) = program.symbols[symbol],
                       f.span == obligation.function, out.functions[id].suspendLocal != nil,
-                      !out.functions[id].blocks.isEmpty else { continue }
+                      !out.functions[id].blocks.isEmpty || out.functions[id].isImported else { continue }
                 out.budgets.append(BudgetCheck(instance: id, bytes: obligation.bytes, span: f.span))
             }
         }

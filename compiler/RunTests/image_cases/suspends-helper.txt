@@ -1,0 +1,22 @@
+12
+A helper that is not public, and that a body compiled by users calls, declares a budget too.
+=== lib/lib.vst
+module lib
+@stack(max: 2048) func inner(_ n: Int) using Suspend -> Int {
+    Fiber.pause()
+    n * 2
+}
+public func outer[T: Copyable](_ v: T, _ n: Int) using Suspend -> Int { inner(n) }
+=== app/app.vst
+module app
+import lib
+@noinit @repr(align(16)) static STACK: [8192]UInt64
+static SUM: Atomic[Int] = Atomic(0)
+func main() -> Int32 {
+    // Safety: nothing else has the stack.
+    with RawMemory {
+        var next: Fiber? = Fiber.start(addr(STACK[0]).cast[UInt8](), { _ = SUM.fetchAdd(lib.outer(true, 6)) })
+        while let fiber = sink next.take() { next = fiber.resume() }
+    }
+    SUM.load().to[Int32]()
+}

@@ -843,6 +843,11 @@ LOADABLE_REFUSED = {
     "not-an-fn": ([("host/inner.vst", "module host.inner\n", "module host.inner\nimport image\npublic func bad(_ one: image.Image) throws(image.LoadError) -> Int { try one.find(\"a\") }\n")], "is an `fn` type"),
     "a-parameter": ([("host/inner.vst", "module host.inner\n", "module host.inner\nimport image\npublic func bad[F: Escapable](_ one: image.Image) throws(image.LoadError) -> F { try one.find(\"a\") }\n")], "is an `fn` type"),
     "signature": ([("host/inner.vst", None, "public func bad() -> StrConst { comptime { Type.of(Int).signature } }\n")], "signature"),
+    "two-of-one-name": ([("plug/Vestra.toml", '"plug" = ["plug.vst"]', '"plug" = ["plug.vst"]\n"plug.Kind" = ["kind.vst"]'),
+                         ("plug/kind.vst", "", "module plug.Kind\npublic func measured() -> Int { 1 }\n")],
+                        "two of its entry points are named `plug.Kind.measured`"),
+    "requirement-budget": ([(PLUG, None, "protocol Waits { @stack(max: 100) func wait() using Suspend }\nextension Kind: Waits {\n    @stack(max: 200) public func wait() using Suspend { Fiber.pause() }\n}\n")],
+                           "declares a budget of 200, and its requirement in `Waits` has 100"),
     "used": ([(HOST_MANIFEST, 'uses = ["state"]', 'uses = ["state", "plug"]'), (HOST_MANIFEST, "[[image]]", 'plug = { path = "../plug" }\n\n[[image]]')], "`uses` names `plug`"),
 }
 
@@ -923,6 +928,10 @@ def loadable(vestrac: str, here: pathlib.Path, scratch: str) -> list:
             if bad.read_bytes() == whole:
                 problems.append("the file was not signed again")
             says(f"{profile}, signed again", host, [bad], ["eleven"])
+            # One byte of a load command, and one of the signature's hashes of pages.
+            for what, at in [("a load command", 32 + 72 + 16 + 20), ("the signature", whole.rindex(b"\xfa\xde\x0c\x02") + int.from_bytes(whole[whole.rindex(b"\xfa\xde\x0c\x02") + 16:][:4], "big") + 5)]:
+                bad.write_bytes(whole[:at] + bytes([whole[at] ^ 0x55]) + whole[at + 1:])
+                says(f"{profile}, {what} changed", host, [bad], ["digest "])
 
         # C's functions, and one that no library has.
         edited(folder, [(PLUG, None, '@extern("C") func abs(_ n: Int32) -> Int32\n@extern("C") func vestra_has_none(_ n: Int32) -> Int32\n'
@@ -932,6 +941,13 @@ def loadable(vestrac: str, here: pathlib.Path, scratch: str) -> list:
         edited(folder, [(PLUG, " + vestra_has_none(n)", ""), (PLUG, '@extern("C") func vestra_has_none(_ n: Int32) -> Int32\n', "")])
         build(f"{profile}, C alone", folder, "plug", bad, *flags)
         says(f"{profile}, C alone", host, [bad], ["twenty-one"])
+        # What `@when` leaves out is no restriction's business, and a function that asks for a processor is none to find.
+        edited(folder, [("plug/Vestra.toml", 'name = "plug"\n\n[modules]', 'name = "plug"\nfeatures = ["more"]\n\n[modules]'),
+                        (PLUG, None, '@when(cfg.has("more")) extension Kind { @symbol("zork") static func zork() -> Int { 1 } }\n'
+                                     '@cpu("%s") public func special(_ n: Int) -> Int { n }\n' % ("aes" if HOST_ARCH == "aarch64" else "avx2"))])
+        made = build(f"{profile}, a feature that is off", folder, "plug", bad, *flags)
+        if "`plug.special` is no entry point of the image `plug`, and cannot be found in it: it is `@cpu`" not in made.stderr:
+            problems.append(f"{profile}: no warning of a `@cpu` function\n{made.stderr}")
         # In the other profile.
         other = folder / "other"
         other.mkdir()

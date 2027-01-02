@@ -1,0 +1,22 @@
+9
+A package of the user's may be called `image`, with an `Image` that has a `find`.
+=== image/image.vst
+module image
+public struct Image { public let n: Int }
+extension Image { public func find[P: Trivial](_ p: P) -> Int { self.n } }
+public struct Other[P: Trivial] { public let p: P }
+=== lib/lib.vst
+module lib
+import image
+public func four() -> Int { image.Image(n: 4).find(1) }
+=== lib/image
+[[image]]
+name = "lib"
+kind = "library"
+exports = ["lib"]
+copies = ["image"]
+=== app/app.vst
+module app
+import image
+import lib
+func main() -> Int32 { (image.Image(n: 5).find(4) + lib.four()).to[Int32]() }

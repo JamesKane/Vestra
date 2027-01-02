@@ -41,6 +41,7 @@ struct ManifestCheck {
             build.packages[file] = config
         }
         build.noFloat = graph.root.noFloat
+        build.opensImages = graph.hasImagePackage
         build.systems = graph.packages.keys.sorted().flatMap { name in
             graph.packages[name]!.targets.compactMap { graph.targets[$0]?.osName } + graph.packages[name]!.systems
         }
@@ -271,7 +272,7 @@ struct ManifestCheck {
             }
             let isSystem = graph.isSystem(image, target), isLoaded = graph.isLoaded(image, target)
             if image.kind == "program" && !image.exports.isEmpty && !isSystem && image.main == nil {
-                error("`exports` is for a `library`, the image of a system or a program with `main` (§13.2)")
+                error("`exports` is for a `library`, a program with `main` or the image of a system (§13.2)")
             }
             for name in image.entries where graph.packages[name] == nil {
                 error("`entries` names `\(name)`, which is not linked into it (§13.4)")

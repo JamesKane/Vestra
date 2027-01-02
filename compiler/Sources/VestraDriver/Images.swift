@@ -737,7 +737,7 @@ final class Images {
     private static func whyNotCopied(_ ast: SourceFileAST, _ program: TypedProgram) -> (what: String, span: SourceSpan)? {
         let pruned = program.prunedDecls[ast.fileID] ?? []
         guard program.fileOrder.contains(ast.fileID) else { return nil }
-        for node in ast.arena.decls where !pruned.contains(node.span) {
+        for node in ast.arena.decls where !pruned.contains(where: { $0.start <= node.span.start && node.span.end <= $0.end }) {
             switch node.kind {
             case .static: return ("a `static`", node.span)
             case .moduleAsm: return ("module-level `asm`", node.span)

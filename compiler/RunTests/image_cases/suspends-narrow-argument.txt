@@ -1,0 +1,21 @@
+is in another image, where its budget is 4096, and 64 is what it has here
+As an argument too.
+=== lib/lib.vst
+module lib
+@stack(max: 4096) public func twice(_ n: Int) using Suspend -> Int {
+    Fiber.pause()
+    n * 2
+}
+=== app/app.vst
+module app
+import lib
+func take(_ f: @stack(max: 64) fn(Int) using Suspend -> Int) using Suspend -> Int { f(1) }
+@noinit @repr(align(16)) static STACK: [8192]UInt64
+func main() -> Int32 {
+    // Safety: nothing else has the stack.
+    with RawMemory {
+        var next: Fiber? = Fiber.start(addr(STACK[0]).cast[UInt8](), { _ = take(lib.twice) })
+        while let fiber = sink next.take() { next = fiber.resume() }
+    }
+    0
+}

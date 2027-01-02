@@ -949,8 +949,18 @@ struct Build {
         var reported: Set<SourceSpan> = []
         var instances: Set<InstanceID> = []
         for check in program.budgets.sorted(by: { ($0.instance, $0.bytes) < ($1.instance, $1.bytes) }) {
-            guard let need = found[check.instance] else { continue }
             let budget = solver.scaled(check.bytes)
+            // Of a function of another image only the budget is known (§13.1).
+            let function = program.functions[check.instance]
+            if function.isImported {
+                guard function.budget.map({ solver.scaled($0) > budget }) ?? true, reported.insert(check.span).inserted else { continue }
+                diagnostics.error(
+                    .stackBudget,
+                    "`\(readable(function.symbolName))` is in another image, where its budget is \(function.budget.map { "\(solver.scaled($0))" } ?? "not known"), and \(budget) is what it has here (§12.7)",
+                    at: check.span)
+                continue
+            }
+            guard let need = found[check.instance] else { continue }
             // Each constant of it; what its callers pass in is theirs.
             var worst = (bytes: need.own, chain: need.chain)
             for (source, value) in need.sources.sorted(by: { $0.key < $1.key }) where value > worst.bytes {

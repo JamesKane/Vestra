@@ -48,7 +48,7 @@ extension Images {
         let packages = Dictionary(checked.files.map { ($0.ast.fileID, $0.package) }) { a, _ in a }
         for (ast, package) in checked.files where own.contains(package) && program.fileOrder.contains(ast.fileID) {
             let pruned = program.prunedDecls[ast.fileID] ?? []
-            for (index, node) in ast.arena.decls.enumerated() where !pruned.contains(node.span) {
+            for (index, node) in ast.arena.decls.enumerated() where !pruned.contains(where: { $0.start <= node.span.start && node.span.end <= $0.end }) {
                 switch node.kind {
                 case .moduleAsm: refuse(package, "module-level `asm`", at: node.span)
                 case .function(let f):
@@ -79,10 +79,14 @@ extension Images {
     func addEntryPoints(_ made: inout Part, _ checked: Checked, own: Set<String>) {
         let program = checked.typed, symbols = program.symbols
         var digested = made.read.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value.hash)\n" }.joined()
-            + made.copyHashes.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)\n" }.joined() + "\(profile)\n"
+            + "\(made.image.name)\n" + made.copyHashes.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)\n" }.joined() + "\(profile)\n"
         for (ast, package) in checked.files where own.contains(package) {
             let text = SHA256.hash(Array(sources.file(for: ast.fileID).bytes))
             digested += "\(package) \(graph.packages[package]!.config.features.sorted()) \(graph.packages[package]!.config.options.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }) \(text)\n"
+            // What it reads while it is compiled may be in its types too.
+            for (path, bytes) in program.embedded.sorted(by: { $0.key < $1.key }) where path.hasPrefix("\(ast.fileID.rawValue):") {
+                digested += "\(path.drop { $0 != ":" }) \(SHA256.hash(bytes))\n"
+            }
             if let module = ast.moduleName?.joined { program.ownModules.insert(module) }
         }
         program.ownMark = SHA256.hash(Array(digested.utf8))
@@ -126,11 +130,16 @@ extension Images {
                 }
                 let why: String? = f.isComptime ? "it runs at compile time"
                     : f.attributes.contains(where: { $0.name == "interrupt" }) ? "only the hardware enters it"
+                    : f.attributes.contains(where: { $0.name == "cpu" }) ? "it is `@cpu`, and a caller would not know to ask for `Asm`"
                     : !f.genericParams.isEmpty || isGeneric(f.ownerType) ? "it is generic"
                     : holdsSome(f.returnType) || f.params.contains(where: { holdsSome($0.type) }) ? "its signature has a `some`"
                     : suspends && f.stackBudget == nil ? "it suspends and declares no `@stack(max: N)`" : nil
                 if let why {
                     diagnostics.warning(.typeMismatch, "`\(name)` is no entry point of the image `\(made.image.name)`, and cannot be found in it: \(why) (§13.4)", at: f.span)
+                    continue
+                }
+                if made.record.entryPoints.contains(where: { $0.name == name }) {
+                    error("image `\(made.image.name)`: two of its entry points are named `\(name)` (§13.4)", at: f.span)
                     continue
                 }
                 made.exports.functions.insert(id)
