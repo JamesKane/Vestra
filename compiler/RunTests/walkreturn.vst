@@ -1,7 +1,6 @@
 // exit: 7
 // What follows a `return` in one field's branch is reached in another's (§10).
 module walkreturn
-forbid RawMemory, Mmio, Asm, Extern
 nonescaping struct Sp { let s: Span[UInt8] }
 protocol Look: Discardable { func look() -> Int }
 // field of adopted walk unreachable-in-copy code

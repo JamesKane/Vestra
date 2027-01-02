@@ -1,7 +1,6 @@
 // exit: 5
 // What one field's copy of a body copies out, another's borrows (§5.6, §10).
 module walkviews
-forbid RawMemory, Mmio, Asm, Extern
 struct Buf { let b: [2]UInt8 }
 extension Buf { func view() -> Span[UInt8] { self.b.span() } }
 extension UInt16 { func view() -> Span[UInt8] { "abc".bytes() } }

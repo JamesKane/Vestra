@@ -1,7 +1,6 @@
 // exit: 33
 // A `comptime if` in `Self.make` gives a `T` for a field of type `T?` (§10).
 module makebranch
-forbid RawMemory, Mmio, Asm, Extern
 nonescaping struct Sp { let s: Span[UInt8] }
 protocol Look: Discardable { func look() -> Int }
 protocol W { comptime static func go(_ m: Int) -> Self { Self.make({ f => comptime if f.type.kind == .optional { m } else { m } }) } }

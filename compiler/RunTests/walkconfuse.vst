@@ -1,7 +1,6 @@
 // exit: 231
 // A value of the outer walk's field keeps its type in an inner walk (§10).
 module walkconfuse
-forbid RawMemory, Mmio, Asm, Extern
 nonescaping struct Sp { let s: Span[UInt8] }
 protocol Look: Discardable { func look() -> Int }
 protocol Sz { func size() -> Int }

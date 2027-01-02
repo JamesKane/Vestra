@@ -1,7 +1,6 @@
 // exit: 42
 // A walk within a walk, and in a `defer`, each with its own field (§10).
 module walknest
-forbid RawMemory, Mmio, Asm, Extern
 protocol Num { func num() -> Int }
 extension Int: Num { func num() -> Int { self } }
 extension Bool: Num { func num() -> Int { if self { 100 } else { 7 } } }
