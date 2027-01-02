@@ -46,6 +46,6 @@ struct GenericGrowthTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("ring.vst")
         try source.write(to: file, atomically: true, encoding: .utf8)
-        #expect(Driver.run(arguments: ["check", file.path]) == 1)
+        #expect(DriverTestRunner.run(["check", file.path]) == 1)
     }
 }

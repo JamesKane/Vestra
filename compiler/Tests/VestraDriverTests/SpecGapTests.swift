@@ -127,7 +127,7 @@ struct SpecGapTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("refused.vst")
         try ("module refused\n" + body + "\n").write(to: file, atomically: true, encoding: .utf8)
-        #expect(Driver.run(arguments: ["check", file.path]) == 1, "\(what)")
+        #expect(DriverTestRunner.run(["check", file.path]) == 1, "\(what)")
     }
 
     /// §4.1: a finite value too large for a float does not fit it.
@@ -143,7 +143,7 @@ struct SpecGapTests {
         let out = dir.appendingPathComponent("out")
         let main = "func main() -> Int32 { let y = make().to[Float32]()\n if y > 0.0 { return 0 }\n 1 }"
         try "module trap\n\(make)\n\(main)\n".write(to: file, atomically: true, encoding: .utf8)
-        #expect(Driver.run(arguments: ["build", file.path, "-o", out.path]) == 0)
+        #expect(DriverTestRunner.run(["build", file.path, "-o", out.path]) == 0)
         let process = Process()
         process.executableURL = out
         try process.run()
@@ -165,7 +165,7 @@ struct SpecGapTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("reflect.vst")
         try "module reflect\nstruct R { var x: Int }\n\(body)\n".write(to: file, atomically: true, encoding: .utf8)
-        #expect(Driver.run(arguments: ["build", file.path, "-o", dir.appendingPathComponent("out").path]) == 1)
+        #expect(DriverTestRunner.run(["build", file.path, "-o", dir.appendingPathComponent("out").path]) == 1)
     }
 
     /// §10, §12.3: a layout that has no answer is refused, not taken for 0.
@@ -190,7 +190,7 @@ struct SpecGapTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("layout.vst")
         try "module layout\nstruct R { var x: Int }\n\(body)\n".write(to: file, atomically: true, encoding: .utf8)
-        #expect(Driver.run(arguments: ["build", file.path, "-o", dir.appendingPathComponent("out").path]) == 1)
+        #expect(DriverTestRunner.run(["build", file.path, "-o", dir.appendingPathComponent("out").path]) == 1)
     }
 
     /// §12.3: what gives way to a definition can be read or called as it.
@@ -212,7 +212,7 @@ struct SpecGapTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("weak.vst")
         try ("module weak\n" + body + "\n").write(to: file, atomically: true, encoding: .utf8)
-        #expect(Driver.run(arguments: ["build", file.path, "-o", dir.appendingPathComponent("out").path]) == 1)
+        #expect(DriverTestRunner.run(["build", file.path, "-o", dir.appendingPathComponent("out").path]) == 1)
     }
 
     /// §12.3: under a build-wide `nofp`, the `memcpy` and the like that the
@@ -242,7 +242,7 @@ struct SpecGapTests {
 
         """.write(to: dir.appendingPathComponent("Vestra.toml"), atomically: true, encoding: .utf8)
         let output = dir.appendingPathComponent("k.s")
-        #expect(Driver.run(arguments: [
+        #expect(DriverTestRunner.run([
             "build", "--release", "--package", dir.path, "--target", "x86_64-freestanding",
             "--emit-asm", "-o", output.path]) == 0)
         let found = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".s") }

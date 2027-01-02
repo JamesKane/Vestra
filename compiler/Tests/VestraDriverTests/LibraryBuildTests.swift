@@ -20,7 +20,7 @@ struct LibraryBuildTests {
         try source.write(to: dir.appendingPathComponent("a.vst"), atomically: true, encoding: .utf8)
         var arguments = ["build", "--package", dir.path, "-o", dir.appendingPathComponent("out").path] + extra
         if let target { arguments += ["--target", target] }
-        return Driver.run(arguments: arguments)
+        return DriverTestRunner.run(arguments)
     }
 
     /// One of two definitions of a name would be renamed, and the other exported.

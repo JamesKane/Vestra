@@ -14,7 +14,7 @@ struct WideIntegerTests {
         let source = dir.appendingPathComponent("wide.vst")
         try "module wide\nfunc f(_ v: Int128) {}\nfunc main() {\n\(body)\n}\n"
             .write(to: source, atomically: true, encoding: .utf8)
-        return Driver.run(arguments: ["build", source.path, "-o", dir.appendingPathComponent("out").path])
+        return DriverTestRunner.run(["build", source.path, "-o", dir.appendingPathComponent("out").path])
     }
 
     @Test func literalsInTheRangeOfAnInt64Build() throws {

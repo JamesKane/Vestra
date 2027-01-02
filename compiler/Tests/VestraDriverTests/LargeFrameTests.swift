@@ -58,7 +58,7 @@ struct LargeFrameTests {
 
         for (target, kept) in [("x86_64-freestanding", true), ("x86_64-linux", false)] {
             let out = dir.appendingPathComponent(target)
-            #expect(Driver.run(arguments: ["build", "-O2", "--package", dir.path, "--target", target, "--emit-object", "--emit-asm", "-o", out.path]) == 0)
+            #expect(DriverTestRunner.run(["build", "-O2", "--package", dir.path, "--target", target, "--emit-object", "--emit-asm", "-o", out.path]) == 0)
             let asm = try String(contentsOfFile: out.path + ".s", encoding: .utf8)
             #expect(asm.contains("fill") == kept, "\(target)")
         }

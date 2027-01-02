@@ -30,7 +30,7 @@ struct ConventionTests {
         """.write(to: dir.appendingPathComponent("a.vst"), atomically: true, encoding: .utf8)
 
         let out = dir.appendingPathComponent("out")
-        #expect(Driver.run(arguments: [
+        #expect(DriverTestRunner.run([
             "build", "--package", dir.path, "--target", "x86_64-freestanding",
             "--release", "--emit-object", "--emit-asm", "-o", out.path,
         ]) == 0)

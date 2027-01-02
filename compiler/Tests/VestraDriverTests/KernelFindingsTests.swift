@@ -61,7 +61,7 @@ struct KernelFindingsTests {
             """,
         ])
         defer { try? FileManager.default.removeItem(at: root) }
-        let status = Driver.run(arguments: [
+        let status = DriverTestRunner.run([
             "build", "--package", root.appendingPathComponent("app").path, "--target", "aarch64-freestanding",
             "-o", root.appendingPathComponent("out.elf").path,
         ])
@@ -78,7 +78,7 @@ struct KernelFindingsTests {
             func h() { \(call) }
             """])
             defer { try? FileManager.default.removeItem(at: root) }
-            #expect(Driver.run(arguments: ["check", root.appendingPathComponent("a.vst").path]) == 1, "\(call)")
+            #expect(DriverTestRunner.run(["check", root.appendingPathComponent("a.vst").path]) == 1, "\(call)")
         }
     }
 
@@ -98,7 +98,7 @@ struct KernelFindingsTests {
             case .none: 1 } }
         """])
         defer { try? FileManager.default.removeItem(at: root) }
-        let status = Driver.run(arguments: [
+        let status = DriverTestRunner.run([
             "build", "--lib", root.appendingPathComponent("abi.vst").path, root.appendingPathComponent("a.vst").path,
             "-o", root.appendingPathComponent("out").path,
         ])

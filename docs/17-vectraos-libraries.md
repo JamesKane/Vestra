@@ -308,6 +308,9 @@ alone. M2 and steps 1 to 6 of M3 need none of it.
   fiber, five wrong types for `find`, files that were cut, changed and signed again, a host built anew with the same interfaces and with others, and
   each restriction of §13.4. By `RunTests/loader` in QEMU on both architectures, with `check` and `adopt`. The programs of `RunTests/loadable` were
   also built for Linux and run by hand in Debian trixie on both architectures.
+- **Reviewed** independently on 2027-01-02 in three rounds. Each found a hole in memory safety: a budget of another image that was not
+  checked, a held function that lost its stack need, and a function stored unconverted in a field of a generic struct. The last two are
+  older than this stage. All findings are fixed. The fixes of the third round have tests and no review.
 
 ## 7. Decided by the owner, 2027-01-01
 

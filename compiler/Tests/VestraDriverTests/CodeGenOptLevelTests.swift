@@ -42,8 +42,8 @@ struct CodeGenOptLevelTests {
 
         let outO2 = dir.appendingPathComponent("fib_o2")
         let outO3 = dir.appendingPathComponent("fib_o3")
-        #expect(Driver.run(arguments: ["build", "-O2", "--package", dir.path, "--target", "aarch64-macos", "--emit-object", "--emit-asm", "-o", outO2.path]) == 0)
-        #expect(Driver.run(arguments: ["build", "-O3", "--package", dir.path, "--target", "aarch64-macos", "--emit-object", "--emit-asm", "-o", outO3.path]) == 0)
+        #expect(DriverTestRunner.run(["build", "-O2", "--package", dir.path, "--target", "aarch64-macos", "--emit-object", "--emit-asm", "-o", outO2.path]) == 0)
+        #expect(DriverTestRunner.run(["build", "-O3", "--package", dir.path, "--target", "aarch64-macos", "--emit-object", "--emit-asm", "-o", outO3.path]) == 0)
 
         let asmO3 = try String(contentsOfFile: outO3.path + ".s", encoding: .utf8)
         // Extract `_Vopt.fib` function body and verify -O3 tail-duplicates the
@@ -73,7 +73,7 @@ struct CodeGenOptLevelTests {
 
         for flag in ["-O0", "-O1", "-O2", "-O3", "-Oz"] {
             let out = dir.appendingPathComponent("out_\(flag.dropFirst()).o")
-            #expect(Driver.run(arguments: ["build", flag, "--emit-object", "-o", out.path, src.path]) == 0)
+            #expect(DriverTestRunner.run(["build", flag, "--emit-object", "-o", out.path, src.path]) == 0)
             #expect(FileManager.default.fileExists(atPath: out.path))
         }
     }

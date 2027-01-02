@@ -106,7 +106,7 @@ struct PilotBugTests {
             try text.write(to: dir.appendingPathComponent(name), atomically: true, encoding: .utf8)
         }
         for profile in [[], ["--release"]] {
-            #expect(Driver.run(arguments: ["build", "--package", dir.path, "--target", target, "-o", dir.appendingPathComponent("image").path] + profile) == 0, "\(profile)")
+            #expect(DriverTestRunner.run(["build", "--package", dir.path, "--target", target, "-o", dir.appendingPathComponent("image").path] + profile) == 0, "\(profile)")
         }
     }
 }

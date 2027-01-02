@@ -49,7 +49,7 @@ struct FileGateTests {
     }
 
     private func check(_ dir: URL, _ target: String) -> Int32 {
-        Driver.run(arguments: ["check", "--package", dir.path, "--target", target])
+        DriverTestRunner.run(["check", "--package", dir.path, "--target", target])
     }
 
     /// The imports go with the file, and the `forbid` header, which covers the

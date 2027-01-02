@@ -14,7 +14,7 @@ struct ManifestTests {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try text.write(to: file, atomically: true, encoding: .utf8)
         }
-        return Driver.run(arguments: ["check", "--package", root.path] + flags)
+        return DriverTestRunner.run(["check", "--package", root.path] + flags)
     }
 
     private let manifest = """

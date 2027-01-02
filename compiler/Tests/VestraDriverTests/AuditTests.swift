@@ -161,7 +161,7 @@ struct AuditTests {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("vestra-\(UUID().uuidString).vst")
         defer { try? FileManager.default.removeItem(at: file) }
         try "module a\nfunc f() { with RawMemory {} }".write(to: file, atomically: true, encoding: .utf8)
-        #expect(Driver.run(arguments: ["audit", "--unsafe", file.path]) == 1)
+        #expect(DriverTestRunner.run(["audit", "--unsafe", file.path]) == 1)
     }
 }
 
@@ -180,6 +180,6 @@ struct StackAuditTests {
             _ = stackSize(of: body) + one()
         }
         """.write(to: file, atomically: true, encoding: .utf8)
-        #expect(Driver.run(arguments: ["audit", "--stack", file.path]) == 0)
+        #expect(DriverTestRunner.run(["audit", "--stack", file.path]) == 0)
     }
 }
