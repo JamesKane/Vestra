@@ -509,9 +509,10 @@ extension TypeChecker {
                 inferredRow = savedRow
                 inferredErrors = savedErrors
             } else {
-                let open = typeParams.union(rowVars).union(errorVars).filter { inferredSubst[$0] == nil && hint[$0] == nil }
+                let known = hintForLiteral(arg.expr, hint)
+                let open = typeParams.union(rowVars).union(errorVars).filter { inferredSubst[$0] == nil && known[$0] == nil }
                 argTy = checkExpr(
-                    arg.expr, expected: expectedForArg, partly: (type: rules.substitute(paramTy, with: hint), unknown: open))
+                    arg.expr, expected: expectedForArg, partly: (type: rules.substitute(paramTy, with: known), unknown: open))
                 if case .function(_, _, _, _, _, let row, let thrown, _) = types[callableSignature(argTy)] {
                     bodyRow = row
                     bodyErrors = types.errorMembers(thrown)
@@ -807,6 +808,30 @@ extension TypeChecker {
         }
     }
 
+    /// What the type expected of a result says of the elements of a literal. The
+    /// arguments come first (§7.2), so it is only for numeric literals and `nil`,
+    /// which have no type of their own, and a number does not become an Optional
+    /// for its sake.
+    private func hintForLiteral(_ expr: ExprID, _ hint: [SymbolID: TypeArg]) -> [SymbolID: TypeArg] {
+        var hasNil = false
+        func isOpen(_ expr: ExprID) -> Bool {
+            switch currentAST.arena[expr].kind {
+            case .intLiteral, .floatLiteral: return true
+            case .nilLiteral: hasNil = true; return true
+            case .unary(.negate, let operand): return isOpen(operand)
+            case .arrayLiteral(let elements), .tuple(let elements): return elements.allSatisfy(isOpen)
+            case .arrayRepeat(let value, _): return isOpen(value)
+            default: return false
+            }
+        }
+        guard isOpen(expr) else { return [:] }
+        return hint.filter {
+            guard case .type(let type) = $0.value else { return false }
+            if case .optional = types[type] { return hasNil }
+            return types.isInteger(type) || types.isFloat(type)
+        }
+    }
+
     func inferenceRank(_ expr: ExprID) -> Int {
         var inner = expr
         if case .unary(.negate, let operand) = currentAST.arena[expr].kind { inner = operand }
@@ -1005,7 +1030,8 @@ extension TypeChecker {
                         wanted = rules.substitute(fieldTy, with: hint)
                     }
                 }
-                let partly = bound == nil ? (type: rules.substitute(fieldTy, with: hint), unknown: unknown.filter { hint[$0] == nil }) : nil
+                let known = hintForLiteral(arg.expr, hint)
+                let partly = bound == nil ? (type: rules.substitute(fieldTy, with: known), unknown: unknown.filter { known[$0] == nil }) : nil
                 let argTy = checkExpr(arg.expr, expected: wanted, partly: partly)
                 if let bound { checkAssignable(from: argTy, to: rules.substitute(bound, with: inferred), at: arg.span) }
                 if isOpen {

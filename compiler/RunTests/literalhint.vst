@@ -1,0 +1,30 @@
+// exit: 58
+// The arguments say what a parameter is before the type wanted of the result
+// does, inside a literal too; that is only for what has no type (§7.2).
+module literalhint
+
+protocol Sized { func size() -> Int }
+extension Int: Sized { func size() -> Int { self } }
+func first[T: Sized & Copyable, const N: Int](_ x: [N]T) -> T { copy x[0] }
+func any[T: Copyable, const N: Int](_ x: [N]T, _ size: inout Int) -> T { size = Type.of(T).size; copy x[0] }
+func plain[T: Copyable, const N: Int](_ x: [N]T) -> T { copy x[N - 1] }
+
+func main() -> Int32 {
+    let a = 3
+    var size = 0
+    let p: Int? = first([a, 4])
+    let q: Int? = first([5, 6])
+    let r: Int? = first([a; 2])
+    let s: Int? = any([a, 4], &size)
+    let t: UInt8 = plain([7, 8])
+    let u: Int? = plain([nil, 31])
+    var n = 0
+    if let p = p { n += p }         // 3
+    if let q = q { n += q }         // 8
+    if let r = r { n += r }         // 11
+    n += size                   // 19, and 27 if `T` were `Int?`
+    n += t.to[Int]()            // 27
+    if let u = u { n += u }         // 58
+    if s == nil { n = 0 }
+    n.to[Int32]()
+}
