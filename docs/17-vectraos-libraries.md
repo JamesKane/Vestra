@@ -1,6 +1,7 @@
 # 17. Shared libraries for VectraOS: a design note
 
-Draft, 2027-01-01, for the owner's decision. Nothing here is built. It answers VectraOS's open question
+2027-01-01. The owner has accepted the five answers of §7; [RFD 11](rfd/0011-a-system-that-is-loaded-anywhere.md),
+which carries the changes of §4, is proposed. Nothing here is built. It answers VectraOS's open question
 VQ4: its loader ([system §11]) was designed for C libraries, and SPEC §13 has rules of its own, so which gives
 way? It also lists what SPEC.md has to change, and the order of building.
 
@@ -67,7 +68,7 @@ between processes; the code map for crash records; fuzzing of the ELF parser.
 
 ## 4. What SPEC.md has to change
 
-These are corrections to §13.2 and §13.3, and would be RFD 11.
+These are corrections to §13.1 to §13.3. [RFD 11](rfd/0011-a-system-that-is-loaded-anywhere.md) has the wording.
 
 1. **`pie` where there is a system.** Allow it on the system's image, with `exports`, and on a program that stands
    alone. Today `pie` is an error with `exports` and on any target that names a `system`. RFD 8 left both out
@@ -92,6 +93,8 @@ These are corrections to §13.2 and §13.3, and would be RFD 11.
 | Where they lie | in writable segments only; `Rela` form, not packed |
 | Segments | page size 4096, each starting on a page in the file too (`separate-loadable-segments`); none writable and executable; stack not executable; RELRO |
 | Symbols | a SysV hash table, which VectraOS's ELF reader uses; only interface items exported, and `vestra_start` and `vestra_start_error` of a program; nothing left undefined that no named image has |
+| Names | `DT_SONAME`, and `DT_NEEDED` for each library. Root is not in `DT_NEEDED`, so it is not given to the linker, and the compiler itself reports a symbol that no image has |
+| Method tables | one form in all images for the target. Today a `pie` image has 32-bit distances and every other has addresses, so a `dyn` value from root would be misread in a library. Distances everywhere, with an adapter for a method in another image |
 | Absent | initializers, copy relocations, indirect functions, lazy binding |
 | `build --relocations` | lists them for every kind, so that `vx` can hold an image to this table |
 
@@ -115,6 +118,8 @@ reviews of this compiler each found memory safety holes that the tests had misse
 **The test system** lives in this repository, as `RunTests/boot` does, with a loader of a few hundred lines. The
 example in VectraOS's request only shows that three images build. It must also cover:
 
+- a `dyn` value made in root and called in a library, and the other way;
+- thread-locals in root, the program and a library, with different alignments;
 - a generic function and a generic type from a library, and a conformance declared in one image and used in another;
 - one `static` seen by three images at one address;
 - a type that is not generic destroyed by another image;
@@ -128,9 +133,11 @@ Not in the plan: replacing libraries in running programs (§13.5), which VectraO
 **Timing.** VectraOS needs this for step 7 of its M3, which may run beside its M4. Until then its programs can stand
 alone. M2 and steps 1 to 6 of M3 need none of it.
 
-## 7. For the owner to decide
+## 7. Decided by the owner, 2027-01-01
 
-| # | Question | Recommendation |
+All five as recommended. RFD 11 itself is still to be accepted.
+
+| # | Question | Answer |
 |---|---|---|
 | 1 | Is the loader part of one root image with the runtime? | Yes |
 | 2 | May the interface check come after binding, in `vestra_start`? | Yes |
@@ -138,5 +145,5 @@ alone. M2 and steps 1 to 6 of M3 need none of it.
 | 4 | Are plugins part of this work? M3's exit criteria ask for one, and the request says "later" | Yes, as stage 5; M3 is done when it is |
 | 5 | May RFD 11 be written, with the five changes of §4? | Yes. It is an exception to the feature freeze |
 
-If these are accepted, VectraOS changes its §11.1 to §11.5 and §11.8, the exit criteria of M3 that speak of thread-locals
+So VectraOS changes its §11.1 to §11.5 and §11.8, the exit criteria of M3 that speak of thread-locals
 across `dlopen`, and closes VQ4. Its `status.md` should say that only step 7 of M3 waits for the compiler.
