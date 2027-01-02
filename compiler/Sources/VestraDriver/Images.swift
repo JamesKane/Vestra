@@ -230,6 +230,13 @@ final class Images {
                 return nil
             }
         }
+        // One that an image has a copy of and another is the home of (§13.1).
+        for name in Set(copyHashes.keys).union(contents).intersection(copies).sorted() {
+            if let home = homes[name] {
+                refuse("the package `\(name)` is in `\(home)`, and an image has a copy of it, which would be a second home (§13.1)")
+                return nil
+            }
+        }
         let isProgram = image.kind == "program"
         for name in image.exports where !contents.contains(name) {
             refuse("`exports` names `\(name)`, which comes from `\(homes[name] ?? "another image")` (§13.1)")

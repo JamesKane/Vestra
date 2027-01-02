@@ -1,0 +1,10 @@
+`__vestra_panic` is a name that the compiler or the system's loader uses
+A written name that would take the place of what the compiler's own code, or another image, has.
+=== lib/lib.vst
+module lib
+public func g() -> Int { 3 }
+@symbol("__vestra_panic") public func dp(_ a: Int32) -> Int32 { a }
+=== app/app.vst
+module app
+import lib
+func main() -> Int32 { lib.g().to[Int32]() }

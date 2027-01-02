@@ -555,8 +555,16 @@ def loader_refusals(vestrac: str, here: pathlib.Path, scratch: str, arch: str) -
     left = sorted(one.name for one in (folder / "out").iterdir())
     if made.returncode != 1 or "code that runs while it loads" not in made.stderr or left:
         problems.append(f"`_init`: status {made.returncode}, leaves {left}\n{made.stderr}")
-    # A list with `-o` writes the image, and so its interface.
+    # The same by a name in the source.
     manifest.write_text(kept)
+    source = folder / "geo" / "geo.vst"
+    text = source.read_text()
+    source.write_text(text + '@symbol("_init") func early() {}\n')
+    made = geo()
+    if made.returncode != 1 or "`_init` is a name that the compiler or the system's loader uses" not in made.stderr:
+        problems.append(f"a written `_init`: status {made.returncode}\n{made.stderr}")
+    source.write_text(text)
+    # A list with `-o` writes the image, and so its interface.
     made = geo("--relocations")
     left = sorted(one.name for one in (folder / "out").iterdir())
     if made.returncode != 0 or left != [f"geo.toy-{arch}.vsti", "libgeo.so"]:
@@ -775,6 +783,33 @@ def image_stale_name(vestrac: str, scratch: str) -> list:
     ran = subprocess.run([out / "app"], capture_output=True, text=True)
     if ran.returncode != 255 or "the symbol `hk` is defined in `" not in ran.stderr:
         problems.append(f"status {ran.returncode}, {ran.stderr!r}")
+    # A C library calls back what the program has as `@weak`, with and without `objects`.
+    called = folder / "called"
+    called.mkdir()
+    (called / "c.c").write_text("int prog_cb(int); int c_go(int x) { return prog_cb(x) + 1; }")
+    (called / "o.c").write_text("int unrelated;")
+    subprocess.run(["cc", "-shared", "-fPIC", *(["-undefined", "dynamic_lookup"] if HOST_OS == "macos" else []), called / "c.c", "-o", called / f"libcgo.{dll}"], check=True)
+    subprocess.run(["cc", "-c", called / "o.c", "-o", called / "o.o"], check=True)
+    package("one", "module one\npublic func one() -> Int { 1 }\n", [], "library")
+    package("back", """module back
+import one
+@weak @extern("C") func prog_cb(_ a: Int32) -> Int32 { a + 40 }
+// Safety: as in C.
+@extern("C") func c_go(_ a: Int32) -> Int32
+func main() -> Int32 {
+    // Safety: it calls `prog_cb`.
+    with Extern { c_go(one.one().to[Int32]()) }
+}
+""", ["one"], "program")
+    shutil.copy(called / "o.o", folder / "back" / "o.o")
+    manifest = folder / "back" / "Vestra.toml"
+    for more in ["", 'objects = ["o.o"]\n']:
+        manifest.write_text(manifest.read_text() + ('c-libraries = ["cgo"]\n' if not more else more))
+        made = subprocess.run([vestrac, "build", "--package", str(folder / "back"), "-o", str(called / "back")], capture_output=True, text=True,
+                              env={**os.environ, "LIBRARY_PATH": str(called)})
+        ran = subprocess.run([called / "back"], cwd=called, env={**os.environ, "DYLD_LIBRARY_PATH": str(called), "LD_LIBRARY_PATH": str(called)}).returncode if made.returncode == 0 else None
+        if ran != 42:
+            problems.append(f"a call back, {more!r}: status {ran}, not 42\n{made.stderr}")
     # A name of the compiler's own.
     manifest = folder / "low" / "Vestra.toml"
     manifest.write_text(manifest.read_text().replace('name = "low"\n[modules]', 'name = "_vestra"\n[modules]'))
@@ -787,7 +822,7 @@ def image_stale_name(vestrac: str, scratch: str) -> list:
 def image_case(vestrac: str, path: pathlib.Path, scratch: str) -> list:
     """A library and a program in one file: what it ends with or is told, then
     what it is about, then files after `=== package/file`. `package/image` is the
-    end of a manifest, and `package/+` more of `[package]`. It is built with the
+    end of a manifest, and `package/+` more of `[package]`, `package/x.c` is compiled to `x.o`. It is built with the
     sources, and then with the interfaces alone."""
     expect, _, rest = path.read_text().split("\n", 2)
     parts = re.split(r"^=== (.*)\n", rest, flags=re.M)[1:]
@@ -802,6 +837,8 @@ def image_case(vestrac: str, path: pathlib.Path, scratch: str) -> list:
         for file, text in files.items():
             if file not in ("image", "+"):
                 (folder / package / file).write_text(text)
+            if file.endswith(".c"):
+                subprocess.run(["cc", "-c", folder / package / file, "-o", folder / package / (file[:-2] + ".o")], check=True)
         imports = {one for text in files.values() for one in re.findall(r"^import (\w+)", text, re.M)}
         image = files.get("image") or ('[[image]]\nname = "app"\nkind = "program"\nmain = "app.main"\nuses = ["lib"]\npanic = "abort"\n' if package == "app"
                                        else f'[[image]]\nname = "{package}"\nkind = "library"\nexports = ["{package}"]\n' if package == "lib" else "")

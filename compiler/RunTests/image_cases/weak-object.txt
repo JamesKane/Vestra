@@ -1,0 +1,25 @@
+155
+What is `@weak` in an interface gives way to what an object of its image defines, and no other does.
+=== lib/lib.vst
+module lib
+@weak @symbol("hk") public func hk() -> Int { 1 }
+@weak @symbol("count") public static N: Atomic[Int] = Atomic(1)
+@weak @symbol("inner") func inner() -> Int { 1 }
+@weak @symbol("own") public func own() -> Int { 1 }
+public func g() -> Int { hk() }
+public func through[T: Discardable](_ x: T) -> Int { inner() }
+=== lib/o.c
+long hk(void) { return 5; }
+long count = 50;
+long inner(void) { return 90; }
+int unrelated;
+=== lib/image
+[[image]]
+name = "lib"
+kind = "library"
+exports = ["lib"]
+objects = ["o.o"]
+=== app/app.vst
+module app
+import lib
+func main() -> Int32 { (lib.N.load() + lib.through(1) + lib.g() + lib.hk() * lib.own() + lib.own() * 5).to[Int32]() }

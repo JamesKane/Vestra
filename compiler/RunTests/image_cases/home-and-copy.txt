@@ -1,0 +1,42 @@
+and an image has a copy of it, which would be a second home
+One library has a copy of what another is the home of.
+=== k/k.vst
+module k
+public func v() -> Int { 3 }
+=== k/image
+[[image]]
+name = "k"
+kind = "library"
+exports = ["k"]
+=== a/a.vst
+module a
+import k
+public func g() -> Int { k.v() }
+=== a/image
+[[image]]
+name = "a"
+kind = "library"
+exports = ["a"]
+copies = ["k"]
+=== d/d.vst
+module d
+import k
+public func g() -> Int { k.v() }
+=== d/image
+[[image]]
+name = "d"
+kind = "library"
+exports = ["d"]
+uses = ["k"]
+=== app/image
+[[image]]
+name = "app"
+kind = "program"
+main = "app.main"
+panic = "abort"
+uses = ["a", "d"]
+=== app/app.vst
+module app
+import a
+import d
+func main() -> Int32 { (a.g() + d.g()).to[Int32]() }

@@ -70,6 +70,8 @@ struct Build {
         /// The symbols of other images that do not carry the name of a package.
         var elsewhere: [String: String] = [:]
         var record = ImageRecord()
+        /// The names whose `@weak` definition here gave way to one of `objects`.
+        var fromObjects: Set<String> = []
     }
 
     /// What a dynamic library is called on a system (§13).
@@ -161,16 +163,23 @@ struct Build {
 
     /// What the start of a program rests on (§13.1), and what a system's loader
     /// would run by its name before that.
-    private func isReserved(_ name: String, _ shared: Shared) -> Bool {
-        if ["vestra_start", "vestra_start_error"].contains(name) || name.hasPrefix("_Vrecord") { return true }
-        if shared.record.kind == .program && !shared.isLoaded && name == "dprintf" { return true }
-        return ["_init", "_fini"].contains(name)
+    private func isReserved(_ name: String, _ shared: Shared, _ target: TargetConfig, isShown: Bool, isWritten: Bool) -> Bool {
+        // Every other symbol says by its name whose it is.
+        if isWritten && name.hasPrefix("_V") { return true }
+        // The system's image is started in its own way, and only what it shows counts.
+        if shared.isSystem { return isShown && ["vestra_start", "vestra_start_error"].contains(name) }
+        if ["vestra_start", "vestra_start_error"].contains(name) { return true }
+        if name == "__vestra_panic" { return shared.isLibrary || shared.isLoaded }
+        if ["_init", "_fini"].contains(name) { return target.osName != "macos" }
+        // What the compiler's own code calls in the C library, and has to find there.
+        return !shared.isLoaded && (isShown || !shared.isLibrary)
+            && (["dprintf", "fflush", "abort"] + (RuntimeSymbols.list(for: target, noFloat: false) ?? [])).contains(name)
     }
 
     /// A name has one definition, except that a `@weak` one gives way to one
     /// that is not (§12.3). The code generator would rename one of two, and what
     /// is meant by the name could not be known.
-    private func oneDefinitionOfEachName(_ program: inout MIRProgram, shared: Shared?) {
+    private func oneDefinitionOfEachName(_ program: inout MIRProgram, shared: Shared?, _ target: TargetConfig, written: Set<String>) {
         let elsewhere = shared?.elsewhere ?? [:]
         var functions: [String: [Int]] = [:]
         for (index, function) in program.functions.enumerated()
@@ -194,7 +203,11 @@ struct Build {
             refuse(name, "is defined here, and in the package `\(home)` of another image", at: functions[name].map { program.functions[$0[0]].span })
         }
         if let shared {
-            for name in Set(functions.keys).union(statics.keys).sorted() where isReserved(name, shared) {
+            for name in Set(functions.keys).union(statics.keys).sorted() 
+            where isReserved(
+                name, shared, target,
+                isShown: functions[name, default: []].contains { program.functions[$0].isInterfaceExport } || statics[name, default: []].contains { program.statics[$0].isInterfaceExport },
+                isWritten: written.contains(name)) {
                 refuse(name, "is a name that the compiler or the system's loader uses in an image that is one of several", at: functions[name].map { program.functions[$0[0]].span })
             }
         }
@@ -264,6 +277,7 @@ struct Build {
     }
 
     private func buildImage(_ plan: Plan, run: Bool) -> Int32 {
+        var plan = plan
         let lowering = MIRLowering(program: plan.typed, diagnostics: diagnostics)
         lowering.positionIndependent = plan.positionIndependent
         lowering.exported = plan.shared?.exports ?? .init()
@@ -272,7 +286,9 @@ struct Build {
         if diagnostics.hasErrors { return report(1) }
         lowering.checkInstances(into: diagnostics)
         if diagnostics.hasErrors { return report(1) }
-        oneDefinitionOfEachName(&program, shared: plan.shared)
+        // The names that the source itself gives.
+        let written = plan.shared == nil ? [] : Set(plan.typed.symbols.symbols.indices.compactMap { lowering.writtenSymbol(SymbolID(UInt32($0))) })
+        oneDefinitionOfEachName(&program, shared: plan.shared, plan.target, written: written)
         if diagnostics.hasErrors { return report(1) }
         if let shared = plan.shared, !shared.isSystem && !shared.isLoaded {
             // `std.process` may be in a library, and the program writes what it reads.
@@ -295,13 +311,24 @@ struct Build {
                 }
             }
             // `@weak` has no effect between images (§13.1), but macOS uses one
-            // definition of a weak name in all of them. Only `objects` may yet
-            // take the place of one, which no other image then sees.
+            // definition of a weak name in all of them. So what gives way to one
+            // of the image's `objects` is only declared, and the rest is as any other.
+            let given = plan.objects.reduce(into: Set<String>()) { $0.formUnion(ObjectSymbols.defined(in: $1)) }
             for index in program.functions.indices where program.functions[index].isWeak && !program.functions[index].blocks.isEmpty {
-                if plan.objects.isEmpty || program.functions[index].isInterfaceExport { program.functions[index].isWeak = false } else { program.functions[index].visibility = "hidden" }
+                program.functions[index].isWeak = false
+                if given.contains(program.functions[index].symbolName) {
+                    program.functions[index].blocks = []
+                    program.functions[index].visibility = nil
+                    plan.shared!.fromObjects.insert(program.functions[index].symbolName)
+                }
             }
             for index in program.statics.indices where program.statics[index].isWeak && !program.statics[index].isExternal {
-                if plan.objects.isEmpty || program.statics[index].isInterfaceExport { program.statics[index].isWeak = false } else { program.statics[index].visibility = "hidden" }
+                program.statics[index].isWeak = false
+                if given.contains(program.statics[index].symbolName) {
+                    program.statics[index].isExternal = true
+                    program.statics[index].visibility = nil
+                    plan.shared!.fromObjects.insert(program.statics[index].symbolName)
+                }
             }
         }
         // It is the program's own, and no image calls it.
@@ -474,7 +501,7 @@ struct Build {
                 if let shared = plan.shared, shared.isSystem {
                     // The table of dynamic symbols has these and no others. A
                     // name in quotes is no pattern to the linker.
-                    let names = (exportedNames(program) + ["__vestra_panic", ImageRecord.symbol(plan.name)]).sorted()
+                    let names = (exportedNames(program, plan) + ["__vestra_panic", ImageRecord.symbol(plan.name)]).sorted()
                     let list = scratch.appendingPathComponent("\(plan.name).exports")
                     try ("{\n" + names.map { "  \"\($0)\";\n" }.joined() + "};\n").write(to: list, atomically: true, encoding: .utf8)
                     arguments += ["--hash-style=sysv", "--dynamic-list", list.path]
@@ -561,17 +588,17 @@ struct Build {
     private func shownNames(_ program: MIRProgram, _ shared: Shared) -> [String] {
         let showsAll = !shared.isSystem && !shared.isLibrary && !shared.isLoaded
         let functions = program.functions.filter {
-            $0.isExported && !$0.blocks.isEmpty && !$0.isShape && ($0.isInterfaceExport || showsAll && $0.visibility != "hidden")
+            $0.isExported && (!$0.blocks.isEmpty || shared.fromObjects.contains($0.symbolName)) && !$0.isShape && ($0.isInterfaceExport || showsAll && $0.visibility != "hidden")
         }.map(\.symbolName)
         let statics = program.statics.filter {
-            $0.isExported && !$0.isExternal && ($0.isInterfaceExport || showsAll && $0.visibility != "hidden")
+            $0.isExported && (!$0.isExternal || shared.fromObjects.contains($0.symbolName)) && ($0.isInterfaceExport || showsAll && $0.visibility != "hidden")
         }.map(\.symbolName)
         return Set(functions + statics).subtracting(MIRStatic.argumentWords).subtracting(["__vestra_panic"])
             .filter { !$0.hasPrefix("_V") }.sorted()
     }
 
-    private func exportedNames(_ program: MIRProgram) -> [String] {
-        program.functions.filter { $0.isInterfaceExport && !$0.blocks.isEmpty }.map(\.symbolName)
+    private func exportedNames(_ program: MIRProgram, _ plan: Plan) -> [String] {
+        program.functions.filter { $0.isInterfaceExport && (!$0.blocks.isEmpty || plan.shared?.fromObjects.contains($0.symbolName) == true) }.map(\.symbolName)
             + program.statics.filter(\.isInterfaceExport).map(\.symbolName)
     }
 
@@ -612,7 +639,7 @@ struct Build {
         }
         let name = "lib\(plan.name).\(isMac ? "dylib" : "so")"
         if isMac { return made + ["-dynamiclib", "-install_name", "@rpath/\(name)", "-Wl,-U,___vestra_panic"] }
-        return made + ["-shared", "-Wl,-soname,\(name)", "-Wl,-Bsymbolic", "-Wl,--version-script=\(try versionScript(exportedNames(program) + [ImageRecord.symbol(plan.name)], plan, scratch))"]
+        return made + ["-shared", "-Wl,-soname,\(name)", "-Wl,-Bsymbolic", "-Wl,--version-script=\(try versionScript(exportedNames(program, plan) + [ImageRecord.symbol(plan.name)], plan, scratch))"]
     }
 
     /// The linker shows these names and no others. One in quotes is no pattern.
@@ -631,7 +658,7 @@ struct Build {
             return report(1)
         }
         let output = plan.output ?? (shared.isLibrary ? libraryName(plan) : plan.name)
-        let names = exportedNames(program) + (shared.isLibrary ? [ImageRecord.symbol(plan.name)] : ["vestra_start", "vestra_start_error"])
+        let names = exportedNames(program, plan) + (shared.isLibrary ? [ImageRecord.symbol(plan.name)] : ["vestra_start", "vestra_start_error"])
         var arguments = [
             "ld.lld", "--fatal-warnings", "-shared", "-o", output, "-z", "now", "-z", "text", "-z", "max-page-size=4096",
             "-z", "separate-loadable-segments", "-z", "nocopyreloc", "--pack-dyn-relocs=none", "--hash-style=sysv", "-Bsymbolic",
