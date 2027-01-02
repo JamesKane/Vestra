@@ -265,6 +265,8 @@ alone. M2 and steps 1 to 6 of M3 need none of it.
 - **Reviewed** independently on 2027-01-02. The review found no hole in memory safety. It found one wrong result (`a.b.N.access(f)` where
   `a.b.N` is a module too), records that could not be read back if an entry had several lines or a tab, audits that left out a second
   package of one name without a word, and lesser defects. These are fixed.
+  A second review, of the fixes, found no defect in them, and one older hole: `access` of a `@weak` `@extern` `@thread_local` that was missing
+  read through a null address. The combination is refused now, and §4.3 says so, as the owner decided on 2027-01-02.
 - **Left, and older:** `NAME.access(f)` in a `@nopanic` function passes the checks and ends in an internal error of the compiler.
 
 ## 7. Decided by the owner, 2027-01-01

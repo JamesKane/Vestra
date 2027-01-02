@@ -272,6 +272,12 @@ extension TypeChecker {
                     at: st.span
                 )
             }
+            if isThreadLocal, st.attributes.contains(where: { $0.name == "extern" }),
+               let weak = st.attributes.first(where: { $0.name == "weak" }) {
+                diagnostics.error(
+                    .typeMismatch,
+                    "an `@extern` `@thread_local` may not be `@weak`, since `access` could not tell that `\(st.name)` is missing (§4.3)", at: weak.span)
+            }
             // A fiber may leave a value there and go on on another thread.
             if isThreadLocal && !rules.conforms(expected, to: symbols.sendableProtoSym, typeParamBounds: typeParamBounds) {
                 diagnostics.error(

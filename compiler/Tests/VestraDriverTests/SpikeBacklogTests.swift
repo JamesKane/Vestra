@@ -924,6 +924,15 @@ struct SpikeBacklogTests {
         #expect(DriverTestRunner.run(["audit", "--package", pkg.path, "--target", "aarch64-macos"]) == 0)
     }
 
+    @Test("An `@extern` thread-local may not be missing (§4.3)", arguments: [
+        ("@weak @extern(\"C\") @thread_local static A: Int32", false), ("@extern(\"C\") @thread_local static A: Int32", true),
+        ("@weak @symbol(\"a\") @thread_local static A: Int32 = 1", true), ("@weak @extern(\"C\") static A: Int32", true),
+    ])
+    func weakThreadLocal(_ declaration: String, accepted: Bool) {
+        let (diags, _) = check("module m\n\(declaration)\n")
+        #expect(diags.hasErrors != accepted)
+    }
+
     @Test("A thread-local is named with its module, and the full name of a module means that (§4.3, §10)")
     func threadLocalOfAnotherModule() throws {
         let pkg = try makeTempPackage(
