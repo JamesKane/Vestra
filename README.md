@@ -6,23 +6,24 @@ This repository holds its specification, conformance cases, proofs of a core cal
 
 ## Status
 
-As of 2026-12-29. **Vestra programs compile and run natively** on macOS (`aarch64` and `x86_64`) and bare-metal freestanding targets (`aarch64` and `riscv64` booted under QEMU).
+As of 2027-01-02. **Vestra programs compile and run natively** on macOS and Linux (`aarch64` and `x86_64`), on bare metal (`aarch64` and `riscv64`) and as UEFI applications (`aarch64` and `x86_64`). The bare-metal and UEFI programs have been booted under QEMU, not on hardware.
 
 | Part | State |
 |---|---|
-| Specification | Draft under a feature freeze since 2026-12-26 (SPEC.md §16). Changes go through [RFDs](docs/rfd/), all of which are built. Corrections continue, and several recent sections still await independent review ([docs/03-roadmap.md](docs/03-roadmap.md) §3.0). |
-| Compiler | `vestrac` implements all eight planned phases: parsing, type/capability/effect checking, `comptime` evaluation and reflection, VIL ownership/loan/`@nopanic` passes, MIR lowering and verification, LLVM 23 code generation, split-stack fibers, SIMD, freestanding builds, and `audit`. |
-| Conformance | All **257** conformance programs in `conformance/` (including `conformance/effects/`) pass `conformance/run.py check`. |
-| Run & unit tests | All 10 Swift test targets pass `swift test` (including exhaustive build-and-run and `@nopanic` checks for every compiler-known member), and all **364** end-to-end checks in `compiler/RunTests/run.py` pass across debug, release, `x86_64`, freestanding, `cabi/`, `boot/`, `effects/`, `kernel/`, `pie/`, and `uefi/`. |
-| Standard library | Small: `std.sync`, `std.text`, `std.fmt`, `std.mem`, `std.endian`, `std.process`, `std.fs`, `std.io`, `std.time`, `std.alloc`, `std.heap`, `std.vec`, `std.sort` and `std.map` ([docs/13-standard-library.md](docs/13-standard-library.md)). |
+| Specification | Draft under a feature freeze since 2026-12-26 (SPEC.md §16). Exceptions go through [RFDs](docs/rfd/README.md): eleven have been accepted so far. Corrections continue, and several recent sections still await independent review ([docs/03-roadmap.md](docs/03-roadmap.md) §3.0). |
+| Compiler | `vestrac` has reached the exit criteria of all eight planned phases: parsing, type/capability/effect checking, `comptime` evaluation and reflection, VIL ownership/loan/`@nopanic` passes, MIR lowering and verification, LLVM 23 code generation, fibers on exact-size stacks, SIMD, freestanding builds, and `audit`. What it does not support yet is listed in [docs/03-roadmap.md](docs/03-roadmap.md) §3.0. |
+| Dynamic linking | C libraries, libraries with a Vestra interface, the image of a system that a loader places anywhere, and plugins opened while a program runs (SPEC.md §13 to §13.4) are built. Replacing a library in running programs (§13.5) is not. See [docs/17-vectraos-libraries.md](docs/17-vectraos-libraries.md). |
+| Conformance | All **276** conformance programs in `conformance/` (including `conformance/effects/`) pass `conformance/run.py check`. |
+| Run & unit tests | On macOS, all 10 Swift test targets pass `swift test`, and all **505** end-to-end checks in `compiler/RunTests/run.py` pass, across debug, release, `x86_64`, freestanding, UEFI, C libraries, and programs made of several images. Linux was last tested in full on 2026-12-31. |
+| Standard library | Small: `std.sync`, `std.text`, `std.fmt`, `std.math`, `std.mem`, `std.endian`, `std.process`, `std.fs`, `std.io`, `std.time`, `std.alloc`, `std.heap`, `std.vec`, `std.sort` and `std.map` ([docs/13-standard-library.md](docs/13-standard-library.md)), and the package `image` for opening plugins. |
 | View checking | Adversarial reviews on 2026-12-29 found programs it accepted that read dead storage. Those found are fixed, and [`experiments/viewsearch/`](experiments/viewsearch/search.py) searches for more, so far only over `Span[Int]`. |
 | Proofs | Lean proofs that programs accepted by a model of the view, ownership, and closure rules do not get stuck. They cover a core calculus, not the whole language, and do not show that the model matches the spec text. |
 
-**Still open:** running Linux binaries on a Linux host (they currently link via `zig cc` and have not been executed), `c-library` images and dynamic linking (§13, awaiting owner sign-off), independent review of the latest SPEC wording, and feature-freeze decisions from the VectraOS spikes. See [docs/03-roadmap.md](docs/03-roadmap.md) §3.0 and [docs/11-spike-backlog.md](docs/11-spike-backlog.md) for the full list.
+**Still open:** replacing libraries while programs run (§13.5), the remaining compiler gaps, reproducible builds across machines, independent review of the latest SPEC wording, and runs on real `aarch64` Linux and bare-metal hardware. See [docs/03-roadmap.md](docs/03-roadmap.md) §3.0 for the full list. After that, [Vellum](docs/16-vellum-roadmap.md) is planned to replace clang and LLVM.
 
 ## The compiler
 
-`vestrac` is written in Swift 6 and links against LLVM's C API. It has been built and tested on macOS with Swift 6.4 and LLVM 23; set `LLVM_PREFIX` if LLVM is not where Homebrew puts it.
+`vestrac` is written in Swift 6 and links against LLVM's C API. It has been built and tested on macOS with Swift 6.4 and LLVM 23, and on Linux; set `LLVM_PREFIX` if LLVM is not where Homebrew puts it.
 
 ```sh
 cd compiler
@@ -31,6 +32,7 @@ swift run vestrac check <program.vst>
 swift run vestrac build -o prog <program.vst>
 swift run vestrac run <program.vst> [-- <arg>...]
 swift run vestrac audit <program.vst>
+swift run vestrac explain <code>      # what a diagnostic means, and how to fix it
 swift run vestrac fmt <program.vst>
 ```
 
@@ -92,9 +94,9 @@ The specification draws on lessons from:
 - [ENFORCEMENT.md](ENFORCEMENT.md) — The rule in Vestra that answers each of the 18 Sky1 hazards, 11 controls, and 11 bypasses (all enforced in `conformance/`).
 - [conformance/](conformance/README.md) — Conformance cases in Vestra source and their runner.
 - [SWIFT-GAPS.md](SWIFT-GAPS.md) — Which of Embedded Swift's gaps for systems work the specification covers.
-- [docs/](docs/README.md) — Compiler design, backend & fiber architecture, roadmap, spike backlog, benchmark/profiling notes ([docs/12-benchmarks.md](docs/12-benchmarks.md)), and core calculus coverage.
+- [docs/](docs/README.md) — Compiler design, backend & fiber architecture, roadmap, dynamic linking, standard library, spike backlog, benchmark/profiling notes ([docs/12-benchmarks.md](docs/12-benchmarks.md)), and core calculus coverage.
 - [proofs/](proofs/README.md) — The Lean proofs, and the scripts that compare them with the executable model.
-- [experiments/](experiments/) — The executable model of the core calculus (`calculus/`) and a split-stack fiber prototype (`fibers/`).
+- [experiments/](experiments/) — The executable model of the core calculus (`calculus/`), a split-stack fiber prototype (`fibers/`), and a search for unsound view programs (`viewsearch/`).
 
 ## Key Changes from the Prototypes
 
@@ -102,7 +104,7 @@ The specification draws on lessons from:
 2. **Cut declaration macros and AST quasiquoting:** No `quote { ... }`, no AST builder API, no `Type.structOf`. Compile-time work is pure `comptime` evaluation, read-only `Type` reflection, and `derive`.
 3. **Strict language/library separation:** `Box`, `Buffer`/`Vec`, `Arc`, `String`, `HashMap`, `Sysreg`, `Cpu`/`Cache`/`Tlb`, `PerCpu`, `MmioView`, `Context`, and math globals are all moved out of the compiler into libraries or generated HALs.
 4. **Closed the prototypes' friction points and spec holes recorded in `SPEC_GAPS.md` and the two `FINDINGS.md` files** (what is still undecided is listed in SPEC.md §16):
-   - Parameter modes on function types (`(inout Table) -> Unit`)
+   - Parameter modes on function types (`fn(inout Table) -> Unit`)
    - Transitive `read` over `MutSpan` fields; non-copyable `MutSpan`
    - User-defined `nonescaping struct` (for `RegisterView` tied to a `Lease`, E06)
    - Rank-2 `nonescaping [Brand](Device[Brand]) -> Unit` closures (for runtime-discovered device branding, E17)
@@ -115,4 +117,4 @@ The specification draws on lessons from:
    - Arithmetic that traps in every profile, derived `Sendable` and `Shareable` markers, borrowing captures for `nonescaping` closures, and a checked `@nopanic`
    - `unique struct` for move-only types, `capability struct` for capabilities, and an `as` and `derive` that cannot reach private fields
    - Left-to-right evaluation order, `p.address`, `StrConst` for static strings, `RawCell[T]` for interior storage, and a defined capability model (§8)
-5. **Effect-oriented programs in the style of ZIO** (added 2026-12-26, unreviewed): error sets in `throws`, closures with their own type, associated and captured rows, compiler-known suspension on small exact-size stacks, and scheduling and interruption as library code (SPEC.md §12.6–§12.7)
+5. **Effect-oriented programs in the style of ZIO** (added 2026-12-26): error sets in `throws`, closures with their own type, associated and captured rows, compiler-known suspension on small exact-size stacks, and scheduling and interruption as library code (SPEC.md §12.6–§12.7)
