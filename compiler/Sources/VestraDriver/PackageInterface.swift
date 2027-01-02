@@ -42,9 +42,13 @@ struct PackageInterface {
     /// The methods that a package in its image, or in one loaded with that, adds to
     /// a type of another: the type, the name and the package.
     var added: [String] = []
-    /// Each conformance in its image that uses one of these: the package that
-    /// declares it, the type, the protocol, and the method with its package.
+    /// Each conformance that uses one of these, in its image or in a copied package
+    /// of one loaded with that: the package that declares it, the type, the
+    /// protocol, and the method with its package.
     var witnesses: [String] = []
+    /// Those of each copied package, with none for most.
+    var copyWitnesses: [String: [String]] { Dictionary(uniqueKeysWithValues: copies.keys.map { ($0, Self.witnesses(witnesses, of: $0)) }) }
+    static func witnesses(_ all: some Sequence<String>, of package: String) -> [String] { all.filter { $0.hasPrefix(package + " ") }.sorted() }
     /// The budget of what users evaluate of it (§8.3).
     var comptimeSteps: Int? = nil
     var files: [InterfaceText.File] = []

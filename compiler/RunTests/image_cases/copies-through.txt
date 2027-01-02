@@ -1,0 +1,49 @@
+99
+A library that only passes on what another has a copy of does not use other methods for it.
+=== k/k.vst
+module k
+public struct T { public let a: Int }
+public protocol P { comptime func n() -> Int { 3 } }
+derive(P) for T
+public comptime func c[X: P](_ x: X) -> Int { x.n() }
+=== m/m.vst
+module m
+import k
+extension k.T { public comptime func n() -> Int { 9 } }
+public func mm() -> Int { 1 }
+=== l0/l0.vst
+module l0
+import k
+import m
+public func g() -> Int { k.c(k.T(a: 1)) + m.mm() - 1 }
+=== l0/image
+[[image]]
+name = "l0"
+kind = "library"
+exports = ["l0", "m"]
+copies = ["k"]
+=== l1/l1.vst
+module l1
+import l0
+public func h() -> Int { l0.g() }
+=== l1/image
+[[image]]
+name = "l1"
+kind = "library"
+exports = ["l1"]
+uses = ["l0"]
+=== app/image
+[[image]]
+name = "app"
+kind = "program"
+main = "app.main"
+panic = "abort"
+uses = ["l0", "l1"]
+copies = ["k"]
+=== app/app.vst
+module app
+import l0
+import l1
+import k
+import m
+func main() -> Int32 { (l1.h() * 10 + k.c(k.T(a: 1)) + m.mm() - 1).to[Int32]() }

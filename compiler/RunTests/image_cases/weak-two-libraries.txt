@@ -1,0 +1,32 @@
+12
+Two libraries with a private `@weak` `static` of one name each have their own.
+=== one/one.vst
+module one
+@symbol("state") @weak static W: Atomic[Int] = Atomic(1)
+public func g() -> Int { W.load() }
+=== one/image
+[[image]]
+name = "one"
+kind = "library"
+exports = ["one"]
+=== two/two.vst
+module two
+@symbol("state") @weak static W: Atomic[Int] = Atomic(2)
+public func g() -> Int { W.load() }
+=== two/image
+[[image]]
+name = "two"
+kind = "library"
+exports = ["two"]
+=== app/image
+[[image]]
+name = "app"
+kind = "program"
+main = "app.main"
+panic = "abort"
+uses = ["one", "two"]
+=== app/app.vst
+module app
+import one
+import two
+func main() -> Int32 { (one.g() * 10 + two.g()).to[Int32]() }

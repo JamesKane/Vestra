@@ -1,0 +1,10 @@
+`_init` is a name that the compiler or the system's loader uses
+No item of a library or a program has the place of this.
+=== lib/lib.vst
+module lib
+public func g() -> Int { 3 }
+=== app/app.vst
+module app
+import lib
+@symbol("_init") public func f() -> Int32 { 3 }
+func main() -> Int32 { lib.g().to[Int32]() }

@@ -34,6 +34,8 @@ public struct ImageRecord: Sendable {
     public var copies: [Entry] = []
     /// Each with the hash of the copied package it is in, if it is in one.
     public var conformances: [Entry] = []
+    /// The names that other images see and that carry no package's (§12.3).
+    public var names: [Entry] = []
     public init() {}
 
     public static let mark = Array("VESTRA\u{0}\u{1}".utf8)
@@ -95,6 +97,7 @@ extension CodeGenerator {
         parts += list(images, "_Vrecord.images") + list(entries(record.packages), "_Vrecord.packages")
         parts += list(entries(record.reads), "_Vrecord.reads") + list(entries(record.copies), "_Vrecord.copies")
         parts += list(entries(ordered(record.conformances)), "_Vrecord.conformances")
+        parts += list(entries(ordered(record.names)), "_Vrecord.names")
         let made = constantData(parts, ImageRecord.symbol(record.image))
         if record.kind != .program {
             LLVMSetLinkage(made, LLVMExternalLinkage)

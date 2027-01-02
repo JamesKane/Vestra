@@ -203,6 +203,7 @@ private struct ManifestReader {
         }
         checkKeys(info, ["name", "targets", "features", "forbid", "comptime-steps"], in: "[package]")
         if name.wholeMatch(of: #/[A-Za-z_][A-Za-z0-9_]*/#) == nil { error("a package's name is one identifier", info["name"]!.offset) }
+        if name == StartCheck.package { error("`\(name)` is the name of a package of the compiler's own", info["name"]!.offset) }
         var package = Package(config: PackageConfig(name: name, root: directory), span: span(info["name"]!.offset))
         package.targets = distinct(info["targets"], "`targets`")
         package.config.declaredFeatures = distinct(info["features"], "`features`")

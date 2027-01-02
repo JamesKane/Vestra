@@ -159,11 +159,19 @@ struct Build {
         return 0
     }
 
+    /// What the start of a program rests on (§13.1), and what a system's loader
+    /// would run by its name before that.
+    private func isReserved(_ name: String, _ shared: Shared) -> Bool {
+        if ["vestra_start", "vestra_start_error"].contains(name) || name.hasPrefix("_Vrecord") { return true }
+        if shared.record.kind == .program && !shared.isLoaded && name == "dprintf" { return true }
+        return ["_init", "_fini"].contains(name)
+    }
+
     /// A name has one definition, except that a `@weak` one gives way to one
     /// that is not (§12.3). The code generator would rename one of two, and what
     /// is meant by the name could not be known.
-    /// `elsewhere` has the symbols that other images define, and the package of each.
-    private func oneDefinitionOfEachName(_ program: inout MIRProgram, elsewhere: [String: String] = [:]) {
+    private func oneDefinitionOfEachName(_ program: inout MIRProgram, shared: Shared?) {
+        let elsewhere = shared?.elsewhere ?? [:]
         var functions: [String: [Int]] = [:]
         for (index, function) in program.functions.enumerated()
         where function.isExported && !function.blocks.isEmpty && !function.isShape {
@@ -184,6 +192,11 @@ struct Build {
         for (name, home) in elsewhere.sorted(by: { $0.key < $1.key }) {
             if functions[name] == nil && statics[name] == nil { continue }
             refuse(name, "is defined here, and in the package `\(home)` of another image", at: functions[name].map { program.functions[$0[0]].span })
+        }
+        if let shared {
+            for name in Set(functions.keys).union(statics.keys).sorted() where isReserved(name, shared) {
+                refuse(name, "is a name that the compiler or the system's loader uses in an image that is one of several", at: functions[name].map { program.functions[$0[0]].span })
+            }
         }
         // The program's entry is a `main` of the compiler's own, unless the
         // program's is itself called that.
@@ -240,7 +253,17 @@ struct Build {
     }
 
     private func build(_ plan: Plan, run: Bool) -> Int32 {
+        let status = buildImage(plan, run: run)
+        guard status == 0, let shared = plan.shared else { return status }
+        // Only beside an image that is there.
+        do { try writeInterfaces(shared, plan) } catch {
+            writeStderr("error[build]: \(error)\n")
+            return 1
+        }
+        return 0
+    }
 
+    private func buildImage(_ plan: Plan, run: Bool) -> Int32 {
         let lowering = MIRLowering(program: plan.typed, diagnostics: diagnostics)
         lowering.positionIndependent = plan.positionIndependent
         lowering.exported = plan.shared?.exports ?? .init()
@@ -249,7 +272,7 @@ struct Build {
         if diagnostics.hasErrors { return report(1) }
         lowering.checkInstances(into: diagnostics)
         if diagnostics.hasErrors { return report(1) }
-        oneDefinitionOfEachName(&program, elsewhere: plan.shared?.elsewhere ?? [:])
+        oneDefinitionOfEachName(&program, shared: plan.shared)
         if diagnostics.hasErrors { return report(1) }
         if let shared = plan.shared, !shared.isSystem && !shared.isLoaded {
             // `std.process` may be in a library, and the program writes what it reads.
@@ -266,6 +289,19 @@ struct Build {
                     && !program.functions[index].blocks.isEmpty && program.functions[index].visibility == nil {
                     program.functions[index].visibility = "hidden"
                 }
+                for index in program.statics.indices where program.statics[index].isExported && !program.statics[index].isInterfaceExport
+                    && !program.statics[index].isExternal && program.statics[index].visibility == nil {
+                    program.statics[index].visibility = "hidden"
+                }
+            }
+            // `@weak` has no effect between images (§13.1), but macOS uses one
+            // definition of a weak name in all of them. Only `objects` may yet
+            // take the place of one, which no other image then sees.
+            for index in program.functions.indices where program.functions[index].isWeak && !program.functions[index].blocks.isEmpty {
+                if plan.objects.isEmpty || program.functions[index].isInterfaceExport { program.functions[index].isWeak = false } else { program.functions[index].visibility = "hidden" }
+            }
+            for index in program.statics.indices where program.statics[index].isWeak && !program.statics[index].isExternal {
+                if plan.objects.isEmpty || program.statics[index].isInterfaceExport { program.statics[index].isWeak = false } else { program.statics[index].visibility = "hidden" }
             }
         }
         // It is the program's own, and no image calls it.
@@ -328,7 +364,13 @@ struct Build {
             generator.offersPanic = plan.shared.map { $0.isSystem || !$0.isLibrary && !$0.isLoaded } ?? false
             generator.startedBySystem = isLoaded
             generator.argumentsElsewhere = plan.shared?.argumentsElsewhere ?? false
-            generator.record = plan.shared?.record
+            generator.record = plan.shared.map { shared in
+                var record = shared.record
+                record.names = shownNames(program, shared).map {
+                    .init(key: $0, hash: "", messages: ["the symbol `\($0)` is defined in `\(plan.name)`, and in another image that is loaded with it"])
+                }
+                return record
+            }
             generator.startCheck = StartCheck.symbol
             generator.noFloat = plan.noFloat
             generator.positionIndependent = plan.positionIndependent
@@ -377,7 +419,6 @@ struct Build {
                     : ["ld.lld", "-r"]
                 return try spawn("/usr/bin/env", linker + objects + ["-o", output]) == 0 ? report(0) : 1
             }
-            if let shared = plan.shared { try writeInterfaces(shared, plan) }
             if isLoaded { return try linkLoaded(plan, program, objects, scratch) }
             guard plan.main != nil || plan.isLibrary || isSharedLibrary else {
                 guard let entry = plan.entry else {
@@ -516,6 +557,19 @@ struct Build {
         }
     }
 
+    /// The names that other images see and that do not carry a package's.
+    private func shownNames(_ program: MIRProgram, _ shared: Shared) -> [String] {
+        let showsAll = !shared.isSystem && !shared.isLibrary && !shared.isLoaded
+        let functions = program.functions.filter {
+            $0.isExported && !$0.blocks.isEmpty && !$0.isShape && ($0.isInterfaceExport || showsAll && $0.visibility != "hidden")
+        }.map(\.symbolName)
+        let statics = program.statics.filter {
+            $0.isExported && !$0.isExternal && ($0.isInterfaceExport || showsAll && $0.visibility != "hidden")
+        }.map(\.symbolName)
+        return Set(functions + statics).subtracting(MIRStatic.argumentWords).subtracting(["__vestra_panic"])
+            .filter { !$0.hasPrefix("_V") }.sorted()
+    }
+
     private func exportedNames(_ program: MIRProgram) -> [String] {
         program.functions.filter { $0.isInterfaceExport && !$0.blocks.isEmpty }.map(\.symbolName)
             + program.statics.filter(\.isInterfaceExport).map(\.symbolName)
@@ -527,7 +581,8 @@ struct Build {
 
     /// One for each package that the image offers, beside it (§13.1).
     private func writeInterfaces(_ shared: Shared, _ plan: Plan) throws {
-        if options.emitObject || options.listsRelocations { return }
+        // A list without `-o` leaves no file.
+        if options.emitObject || reportsStack || options.listsRelocations && plan.output == nil { return }
         for one in shared.interfaces {
             let path = folder(of: plan) + "/" + PackageInterface.fileName(one.package, shared.targetName)
             try Data(one.written()).write(to: URL(fileURLWithPath: path), options: .atomic)

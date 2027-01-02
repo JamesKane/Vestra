@@ -1,0 +1,46 @@
+the conformance of `k.T` to `P` uses another `n` in one copy of `k` than in another
+Two copies of one build that would use different methods, in a program that does not name the package.
+=== k/k.vst
+module k
+public struct T { public let a: Int }
+public protocol P { comptime func n() -> Int { 3 } }
+derive(P) for T
+public comptime func c[X: P](_ x: X) -> Int { x.n() }
+=== m/m.vst
+module m
+import k
+extension k.T { public comptime func n() -> Int { 9 } }
+public func mm() -> Int { 1 }
+=== l1/l1.vst
+module l1
+import k
+import m
+public func g() -> Int { k.c(k.T(a: 1)) + m.mm() - 1 }
+=== l1/image
+[[image]]
+name = "l1"
+kind = "library"
+exports = ["l1"]
+copies = ["k"]
+=== l2/l2.vst
+module l2
+import k
+public func g() -> Int { k.c(k.T(a: 1)) }
+=== l2/image
+[[image]]
+name = "l2"
+kind = "library"
+exports = ["l2"]
+copies = ["k"]
+=== app/image
+[[image]]
+name = "app"
+kind = "program"
+main = "app.main"
+panic = "abort"
+uses = ["l1", "l2"]
+=== app/app.vst
+module app
+import l1
+import l2
+func main() -> Int32 { (l1.g() * 10 + l2.g()).to[Int32]() }

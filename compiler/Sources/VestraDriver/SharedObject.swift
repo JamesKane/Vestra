@@ -56,6 +56,12 @@ struct SharedObject {
             throw PIEImage.Refused(message: bad.type == 9 || bad.type == 19
                 ? "the image has relocations that are not of the `Rela` form" : "the image has code that runs while it loads")
         }
+        // The entry and the end that `_init` and `_fini` have, by their name alone.
+        for section in sections where section.type == 6 {
+            for at in stride(from: section.offset, to: section.offset + section.size, by: 16) where [12, 13].contains(try number(at, 8)) {
+                throw PIEImage.Refused(message: "the image has code that runs while it loads")
+            }
+        }
         var found: [Relocation] = []
         for section in sections where section.type == 4 {
             for at in stride(from: section.offset, to: section.offset + section.size, by: 24) {

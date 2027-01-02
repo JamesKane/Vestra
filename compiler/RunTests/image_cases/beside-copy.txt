@@ -1,0 +1,20 @@
+6
+A package that a library has a copy of, and the program has the source of, is a copy here too.
+=== k/k.vst
+module k
+public func v() -> Int { 3 }
+=== lib/lib.vst
+module lib
+import k
+public func g() -> Int { k.v() }
+=== lib/image
+[[image]]
+name = "lib"
+kind = "library"
+exports = ["lib"]
+copies = ["k"]
+=== app/app.vst
+module app
+import lib
+import k
+func main() -> Int32 { (lib.g() + k.v()).to[Int32]() }

@@ -123,13 +123,13 @@ enum StartCheck {
         0
     }
 
-    /// No two images have a conformance of one type to one protocol, but for
-    /// copies of one build. Both lists are in order.
-    @nopanic func checkConformances(_ a: UInt, _ b: UInt) -> UInt {
-        var x = word(a &+ 176)
-        var y = word(b &+ 176)
-        let endX = x &+ word(a &+ 184) &* 72
-        let endY = y &+ word(b &+ 184) &* 72
+    /// The lists `a` and `b` have no entry in common, but for what is of copies of
+    /// one build. Both are in order.
+    @nopanic func checkApart(_ a: UInt, _ b: UInt) -> UInt {
+        var x = word(a)
+        var y = word(b)
+        let endX = x &+ word(a &+ 8) &* 72
+        let endY = y &+ word(b &+ 8) &* 72
         while x != endX && y != endY {
             if same(x, y) {
                 if isZero(x &+ 32) || !same(x &+ 32, y &+ 32) { return word(x &+ 64) }
@@ -155,7 +155,9 @@ enum StartCheck {
             var other = next(image)
             while other != 0 {
                 wrong = checkPackages(image, other)
-                if wrong == 0 { wrong = checkConformances(image, other) }
+                // The conformances, and the symbols that carry no package's name.
+                if wrong == 0 { wrong = checkApart(image &+ 176, other &+ 176) }
+                if wrong == 0 { wrong = checkApart(image &+ 192, other &+ 192) }
                 if wrong != 0 { return wrong }
                 other = next(other)
             }

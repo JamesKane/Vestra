@@ -36,6 +36,7 @@ Those are not run: only that they are ELF executables for the machine is seen.
 
 Set VESTRAC to the compiler; names given as arguments select the tests.
 """
+import json
 import os
 import pathlib
 import platform
@@ -458,12 +459,12 @@ def loader(vestrac: str, here: pathlib.Path, scratch: str, arch: str) -> list:
             if made.returncode != 0 or made.stderr:
                 return [f"{what}: `{name}` does not build\n{made.stderr}{made.stdout}"]
         said = load_images(vestrac, here, scratch, arch, out / "root", [out / one for one in ["prog", "libkit.so", "libgeo.so"]])
-        if said != LOADED:
+        if said != LOADER_SAYS:
             problems.append(f"{what}: output {said}")
     return problems
 
 
-LOADED = ["status 42", "seen 214"]
+LOADER_SAYS = ["status 42", "seen 214"]
 ROOT_LINE = 'root = { path = "../root" }\n'
 ALL_MANIFESTS = [f"{one}/Vestra.toml" for one in ["root", "geo", "kit", "prog"]]
 # What is changed after all images were built, and which of them are built again and
@@ -536,9 +537,30 @@ def loader_refusals(vestrac: str, here: pathlib.Path, scratch: str, arch: str) -
             problems += failed
             continue
         said = load_images(vestrac, here, scratch, arch, files["root"], [files[one] for one in ["prog", "kit", "geo"]])
-        if said != LOADED if message is None else not (len(said) == 3 and said[0].startswith("refused: ") and message in said[0]
+        if said != LOADER_SAYS if message is None else not (len(said) == 3 and said[0].startswith("refused: ") and message in said[0]
                                                         and said[1:] == ["status -1", "seen 0"]):
             problems.append(f"{name}: output {said}")
+    # Code that would run while the image loads, by the name that C gives it in an object.
+    folder = pathlib.Path(scratch, f"stale-{arch}-init")
+    shutil.copytree(here / "loader", folder)
+    subprocess.run([LLVM / "clang", f"--target={arch}-none-elf", "-c", "-x", "c", "-", "-o", folder / "geo" / "init.o"], input=b"void _init(void) {}", check=True)
+    manifest = folder / "geo" / "Vestra.toml"
+    kept = manifest.read_text()
+    manifest.write_text(kept + 'objects = ["init.o"]\n')
+    (folder / "out").mkdir()
+    def geo(*more):
+        return subprocess.run([vestrac, "build", "--package", str(folder / "geo"), "--target", f"toy-{arch}", "-o", str(folder / "out" / "libgeo.so"), *more],
+                              capture_output=True, text=True)
+    made = geo()
+    left = sorted(one.name for one in (folder / "out").iterdir())
+    if made.returncode != 1 or "code that runs while it loads" not in made.stderr or left:
+        problems.append(f"`_init`: status {made.returncode}, leaves {left}\n{made.stderr}")
+    # A list with `-o` writes the image, and so its interface.
+    manifest.write_text(kept)
+    made = geo("--relocations")
+    left = sorted(one.name for one in (folder / "out").iterdir())
+    if made.returncode != 0 or left != [f"geo.toy-{arch}.vsti", "libgeo.so"]:
+        problems.append(f"`--relocations -o`: status {made.returncode}, leaves {left}\n{made.stderr}")
     return problems
 
 
@@ -726,6 +748,42 @@ def images(vestrac: str, here: pathlib.Path, scratch: str) -> list:
     return problems
 
 
+def image_stale_name(vestrac: str, scratch: str) -> list:
+    """A library that the program does not read takes a C name of the program's."""
+    folder = pathlib.Path(scratch, "stale-name")
+    def package(name, source, uses, kind):
+        (folder / name).mkdir(parents=True)
+        (folder / name / f"{name}.vst").write_text(source)
+        (folder / name / "Vestra.toml").write_text(
+            f'[package]\nname = "{name}"\n[modules]\n"{name}" = ["{name}.vst"]\n[dependencies]\n' + "".join(f'{one} = {{ path = "../{one}" }}\n' for one in uses)
+            + f'[[image]]\nname = "{name}"\nkind = "{kind}"\nuses = {json.dumps(uses)}\n' + (f'main = "{name}.main"\npanic = "abort"\n' if kind == "program" else f'exports = ["{name}"]\n'))
+    package("low", "module low\npublic func hk() -> Int { 1 }\npublic func g() -> Int { hk() }\n", [], "library")
+    package("lib", "module lib\nimport low\npublic func g() -> Int { low.g() }\n", ["low"], "library")
+    package("app", 'module app\nimport lib\n@weak @symbol("hk") func hk() -> Int { 2 }\nfunc main() -> Int32 { (lib.g() * 10 + hk()).to[Int32]() }\n', ["lib"], "program")
+    out = folder / "out"
+    out.mkdir()
+    dll = "dylib" if HOST_OS == "macos" else "so"
+    def build(name, file):
+        made = subprocess.run([vestrac, "build", "--package", str(folder / name), "-o", str(out / file)], capture_output=True, text=True)
+        return [] if made.returncode == 0 else [f"`{name}` does not build\n{made.stderr}"]
+    problems = build("app", "app")
+    if problems or (ran := subprocess.run([out / "app"]).returncode) != 12:
+        return problems or [f"status {ran}, not 12"]
+    source = folder / "low" / "low.vst"
+    source.write_text(source.read_text().replace("public func hk", '@weak @symbol("hk") public func hk'))
+    problems = build("lib", f"liblib.{dll}")
+    ran = subprocess.run([out / "app"], capture_output=True, text=True)
+    if ran.returncode != 255 or "the symbol `hk` is defined in `" not in ran.stderr:
+        problems.append(f"status {ran.returncode}, {ran.stderr!r}")
+    # A name of the compiler's own.
+    manifest = folder / "low" / "Vestra.toml"
+    manifest.write_text(manifest.read_text().replace('name = "low"\n[modules]', 'name = "_vestra"\n[modules]'))
+    made = subprocess.run([vestrac, "check", "--package", str(folder / "low")], capture_output=True, text=True)
+    if made.returncode != 1 or "the name of a package of the compiler's own" not in made.stderr:
+        problems.append(f"a package `_vestra`: {made.stderr}")
+    return problems
+
+
 def image_case(vestrac: str, path: pathlib.Path, scratch: str) -> list:
     """A library and a program in one file: what it ends with or is told, then
     what it is about, then files after `=== package/file`. `package/image` is the
@@ -770,7 +828,7 @@ def image_case(vestrac: str, path: pathlib.Path, scratch: str) -> list:
             one.unlink()
         shutil.copy(folder / "lib" / "liblib.x", folder / "lib" / ("liblib.dylib" if HOST_OS == "macos" else "liblib.so"))
         manifest = folder / "app" / "Vestra.toml"
-        manifest.write_text(re.sub(r'path = "../\w+"', 'interface = "../lib"', manifest.read_text()).replace('uses = ["lib"]\n', ""))
+        manifest.write_text(re.sub(r'path = "../lib"' if path.stem.startswith("beside") else r'path = "../\w+"', 'interface = "../lib"', manifest.read_text()).replace('uses = ["lib"]\n', ""))
         build("with the interface")
     return problems
 
@@ -1691,6 +1749,7 @@ def main() -> int:
                     *([("images-called", lambda: called_back(vestrac, scratch))] if HOST_OS == "macos" else []),
                     ("images-std", lambda: standard_library(vestrac, here, scratch)),
                     *[(f"images-{one.stem}", lambda one=one: image_case(vestrac, one, scratch)) for one in sorted((here / "image_cases").glob("*.txt"))],
+                    ("images-stale-name", lambda: image_stale_name(vestrac, scratch)),
                     *[(f"images-loader-{arch}", lambda arch=arch: loader(vestrac, here, scratch, arch) + loader_refusals(vestrac, here, scratch, arch))
                       for arch in SYSTEM_MACHINES if shutil.which("ld.lld") and shutil.which(SYSTEM_MACHINES[arch][0][0])],
                     *[(f"images-{arch}", lambda arch=arch: loaded_by_system(vestrac, here, scratch, arch))

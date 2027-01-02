@@ -1,0 +1,12 @@
+0
+A private `@weak` `static` of a library is its own, whatever the program calls by that name.
+=== lib/lib.vst
+module lib
+@symbol("state") @weak static W: [4]Atomic[Int] = [Atomic(0), Atomic(0), Atomic(0), Atomic(0)]
+public func g(_ k: Int) { var i = 0; while i < 4 { W[i].store(k); i += 1 } }
+=== app/app.vst
+module app
+import lib
+@symbol("state") static S: Atomic[Int] = Atomic(1)
+static NEXT: [3]Atomic[Int] = [Atomic(5), Atomic(5), Atomic(5)]
+func main() -> Int32 { lib.g(77); (if S.load() == 1 { 0 } else { 1 }) + (if NEXT[0].load() == 5 { 0 } else { 2 }) + (if NEXT[2].load() == 5 { 0 } else { 4 }) }

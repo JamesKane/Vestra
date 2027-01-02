@@ -29,6 +29,8 @@ final class Images {
         var copies: Set<String> = []
         /// The same three as an interface records, of all that is loaded with it.
         var copyHashes: [String: String] = [:]
+        /// What the conformances of each copy use of a third package (§7.3).
+        var copyWitnesses: [String: [String]] = [:]
         var images: [String: String] = [:]
         var symbols: [String: String] = [:]
         /// The libraries it names, and the folder of one that was built before.
@@ -145,13 +147,20 @@ final class Images {
         }
         /// Takes what an image that it is loaded with records of itself and others.
         var copyHashes: [String: String] = [:], images: [String: String] = [:], symbols: [String: String] = [:]
-        func record(_ otherCopies: [String: String], _ otherImages: [String: String], _ otherSymbols: [String: String]) -> Bool {
+        var copyWitnesses: [String: [String]] = [:]
+        func record(_ otherCopies: [String: String], _ otherWitnesses: [String: [String]], _ otherImages: [String: String], _ otherSymbols: [String: String]) -> Bool {
             for (name, hash) in otherCopies.sorted(by: { $0.key < $1.key }) {
                 if let other = copyHashes[name], other != hash {
                     refuse("two images have copies of `\(name)` that are not the same build: its source, configuration, profile or what it was compiled against differs (§13.1)")
                     return false
                 }
                 copyHashes[name] = hash
+                let witnesses = otherWitnesses[name] ?? []
+                if let other = copyWitnesses[name], let one = Set(other).symmetricDifference(witnesses).min() {
+                    refuse("\(Self.conformance(one)) uses another \(Self.method(one)) in one copy of `\(name)` than in another, as only one of the two images has that of \(Self.adder(one)) (§13.1)")
+                    return false
+                }
+                copyWitnesses[name] = witnesses
             }
             for (name, owner) in otherImages.sorted(by: { $0.key < $1.key }) {
                 if let other = images[name], other != owner {
@@ -176,7 +185,7 @@ final class Images {
                 guard provide(one) else { return nil }
             }
             copies.formUnion(other.copies)
-            guard record(other.copyHashes, other.images, other.symbols) else { return nil }
+            guard record(other.copyHashes, other.copyWitnesses, other.images, other.symbols) else { return nil }
         }
         let outside = self.outside()
         guard let outside else { return nil }
@@ -188,7 +197,8 @@ final class Images {
         func visit(_ name: String) {
             guard seen.insert(name).inserted else { return }
             if let one = outside[name], !one.isCopy {
-                fits = fits && provide(one) && join(one.homes) && record(one.copies, one.images, one.symbols)
+                fits = fits && provide(one) && join(one.homes) && record(one.copies, one.copyWitnesses, one.images, one.symbols)
+                copies.formUnion(one.copies.keys)
             }
             if let one = provided[name] {
                 for next in one.dependencies { visit(next) }
@@ -297,10 +307,11 @@ final class Images {
         guard checkHandlers(image, checked.typed, in: Set(made.files)) else { return nil }
         guard checkHidden(checked, in: Set(made.files), provided), checkWitnesses(image, checked, provided, loaded: Set(names)) else { return nil }
         made.copyHashes = copyHashes
+        made.copyWitnesses = copyWitnesses
         made.images = images
         made.symbols = symbols
         if !isProgram || isSystem {
-            guard record([:], [image.name: package.config.name], [:]) else { return nil }
+            guard record([:], [:], [image.name: package.config.name], [:]) else { return nil }
             made.images = images
         }
         guard offer(&made, checked, provided: provided, contents: contents, offers: !isProgram || isSystem) else { return nil }
@@ -373,6 +384,14 @@ final class Images {
         return (added, witnesses)
     }
 
+    /// The parts of a witness, to be read.
+    private static func conformance(_ witness: String) -> String {
+        let parts = witness.split(separator: " ")
+        return "the conformance of `\(parts[1])` to `\(parts[2].split(separator: ":").last!)`"
+    }
+    private static func method(_ witness: String) -> String { "`\(witness.split(separator: " ")[3])`" }
+    private static func adder(_ witness: String) -> String { "`\(witness.split(separator: " ")[4])`" }
+
     /// Every conformance uses the same methods here as where its package was
     /// compiled (§7.3, §13.1).
     private func checkWitnesses(_ image: Image, _ checked: Checked, _ provided: [String: PackageInterface], loaded: Set<String>) -> Bool {
@@ -381,9 +400,8 @@ final class Images {
         for one in provided.values.sorted(by: { $0.package < $1.package }) {
             for package in ([one.package] + one.copies.keys.sorted()) where loaded.contains(package) {
                 guard let other = of(package, here).symmetricDifference(of(package, one.witnesses)).min() else { continue }
-                let parts = other.split(separator: " ").map(String.init)
                 error(
-                    "image `\(image.name)`: the conformance of `\(parts[1])` to `\(parts[2].split(separator: ":").last!)` would use another `\(parts[3])` here than in `\(one.image)`, as only one of the two has that of `\(parts[4])` (§13.1)",
+                    "image `\(image.name)`: \(Self.conformance(other)) would use another \(Self.method(other)) here than in `\(one.image)`, as only one of the two has that of \(Self.adder(other)) (§13.1)",
                     at: image.span)
                 return false
             }
@@ -583,9 +601,14 @@ final class Images {
                 "`\($0)` was built for another target, or with another `nofp` or `stack-factor`, than `\(name)`",
             ])
         }
+        // Two copies are of one build only if their conformances use the same.
+        func build(ofCopy package: String) -> String {
+            let hash = part.copyHashes[package] ?? "", used = part.copyWitnesses[package] ?? []
+            return used.isEmpty ? hash : SHA256.hash(Array((hash + "\n" + used.joined(separator: "\n")).utf8))
+        }
         for package in contents.sorted() {
             if part.copies.contains(package) {
-                made.copies.append(.init(key: package, hash: part.copyHashes[package] ?? "", messages: [
+                made.copies.append(.init(key: package, hash: build(ofCopy: package), messages: [
                     "`\(name)` has a copy of the package `\(package)`, and an image that is loaded with it has another build of it",
                 ]))
             } else {
@@ -610,7 +633,7 @@ final class Images {
             var proto = symbols.name(of: key.protocolSym)
             if package(key.protocolSym) != nil, case .protocol(let p) = symbols[key.protocolSym] { proto = "\(symbols[p.declModuleID].fullName).\(proto)" }
             let type = InterfaceText.name(of: key.target, in: program)
-            made.conformances.append(.init(key: "\(type) \(proto)", hash: part.copies.contains(here) ? part.copyHashes[here] ?? "" : "", messages: [
+            made.conformances.append(.init(key: "\(type) \(proto)", hash: part.copies.contains(here) ? build(ofCopy: here) : "", messages: [
                 "the conformance of `\(type)` to `\(proto)` is in the package `\(here)` of `\(name)`, and in another image that is loaded with it",
             ]))
         }
@@ -690,7 +713,7 @@ final class Images {
             if made.image.exports.contains(package) || made.copies.contains(package) || provided[package] != nil { available[module] = package }
         }
         let before = diagnostics.errorCount
-        let (added, witnesses) = offers ? additions(checked) : ([], [])
+        let (added, witnesses) = additions(checked)
         let allAdded = added.union(provided.values.flatMap(\.added)).sorted()
         // Each after what it depends on.
         for name in contents {
@@ -702,6 +725,12 @@ final class Images {
                     return false
                 }
                 made.copyHashes[name] = one.hash
+                let own = PackageInterface.witnesses(witnesses, of: name)
+                if let other = made.copyWitnesses[name], let one = Set(other).symmetricDifference(own).min() {
+                    error("image `\(made.image.name)`: \(Self.conformance(one)) would use another \(Self.method(one)) here than in the copy of `\(name)` of an image it is loaded with, as only one of the two has that of \(Self.adder(one)) (§13.1)", at: made.image.span)
+                    return false
+                }
+                made.copyWitnesses[name] = own
                 made.offered[name] = one
                 continue
             }
@@ -715,7 +744,7 @@ final class Images {
             one.files = text.files
             one.hidden = text.hidden.sorted()
             one.added = allAdded
-            one.witnesses = witnesses.sorted()
+            one.witnesses = witnesses.union(made.copyWitnesses.values.joined()).sorted()
             var needed = Set(text.reached.compactMap { available[$0] })
             // The text does not name what adds a method that a conformance uses.
             for one in one.witnesses where one.hasPrefix(name + " ") {
