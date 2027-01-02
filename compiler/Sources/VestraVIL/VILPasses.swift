@@ -20,7 +20,9 @@ public final class VILVerifier {
     /// Runs the passes on every function (and recursively on every nested closure).
     public func verifyAll(_ functions: [VILFunction]) {
         for fn in functions {
+            let count = diagnostics.diagnostics.count
             verify(fn)
+            if fn.isFieldCopy { diagnostics.dropRepeats(from: count) }
         }
         checkInstantiations(functions)
         program.threadboundObligations = obligations
@@ -233,8 +235,9 @@ public final class VILVerifier {
             }
         }
         if let verifying, suspend.holdsOpaque { opaqueHolders.insert(verifying) }
-        if !fn.isClosure, let sym = fn.symbol { keptAcross[sym] = suspend.keptAcross }
-        if fn.isClosure { closureKept[fn.span] = suspend.keptAcross }
+        // Of the copies of a reflective default, the most that one of them keeps.
+        if !fn.isClosure, let sym = fn.symbol { keptAcross[sym, default: [:]].merge(suspend.keptAcross) { max($0, $1) } }
+        if fn.isClosure { closureKept[fn.span, default: [:]].merge(suspend.keptAcross) { max($0, $1) } }
         runPass5NoPanicAndDeinit(fn, stateAtInst: pass1)
 
         for closure in fn.nestedClosures {

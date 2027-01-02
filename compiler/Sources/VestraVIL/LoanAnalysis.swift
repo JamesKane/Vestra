@@ -212,8 +212,15 @@ struct LoanAnalysis {
             // A closure cannot change what another of its captures views,
             // whichever of the two its body names first.
             for capture in captures { use(capture.place.root, at: span) }
-            for store in lentStores[span] ?? [] { check(store, captures, at: span) }
+            for store in lentStores[span] ?? [] where !isMadeOf(store, by: span, captures) { check(store, captures, at: span) }
             state.locals[dest] = LocalLoans(bound: bound)
+        case .loanMade(let dest, let closure, let captures, _):
+            for store in lentStores[closure] ?? [] where isMadeOf(store, by: closure, captures) {
+                for source in store.from {
+                    guard case .own(let name) = source, let root = captured(name, captures, by: closure) else { continue }
+                    state.locals[dest, default: LocalLoans()].bound.formUnion(state.locals[root]?.bound ?? [])
+                }
+            }
         case .loanLend(let dest, let place, let span):
             if !place.projections.isEmpty && !fn.locals[place.root.rawValue].isMutable && !goesThroughView(place) {
                 if reporting && !diagnostics.diagnostics.contains(where: { $0.primarySpan == span }) {
@@ -616,6 +623,23 @@ struct LoanAnalysis {
         } else if reporting {
             captureStores.append(store)
         }
+    }
+
+    private func captured(_ name: String, _ captures: [LoanCapture], by closure: SourceSpan) -> LocalID? {
+        captures.first(where: { fn.locals[$0.place.root.rawValue].name == name })?.place.root ?? lentOwned[closure]?[name]
+    }
+
+    /// Whether `store` is what the closure of a `Self.make` gives for a field, and
+    /// may be: what captured views view, as the bound of what is made. The closure
+    /// runs once for each field, so a view that could write would be there twice (§10).
+    private func isMadeOf(_ store: CaptureStore, by closure: SourceSpan, _ captures: [LoanCapture]) -> Bool {
+        guard store.into == nil, fn.makeClosures.contains(closure),
+              let body = fn.nestedClosures.first(where: { $0.span == closure }) else { return false }
+        return (body.returnType == program.types.errorType || program.rules.conforms(body.returnType, to: program.symbols.copyableProtoSym, typeParamBounds: fn.typeParamBounds))
+            && store.from.allSatisfy {
+                if case .own(let name) = $0 { return captured(name, captures, by: closure) != nil }
+                return false
+            }
     }
 
     /// A closure lent here returns or throws what it captured, or a copy of it:

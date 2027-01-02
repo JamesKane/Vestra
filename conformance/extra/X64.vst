@@ -1,0 +1,21 @@
+// X64: a derived default builds a type that holds views, from a view it was given
+module probe.fieldviews
+forbid RawMemory, Mmio, Asm, Extern
+
+protocol Wire { @bounded(by: m) static func read(_ m: Span[UInt8]) -> Self }
+extension UInt32: Wire { @bounded(by: m) static func read(_ m: Span[UInt8]) -> UInt32 { m.count.to[UInt32]() } }
+nonescaping struct Bytes { let all: Span[UInt8] }
+extension Bytes: Wire { @bounded(by: m) static func read(_ m: Span[UInt8]) -> Bytes { Bytes(all: m) } }
+@bounded(by: m) func take[T: Wire](_ m: Span[UInt8]) -> T { T.read(m) }
+
+protocol Decode {
+    @bounded(by: m) comptime static func decode(_ m: Span[UInt8]) -> Self {
+        Self.make({ f => take(m) })
+    }
+}
+
+// The field that holds a view is not the last.
+nonescaping struct Message { let body: Bytes; let id: UInt32 }
+derive(Decode) for Message
+
+public func caseBody() {}

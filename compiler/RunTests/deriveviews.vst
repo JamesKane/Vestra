@@ -1,0 +1,51 @@
+// exit: 39
+// A derived decoder for a message that holds views (§5.4, §10).
+module deriveviews
+// The message: bytes. A `Str` field is a length and its text; a list is a count and its places.
+protocol Source {
+    inout func field(_ name: StrConst)
+    inout func next(_ m: Span[UInt8]) -> Int
+    @bounded(by: m) inout func optional[T: Wire](_ m: Span[UInt8]) -> T?
+}
+protocol Wire { @bounded(by: m) static func read[S: Source](_ m: Span[UInt8], _ s: inout S) -> Self }
+struct Cursor { var at: Int; var names: Int }
+extension Cursor: Source {
+    inout func field(_ name: StrConst) { self.names += name.bytes().count }
+    inout func next(_ m: Span[UInt8]) -> Int { let v = m[self.at].to[Int](); self.at += 1; v }
+    @bounded(by: m) inout func optional[T: Wire](_ m: Span[UInt8]) -> T? {
+        if self.next(m) == 0 { return nil }
+        T.read(m, &self)
+    }
+}
+extension UInt32: Wire {
+    @bounded(by: m) static func read[S: Source](_ m: Span[UInt8], _ s: inout S) -> UInt32 { s.next(m).to[UInt32]() }
+}
+extension Str: Wire {
+    @bounded(by: m) static func read[S: Source](_ m: Span[UInt8], _ s: inout S) -> Str {
+        let n = s.next(m)
+        let from = s.next(m)
+        if let t = Str.from(utf8: m.slice(from: from, to: from + n)!) { t } else { panic("text") }
+    }
+}
+nonescaping struct List[T] { let m: Span[UInt8]; let count: Int }
+extension[T: Wire] List[T]: Wire {
+    @bounded(by: m) static func read[S: Source](_ m: Span[UInt8], _ s: inout S) -> List[T] { List(m: m, count: s.next(m)) }
+}
+@bounded(by: m) func take[T: Wire, S: Source](_ m: Span[UInt8], _ s: inout S) -> T { T.read(m, &s) }
+protocol Decode {
+    @bounded(by: m) comptime static func take[S: Source](_ m: Span[UInt8], _ s: inout S) -> Self {
+        Self.make({ f =>
+            s.field(f.name)
+            comptime if f.type.kind == .optional { s.optional(m) } else { take(m, &s) }
+        })
+    }
+}
+nonescaping struct Msg { let name: Str; let id: UInt32?; let all: List[Str] }
+derive(Decode) for Msg
+func main() -> Int32 {
+    let raw: [9]UInt8 = [3, 6, 1, 20, 2, 0, 97, 98, 99]
+    var c = Cursor(at: 0, names: 0)
+    let m: Msg = Msg.take(raw.span(), &c)
+    let id = if let id = m.id { id.to[Int]() } else { 100 }
+    (m.name.bytes().count + id + m.all.count + c.at + c.names).to[Int32]()
+}

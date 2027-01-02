@@ -86,6 +86,8 @@ public final class TypedProgram {
     /// For each field of a type that adopted a reflective default, the file
     /// number under which the tables of that field's copy are (§10).
     public var reflectiveCopies: [ReflectiveDefaultKey: [Int: FileID]] = [:]
+    /// The type that adopted each, and the bounds of its parameters there.
+    public var reflectiveAdopters: [ReflectiveDefaultKey: (type: TypeID, bounds: [SymbolID: [TypeID]])] = [:]
     public var build = BuildInputs()
     /// The modules of a `loadable` image's own packages, and what tells its types
     /// from those of any other image (§13.4).

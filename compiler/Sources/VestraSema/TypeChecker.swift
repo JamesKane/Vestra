@@ -74,6 +74,7 @@ public final class TypeChecker {
     var reflectedField: TypeID?
     /// What each field of an adopting type reads in the default it adopts.
     var reflectiveCopies: [ReflectiveDefaultKey: [Int: FileID]] = [:]
+    var reflectiveAdopters: [ReflectiveDefaultKey: (type: TypeID, bounds: [SymbolID: [TypeID]])] = [:]
     var copies: [ReflectiveCopy] = []
     /// The binding that holds the field the walk of `Self` is at: the only one
     /// `value[field]` takes. A walk within a walk has none, since one field's type
@@ -561,6 +562,7 @@ public final class TypeChecker {
         }
         program.lowering = tables
         program.reflectiveCopies = reflectiveCopies
+        program.reflectiveAdopters = reflectiveAdopters
         program.predicateObligations = predicateObligations
         program.threadLocalAccessors = threadLocalAccessors
         program.embedded = embedded

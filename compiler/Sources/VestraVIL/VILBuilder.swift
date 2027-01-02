@@ -11,6 +11,39 @@ public final class VILBuilder {
     public let layout: TargetLayout
     public let diagnostics: DiagnosticEngine
 
+    /// While the copy of a reflective default that one field has is built (§10):
+    /// the protocol, whose `Self` is the type that adopted it.
+    private var adopting: (protocolSym: SymbolID, type: TypeID)?
+    /// What the types that adopt the default being built say of their parameters.
+    private var adopterBounds: [SymbolID: [TypeID]] = [:]
+
+    /// `type`, with the type that adopts the default being built for `Self`.
+    func adopted(_ type: TypeID) -> TypeID {
+        guard let adopting else { return type }
+        let types = program.types
+        func inner(_ type: TypeID) -> TypeID {
+            switch types[type] {
+            case .nominal(let sym, let args):
+                if sym == adopting.protocolSym { return adopting.type }
+                return types.intern(.nominal(sym, args.map {
+                    if case .type(let t) = $0 { return .type(inner(t)) }
+                    return $0
+                }))
+            case .optional(let held): return types.optional(inner(held))
+            case .array(let element, let count): return types.array(element: inner(element), count: count)
+            case .tuple(let elements): return types.intern(.tuple(elements.map(inner)))
+            case .metatype(let of): return types.metatype(inner(of))
+            case .function(let traits, let noPanic, let nonescaping, let brands, let params, let row, let thrown, let result):
+                return types.intern(.function(
+                    traits: traits, isNoPanic: noPanic, isNonescaping: nonescaping, brands: brands,
+                    params: params.map { FnParamType(mode: $0.mode, type: inner($0.type)) }, capabilities: row,
+                    throwsType: thrown.map(inner), returnType: inner(result)))
+            default: return type
+            }
+        }
+        return inner(type)
+    }
+
     public init(program: TypedProgram, diagnostics: DiagnosticEngine) {
         self.program = program
         self.layout = TargetLayout(program: program)
@@ -94,7 +127,25 @@ public final class VILBuilder {
                    fn.body != nil,
                    let mSymID = program.declSymbols[fileID]?[mDeclID]
                 {
+                    // The body as written has the types of one field. Each field's
+                    // copy is checked with its own, and with the type that adopts it.
+                    let adopters = program.reflectiveCopies.filter { $0.key.protocolSym == symID && $0.key.name == fn.name }
+                    adopterBounds = adopters.keys.reduce(into: [:]) { all, key in
+                        all.merge(program.reflectiveAdopters[key]?.bounds ?? [:]) { first, _ in first }
+                    }
+                    defer { adopterBounds = [:] }
                     out.append(buildFunction(fn, symID: mSymID, ownerType: selfTy, fileID: fileID, ast: ast, moduleID: moduleID))
+                    for copy in Set(adopters.values.flatMap(\.values)).sorted(by: { $0.rawValue < $1.rawValue }) {
+                        guard let key = adopters.first(where: { $0.value.values.contains(copy) })?.key,
+                              let adopter = program.reflectiveAdopters[key] else { continue }
+                        let count = diagnostics.diagnostics.count
+                        adopting = (symID, adopter.type)
+                        let made = buildFunction(fn, symID: mSymID, ownerType: adopter.type, fileID: copy, ast: ast, moduleID: moduleID)
+                        made.isFieldCopy = true
+                        out.append(made)
+                        adopting = nil
+                        diagnostics.dropRepeats(from: count)
+                    }
                 }
             }
         case .extension(let ext):
@@ -228,7 +279,7 @@ public final class VILBuilder {
             isNoPanic: isNoPanic || isPanicHandler,
             isPanicHandler: isPanicHandler,
             isInterrupt: isInterrupt,
-            returnType: fSym.returnType,
+            returnType: adopted(fSym.returnType),
             throwsType: fSym.throwsType,
             boundedEntries: bounded,
             span: fn.span
@@ -257,6 +308,7 @@ public final class VILBuilder {
         }
         bind(fSym.genericParams)
         for (param, bounds) in fSym.extensionBounds { typeParamBounds[param, default: []] += bounds }
+        typeParamBounds.merge(adopterBounds) { own, _ in own }
 
         let ctx = FnLowerCtx(
             builder: self,
@@ -285,7 +337,7 @@ public final class VILBuilder {
         for p in fSym.params {
             let pLocal = ctx.declareLocal(
                 name: p.name,
-                type: p.type,
+                type: adopted(p.type),
                 isMutable: p.mode == .inout,
                 kind: .param(mode: p.mode),
                 span: fn.span
@@ -1064,7 +1116,7 @@ private final class FnLowerCtx {
     }
 
     func exprType(_ exprID: ExprID) -> TypeID {
-        builder.program.exprTypes[fileID]?[exprID] ?? builder.program.types.errorType
+        builder.adopted(builder.program.exprTypes[fileID]?[exprID] ?? builder.program.types.errorType)
     }
 
     func isDynBoundType(_ ty: TypeID) -> Bool {
@@ -1327,7 +1379,7 @@ private final class FnLowerCtx {
             return nil
 
         case .declare(let isMutable, let name, _):
-            let type = builder.program.declaredTypes[fileID]?[stmtID] ?? builder.program.types.errorType
+            let type = builder.adopted(builder.program.declaredTypes[fileID]?[stmtID] ?? builder.program.types.errorType)
             let local = declareLocal(name: name, type: type, isMutable: isMutable, kind: .local, span: node.span)
             emit(.declarePlace(local, span: node.span))
             return nil
@@ -2444,6 +2496,17 @@ private final class FnLowerCtx {
         defer { openCalls.removeLast() }
         emit(.callOpen(call, span: span))
 
+        // `Self.make` in a reflective default: what its closure gives is a part of
+        // the result (§10).
+        var made: (span: SourceSpan, captures: [LoanCapture])?
+        var isMake = false
+        if calleeSym == nil, args.count == 1, case .member(let base, "make") = ast.arena[calleeExpr].kind,
+           ast.arena[base].kind == .selfUpper || ast.arena[base].kind == .ident("Self"),
+           case .closure = ast.arena[args[0].expr].kind {
+            isMake = true
+            fn.makeClosures.insert(ast.arena[args[0].expr].span)
+        }
+
         let heldBefore = pendingLinear
         // Calling a `linear` function value consumes it (§7.4).
         let consumesCallee = fSym == nil && builder.isLinearType(exprType(calleeExpr), typeParamBounds: typeParamBounds)
@@ -2604,7 +2667,12 @@ private final class FnLowerCtx {
             callArgs.append(VILCallArg(mode: pMode, operand: av.operand, borrowID: bid, span: arg.span))
             let forgotten = bounded.isEmpty && !holdsFunction
                 && builder.program.rules.isFunctionValue(declTy, typeParamBounds: signatureBounds)
-            let given = forgotten ? .none : contribution(of: pName)
+            let given = forgotten || isMake ? .none : contribution(of: pName)
+            if isMake, let value = av.closureLocal {
+                for case .loanClosure(let dest, let captures, let written) in fn.blocks[currentBlock.rawValue].instructions where dest == value {
+                    made = (written, captures)
+                }
+            }
             var lentArg = loanArgument(
                 av, mode: pMode, declaredType: declTy, contribution: given, span: arg.span,
                 copied: isCopiedOut(av.type, mode: pMode, declaredType: declTy, contribution: given, resultsEscape: resultsEscape))
@@ -2675,6 +2743,9 @@ private final class FnLowerCtx {
         ))
 
         emit(.loanCall(args: loanArgs, dest: dst, resultType: resultType, span: span, call: call, parent: parent))
+        if let made, let dst {
+            emit(.loanMade(dest: dst, closure: made.span, captures: made.captures, span: span))
+        }
 
         // End all argument borrows after the call returns (§5.6)
         for b in activeBorrows.reversed() {
@@ -2802,7 +2873,10 @@ private final class FnLowerCtx {
     }
 
     private func activeChoice(_ expr: ExprID) -> Int? {
-        comptimeBranches.contains(expr) ? builder.program.lowering.cfgChoices[fileID]?[expr] : nil
+        guard comptimeBranches.contains(expr) else { return nil }
+        if let choice = builder.program.lowering.cfgChoices[fileID]?[expr] { return choice }
+        // In one field's copy, the branch not taken was not checked for it (§10).
+        return fileID == ast.fileID ? nil : builder.program.lowering.fieldChoices[fileID]?[expr]
     }
 
     /// The active branch of a `comptime if` or `match`, as part of the function.

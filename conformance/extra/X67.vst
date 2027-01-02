@@ -1,0 +1,19 @@
+// X67: a derived default gives two fields one view that can write
+module probe.fieldviews
+forbid RawMemory, Mmio, Asm, Extern
+
+protocol Part { @bounded(by: m) static func part(_ m: inout MutSpan[UInt8]) -> Self }
+nonescaping struct Writer { var m: MutSpan[UInt8] }
+extension Writer: Part { @bounded(by: m) static func part(_ m: inout MutSpan[UInt8]) -> Writer { Writer(m: m.slice(from: 0, to: 1)!) } }
+extension UInt32: Part { @bounded(by: m) static func part(_ m: inout MutSpan[UInt8]) -> UInt32 { 1 } }
+@bounded(by: m) func part[T: Part](_ m: inout MutSpan[UInt8]) -> T { T.part(&m) }
+protocol Split {
+    @bounded(by: m) comptime static func split(_ m: inout MutSpan[UInt8]) -> Self {
+        Self.make({ f => part(&m) })
+    }
+}
+nonescaping struct Two { var a: Writer; var b: Writer; let n: UInt32 } // @bad
+struct Two { let a: UInt32; let b: UInt32; let n: UInt32 } // @ok
+derive(Split) for Two
+
+public func caseBody() {}

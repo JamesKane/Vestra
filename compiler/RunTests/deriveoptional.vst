@@ -1,0 +1,19 @@
+// exit: 9
+// A walk gives `self[f]` to a parameter of type `T?` (§7.2, §10).
+module deriveoptional
+protocol Size { func size() -> Int }
+extension Int: Size { func size() -> Int { 8 } }
+func sizeOf[T: Size](_ x: T) -> Int { x.size() }
+func maybe[T: Size](_ x: T?) -> Int { if let v = x { v.size() } else { 1 } }
+protocol All {
+    comptime func all() -> Int {
+        var n = 0
+        for f in Type.of(Self).fields {
+            comptime if f.type.kind == .optional { n += maybe(self[f]) } else { n += sizeOf(self[f]) }
+        }
+        n
+    }
+}
+struct P { let a: Int; let b: Int? }
+derive(All) for P
+func main() -> Int32 { P(a: 1, b: nil).all().to[Int32]() }

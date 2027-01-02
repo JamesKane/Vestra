@@ -115,6 +115,14 @@ public final class DiagnosticEngine {
         deferred += other.deferred
     }
 
+    /// Drops what was found from `count` on and says what something before it says.
+    public func dropRepeats(from count: Int) {
+        var seen = Set(diagnostics.prefix(count))
+        let new = diagnostics.dropFirst(count).filter { seen.insert($0).inserted }
+        truncate(to: count)
+        diagnostics += new
+    }
+
     public func removeAll(where unwanted: (Diagnostic) -> Bool) {
         diagnostics.removeAll(where: unwanted)
     }

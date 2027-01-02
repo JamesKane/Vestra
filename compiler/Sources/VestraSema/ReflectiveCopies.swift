@@ -30,6 +30,7 @@ struct ReflectiveCopy {
     let catchTypes: [PatternID: TypeID]?
     let standardCallees: [ExprID: [FuncSymbol?]]?
     let calleeFuncSymbols: [ExprID: SymbolID]
+    let coercions: [ExprID: TypeID]?
     let tables: LoweringTables
 }
 
@@ -45,6 +46,7 @@ extension TypeChecker {
         tables.instantiations[currentFile] = tables.instantiations[currentFile]?.filter { !inside($0.key) }
         standardCallees[currentFile] = standardCallees[currentFile]?.filter { !inside($0.key) }
         constantNames[currentFile] = constantNames[currentFile]?.filter { !inside($0.key) }
+        coercions[currentFile] = coercions[currentFile]?.filter { !inside($0.key) }
     }
 
     /// Keeps the current file's tables, and gives the number they are kept under.
@@ -68,7 +70,8 @@ extension TypeChecker {
             source: source, file: file, exprTypes: exprTypes[source], constantNames: constantNames[source],
             constantOrderings: constantOrderings[source], staticNames: staticNames[source],
             iteratorLoops: iteratorLoops[source], declaredTypes: declaredTypes[source], catchTypes: catchTypes[source],
-            standardCallees: standardCallees[source], calleeFuncSymbols: calleeFuncSymbol, tables: kept))
+            standardCallees: standardCallees[source], calleeFuncSymbols: calleeFuncSymbol,
+            coercions: coercions[source], tables: kept))
         return file
     }
 
@@ -84,6 +87,7 @@ extension TypeChecker {
         catchTypes[file] = copy.catchTypes
         standardCallees[file] = copy.standardCallees
         allCalleeFuncSymbols[file] = copy.calleeFuncSymbols
+        coercions[file] = copy.coercions
         tables.names[file] = copy.tables.names[file]
         tables.members[file] = copy.tables.members[file]
         tables.calls[file] = copy.tables.calls[file]

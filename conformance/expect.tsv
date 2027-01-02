@@ -275,3 +275,7 @@ X60	extra/X60.vst	reject	extra	pass	type-mismatch	7.2	Hung. Added 2026-12-31.
 X61	extra/X61.vst	accept	extra	pass		5.7	RFD 10. Added 2027-01-01.
 X62	extra/X62.vst	reject	extra	pass	linear-not-consumed	5.5	RFD 10. Added 2027-01-01.
 X63	extra/X63.vst	reject	extra	pass	linear-not-consumed	5.5	RFD 10. Added 2027-01-01.
+X64	extra/X64.vst	accept	extra	pass		10	Views through `Self.make`. Added 2027-01-02.
+X65	extra/X65.vst	reject	extra	pass	view-escapes	10	Views through `Self.make`. Added 2027-01-02.
+X66	extra/X66.vst	reject	extra	pass	view-escapes	10	Views through `Self.make`. Added 2027-01-02.
+X67	extra/X67.vst	reject	extra	pass	view-escapes	10	Views through `Self.make`. Added 2027-01-02.

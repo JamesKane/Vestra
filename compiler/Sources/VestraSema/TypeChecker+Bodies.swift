@@ -87,6 +87,7 @@ extension TypeChecker {
             if case .nominal(let target, _) = types[adoption.target] {
                 let key = ReflectiveDefaultKey(protocolSym: adoption.protocolSym, target: target, name: job.name)
                 let copy = keepReflectiveCopy()
+                reflectiveAdopters[key] = (adoption.target, adoption.bounds)
                 for field in fieldsOfJob[number] ?? [] { reflectiveCopies[key, default: [:]][field] = copy }
             }
             if diagnostics.diagnostics.count > before {
