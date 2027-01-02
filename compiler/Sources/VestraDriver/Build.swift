@@ -779,6 +779,11 @@ struct Build {
         let here = graph.root.images.filter { $0.targets?.contains(name) ?? true }
         let images = here.filter { $0.kind == "program" }.prefix(1) + here.filter { $0.kind == "c-library" }
         if images.isEmpty {
+            if let library = here.first(where: { $0.kind == "library" }) {
+                diagnostics.error(
+                    .unimplemented, "image `\(library.name)`: the kind `library` is not built yet (§13.1)", at: library.span)
+                return nil
+            }
             fail("the package lists no program or `c-library` for `\(name)`")
             return nil
         }

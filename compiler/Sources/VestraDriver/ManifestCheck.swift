@@ -269,6 +269,17 @@ struct ManifestCheck {
                 if image.panic == "abort" { error("`panic = \"abort\"` needs a system the compiler knows (§13.2)") }
                 if image.main != nil || image.usesLibraries { error("`main`, `uses` and `c-libraries` need a system the compiler knows (§13.2)") }
             }
+            // What §13.1 says of them is not checked either.
+            if hosted && image.kind == "library" {
+                diagnostics.warning(
+                    .unimplemented, "image `\(image.name)`: the kind `library` is not built yet (§13.1); its packages are only checked",
+                    at: image.span)
+            }
+            if hosted && image.usesImages {
+                diagnostics.warning(
+                    .unimplemented, "image `\(image.name)`: `uses` has no effect yet (§13.1); the packages it names are linked in",
+                    at: image.span)
+            }
             if image.kind == "c-library" && program.symbols.symbols.contains(where: {
                 if case .staticVar(let s) = $0 { return s.isThreadLocal }
                 return false

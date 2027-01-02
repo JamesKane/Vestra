@@ -77,4 +77,26 @@ struct KernelPortTests {
         #expect(try check("func f(_ x: UInt64) -> UInt64 { x << (8 * 8) }") == 1)
         #expect(try check("func f(_ x: UInt64, _ k: Int, _ n: UInt8) -> UInt64 { x << (8 * k + n) }") == 1)
     }
+
+    @Test("A `library` is checked with a warning, and its build says that it is not built yet")
+    func libraryNotBuilt() throws {
+        let root = try package([
+            "l/Vestra.toml": """
+            [package]
+            name = "l"
+            targets = ["aarch64-macos"]
+            [modules]
+            "l" = ["main.vst"]
+            [[image]]
+            name = "l"
+            kind = "library"
+            exports = ["l"]
+            """,
+            "l/main.vst": "module l\npublic func two() -> Int { 2 }\n",
+        ])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("l").path
+        #expect(DriverTestRunner.run(["check", "--package", folder, "--target", "aarch64-macos"]) == 0)
+        #expect(DriverTestRunner.run(["build", "--package", folder, "--target", "aarch64-macos"]) == 1)
+    }
 }
