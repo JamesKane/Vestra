@@ -544,6 +544,11 @@ extension TypeChecker {
         }
 
         for (v, arg) in hint where inferredSubst[v] == nil { inferredSubst[v] = arg }
+        // Until a type adopts a reflective default, the type of a field it reads or
+        // makes is open, and so is what follows from it. Each copy is checked with its own (§10).
+        if isInReflectiveDefault, reflectedField == nil, expected == types.errorType || argTypes.values.contains(types.errorType) {
+            for v in typeParams where inferredSubst[v] == nil { inferredSubst[v] = .type(types.errorType) }
+        }
         for v in rowVars { inferredSubst[v] = .row(CapEntry.row(rowContributions[v] ?? [])) }
         for v in errorVars {
             // What closures throw, with what the other arguments fixed.

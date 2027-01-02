@@ -274,6 +274,13 @@ extension TypeChecker {
             if ty != types.errorType {
                 return .type(ty)
             }
+            if case .member(let field, "type") = currentAST.arena[callArg.expr].kind, isWalkField(field) {
+                diagnostics.error(
+                    .typeMismatch,
+                    "the type of a field is a value here, and not a type argument: leave it out where the argument or the result decides it (§10)",
+                    at: arg.span)
+                return .type(types.errorType)
+            }
             return .const(.unevaluated("expr"))
         }
     }

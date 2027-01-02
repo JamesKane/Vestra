@@ -1,0 +1,21 @@
+// exit: 64
+// A walk and a `Self.make` read each field's own types, also at compile time (§10).
+module derivewalks
+protocol Made { static func new() -> Self }
+extension Int: Made { comptime static func new() -> Int { 3 } }
+extension UInt8: Made { comptime static func new() -> UInt8 { 250 } }
+comptime func new[T: Made]() -> T { T.new() }
+protocol Sum { func add() -> Int }
+extension Int: Sum { comptime func add() -> Int { self } }
+extension UInt8: Sum { comptime func add() -> Int { self.to[Int]() - 240 } }
+comptime func one[T: Sum](_ x: T) -> Int { x.add() }
+protocol All { comptime static func all() -> Self { Self.make({ f => new() }) }
+ comptime func total() -> Int { var n = 0
+  for f in Type.of(Self).fields { let v = one(self[f]); n += v }
+  n } }
+struct P { let a: Int; let c: UInt8; let d: Int }
+derive(All) for P
+const C: P = P.all()
+const N: Int = C.total()
+const M: Int = P.all().total()
+func main() -> Int32 { (N + C.total() + M + P.all().total()).to[Int32]() }

@@ -86,6 +86,9 @@ public final class ComptimeEvaluator {
 
     final class EvalFrame {
         let fileID: FileID
+        /// The file number under which the tables of the check are: that of a
+        /// field's copy in a walk of a reflective default (§10), else `fileID`.
+        var reading: FileID
         let ast: SourceFileAST
         let moduleID: ModuleID
         var locals: [EvalScope]
@@ -99,6 +102,7 @@ public final class ComptimeEvaluator {
 
         init(
             fileID: FileID,
+            reading: FileID? = nil,
             ast: SourceFileAST,
             moduleID: ModuleID,
             typeSubst: [SymbolID: TypeArg] = [:],
@@ -106,6 +110,7 @@ public final class ComptimeEvaluator {
             instantiationLabel: String? = nil
         ) {
             self.fileID = fileID
+            self.reading = reading ?? fileID
             self.ast = ast
             self.moduleID = moduleID
             self.locals = [EvalScope()]
@@ -136,6 +141,7 @@ public final class ComptimeEvaluator {
     /// A closure's code and what it captured.
     struct ClosureValue {
         let fileID: FileID
+        let reading: FileID
         let ast: SourceFileAST
         let moduleID: ModuleID
         let typeSubst: [SymbolID: TypeArg]
@@ -502,11 +508,13 @@ public final class ComptimeEvaluator {
         selfType: TypeID?,
         instantiationLabel: String?,
         reportSpanOverride: SourceSpan? = nil,
-        locals: [String: ComptimeValue] = [:]
+        locals: [String: ComptimeValue] = [:],
+        reading: FileID? = nil
     ) {
         startSteps(in: fileID)
         let frame = EvalFrame(
             fileID: fileID,
+            reading: reading,
             ast: ast,
             moduleID: moduleID,
             typeSubst: typeSubst,
@@ -536,18 +544,19 @@ public final class ComptimeEvaluator {
     /// of the code around it: the field that a walk is at (§10).
     public func evaluateChoice(
         of expr: ExprID, in fileID: FileID, typeSubst: [SymbolID: TypeArg], selfType: TypeID? = nil,
-        locals: [String: ComptimeValue] = [:]
+        locals: [String: ComptimeValue] = [:], reading: FileID? = nil
     ) -> Int? {
-        withRoom { choice(of: expr, in: fileID, typeSubst: typeSubst, selfType: selfType, locals: locals) }
+        withRoom { choice(of: expr, in: fileID, typeSubst: typeSubst, selfType: selfType, locals: locals, reading: reading) }
     }
 
     private func choice(
-        of expr: ExprID, in fileID: FileID, typeSubst: [SymbolID: TypeArg], selfType: TypeID?, locals: [String: ComptimeValue]
+        of expr: ExprID, in fileID: FileID, typeSubst: [SymbolID: TypeArg], selfType: TypeID?, locals: [String: ComptimeValue],
+        reading: FileID?
     ) -> Int? {
         guard let ast = program.asts[fileID], let module = program.fileModules[fileID] else { return nil }
         startSteps(in: fileID)
         let frame = EvalFrame(
-            fileID: fileID, ast: ast, moduleID: module, typeSubst: typeSubst,
+            fileID: fileID, reading: reading, ast: ast, moduleID: module, typeSubst: typeSubst,
             selfType: selfType ?? enclosingSelf(at: ast.arena[expr].span, typeSubst: typeSubst))
         for (name, value) in locals { frame.bind(name, value) }
         func reported(_ head: ExprID, _ expected: TypeID?) -> ComptimeValue? {
@@ -646,18 +655,19 @@ public final class ComptimeEvaluator {
     /// What a `static`'s initializer writes into it (§4.3).
     public func evaluateValue(
         _ expr: ExprID, in fileID: FileID, expected: TypeID, typeSubst: [SymbolID: TypeArg] = [:],
-        locals: [String: ComptimeValue] = [:]
+        locals: [String: ComptimeValue] = [:], reading: FileID? = nil
     ) -> ComptimeValue? {
-        withRoom { value(of: expr, in: fileID, expected: expected, typeSubst: typeSubst, locals: locals) }
+        withRoom { value(of: expr, in: fileID, expected: expected, typeSubst: typeSubst, locals: locals, reading: reading) }
     }
 
     private func value(
-        of expr: ExprID, in fileID: FileID, expected: TypeID, typeSubst: [SymbolID: TypeArg], locals: [String: ComptimeValue]
+        of expr: ExprID, in fileID: FileID, expected: TypeID, typeSubst: [SymbolID: TypeArg], locals: [String: ComptimeValue],
+        reading: FileID?
     ) -> ComptimeValue? {
         guard let ast = program.asts[fileID], let module = program.fileModules[fileID] else { return nil }
         startSteps(in: fileID)
         let frame = EvalFrame(
-            fileID: fileID, ast: ast, moduleID: module, typeSubst: typeSubst,
+            fileID: fileID, reading: reading, ast: ast, moduleID: module, typeSubst: typeSubst,
             selfType: enclosingSelf(at: ast.arena[expr].span, typeSubst: typeSubst))
         for (name, value) in locals { frame.bind(name, value) }
         do {
@@ -787,14 +797,14 @@ public final class ComptimeEvaluator {
 
     /// Whether a callee is a function written with `throws`.
     private func throwsErrors(_ callee: ExprID, _ frame: EvalFrame) -> Bool {
-        guard let symbol = program.calleeFuncSymbols[frame.fileID]?[callee],
+        guard let symbol = program.calleeFuncSymbols[frame.reading]?[callee],
               case .func(let f) = program.symbols[symbol] else { return false }
         return f.throwsType != nil
     }
 
     func staticType(of expr: ExprID, frame: EvalFrame) -> TypeID? {
         if let held = frame.chained[expr] { return held.type }
-        return program.exprTypes[frame.fileID]?[expr].map { substitute($0, frame: frame) }
+        return program.exprTypes[frame.reading]?[expr].map { substitute($0, frame: frame) }
     }
 
     func unsupported(_ what: String, at span: SourceSpan) -> EvalSignal {
@@ -874,7 +884,7 @@ public final class ComptimeEvaluator {
         case .return(let exprID):
             let v: ComptimeValue
             if let exprID {
-                let expTy = program.exprTypes[frame.fileID]?[exprID].map { substitute($0, frame: frame) }
+                let expTy = program.exprTypes[frame.reading]?[exprID].map { substitute($0, frame: frame) }
                 v = try evalExpr(exprID, frame: frame, expectedType: expTy)
             } else {
                 v = .unit
@@ -983,7 +993,14 @@ public final class ComptimeEvaluator {
             let iterVal = try evalExpr(iterExpr, frame: frame, expectedType: nil)
             switch iterVal {
             case .array(_, let elements):
+                // The body of a walk is checked once for each field (§10).
+                let outer = frame.reading
+                defer { frame.reading = outer }
+                let isWalk = isFieldsOfSelf(iterExpr, of: frame.ast)
                 for element in elements {
+                    if isWalk, case .fieldValue(let owner, let field) = element {
+                        frame.reading = copy(for: field, of: owner, at: body.span) ?? outer
+                    }
                     if !(try turn({
                         try matchPattern(pat, against: element, frame: frame, bindVariables: true, type: elementType)
                     }, after: {})) { break }
@@ -1195,7 +1212,7 @@ public final class ComptimeEvaluator {
     /// Optional, where it is boxed so that it differs from `nil` (§9). The boxes
     /// are made where the checker recorded a `T` being made a `T?`.
     func evalExpr(_ exprID: ExprID, frame: EvalFrame, expectedType: TypeID?) throws -> ComptimeValue {
-        let wraps = program.lowering.conversions[frame.fileID]?[exprID]?.steps.filter { $0 == .wrapOptional }.count ?? 0
+        let wraps = program.lowering.conversions[frame.reading]?[exprID]?.steps.filter { $0 == .wrapOptional }.count ?? 0
         guard wraps > 0, var type = staticType(of: exprID, frame: frame) else {
             return try evalUnwrapped(exprID, frame: frame, expectedType: expectedType)
         }
@@ -1279,7 +1296,7 @@ public final class ComptimeEvaluator {
             return made(.enum(typeID: ty, caseName: caseName, payloads: []), of: ty)
 
         case .ident(let name):
-            if case .constParameter(let symbol)? = program.lowering.names[frame.fileID]?[exprID], frame.typeSubst[symbol] == nil {
+            if case .constParameter(let symbol)? = program.lowering.names[frame.reading]?[exprID], frame.typeSubst[symbol] == nil {
                 throw unsupported("`\(name)`, which is not known here,", at: node.span)
             }
             return try evalIdent(name, frame: frame, expectedType: targetTy, span: node.span)
@@ -1349,8 +1366,8 @@ public final class ComptimeEvaluator {
                 return lv
             }
 
-            let lhsTy = program.exprTypes[frame.fileID]?[lhsExpr].map { substitute($0, frame: frame) }
-            let rhsTy = program.exprTypes[frame.fileID]?[rhsExpr].map { substitute($0, frame: frame) }
+            let lhsTy = program.exprTypes[frame.reading]?[lhsExpr].map { substitute($0, frame: frame) }
+            let rhsTy = program.exprTypes[frame.reading]?[rhsExpr].map { substitute($0, frame: frame) }
             let isCmp = (op == .eq || op == .neq || op == .lt || op == .lte || op == .gt || op == .gte)
             let unifiedOpTy: TypeID? = isCmp ? (lhsTy ?? rhsTy) : (targetTy ?? lhsTy ?? rhsTy)
 
@@ -1366,7 +1383,7 @@ public final class ComptimeEvaluator {
             for e in elemExprs {
                 elems.append(try evalExpr(e, frame: frame, expectedType: elemExpected))
             }
-            let finalElemTy = elemExpected ?? (elemExprs.first.flatMap { program.exprTypes[frame.fileID]?[$0] }.map { substitute($0, frame: frame) }) ?? program.types.errorType
+            let finalElemTy = elemExpected ?? (elemExprs.first.flatMap { program.exprTypes[frame.reading]?[$0] }.map { substitute($0, frame: frame) }) ?? program.types.errorType
             return .array(elementType: finalElemTy, elements: elems)
 
         case .arrayRepeat(let valExpr, let countExpr):
@@ -1988,7 +2005,7 @@ public final class ComptimeEvaluator {
         var local = false
         if case .ident(let name) = frame.ast.arena[calleeExpr].kind, frame.scope(of: name) != nil { local = true }
         var isValue = false
-        if case .value? = program.lowering.calls[frame.fileID]?[calleeExpr]?.callee { isValue = true }
+        if case .value? = program.lowering.calls[frame.reading]?[calleeExpr]?.callee { isValue = true }
         if local || isValue {
             guard case .closure(let id) = try evalExpr(calleeExpr, frame: frame, expectedType: nil) else {
                 throw unsupported("a call of this function value", at: span)
@@ -2026,7 +2043,7 @@ public final class ComptimeEvaluator {
         }
 
         // `take`, `put` and `replace` of an Optional (§4).
-        if case .builtin(let member)? = program.lowering.calls[frame.fileID]?[calleeExpr]?.callee,
+        if case .builtin(let member)? = program.lowering.calls[frame.reading]?[calleeExpr]?.callee,
            member == .take || member == .put || member == .replace,
            case .member(let base, _) = calleeKind(calleeExpr, frame),
            let type = staticType(of: base, frame: frame), case .optional(let held) = program.types[type] {
@@ -2107,7 +2124,8 @@ public final class ComptimeEvaluator {
             }
             var constructedFields: [String: ComptimeValue] = [:]
             for field in selfLayout.fields {
-                constructedFields[field.name] = try runClosure(id, [.fieldValue(ownerType: selfTy, field: field)], span: span).value
+                constructedFields[field.name] = try runClosure(id, [.fieldValue(ownerType: selfTy, field: field)], span: span,
+                    reading: copy(for: field, of: selfTy, at: frame.ast.arena[firstArg.expr].span)).value
             }
             return made(.struct(typeID: selfTy, fields: constructedFields), of: selfTy)
         }
@@ -2220,7 +2238,7 @@ public final class ComptimeEvaluator {
         }
 
         // A case with payloads, as the checker recorded it.
-        if case .enumCase(let owner, let index)? = program.lowering.calls[frame.fileID]?[calleeExpr]?.callee,
+        if case .enumCase(let owner, let index)? = program.lowering.calls[frame.reading]?[calleeExpr]?.callee,
            case .enum(let e) = program.symbols[owner] {
             var typeArgs: [TypeArg] = []
             if let expectedType, case .nominal(owner, let found) = program.types[expectedType] { typeArgs = found }
@@ -2438,10 +2456,10 @@ public final class ComptimeEvaluator {
             }
         }
         // Recorded callee symbol from Sema
-        if let sym = program.calleeFuncSymbols[frame.fileID]?[calleeExpr] {
+        if let sym = program.calleeFuncSymbols[frame.reading]?[calleeExpr] {
             var recv: ExprID? = nil
             if case .member(let baseExpr, _) = calleeKind(calleeExpr, frame),
-               let baseTy = program.exprTypes[frame.fileID]?[baseExpr] {
+               let baseTy = program.exprTypes[frame.reading]?[baseExpr] {
                 switch program.types[baseTy] {
                 case .module, .metatype: break
                 default: recv = baseExpr
@@ -2483,7 +2501,7 @@ public final class ComptimeEvaluator {
         guard fSym.isComptime else {
             throw EvalSignal.fail(tag: .comptimeAssert, message: "cannot call non-`comptime` function `\(fSym.name)` during `comptime` evaluation (§10)", span: span)
         }
-        let info = program.lowering.calls[callerFrame.fileID]?[calleeExpr]
+        let info = program.lowering.calls[callerFrame.reading]?[calleeExpr]
 
         // What an `inout` parameter leaves is written back.
         var writeBack: [(name: String, place: Place)] = []
@@ -2537,7 +2555,7 @@ public final class ComptimeEvaluator {
 
         // What `Self` stands for in the callee: the type it is called on.
         var owner: TypeID? = nil
-        if case .member(let base, _) = calleeKind(calleeExpr, callerFrame), let baseTy = program.exprTypes[callerFrame.fileID]?[base] {
+        if case .member(let base, _) = calleeKind(calleeExpr, callerFrame), let baseTy = program.exprTypes[callerFrame.reading]?[base] {
             if case .metatype(let inner) = program.types[baseTy] { owner = substitute(inner, frame: callerFrame) }
         }
         if case .struct(let typeID, _) = receiver { owner = typeID }
@@ -2618,9 +2636,9 @@ public final class ComptimeEvaluator {
     // MARK: - Closures
 
     private func makeClosure(_ expr: ExprID, params: [String], body: Block, frame: EvalFrame) -> ComptimeValue {
-        let changed = Set((program.lowering.closureCaptures[frame.fileID]?[expr] ?? []).filter(\.isMutated).map(\.name))
+        let changed = Set((program.lowering.closureCaptures[frame.reading]?[expr] ?? []).filter(\.isMutated).map(\.name))
         closures.append(ClosureValue(
-            fileID: frame.fileID, ast: frame.ast, moduleID: frame.moduleID, typeSubst: frame.typeSubst,
+            fileID: frame.fileID, reading: frame.reading, ast: frame.ast, moduleID: frame.moduleID, typeSubst: frame.typeSubst,
             selfType: frame.selfType, label: frame.instantiationLabel, params: params, body: body,
             copied: Set(frame.locals.flatMap { Array($0.values.keys) + Array($0.aliases.keys) })
                 .reduce(into: [:]) { all, name in all[name] = lookup(name, frame) },
@@ -2630,11 +2648,11 @@ public final class ComptimeEvaluator {
 
     /// Runs a closure, and gives what its parameters hold at the end too.
     private func runClosure(
-        _ id: Int, _ arguments: [ComptimeValue], span: SourceSpan
+        _ id: Int, _ arguments: [ComptimeValue], span: SourceSpan, reading: FileID? = nil
     ) throws -> (value: ComptimeValue, parameters: [String: ComptimeValue]) {
         let closure = closures[id]
         let frame = EvalFrame(
-            fileID: closure.fileID, ast: closure.ast, moduleID: closure.moduleID, typeSubst: closure.typeSubst,
+            fileID: closure.fileID, reading: reading ?? closure.reading, ast: closure.ast, moduleID: closure.moduleID, typeSubst: closure.typeSubst,
             selfType: closure.selfType, instantiationLabel: closure.label)
         let captured = EvalScope(closure.copied)
         for (name, origin) in closure.shared {
@@ -3276,7 +3294,7 @@ public final class ComptimeEvaluator {
             return try matchPattern(sub, against: part, frame: frame, bindVariables: bindVariables, type: type, place: at)
         }
         // A constant is compared as `==` compares it (§6.2), and binds nothing.
-        if case .constant(let symbol)? = program.lowering.patternReferences[frame.fileID]?[patID],
+        if case .constant(let symbol)? = program.lowering.patternReferences[frame.reading]?[patID],
            let constant = evaluateConst(symID: symbol) {
             return try equal(value, constant, frame: frame, span: pat.span)
         }
@@ -3387,7 +3405,7 @@ public final class ComptimeEvaluator {
             }
         case .path(let path):
             if case .enum(_, let vCase, let payloads) = held, payloads.isEmpty,
-               case .enumCase? = program.lowering.patternReferences[frame.fileID]?[patID] {
+               case .enumCase? = program.lowering.patternReferences[frame.reading]?[patID] {
                 return vCase == path.parts.last
             }
         default:
@@ -3397,6 +3415,26 @@ public final class ComptimeEvaluator {
     }
 
     // MARK: - Reflective `derive` Expansion (§10)
+
+    /// Where the tables are that the walk at `span` was checked with for `field`.
+    func copy(for field: FieldLayout, of owner: TypeID, at span: SourceSpan) -> FileID? {
+        guard case .nominal(let target, _) = program.types[owner] else { return nil }
+        for (key, copies) in program.reflectiveCopies where key.target == target {
+            guard let found = copies[field.declIndex], case .protocol(let proto) = program.symbols[key.protocolSym],
+                  let adopted = proto.reflectiveDefaults[key.name], adopted.fileID == span.fileID,
+                  let whole = program.asts[adopted.fileID]?.arena[adopted.declID].span,
+                  whole.start <= span.start, span.end <= whole.end else { continue }
+            return found
+        }
+        return nil
+    }
+
+    /// Whether `expr` is `Type.of(Self).fields`.
+    func isFieldsOfSelf(_ expr: ExprID, of ast: SourceFileAST) -> Bool {
+        guard case .member(let typeOf, "fields") = ast.arena[expr].kind, case .typeOf(let type) = ast.arena[typeOf].kind,
+              case .named(let path, let args) = ast.arena[type].kind else { return false }
+        return path.joined == "Self" && args.isEmpty
+    }
 
     private func expandDerives() {
         for site in program.deriveSites {
@@ -3509,7 +3547,7 @@ public final class ComptimeEvaluator {
         default:
             break
         }
-        if let ty = program.exprTypes[frame.fileID]?[exprID] {
+        if let ty = program.exprTypes[frame.reading]?[exprID] {
             let sub = substitute(ty, frame: frame)
             if case .metatype(let inner) = program.types[sub] { return inner }
             return sub

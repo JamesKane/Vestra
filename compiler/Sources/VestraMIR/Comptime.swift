@@ -15,7 +15,7 @@ extension FunctionBuilder {
             return
         }
         guard let value = lowering.evaluator.evaluateValue(
-            expr, in: ast.fileID, expected: type, typeSubst: arguments, locals: walkedFields) else {
+            expr, in: ast.fileID, expected: type, typeSubst: arguments, locals: walkedFields, reading: file) else {
             // The evaluator has said why, unless it could not.
             if lowering.diagnostics.hasErrors { return }
             throw Unlowered(span: span, what: "this `comptime` value")

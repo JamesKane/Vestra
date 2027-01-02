@@ -118,6 +118,14 @@ struct SpecGapTests {
         func pass(_ y: inout dyn B) -> Span[dyn A] { take(&y) }
         func main() {}
         """),
+        ("an extension of an optional", """
+        protocol Made { func made() -> Int }
+        extension[T] Optional[T]: Made { func made() -> Int { 1 } }
+        """),
+        ("the type of a field as a type argument", """
+        func new[T]() -> T { while true {} }
+        protocol All { comptime static func all() -> Self { Self.make({ f => new[f.type]() }) } }
+        """),
     ]
 
     @Test(arguments: refused)

@@ -1176,6 +1176,15 @@ extension TypeChecker {
             ownerSym = nil
             targetOriginModule = symbols.coreModuleID
         default:
+            switch types[targetTy] {
+            case .optional, .array, .tuple, .function, .dynBound, .someBound:
+                diagnostics.error(
+                    .typeMismatch,
+                    "only a struct, an enum or a primitive type is extended, not `\(types.format(targetTy, symbols: symbols))`: wrap it in a struct of your own (§7.2)",
+                    at: ext.span)
+                return
+            default: break
+            }
             conformanceTarget = nil
             ownerSym = nil
             targetOriginModule = nil

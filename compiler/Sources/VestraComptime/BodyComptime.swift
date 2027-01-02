@@ -19,6 +19,8 @@ extension ComptimeEvaluator {
         /// In a walk, the field that it is at, by the name it is bound to, and
         /// those of the walks around it.
         var walked: [String: ComptimeValue]? = nil
+        /// Where the tables of that field's check are.
+        var reading: FileID? = nil
     }
 
     /// The blocks of one instance that the program builds, however it was reached:
@@ -67,17 +69,17 @@ extension ComptimeEvaluator {
                 runTopLevelComptimeBlock(
                     block, fileID: context.file, ast: ast, moduleID: context.module, typeSubst: context.typeSubst,
                     selfType: context.selfType, instantiationLabel: context.label, reportSpanOverride: context.reportAt,
-                    locals: context.walked ?? [:])
+                    locals: context.walked ?? [:], reading: context.reading)
             case .comptimeExpr(let inner):
                 switch ast.arena[inner].kind {
                 case .if(.expr, _, _), .match:
                     done += leftOut(by: inner, context)
                 default:
                     done.append(span)
-                    guard let type = program.exprTypes[context.file]?[expr] else { continue }
+                    guard let type = program.exprTypes[context.reading ?? context.file]?[expr] else { continue }
                     _ = evaluateValue(
                         expr, in: context.file, expected: program.rules.substitute(type, with: context.typeSubst),
-                        typeSubst: context.typeSubst, locals: context.walked ?? [:])
+                        typeSubst: context.typeSubst, locals: context.walked ?? [:], reading: context.reading)
                 }
             default:
                 break
@@ -93,14 +95,9 @@ extension ComptimeEvaluator {
 
     /// `for f in Type.of(Self).fields { ... }` and `Self.make({ f => ... })`.
     private func walks(within span: SourceSpan, of ast: SourceFileAST) -> [Walk] {
-        func isFieldsOfSelf(_ expr: ExprID) -> Bool {
-            guard case .member(let typeOf, "fields") = ast.arena[expr].kind, case .typeOf(let type) = ast.arena[typeOf].kind,
-                  case .named(let path, let args) = ast.arena[type].kind else { return false }
-            return path.joined == "Self" && args.isEmpty
-        }
         var found: [Walk] = []
         for node in ast.arena.stmts where within(node.span, span) {
-            guard case .for(_, let pattern, _, let iterable, let body) = node.kind, isFieldsOfSelf(iterable) else { continue }
+            guard case .for(_, let pattern, _, let iterable, let body) = node.kind, isFieldsOfSelf(iterable, of: ast) else { continue }
             found.append(Walk(name: ast.arena.boundName(of: pattern), body: body.span))
         }
         for node in ast.arena.exprs where within(node.span, span) {
@@ -119,6 +116,7 @@ extension ComptimeEvaluator {
             var copy = context
             copy.walked = context.walked ?? [:]
             if let name = walk.name { copy.walked?[name] = .fieldValue(ownerType: owner, field: field) }
+            copy.reading = self.copy(for: field, of: owner, at: walk.body) ?? context.reading
             copy.label = context.label.map { "\($0), field \(field.name)" }
             let reported = diagnostics.diagnostics.count
             runComptime(within: walk.body, copy)
@@ -139,7 +137,7 @@ extension ComptimeEvaluator {
         if context.walked == nil, program.lowering.fieldChoices[context.file]?[expr] != nil { return [] }
         guard let choice = evaluateChoice(
             of: expr, in: context.file, typeSubst: context.typeSubst, selfType: context.selfType,
-            locals: context.walked ?? [:]) else { return [] }
+            locals: context.walked ?? [:], reading: context.reading) else { return [] }
         switch ast.arena[expr].kind {
         case .if(_, let thenBlock, let otherwise):
             var spans: [SourceSpan] = []

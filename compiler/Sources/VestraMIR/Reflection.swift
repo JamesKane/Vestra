@@ -180,7 +180,7 @@ extension FunctionBuilder {
         case .if(.expr, _, _), .match: break
         default: return false
         }
-        if let choice = lowering.evaluator.evaluateChoice(of: expr, in: ast.fileID, typeSubst: arguments, locals: walkedFields) {
+        if let choice = lowering.evaluator.evaluateChoice(of: expr, in: ast.fileID, typeSubst: arguments, locals: walkedFields, reading: file) {
             return try lowerChoice(choice, of: expr, into: destination)
         }
         // What could not be decided is not decided when the program runs.

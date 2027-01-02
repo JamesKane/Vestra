@@ -1,0 +1,37 @@
+// exit: 48
+// A decoder that is derived: what `take(&source)` and `perhaps(&source)` give
+// follows from the type of the field (§7.2, §10).
+module derivedecode
+enum Kind { case a; case b }
+protocol Source {
+    inout func next() -> UInt64
+    inout func field(_ name: StrConst)
+}
+nonescaping struct Bytes { let data: Span[UInt8]; var at: Int; var names: Int }
+extension Bytes: Source {
+    inout func next() -> UInt64 { let v = self.data[self.at]; self.at += 1; v.to[UInt64]() }
+    inout func field(_ name: StrConst) { self.names += name.bytes().count }
+}
+protocol Wire { static func read[S: Source](_ s: inout S) -> Self }
+extension Int: Wire { static func read[S: Source](_ s: inout S) -> Int { s.next().to[Int]() } }
+extension UInt32: Wire { static func read[S: Source](_ s: inout S) -> UInt32 { s.next().toWrapping[UInt32]() + 1 } }
+func take[T: Wire, S: Source](_ s: inout S) -> T { T.read(&s) }
+func perhaps[T: Wire, S: Source](_ s: inout S) -> T? { if s.next() == 0 { nil } else { T.read(&s) } }
+protocol Decode {
+    comptime static func decode[S: Source](_ source: inout S) -> Self {
+        Self.make({ f =>
+            source.field(f.name)
+            comptime if f.type.kind == .optional { perhaps(&source) } else { take(&source) }
+        })
+    }
+}
+struct P { let a: Int; let bb: UInt32; let c: Int?; let d: UInt32? }
+derive(Decode) for P
+func main() -> Int32 {
+    let raw: [5]UInt8 = [10, 20, 1, 5, 0]
+    var b = Bytes(data: raw.span(), at: 0, names: 0)
+    let p: P = P.decode(&b)
+    let c = if let c = p.c { c } else { 100 }
+    let d = if p.d == nil { 7 } else { 100 }
+    (p.a + p.bb.to[Int]() + c + d + b.names).to[Int32]()
+}

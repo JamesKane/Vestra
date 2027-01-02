@@ -1,0 +1,15 @@
+// exit: 6
+// A constant that is made field by field, with an argument that each field's type decides (§10).
+module derivemake
+protocol Made { static func new() -> Self }
+extension Int: Made { comptime static func new() -> Int { 3 } }
+extension UInt8: Made { comptime static func new() -> UInt8 { 250 } }
+comptime func new[T: Made]() -> T { T.new() }
+comptime func maybe[T: Made]() -> T? { T.new() }
+protocol All { comptime static func all() -> Self {
+    Self.make({ f => comptime if f.type.kind == .optional { maybe() } else { new() } }) } }
+struct P { let a: Int; let b: Int?; let c: UInt8 }
+derive(All) for P
+const C: P = P.all()
+func main() -> Int32 { let b = if let b = C.b { b } else { 90 }
+ (C.a + b + C.c.to[Int]() - 250).to[Int32]() }
