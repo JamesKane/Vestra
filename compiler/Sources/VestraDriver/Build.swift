@@ -527,7 +527,7 @@ struct Build {
         }
         guard shared.isLibrary else {
             // The libraries call its `@panic_handler`.
-            return made + (isMac ? [] : ["-Wl,--export-dynamic-symbol=__vestra_panic"])
+            return made + (isMac ? [] : ["-rdynamic"])
         }
         let name = "lib\(plan.name).\(isMac ? "dylib" : "so")"
         if isMac { return made + ["-dynamiclib", "-install_name", "@rpath/\(name)", "-Wl,-U,___vestra_panic"] }
