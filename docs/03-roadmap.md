@@ -6,7 +6,7 @@ This roadmap sequences `vestrac` into **8 incremental phases**. A core goal is t
 
 ## 3.0 Status and handoff (2027-01-01)
 
-**All eight phases have reached their exit criteria.** The phase descriptions below are the original plan, kept as a record. All 276 conformance programs, all 437 run tests and `swift test` pass on macOS; on `x86_64` and `aarch64` Linux all conformance programs, the run tests that apply there and `swift test` pass. VestraBSD checks and builds for its three architectures once the second definitions of `memcpy`, `memmove`, `memset` and `memcmp` in its `modules/vb_ko_rt/src/rt.vst` are removed, which has not been done in its repository. What is built, and how, is in [09-backend.md](09-backend.md) (its §9.12 is the list to trust) and [10-fibers.md](10-fibers.md).
+**All eight phases have reached their exit criteria.** The phase descriptions below are the original plan, kept as a record. All 276 conformance programs, all 440 run tests and `swift test` pass on macOS; on `x86_64` and `aarch64` Linux all conformance programs, the run tests that apply there and `swift test` pass. VestraBSD checks and builds for its three architectures once the second definitions of `memcpy`, `memmove`, `memset` and `memcmp` in its `modules/vb_ko_rt/src/rt.vst` are removed, which has not been done in its repository. What is built, and how, is in [09-backend.md](09-backend.md) (its §9.12 is the list to trust) and [10-fibers.md](10-fibers.md).
 
 **Latest milestone:** finishing the language apart from dynamic linking. What a check of it against SPEC §3 to §14 left is in the table below. Vellum ([16](16-vellum-roadmap.md)) does not start until the language is feature complete.
 

@@ -59,9 +59,13 @@ public struct TrapRules {
 
     /// A fixed array indexed by a constant in `0..<N` needs no check.
     public func indexCannotTrap(of base: TypeID, _ args: [BracketArg]) -> Bool {
+        guard args.count == 1, case .arg(let index) = args[0].kind else { return false }
+        return indexCannotTrap(of: base, index.expr)
+    }
+
+    public func indexCannotTrap(of base: TypeID, _ index: ExprID) -> Bool {
         guard case .array(_, let count) = program.types[base], let n = count.asInt,
-              args.count == 1, case .arg(let index) = args[0].kind,
-              let i = constantInt(index.expr) else { return false }
+              let i = constantInt(index) else { return false }
         return i >= 0 && i < n
     }
 

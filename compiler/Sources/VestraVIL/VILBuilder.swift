@@ -1549,7 +1549,18 @@ private final class FnLowerCtx {
             }
             return lowerPlaceUse(Place(root: localID), type: ty, mode: mode, span: node.span)
 
-        case .selfUpper, .typeOf, .addr:
+        case .addr(_, let index):
+            if let index {
+                _ = lowerExpr(index, mode: .read)
+                if case .symbol(let symbol)? = builder.program.lowering.names[fileID]?[exprID],
+                   case .staticVar(let table) = builder.program.symbols[symbol],
+                   !trapRules.indexCannotTrap(of: table.type, index) {
+                    emit(.boundsCheck(span: node.span))
+                }
+            }
+            return LoweredValue(operand: .constant("const"), type: ty)
+
+        case .selfUpper, .typeOf:
             return LoweredValue(operand: .constant("const"), type: ty)
 
         case .member(let baseExpr, let fieldName):

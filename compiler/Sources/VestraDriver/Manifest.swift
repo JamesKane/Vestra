@@ -53,9 +53,18 @@ struct PackageGraph {
     var packages: [String: Package]
     var targets: [String: TargetConfig]
 
-    /// The module and file of everything to check, the packages being built last.
+    /// The module and file of everything to check: each package after those it
+    /// depends on, whatever they are called, and the one being built last.
     var files: [(path: String, module: String, package: String)] {
-        let order = packages.keys.sorted().filter { $0 != root.config.name } + [root.config.name]
+        var order: [String] = []
+        var seen: Set<String> = []
+        func visit(_ name: String) {
+            guard let package = packages[name], seen.insert(name).inserted else { return }
+            for dependency in package.dependencies.map(\.name).sorted() { visit(dependency) }
+            order.append(name)
+        }
+        for name in packages.keys.sorted() where name != root.config.name { visit(name) }
+        visit(root.config.name)
         return order.flatMap { name in
             packages[name]!.modules.flatMap { module in
                 module.files.map { (packages[name]!.config.root + "/" + $0, module.name, name) }

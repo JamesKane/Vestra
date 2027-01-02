@@ -113,7 +113,7 @@ debug-info = true
 | `panic` | `"abort"`, `"hang"` or `"reset"`: a handler from the toolchain. Without the key the program has its own `@panic_handler` (§9). Both, or neither, is an error |
 | `targets` | those it is built for, if not all of the package |
 
-**`[profile.debug]` and `[profile.release]`** are the two values of `cfg.profile`. Each may set `optimize` (`"none"`, `"size"`, `"speed"`), `debug-info`, and `stack-factor` (§12.7, default 1). No setting changes what a program means or which traps it has (§9.1).
+**`[profile.debug]` and `[profile.release]`** are the two values of `cfg.profile`. Each may set `optimize` (`"none"`, `"size"`, `"speed"`), `debug-info`, and `stack-factor` (§12.7, default 1). `"size"` has no effect on a program without an operating system that computes the remainder of a float ([09](09-backend.md)). No setting changes what a program means or which traps it has (§9.1).
 
 **`[build]`** holds what must be equal for everything linked together: `nofp = true` (§12.3).
 

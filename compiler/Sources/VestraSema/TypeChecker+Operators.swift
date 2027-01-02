@@ -117,7 +117,7 @@ extension TypeChecker {
             if l != types.errorType && !types.isInteger(l) {
                 diagnostics.error(.typeMismatch, "shift operator `\(op.rawValue)` requires integer operand, found `\(types.format(l, symbols: symbols))`", at: currentAST.arena[lhs].span)
             }
-            let r = checkExpr(rhs, expected: l == types.intLiteralType ? types.intType : l)
+            let r = checkExpr(rhs, expected: literalLeadsTyped(rhs) ? nil : l == types.intLiteralType ? types.intType : l)
             if r != types.errorType && !types.isInteger(r) {
                 diagnostics.error(.typeMismatch, "shift amount must be an integer, found `\(types.format(r, symbols: symbols))`", at: currentAST.arena[rhs].span)
             }
@@ -170,6 +170,33 @@ extension TypeChecker {
             }
             return result
         }
+    }
+
+    /// Whether arithmetic starts with a literal and holds something that is not
+    /// one, as in `8 * k`. A shift amount may be of any integer type (§4.1), so
+    /// there the literal takes its type from the rest, and not from a hint.
+    private func literalLeadsTyped(_ expr: ExprID) -> Bool {
+        var isFirst = true, leads = false, typed = false
+        func visit(_ expr: ExprID) {
+            switch currentAST.arena[expr].kind {
+            case .binary(.shl, let lhs, _), .binary(.shr, let lhs, _):
+                visit(lhs)
+            case .binary(let op, let lhs, let rhs)
+                where [.add, .sub, .mul, .div, .rem, .wrapAdd, .wrapSub, .wrapMul, .bitAnd, .bitOr, .bitXor].contains(op):
+                visit(lhs)
+                visit(rhs)
+            case .unary(.negate, let inner), .unary(.bitNot, let inner):
+                visit(inner)
+            case .intLiteral:
+                if isFirst { leads = true }
+                isFirst = false
+            default:
+                typed = true
+                isFirst = false
+            }
+        }
+        visit(expr)
+        return leads && typed
     }
 
     /// A literal on the left takes the type of what is on the right, and is

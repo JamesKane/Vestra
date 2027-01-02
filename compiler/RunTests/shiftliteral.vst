@@ -1,0 +1,36 @@
+// A shift amount that starts with a literal takes its type from the rest, and
+// the address of an element at a constant index needs no check.
+// stdout: 4
+// stdout: 2
+// stdout: 16
+// stdout: 7
+module shiftliteral
+// Safety: the C library's `putchar` takes and returns an int.
+@extern("C") func putchar(_ c: Int32) -> Int32
+
+func put(_ c: Int) {
+    // Safety: putchar only writes a byte.
+    with Extern { _ = putchar(c.to[Int32]()) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + n % 10)
+}
+
+func line(_ n: Int) { digits(n); put(10) }
+
+func byte(_ x: UInt64, _ k: Int) -> UInt64 { x >> (8 * k) & 0xFF }
+func high(_ x: UInt8, _ k: Int) -> UInt8 { x >> (7 - (1 + k)) }
+func nested(_ x: UInt64, _ k: UInt8) -> UInt64 { x << (1 << k) }
+
+static TABLE: [3]UInt64 = [5, 6, 7]
+@nopanic func last() -> Ptr[UInt64] { addr(TABLE[2]) }
+
+func main() {
+    line(byte(0x0504_0302, 2).to[Int]())
+    line(high(128, 0).to[Int]())
+    line(nested(1, 2).to[Int]())
+    // Safety: the element of a static.
+    with RawMemory { line(last().load().to[Int]()) }
+}

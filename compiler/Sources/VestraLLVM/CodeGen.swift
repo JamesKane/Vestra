@@ -47,6 +47,9 @@ public final class CodeGenerator {
     public var optimizing = false
     /// Whether size comes before speed.
     public var forSize = false
+    /// What `forSize` marks at the end.
+    private var small: [LLVMValueRef] = []
+    private var hasFloatRemainder = false
     /// Where the statement being written is, for a trap made while writing it.
     var currentSpan = SourceSpan(fileID: FileID(0), start: 0, end: 0)
     /// Whether what is written is part of a `@nofp` function in a build that
@@ -73,7 +76,11 @@ public final class CodeGenerator {
     }
 
     /// The name of an instance in the object.
-    public func symbol(of instance: InstanceID) -> String { symbolName(of: functions[instance]) }
+    /// The name of each function as it was generated. An optimizer pass that
+    /// changes a signature puts another function in its place, so `functions`
+    /// is not to be read once the passes have run.
+    private var generatedNames: [String] = []
+    public func symbol(of instance: InstanceID) -> String { generatedNames[instance] }
 
     var types: TypeTable { properties.types }
     var symbols: SymbolTable { properties.symbols }
@@ -310,8 +317,18 @@ public final class CodeGenerator {
         }
         if optimizing { keepSuspending() }
         if positionIndependent { reachWithoutAddresses() }
+        markSmall()
+        generatedNames = functions.map(symbolName(of:))
         try module.verify()
         try checkAccesses()
+    }
+
+    /// `optsize` makes a float remainder a call of `trunc`, which is not there
+    /// without a system. As any function may be inlined into any other, one
+    /// remainder keeps it from all of them.
+    private func markSmall() {
+        if target.isBare && hasFloatRemainder { return }
+        for function in small { attribute(function, functionIndex, "optsize") }
     }
 
     struct Signature {
@@ -430,10 +447,8 @@ public final class CodeGenerator {
             // across a switch.
             if suspending {
                 attribute(function, functionIndex, "optnone")
-            } else if forSize && !target.isBare {
-                // Without a system it makes a float remainder a call of
-                // `trunc`, which is not there.
-                attribute(function, functionIndex, "optsize")
+            } else if forSize {
+                small.append(function)
             }
             // Without a system, no loop or comparison becomes a call of a
             // library routine that is not there.
@@ -1939,7 +1954,9 @@ public final class CodeGenerator {
         case .sub, .wrapSub: return float ? LLVMBuildFSub(builder, a, b, "") : LLVMBuildSub(builder, a, b, "")
         case .mul, .wrapMul: return float ? LLVMBuildFMul(builder, a, b, "") : LLVMBuildMul(builder, a, b, "")
         case .div: return float ? LLVMBuildFDiv(builder, a, b, "") : signed ? LLVMBuildSDiv(builder, a, b, "") : LLVMBuildUDiv(builder, a, b, "")
-        case .rem: return float ? LLVMBuildFRem(builder, a, b, "") : signed ? LLVMBuildSRem(builder, a, b, "") : LLVMBuildURem(builder, a, b, "")
+        case .rem:
+            if float { hasFloatRemainder = true }
+            return float ? LLVMBuildFRem(builder, a, b, "") : signed ? LLVMBuildSRem(builder, a, b, "") : LLVMBuildURem(builder, a, b, "")
         // The amount may be of another type; it has been seen to be in range.
         case .shl: return LLVMBuildShl(builder, a, resized(b, to: LLVMTypeOf(a), signed: false), "")
         case .shr:

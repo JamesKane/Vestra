@@ -19,8 +19,9 @@ LLVM's optimization passes. Probes are looked for in the debug build alone.
 Where the host can run `x86_64` programs, each is built and run for
 `x86_64-macos` too, and `effects/` with them.
 
-Each program is also compiled without an operating system, where it may leave
-undefined only what it declares and what SPEC §13 lets the compiler call.
+Each program is also compiled without an operating system, in both profiles and
+with `-Oz`, where it may leave undefined only what it declares and what SPEC §13
+lets the compiler call.
 
 `cabi/` passes values between C and Vestra, on each host architecture that can
 run. `boot/` is a program without an operating system for two targets, linked
@@ -515,6 +516,8 @@ def intel(vestrac: str, source: pathlib.Path, scratch: str, expected: tuple) -> 
         if not right or ran.stdout.splitlines() != lines:
             problems.append(f"{' '.join(flags)} status {ran.returncode}, {ran.stderr!r}, output {ran.stdout.splitlines()}")
         problems += freestanding(vestrac, source, scratch, "x86_64", flags, factor)
+        if flags:
+            problems += freestanding(vestrac, source, scratch, "x86_64", ("-Oz",), factor)
     return problems
 
 
@@ -813,6 +816,52 @@ def standard(vestrac: str, source: pathlib.Path, scratch: str) -> list:
     return []
 
 
+BARE_RELEASE = """module t
+static SEEN: Atomic[UInt64] = Atomic(0)
+@inline(.never) func take(_ a: UInt64, _ unused: UInt64) -> UInt64 { SEEN.fetchAdd(a, order: .relaxed) }
+@symbol("_start") func start() -> Never {
+    _ = take(1, 2)
+    _ = take(SEEN.load(order: .relaxed), 3)
+    while true {}
+}
+"""
+REMAINDER = '@extern("C") @symbol("rest") func rest(_ a: Float64, _ b: Float64) -> Float64 { a % b }\n'
+
+
+def bare_release(vestrac: str, scratch: str) -> list:
+    """An optimized build without a system. The optimizer drops the argument that
+    `take` ignores, and so puts another function in its place: the audit of the
+    stack lists it all the same. And `optimize = "size"` counts, except where a
+    float remainder would become a call of `trunc`."""
+    package = pathlib.Path(scratch, "bare-release")
+    package.mkdir()
+    manifest = MANIFEST.format(name="t")
+    (package / "Vestra.toml").write_text(manifest)
+    (package / "t.vst").write_text(BARE_RELEASE)
+    audit = subprocess.run(
+        [vestrac, "audit", "--stack", "--release", "--package", str(package), "--target", "aarch64-freestanding"], capture_output=True, text=True)
+    problems = []
+    if audit.returncode != 0 or "t.take: frame" not in audit.stdout:
+        problems.append(f"`audit --stack` leaves out `t.take`\n{audit.stdout}{audit.stderr}")
+    for source, optimize, small in [
+            (BARE_RELEASE, "size", True), (BARE_RELEASE, "speed", False), (BARE_RELEASE + REMAINDER, "size", False)]:
+        (package / "t.vst").write_text(source)
+        (package / "Vestra.toml").write_text(manifest + f'\n[profile.release]\noptimize = "{optimize}"\n')
+        built = subprocess.run(
+            [vestrac, "build", "--release", "--emit-llvm", "--emit-object", "-o", str(package / "t.o"),
+             "--package", str(package), "--target", "aarch64-freestanding"], capture_output=True, text=True)
+        if built.returncode != 0:
+            problems.append(f"{optimize} does not build\n{built.stderr}")
+        elif ("optsize" in built.stdout) != small:
+            problems.append(f"{optimize}: `optsize` is {'missing' if small else 'there'}")
+        else:
+            undefined = subprocess.run(
+                [LLVM / "llvm-nm", "-u", "-j", package / "t.o"], capture_output=True, text=True, check=True).stdout
+            if "trunc" in undefined.split():
+                problems.append(f"{optimize} calls `trunc`")
+    return problems
+
+
 def main() -> int:
     here = pathlib.Path(__file__).resolve().parent
     vestrac = os.environ.get("VESTRAC", str(here.parent / ".build/debug/vestrac"))
@@ -909,6 +958,8 @@ def main() -> int:
                     problems += [f"-O1 {one}" for one in found]
                     continue
                 found += freestanding(vestrac, source, scratch, flags=flags)
+                if flags:
+                    found += [f"-Oz {one}" for one in freestanding(vestrac, source, scratch, flags=("-Oz",))]
                 if HOST_ARCH == "x86_64":
                     found += freestanding(vestrac, source, scratch, "x86_64", flags=flags, factor=factor)
                 if "func nf_" in text:
@@ -929,6 +980,12 @@ def main() -> int:
                 if problems:
                     failed += 1
                     print(f"effects-{arch}-{driver.stem}: " + "\n  ".join(problems))
+        if not wanted or "bare-release" in wanted:
+            total += 1
+            problems = bare_release(vestrac, scratch)
+            if problems:
+                failed += 1
+                print("bare-release: " + "\n  ".join(problems))
         for target, triple in HOSTED.items():
             if wanted and "cabi" not in wanted:
                 continue

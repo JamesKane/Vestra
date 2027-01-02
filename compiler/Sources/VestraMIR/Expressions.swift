@@ -496,7 +496,9 @@ extension FunctionBuilder {
                 }
                 guard let array = properties.array(s.type) else { throw Unlowered(span: span, what: "this `addr`") }
                 let at = try indexValue(index)
-                try require(.lt, .copy(.local(at)), .constant(.int(UInt64(array.count), indexType)), .bounds, span)
+                if !trapRules.indexCannotTrap(of: s.type, index) {
+                    try require(.lt, .copy(.local(at)), .constant(.int(UInt64(array.count), indexType)), .bounds, span)
+                }
                 let base = try staticPlace(symbol, span)(&self)
                 emit(.assign(result, .addressOf(base.appending(.index(at)))), span)
             case .func(let f):
