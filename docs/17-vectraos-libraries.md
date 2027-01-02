@@ -240,7 +240,8 @@ alone. M2 and steps 1 to 6 of M3 need none of it.
 
 - **A `@thread_local` of another image** is reached through a function of its home, `_Vgeo.TITLE:thread`, which returns where
   the calling thread's instance is. An image exports one for each thread-local in its interface, `public` or reached by a
-  body that users compile. The variable itself is exported nowhere. Within its home it is reached directly.
+  body that users compile. The variable itself is exported nowhere, also if an
+  object of the library defines it. Within its home it is reached directly.
 - **`module.NAME.access(f)`** was refused, also within one image: only the module of the variable could name it. It is accepted now,
   as §4.3 says "by `name.access(f)`" and says nothing of whose.
 - **Relocations:** what a system loads has `TLS_TPREL64` or `TPOFF64` and no descriptor, and calls nothing for a
@@ -255,11 +256,16 @@ alone. M2 and steps 1 to 6 of M3 need none of it.
 - **`audit --package`** covers every image of a program: packages with their sources as before, then the system's image, then each
   library known by its interface, from its record. It fails, and says so, if a record is missing, cannot be read or is of another
   build than the library beside it.
+  It also fails if two images have packages of one name that are not the same, of which it lists one.
 - **`audit --stack`** lists each image, and the depth of a function counts what it calls in others.
 - **On macOS** the system aligns thread-locals to 16 bytes at most, for C too, whatever `@repr(align(N))` asks for.
 - Shown by `RunTests/loader`: thread-locals of the system, the program and a library, aligned to 32, 64 and 256 bytes, on two threads
   that were there before the images were loaded and one that came after, and a fiber that goes from one to another. On the host by
   `image_cases/beside-thread-local`, and for the audit by `images-audit`, which compares what is said from the sources with what is said from the record.
+- **Reviewed** independently on 2027-01-02. The review found no hole in memory safety. It found one wrong result (`a.b.N.access(f)` where
+  `a.b.N` is a module too), records that could not be read back if an entry had several lines or a tab, audits that left out a second
+  package of one name without a word, and lesser defects. These are fixed.
+- **Left, and older:** `NAME.access(f)` in a `@nopanic` function passes the checks and ends in an internal error of the compiler.
 
 ## 7. Decided by the owner, 2027-01-01
 

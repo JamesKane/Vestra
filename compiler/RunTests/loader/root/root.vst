@@ -338,7 +338,12 @@ func bind(_ images: Span[Mapped], _ count: Int, _ image: Mapped, _ table: UInt, 
         // 8 and 1027 are `RELATIVE`, 18 and 1030 offsets from the thread pointer,
         // here always of the image's own. The others ask for the address of a symbol.
         let base = if kind == 8 || kind == 1027 { image.base } else if kind == 18 || kind == 1030 {
-            let inside = if symbol == 0 { 0 } else { word(image.base + entry(image, 6) + symbol * 24 + 8) }
+            let named = image.base + entry(image, 6) + symbol * 24
+            if symbol != 0 && half(named + 4) >> 16 == 0 {
+                port.text("a thread-local of another image\n")
+                port.powerOff()
+            }
+            let inside = if symbol == 0 { 0 } else { word(named + 8) }
             image.block.offset.toWrapping[UInt]() &+ inside
         } else {
             lookUp(images, count, image.base + entry(image, 5) + half(image.base + entry(image, 6) + symbol * 24))
@@ -383,6 +388,10 @@ static ERROR: [19]UInt8 = [118, 101, 115, 116, 114, 97, 95, 115, 116, 97, 114, 1
     for i in 1..<count {
         bind(images.span(), count, images[i], entry(images[i], 7), entry(images[i], 8))
         bind(images.span(), count, images[i], entry(images[i], 23), entry(images[i], 2))
+    }
+    if used > AREA / 2 {
+        port.text("no room for the thread-locals\n")
+        port.powerOff()
     }
     // Once they are bound, as a value that a thread starts with may be an address.
     fill(0, images.span(), 1, count)

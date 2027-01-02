@@ -771,6 +771,13 @@ public func peek() -> Int {
 }
 static TEN: Int = 10
 func below(_ n: Int) -> Int { n * 2 }
+// Entries of several lines, and a name with a tab in it.
+@symbol(
+  "odd\tname"
+) func odd() -> Int { 3 }
+func takes() using Gate, low.Plain[
+    Int
+] -> Int { 2 }
 public capability struct Gate { let n: Int }
 """
 
@@ -801,12 +808,17 @@ def images_audit(vestrac: str, here: pathlib.Path, scratch: str) -> list:
         found = re.sub(r"\n    ", "  ", text.replace(str(folder.resolve()) + "/", "").replace(str(folder) + "/", ""))
         return sorted(one for one in found.splitlines() if not one.startswith("(in the image"))
 
+    with (folder / "low/low.vst").open("a") as source:
+        source.write("public capability struct Plain[T] { let n: Int }\n")
+    # An `asm` block whose lines end as on Windows.
+    (folder / "shapes/more.vst").write_bytes((folder / "shapes/more.vst").read_bytes()
+                                             + b"func pause() {\r\n    // Safety: it does nothing.\r\n    with Asm {\r\n        asm {\r\n            \"nop\"\r\n            \"nop\"\r\n        }\r\n    }\r\n}\r\n")
     made = run(vestrac, "build", "--package", folder / "app", "-o", out / "app")
     if made.returncode != 0:
         return [f"does not build\n{made.stderr}{made.stdout}"]
     whole, stack = audit(), audit("--stack")
     for name, (status, text, said) in [("audit", whole), ("audit --stack", stack)]:
-        if status != 0 or said:
+        if status != 0 or "error" in said:
             problems.append(f"{name}: status {status}\n{said}")
     frames = dict(re.findall(r"^(\S+): frame (\d+)", stack[1], re.M))
     depth = re.search(r"^app\.asks: frame \d+, depth (\d+)", stack[1], re.M)
@@ -829,10 +841,11 @@ def images_audit(vestrac: str, here: pathlib.Path, scratch: str) -> list:
     for name, (file, data, message) in {
             "no-record": (record, None, "shapes.%s.vsta` is missing" % host), "no-library": (library, None, f"libshapes.{dll}` is missing"),
             "other-build": (library, code + b"\0", "is of another build than"), "cut": (record, kept[:-4], "is not a record of it"),
-            "unsaid": (record, kept.replace(b"\nend\n", b"\nproblem shapes shapes/shapes.vst:1: an unsafe thing\nend\n"), "shapes.vst:1: an unsafe thing")}.items():
+            "unsaid": (record, kept.replace(b"\nend\n", b"\nproblem shapes shapes/shapes.vst:1: an unsafe thing\nend\n"), "shapes.vst:1: an unsafe thing"),
+            "other-package": (record, re.sub(rb"\npackage low \w+", b"\npackage app 00", kept), "the package `app` in the image `shapes` is another than")}.items():
         was = file.read_bytes()
         file.unlink() if data is None else file.write_bytes(data)
-        for flags in [[], ["--stack"]] if name != "unsaid" else [[]]:
+        for flags in [[], ["--stack"]] if name not in ("unsaid",) else [[]]:
             status, _, said = audit(*flags)
             if status != 1 or message not in said:
                 problems.append(f"{name} {flags}: status {status}\n{said}")

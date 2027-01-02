@@ -924,6 +924,27 @@ struct SpikeBacklogTests {
         #expect(DriverTestRunner.run(["audit", "--package", pkg.path, "--target", "aarch64-macos"]) == 0)
     }
 
+    @Test("A thread-local is named with its module, and the full name of a module means that (§4.3, §10)")
+    func threadLocalOfAnotherModule() throws {
+        let pkg = try makeTempPackage(
+            manifest: """
+            [package]
+            name = "p"
+
+            [modules]
+            "p" = ["p.vst"]
+            "p.n" = ["n.vst"]
+            "p.n.N" = ["inner.vst"]
+            """,
+            files: [
+                "n.vst": "module p.n\n@thread_local public static N: Int = 3\n",
+                "inner.vst": "module p.n.N\npublic func other() -> Int { 1 }\n",
+                "p.vst": "module p\nimport p.n\nimport p.n.N\nfunc both() -> Int { n.N.access({ a => a }) + p.n.N.other() }\n",
+            ])
+        defer { try? FileManager.default.removeItem(at: pkg) }
+        #expect(DriverTestRunner.run(["check", "--package", pkg.path]) == 0)
+    }
+
     @Test("audit --target leaves out the arms of a `comptime if` that `cfg` does not take")
     func auditTargetLeavesOutUntakenArms() throws {
         let sources = SourceManager()

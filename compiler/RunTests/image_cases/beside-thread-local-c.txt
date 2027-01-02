@@ -1,0 +1,24 @@
+0
+A thread-local that an object of a library defines is reached through the library, which does not show it.
+=== lib/image
+[[image]]
+name = "lib"
+kind = "library"
+exports = ["lib"]
+objects = ["c.o"]
+=== lib/c.c
+_Thread_local int c_tls = 41;
+=== lib/lib.vst
+module lib
+@extern("C") @thread_local public static c_tls: RawCell[Int32]
+public func place() -> UInt { c_tls.access({ cell => cell.ptr().address }) }
+=== app/app.vst
+module app
+import lib
+func main() -> Int32 {
+    if lib.c_tls.access({ cell => cell.ptr().address }) != lib.place() { return 1 }
+    lib.c_tls.access({ cell =>
+        // Safety: this thread's own.
+        with RawMemory { cell.ptr().load() }
+    }) - 41
+}

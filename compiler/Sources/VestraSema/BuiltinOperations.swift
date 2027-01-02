@@ -12,7 +12,8 @@ extension TypeChecker {
         case .ident(let name) where lookupLocal(name) == nil && genericScope[name] == nil:
             found = symbols[currentModule].members[name]
         case .member(let base, let name):
-            found = module(base).flatMap { symbols[$0].members[name] }
+            // The full name of a module means that, here as anywhere else.
+            found = fullModuleName(base, name) != nil ? nil : module(base).flatMap { symbols[$0].members[name] }
         default:
             return nil
         }

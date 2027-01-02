@@ -477,7 +477,8 @@ public enum Driver {
                     // What an interface lacks is in the record of its image.
                     checked.asts = check.asts.filter { !$0.isInterface }
                     checked.packages = Set(checked.asts.compactMap { check.packageOfFile[$0.fileID] })
-                    guard let others = several.others(known: checked.packages) else { continue }
+                    guard let others = several.others(
+                        known: Dictionary(grouping: checked.asts) { check.packageOfFile[$0.fileID] ?? "" }.mapValues { AuditRecord.hash($0, sources) }) else { continue }
                     checked.others = others
                 }
                 then(checked)

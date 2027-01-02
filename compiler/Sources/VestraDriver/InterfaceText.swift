@@ -256,7 +256,7 @@ struct InterfaceText {
                             item.cuts.append(Int(tokens[index][equals].span.start)..<item.range.upperBound)
                         }
                     }
-                    if let symbol = symbols[id], case .staticVar(let known) = program.symbols[symbol], !known.isExtern {
+                    if let symbol = symbols[id], case .staticVar(let known) = program.symbols[symbol], !known.isExtern || known.isThreadLocal {
                         item.symbol = (.static, symbol)
                     }
                 case .typeAlias(let a):
@@ -389,6 +389,8 @@ struct InterfaceText {
             }
         }
         for id in exports.functions.union(exports.statics) {
+            // Others see the function that finds a thread-local, and not its name.
+            if case .staticVar(let s) = program.symbols[id], s.isThreadLocal { continue }
             if let name = lowering.writtenSymbol(id) { self.symbols.insert(name) }
         }
         for item in items {

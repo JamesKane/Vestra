@@ -650,7 +650,7 @@ struct Build {
         made.library = SHA256.hash([UInt8](try Data(contentsOf: URL(fileURLWithPath: plan.output ?? libraryName(plan)))))
         // Each file is called `package/file`.
         let packages = Dictionary(grouping: plan.files) { plan.names[$0]?.split(separator: "/").first.map(String.init) ?? "" }
-        made.read(packages.map { ($0.key, $0.value.compactMap { plan.typed.asts[$0] }) }) {
+        made.read(packages.map { ($0.key, $0.value.compactMap { plan.typed.asts[$0] }) }, of: sources) {
             Audit(asts: $0, sources: sources, typed: plan.typed, targetOnly: true, names: plan.names)
         }
         made.stack = stacks.images.last { $0.name == plan.name }?.entries ?? []

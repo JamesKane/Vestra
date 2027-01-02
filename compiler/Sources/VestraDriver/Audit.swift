@@ -60,7 +60,7 @@ struct Audit {
                 let found = other.lines.filter { $0.report == report && !seen.contains($0.package) && !isHere($0.package) }.map(\.text)
                 if !found.isEmpty { lines += ["(in the image `\(other.image)`)"] + found }
                 if report == .unsafe { problems += other.problems.filter { !seen.contains($0.package) && !isHere($0.package) }.map(\.text) }
-                seen.formUnion(other.packages)
+                seen.formUnion(other.packages.keys)
             }
             out.append("== \(report.rawValue) ==")
             out += lines.isEmpty ? ["(none)"] : lines

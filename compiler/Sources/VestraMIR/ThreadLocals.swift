@@ -36,14 +36,18 @@ extension MIRLowering {
         header.locals = [MIRLocal(type: .value(pointer), kind: .result, span: span)]
         header.isNoPanic = true
         header.isSynthesized = true
-        header.isImported = s.isOpaque
-        if !s.isOpaque {
+        header.isImported = isThreadLocalElsewhere(s)
+        if !header.isImported {
             header.isInterfaceExport = true
             header.isExported = true
             header.visibility = "protected"
         }
         return header
     }
+
+    /// Whether it is known by an interface: also one of C that is declared there,
+    /// which the library's own object may have and not show.
+    func isThreadLocalElsewhere(_ s: StaticSymbol) -> Bool { program.asts[s.declFileID]?.isInterface == true }
 
     func lowerThreadAddress(_ symbol: SymbolID, _ id: InstanceID) throws {
         guard !out.functions[id].isImported, let (file, _) = program.symbolDecls[symbol] else { return }
@@ -90,7 +94,7 @@ extension FunctionBuilder {
         open(span)
         takeCapabilities(shape.row)
         let held = newLocal(.address(declared.type, writable: false), .temporary, span)
-        if declared.isOpaque {
+        if lowering.isThreadLocalElsewhere(declared) {
             let home = lowering.instance(.threadAddress(variable), span: span)
             let found = scratch(lowering.out.functions[home].result, span)
             emit(.call(Call(callee: home, arguments: []), destination: .local(found)), span)
