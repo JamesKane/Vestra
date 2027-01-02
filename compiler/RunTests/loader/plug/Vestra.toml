@@ -1,0 +1,17 @@
+[package]
+name = "plug"
+targets = ["toy-aarch64", "toy-x86_64"]
+
+[modules]
+"plug" = ["plug.vst"]
+
+[dependencies]
+platform = { path = "../platform" }
+root = { path = "../root" }
+geo = { path = "../geo" }
+
+[[image]]
+name = "plug"
+kind = "loadable"
+host = { path = "../viewer", image = "viewer" }
+entries = ["plug"]

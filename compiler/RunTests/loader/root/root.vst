@@ -56,6 +56,26 @@ public func number() -> Int {
     setThreadPointer(old)
 }
 
+// MARK: - Files that a program opens
+
+/// Where the run script puts them, each after a page that starts with its size.
+const OPENED: UInt = FILES + 0x0080_0000
+const OPENED_ROOM: UInt = FILES + 0x0600_0000
+
+public func file(_ n: Int) -> (UInt, Int) {
+    let at = OPENED + n.to[UInt]() * 0x10_0000
+    (at + 4096, word(at).to[Int]())
+}
+
+/// Maps a file that a program has checked, and gives its base. It is bound to
+/// nothing by a name, so its records need no other image.
+public func mapFile(_ n: Int) -> UInt {
+    let (made, _, _) = map(OPENED + n.to[UInt]() * 0x10_0000 + 4096, OPENED_ROOM + n.to[UInt]() * 0x10_0000, 0)
+    let only: [1]Mapped = [made]
+    bind(only.span(), 1, made, entry(made, 7), entry(made, 8))
+    made.base
+}
+
 // MARK: - The loader
 
 @when(cfg.arch == .aarch64) const FILES: UInt = 0x4800_0000

@@ -23,6 +23,10 @@ struct Image {
     var copies: [String] = []
     /// The packages whose interface it offers (§13.1).
     var exports: [String] = []
+    /// The program that opens a `loadable` image: the folder of its package, and
+    /// its name there; and the packages whose functions can be found (§13.4).
+    var host: TargetConfig.SystemImage? = nil
+    var entries: [String] = []
     /// The C libraries it is loaded with, in the order to be searched (§13).
     var cLibraries: [String] = []
     var span: SourceSpan
@@ -67,6 +71,12 @@ struct PackageGraph {
     /// The image of each target's `system`, as the manifest there has it, and
     /// the package it is in (§13.3).
     var systems: [String: (package: Package, image: Image)] = [:]
+
+    /// Whether the toolchain's package `image` is among them, or is taken from
+    /// an interface (§13.4).
+    var hasImagePackage: Bool {
+        packages["image"].map { $0.interfaceFolder != nil || $0.config.root == Toolchain.imagePackage.map(Self.canonical) } ?? false
+    }
 
     /// Whether an image of the package being built is the target's system.
     func isSystem(_ image: Image, _ target: String) -> Bool {
@@ -245,7 +255,7 @@ private struct ManifestReader {
                 if [path != nil, toolchain, interface != nil].filter({ $0 }).count != 1 {
                     error("a dependency has one of `path`, `toolchain = true` and `interface`", offset)
                 }
-                if toolchain && dependency != "std" && dependency != "core" { error("the toolchain has no package `\(dependency)`", offset) }
+                if toolchain && !["std", "image", "core"].contains(dependency) { error("the toolchain has no package `\(dependency)`", offset) }
                 var read = Dependency(name: dependency, path: path, span: span(offset))
                 read.toolchain = toolchain
                 read.interface = interface
@@ -285,12 +295,12 @@ private struct ManifestReader {
         }
 
         for (image, offset) in tables(top["image"], "image") {
-            checkKeys(image, ["name", "targets", "kind", "main", "entry", "exports", "copies", "uses", "c-libraries", "objects", "linker-script", "panic", "pie"], in: "[[image]]")
+            checkKeys(image, ["name", "targets", "kind", "main", "entry", "exports", "copies", "uses", "host", "entries", "c-libraries", "objects", "linker-script", "panic", "pie"], in: "[[image]]")
             var read = Image(span: span(offset))
             read.name = string(image["name"], "`name`") ?? ""
             read.kind = string(image["kind"], "`kind`") ?? ""
             if read.name.isEmpty { error("an image has a `name`", offset) }
-            if !["program", "library", "c-library"].contains(read.kind) { error("`kind` is \"program\", \"library\" or \"c-library\"", offset) }
+            if !["program", "library", "c-library", "loadable"].contains(read.kind) { error("`kind` is \"program\", \"library\", \"c-library\" or \"loadable\"", offset) }
             if image["targets"] != nil { read.targets = strings(image["targets"], "`targets`") }
             read.main = string(image["main"], "`main`")
             read.entry = string(image["entry"], "`entry`")
@@ -299,6 +309,17 @@ private struct ManifestReader {
             read.copies = distinct(image["copies"], "`copies`")
             read.uses = distinct(image["uses"], "`uses`")
             read.exports = distinct(image["exports"], "`exports`")
+            read.entries = distinct(image["entries"], "`entries`")
+            if let host = image["host"].flatMap({ table($0, "`host`") }) {
+                checkKeys(host, ["path", "image"], in: "a `host`")
+                if let path = string(host["path"], "`path`"), let name = string(host["image"], "`image`") {
+                    read.host = .init(package: PackageGraph.canonical(directory + "/" + path), image: name)
+                } else {
+                    error("a `host` has the `path` of a package and the name of an `image` there", offset)
+                }
+            }
+            if read.kind == "loadable" && image["host"] == nil { error("a `loadable` image names the `host` that opens it", offset) }
+            if read.kind == "loadable" && read.entries.isEmpty { error("a `loadable` image names the packages of its `entries`", offset) }
             for key in ["uses", "c-libraries"] where !strings(image[key], "`\(key)`").isEmpty {
                 read.usesLibraries = true
             }
@@ -316,6 +337,9 @@ private struct ManifestReader {
             let only: [(String, [String])] = [
                 ("main", ["program"]), ("entry", ["program"]), ("exports", ["program", "library"]),
                 ("uses", ["program", "library"]), ("panic", ["program", "c-library"]),
+                ("host", ["loadable"]), ("entries", ["loadable"]), ("pie", ["program", "library", "c-library"]),
+                ("objects", ["program", "library", "c-library"]), ("linker-script", ["program", "library", "c-library"]),
+                ("c-libraries", ["program", "library", "c-library"]),
             ]
             for (key, kinds) in only where image[key] != nil && !kinds.contains(read.kind) && !read.kind.isEmpty {
                 error("`\(key)` is for \(kinds.map { "a `\($0)`" }.joined(separator: " or ")), not a `\(read.kind)`", offset)
@@ -425,9 +449,9 @@ extension PackageGraph {
                     packages[dependency.name] = known
                     continue
                 }
-                if dependency.toolchain && dependency.name == "std" {
-                    guard let folder = Toolchain.standardLibrary else {
-                        diagnostics.error(.ioError, "the toolchain's `std` is not found: set `VESTRA_STD` to its folder", at: dependency.span)
+                if dependency.toolchain && dependency.name != "core" {
+                    guard let folder = dependency.name == "std" ? Toolchain.standardLibrary : Toolchain.imagePackage else {
+                        diagnostics.error(.ioError, "the toolchain's `\(dependency.name)` is not found: set `VESTRA_STD` to the folder of `std`", at: dependency.span)
                         continue
                     }
                     at = canonical(folder)

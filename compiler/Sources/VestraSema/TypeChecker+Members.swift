@@ -162,6 +162,8 @@ extension TypeChecker {
                 switch name {
                 case "kind": return types.intern(.nominal(symbols.typeKindSym, []))
                 case "name": return types.strConstType
+                // What `find` compares (§13.4).
+                case "signature" where symbols[currentModule].fullName == "image": return types.strConstType
                 case "element": return types.intern(.nominal(symbols.typeSym, []))
                 case "members": return types.intern(.nominal(symbols.spanSym, [.type(types.intern(.nominal(symbols.typeSym, [])))]))
                 case "field":

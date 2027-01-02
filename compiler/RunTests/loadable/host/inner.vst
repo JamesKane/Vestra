@@ -1,0 +1,3 @@
+// It is in no interface.
+module host.inner
+public struct Hidden { public let n: Int }

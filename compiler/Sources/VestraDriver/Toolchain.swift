@@ -20,4 +20,10 @@ enum Toolchain {
         let source = tree.appendingPathComponent("std").path
         return holds(source) ? source : nil
     }
+
+    /// The package `image` (§13.4), which comes in the folder of `std`.
+    static var imagePackage: String? {
+        guard let folder = standardLibrary.map({ $0 + "/image" }), FileManager.default.fileExists(atPath: folder + "/Vestra.toml") else { return nil }
+        return folder
+    }
 }

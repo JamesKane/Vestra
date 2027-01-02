@@ -216,7 +216,7 @@ alone. M2 and steps 1 to 6 of M3 need none of it.
 - **On macOS and Linux** the program writes the reason to the standard error and ends with -1.
 - **`build --relocations`** lists each relocation of what a system loads: offset, kind, symbol or `-`, and addend.
   Without `-o` it leaves no file. A kind that §5 does not list fails the build, listed or not, as do initializers.
-- **Left to stage 5:** the address of each exported item in the record, which only `Image.find` (§13.4) reads.
+- **Left to stage 5:** the address of each exported item in the record, which only the package `image` (§13.4) reads.
 - Shown by `RunTests/loader`, a small system that boots in QEMU on both architectures. Its image loads a program and two
   libraries from ELF files in memory, binds them and calls `vestra_start`. The program checks `dyn` values each way, a generic
   type and function of a library, one `static` in four images, destruction in another image, and a fiber that calls other images.
@@ -268,6 +268,34 @@ alone. M2 and steps 1 to 6 of M3 need none of it.
   A second review, of the fixes, found no defect in them, and one older hole: `access` of a `@weak` `@extern` `@thread_local` that was missing
   read through a null address. The combination is refused now, and §4.3 says so, as the owner decided on 2027-01-02.
 - **Left, and older:** `NAME.access(f)` in a `@nopanic` function passes the checks and ends in an internal error of the compiler.
+
+### Stage 5, as built (2027-01-02)
+
+- **Nothing in a `loadable` image is bound by a name of Vestra's.** It has a table of addresses, one for each item that it takes from the
+  program's images, and `adopt` fills it from their records: a function is called through a jump of its own, and the address of a
+  `static` is read from the table. So its dynamic table names no library of Vestra's and its relocations no symbol, but for C functions.
+- **Its record** is a note, `.note.vestra` in ELF and `__TEXT,__vestra` on macOS, which can be read in a file before anything is mapped. It
+  holds places and no addresses. Its symbol `_Vloadable` is the only one shown.
+- **The record of every other image** now ends with the hash and address of each item that it exports, in order, and the address of the word
+  where `vestra_start` leaves the program's record for the package `image`.
+- **The digest** is a SHA-256. In ELF it is that of the whole file, with zeros where it is itself. On macOS it leaves out the load
+  commands and the signature, so the file can be signed again.
+- **`open`** loads a copy without a name: on Linux one in memory (`memfd_create`), on macOS one in `$TMPDIR` that is removed at once.
+  macOS looks at each new file before it runs code of it, which can take seconds.
+- **What a system has to do** is in `RunTests/loader`: `root.mapFile` maps and relocates a file, and `viewer.open` calls `check`, then that,
+  then `adopt`. A package of the system's that offers `open` makes the same calls.
+- **`LoadError`** has `check`, an enum with a case for each check, and `name()`, the package, function or entry point it is about.
+  The name is kept up to 120 bytes.
+- **`std`** may be used by a plugin if its host exports it, as in `exports = ["api", "std"]`. Otherwise it is refused, since the host has one of
+  its own. It may not be in `copies`.
+- **An opaque function that suspends** can be called from another image now, at its budget. `@stack(max: N)` is accepted on a `public`
+  function that suspends and is not generic. A conforming method in an interface has to write one too, where §13.1 would take the requirement's.
+- **Entry points** that are refused get a warning, as §13.4 asks. `@interrupt` functions and those that run at compile time are among them.
+- **Limits:** the checks find a mistake, and not an attack. Someone who writes a record by hand, and its digest, can have `adopt` write anywhere.
+- Shown by `RunTests/loadable` on the host: two builds open at once and one of them twice, calls each way, `dyn` values, a thread-local, a `deinit`, errors, a
+  fiber, five wrong types for `find`, files that were cut, changed and signed again, a host built anew with the same interfaces and with others, and
+  each restriction of §13.4. By `RunTests/loader` in QEMU on both architectures, with `check` and `adopt`. The programs of `RunTests/loadable` were
+  also built for Linux and run by hand in Debian trixie on both architectures.
 
 ## 7. Decided by the owner, 2027-01-01
 

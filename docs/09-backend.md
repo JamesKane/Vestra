@@ -456,7 +456,7 @@ What remains:
   the linked image to the relative relocations. UEFI is COFF linked by
   `lld-link`. `--emit-object` cannot join two objects for it.
 - **`@interrupt` entered by the hardware** works on `riscv64` only, and is refused elsewhere, as §12.3 allows.
-- **Dynamic linking** (§13.1, §13.3–§13.5) is built up to stage 4 of [17](17-vectraos-libraries.md) §6: systems' images, libraries, the programs that use them, the records that the start function checks, and thread-locals and audits across images. Not built: an opaque function in an interface that suspends or has a `some` result, run-time loading (§13.4) and replacing (§13.5).
+- **Dynamic linking** (§13.1, §13.3–§13.5) is built, all five stages of [17](17-vectraos-libraries.md) §6: systems' images, libraries, the programs that use them, the records that the start function checks, thread-locals and audits across images, and images opened while a program runs (§13.4). Not built: an opaque function in an interface that has a `some` result, a conforming method there that suspends and leaves the budget to its requirement, and replacing (§13.5).
 - **Compile-time floats** use the host's arithmetic, not a software IEEE one (§10).
 - **Open in the specification:** what `.min()` and `.max()` of float lanes give for NaN and signed zero (built as IEEE 754 `minimum` and `maximum`), and of `[0]T` (refused); and `select` is declared for any `T` but lowered only for numbers and `Bool`.
 

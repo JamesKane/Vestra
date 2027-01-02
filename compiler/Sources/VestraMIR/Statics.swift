@@ -47,7 +47,7 @@ extension MIRLowering {
             made.isExported = true
             made.visibility = "protected"
         }
-        made.isConstant = !s.isNoInit && !holdsInterior(s.type, [])
+        made.isConstant = !s.isNoInit && !program.holdsInterior(s.type)
         let id = out.statics.count
         staticIDs[symbol] = id
         out.statics.append(made)
@@ -100,14 +100,6 @@ extension MIRLowering {
         made.bytes = bytes
         out.statics.append(made)
         return out.statics.count - 1
-    }
-
-    /// Whether a value of the type may be written through a `read` borrow (§12.4).
-    private func holdsInterior(_ type: TypeID, _ seen: Set<TypeID>) -> Bool {
-        if seen.contains(type) { return false }
-        if case .nominal(let sym, _) = program.types[type],
-           sym == program.symbols.rawCellSym || sym == program.symbols.atomicSym { return true }
-        return program.rules.directHeldTypes(of: type).contains { holdsInterior($0, seen.union([type])) }
     }
 
     func attribute(_ name: String, _ attributes: [Attribute], in file: FileID) -> String? {

@@ -658,6 +658,7 @@ public final class MIRLowering {
             }
             if f.isOpaque {
                 header.isImported = true
+                header.budget = f.stackBudget
                 // What these ask is asked where it is defined.
                 header.section = nil
                 header.visibility = nil
@@ -858,9 +859,6 @@ public final class MIRLowering {
         if out.functions[id].isInterrupt && !out.functions[id].isNaked && out.functions[id].parameters.isEmpty
             && architecture != "riscv64" {
             throw Unlowered(span: f.span, what: "an `@interrupt` handler that the hardware enters on this target")
-        }
-        if f.isOpaque && out.functions[id].suspendLocal != nil {
-            throw Unlowered(span: f.span, what: "a suspending function in another image")
         }
         // A declaration of something defined elsewhere.
         guard let (file, decl) = bodies[symbol], let body = decl.body else { return }

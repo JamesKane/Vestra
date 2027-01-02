@@ -1,0 +1,59 @@
+module plug
+import api
+import low
+import state
+
+const step: Int = 10
+static LABEL: StrConst = "plug"
+
+public func add(_ n: Int) -> Int { n + step }
+
+public func update(_ one: inout api.State, _ events: Span[Int]) {
+    one.total += low.twice(one.scale)
+    for i in 0..<events.count { one.total += events[i] }
+}
+
+public func shared(_ n: Int) -> Int { state.keep(n) }
+
+public func addresses() -> UInt { addr(api.CALLS).address ^ addr(api.TITLE).address ^ addr(state.KEPT).address }
+
+public func depth(_ n: Int) -> Int {
+    api.DEPTH.access({ cell =>
+        // Safety: this thread's own.
+        with RawMemory {
+            cell.ptr().store(cell.ptr().load() + n)
+            cell.ptr().load()
+        }
+    })
+}
+
+public struct Kind { let n: Int }
+extension Kind: api.Shape {
+    public func area() -> Int { self.n }
+    public func name() -> StrConst { LABEL }
+}
+extension Kind {
+    public static func measured() -> Int { api.measure(api.Square(side: 5)) + api.measure(Kind(n: 7)) }
+}
+
+public struct Hidden { public let n: Int }
+public func seen(_ one: Hidden) -> Int { one.n }
+
+public func tickets(_ one: sink api.Ticket) -> api.Ticket { api.ticket(one.n - 4) }
+
+func area(_ n: Int) -> Int { n * n }
+func label() -> StrConst { LABEL }
+public func table() -> api.Table { api.Table(area: addr(area), label: addr(label)) }
+
+public func even(_ n: Int) throws(api.Wrong) -> Int {
+    if n % 2 != 0 { throw api.Wrong.odd(n) }
+    n / 2
+}
+
+@stack(max: 8192) public func wait(_ n: Int) using Suspend -> Int {
+    Fiber.pause()
+    api.rest(n + 1)
+}
+
+public func panics(_ values: Span[Int]) -> Int { values[3] }
+public func any[T: Copyable](_ value: T) -> T { copy value }

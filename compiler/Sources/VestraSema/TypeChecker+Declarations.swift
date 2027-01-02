@@ -2099,6 +2099,14 @@ extension TypeChecker {
         return (params + sym.genericParams).map { parameterArgument($0) }
     }
 
+    private func isInGenericType(_ owner: SymbolID?) -> Bool {
+        switch owner.map({ symbols[$0] }) {
+        case .struct(let s): return !s.genericParams.isEmpty
+        case .enum(let e): return !e.genericParams.isEmpty
+        default: return false
+        }
+    }
+
     func resolveFuncSignature(_ fn: FuncDecl, symID: SymbolID, ownerType: SymbolID?) {
         guard case .func(var sym) = symbols[symID] else { return }
         // A parameter's bound may name its siblings.
@@ -2119,6 +2127,13 @@ extension TypeChecker {
         }
         sym.capabilities = resolveRow(fn.effects)
         sym.stackBudget = stackBytes(fn.attributes)
+        // A function that other images can see the signature of alone (§13.1).
+        if let bytes = sym.stackBudget, let written = fn.attributes.first(where: { $0.name == "stack" }), !fn.isComptime,
+           fn.isOpaque || sym.visibility == .public && sym.genericParams.isEmpty && !isInGenericType(ownerType),
+           sym.capabilities.contains(where: { isSuspend($0.cap) }) {
+            handledStack.insert(written.span)
+            if fn.body != nil { budgetObligations.append(BudgetObligation(function: fn.span, bytes: bytes)) }
+        }
         sym.without = resolveWithout(fn.attributes)
         for entry in sym.capabilities where sym.without.contains(entry.cap) {
             diagnostics.error(.forbiddenCapability, "`\(fn.name)` is `@without(\(types.format(entry.cap, symbols: symbols)))` and cannot request it", at: fn.span)
@@ -2490,7 +2505,7 @@ extension TypeChecker {
                 if handledStack.contains(attribute.span) {
                     diagnostics.warning(.deferredToCodegen, "this stack budget is checked in full only when code is generated", at: attribute.span)
                 } else {
-                    diagnostics.error(.typeMismatch, "`@stack` is written only on a protocol requirement or before an `fn` type (§12.7)", at: attribute.span)
+                    diagnostics.error(.typeMismatch, "`@stack` is written only on a protocol requirement, before an `fn` type, or on a `public` function that suspends and is not generic (§12.7)", at: attribute.span)
                 }
             }
         }

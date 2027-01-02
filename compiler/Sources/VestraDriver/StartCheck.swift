@@ -1,7 +1,8 @@
 /// The check that `vestra_start` makes before `main` (SPEC §13.1), in the
 /// language itself: it is compiled into each program of several images. It
 /// calls nothing outside this file, uses no thread-local, and writes only to
-/// the two words of each image that its record points to. The places in a
+/// the two words of each image that its record points to, and to the one of the
+/// package `image` (§13.4). The places in a
 /// record are those of `ImageRecord`.
 enum StartCheck {
     static let package = "_vestra"
@@ -161,6 +162,13 @@ enum StartCheck {
                 if wrong != 0 { return wrong }
                 other = next(other)
             }
+            image = next(image)
+        }
+        // From here on the package `image` knows the program, if one of them has it.
+        image = own
+        while image != 0 {
+            let kept = word(image &+ 208)
+            if kept != 0 { put(kept, own) }
             image = next(image)
         }
         0

@@ -1,0 +1,3 @@
+module state
+public static KEPT: Atomic[Int] = Atomic(40)
+public func keep(_ n: Int) -> Int { KEPT.fetchAdd(n) + n }

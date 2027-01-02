@@ -1,0 +1,46 @@
+// What a program and the images that it opens share.
+module api
+import low
+
+public struct State { public var total: Int; public let scale: low.Size }
+
+public static CALLS: Atomic[Int] = Atomic(0)
+public static TITLE: StrConst = "host"
+@thread_local public static DEPTH: RawCell[Int] = RawCell(5)
+
+/// Ended here, whoever has it.
+public struct Ticket {
+    public let n: Int
+    deinit { _ = CALLS.fetchAdd(self.n) }
+}
+public func ticket(_ n: Int) -> Ticket { Ticket(n: n) }
+
+public protocol Shape {
+    func area() -> Int
+    func name() -> StrConst
+}
+public struct Square { public let side: Int }
+extension Square: Shape {
+    public func area() -> Int { self.side * self.side }
+    public func name() -> StrConst { "square" }
+}
+@inline(.never) public func measure(_ shape: dyn Shape) -> Int { shape.area() * 10 }
+public func first[T: Copyable](_ values: Span[T]) -> T { copy values[note(0)] }
+/// It is in the interface for `first` alone.
+func note(_ n: Int) -> Int {
+    _ = CALLS.fetchAdd(1000)
+    n
+}
+
+public enum Wrong { case odd(Int) }
+
+@stack(max: 4096) public func rest(_ n: Int) using Suspend -> Int {
+    Fiber.pause()
+    n + 1
+}
+
+/// Many entry points in one.
+public struct Table {
+    public let area: fn(Int) -> Int
+    public let label: fn() -> StrConst
+}

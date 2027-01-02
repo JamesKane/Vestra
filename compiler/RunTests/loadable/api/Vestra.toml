@@ -1,0 +1,8 @@
+[package]
+name = "api"
+
+[modules]
+"api" = ["api.vst"]
+
+[dependencies]
+low = { path = "../low" }

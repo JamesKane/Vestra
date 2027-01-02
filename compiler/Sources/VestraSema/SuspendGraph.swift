@@ -95,7 +95,10 @@ extension TypeChecker {
             }
         }
         if let function, case .func(let f) = symbols[function] {
-            if let bytes = f.stackBudget, !isStatic {
+            // Within an image a function's own need counts, whatever its budget.
+            var isProtocols = false
+            if let owner = f.ownerType, case .protocol = symbols[owner] { isProtocols = true }
+            if let bytes = f.stackBudget, !isStatic, isProtocols || f.isOpaque {
                 suspendCallees[span] = .budget(bytes)
             } else {
                 suspendCallees[span] = .direct(function)

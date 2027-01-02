@@ -424,8 +424,10 @@ def system(vestrac: str, here: pathlib.Path, scratch: str, arch: str) -> list:
 LOADER_FILES = {"aarch64": 0x48000000, "x86_64": 0x08000000}
 
 
-def load_images(vestrac: str, here: pathlib.Path, scratch: str, arch: str, root: pathlib.Path, files: list) -> list:
-    """Boots the system's image with these files in memory, and gives what it writes."""
+def load_images(vestrac: str, here: pathlib.Path, scratch: str, arch: str, root: pathlib.Path, files: list, opened: list = []) -> list:
+    """Boots the system's image with these files in memory, and gives what it writes.
+
+    Those of `opened` are for the program to open, each after a page with its size."""
     machine, at = SYSTEM_MACHINES[arch]
     start = ["-device", f"loader,addr={at},cpu-num=0"]
     if arch == "x86_64":
@@ -436,6 +438,10 @@ def load_images(vestrac: str, here: pathlib.Path, scratch: str, arch: str, root:
         start = ["-kernel", stub]
     subprocess.run([LLVM / "llvm-objcopy", "-O", "binary", root, str(root) + ".bin"], check=True)
     loaded = [("-device", f"loader,file={file},addr={LOADER_FILES[arch] + i * 0x100000:#x},force-raw=on") for i, file in enumerate(files)]
+    for i, file in enumerate(opened):
+        sized = pathlib.Path(f"{file}.sized")
+        sized.write_bytes(file.stat().st_size.to_bytes(4096, "little") + file.read_bytes())
+        loaded.append(("-device", f"loader,file={sized},addr={LOADER_FILES[arch] + (8 + i) * 0x100000:#x},force-raw=on"))
     command = machine + ["-m", "256", "-display", "none", "-monitor", "none", "-serial", "stdio",
                          "-device", f"loader,file={root}.bin,addr={at},force-raw=on"] + [one for pair in loaded for one in pair] + start
     try:
@@ -466,6 +472,38 @@ def loader(vestrac: str, here: pathlib.Path, scratch: str, arch: str) -> list:
         said = load_images(vestrac, here, scratch, arch, out / "root", [out / one for one in ["prog", "libkit.so", "libgeo.so"]])
         if said != LOADER_SAYS:
             problems.append(f"{what}: output {said}")
+        problems += loader_opens(vestrac, here, scratch, arch, flags, what)
+    return problems
+
+
+def loader_opens(vestrac: str, here: pathlib.Path, scratch: str, arch: str, flags: list, what: str) -> list:
+    """A program opens images with the system's own loader (§13.4)."""
+    folder = pathlib.Path(scratch, f"opens-{arch}-{what}")
+    shutil.copytree(here / "loader", folder)
+    out = folder / "out"
+    out.mkdir()
+
+    def build(package, output):
+        made = subprocess.run([vestrac, "build", "--package", str(folder / package), "--target", f"toy-{arch}", "-o", str(out / output), *flags],
+                              capture_output=True, text=True)
+        return [f"{what}: `{package}` does not build\n{made.stderr}{made.stdout}"] if made.returncode != 0 or made.stderr else []
+
+    problems = build("root", "root") + build("viewer", "viewer") + build("plug", "one.so")
+    source = folder / "plug/plug.vst"
+    source.write_text(source.read_text().replace("step: Int = 10", "step: Int = 20"))
+    problems += build("plug", "two.so")
+    if problems:
+        return problems
+    whole = bytearray((out / "one.so").read_bytes())
+    whole[whole.index(b"VESTRA\0\0") + 400] ^= 1
+    (out / "bad.so").write_bytes(whole)
+    listed = subprocess.run([LLVM / "llvm-readelf", "-dr", "--dyn-syms", "-W", out / "one.so"], capture_output=True, text=True, check=True).stdout
+    relocations = {line.split()[2] for line in listed.splitlines() if re.match(r"[0-9a-f]{16} ", line)}
+    if relocations - {"R_AARCH64_RELATIVE", "R_X86_64_RELATIVE"} or "NEEDED" in listed or re.search(r" UND \S", listed):
+        problems.append(f"{what}: the image asks for a symbol or a library\n{listed}")
+    said = load_images(vestrac, here, scratch, arch, out / "root", [out / "viewer", out / "libgeo.so"], [out / one for one in ["one.so", "two.so", "bad.so"]])
+    if said != ["status 42", "seen 0"]:
+        problems.append(f"{what}: the program that opens images says {said}")
     return problems
 
 
@@ -641,7 +679,7 @@ IMAGES_REFUSED = {
         "with a `some` result, which is not built yet"),
     "suspends": (
         "app", [("low/low.vst", "func scale(", "public func waiting() using Suspend { }\nfunc scale(")],
-        "suspends, and a call of it from another image is not built yet"),
+        "suspends, and so declares a budget, `@stack(max: N)`"),
     "two-names": ("app", [("app/Vestra.toml", 'uses = ["shapes"]', 'uses = ["shapes"]\nc-libraries = ["shapes"]')], "two libraries named `shapes`"),
 }
 # The same of a program that has only the interface files, one of which is changed.
@@ -756,6 +794,179 @@ def images(vestrac: str, here: pathlib.Path, scratch: str) -> list:
             assert old is None or old in text, name
             (folder / path).write_text(new if old is None else text.replace(old, new))
         made = run(vestrac, "build", "--package", folder / package, "-o", folder / "refused", cwd=folder)
+        if made.returncode != 1 or message not in made.stderr:
+            problems.append(f"{name}: expected {message!r}, got status {made.returncode}\n{made.stderr}{made.stdout}")
+    return problems
+
+
+PLUG = "plug/plug.vst"
+PLUG_MANIFEST = "plug/Vestra.toml"
+HOST_MANIFEST = "host/Vestra.toml"
+# What is asked of a `loadable` image when it is built (§13.4): edits, each of a
+# file, a text there (or `None`, for what is added) and its replacement, and the error.
+LOADABLE_REFUSED = {
+    "atomic": ([(PLUG, None, "static N: Atomic[Int] = Atomic(0)\n")], "its own package `plug` has state: `N` is or holds"),
+    "cell-within": ([(PLUG, None, "struct Box { let all: [2]Atomic[Int] }\nstatic N: [1]Box = [Box(all: [Atomic(0), Atomic(1)])]\n")], "its own package `plug` has state: `N` is or holds"),
+    "thread-local": ([(PLUG, None, "@thread_local static N: RawCell[Int] = RawCell(0)\n")], "has a `@thread_local` `static`"),
+    "noinit": ([(PLUG, None, "@noinit static N: [4]UInt8\n")], "has a `@noinit` `static`"),
+    "extern-static": ([(PLUG, None, '@extern("C") static environ: UInt\n')], "has a `@extern` `static`"),
+    "symbol": ([(PLUG, None, '@symbol("one") func one() {}\n')], "has a `@symbol` item"),
+    "section": ([(PLUG, None, '@section("__TEXT,one") func one() {}\n' if HOST_OS == "macos" else '@section(".one") func one() {}\n')], "has a `@section` item"),
+    "module-asm": ([(PLUG, None, '// Safety: it is only a name.\nasm {\n    ".globl one"\n}\n')], "has module-level `asm`"),
+    "conformance": ([(PLUG, None, "@retroactive extension low.Size: api.Shape {\n    public func area() -> Int { self.n }\n    public func name() -> StrConst { \"\" }\n}\n")],
+                    "the conformance of `low.Size` to `Shape`, and neither is of a package of the image's own"),
+    "entries-shared": ([(PLUG_MANIFEST, 'entries = ["plug"]', 'entries = ["plug", "api"]')], "`entries` names `api`, which is no package of its own, but in `host`"),
+    "entries-copied": ([(PLUG_MANIFEST, 'entries = ["plug"]', 'entries = ["low"]')], "`entries` names `low`, which is no package of its own, but copied from the host"),
+    "entries-unknown": ([(PLUG_MANIFEST, 'entries = ["plug"]', 'entries = ["nothing"]')], "`entries` names `nothing`, which is not linked into it"),
+    "entries-none": ([(PLUG_MANIFEST, 'entries = ["plug"]\n', "")], "names the packages of its `entries`"),
+    "host-none": ([(PLUG_MANIFEST, 'host = { path = "../host", image = "host" }\n', "")], "names the `host` that opens it"),
+    "host-unknown": ([(PLUG_MANIFEST, 'image = "host"', 'image = "other"')], "has no image `other`"),
+    "host-library": ([(PLUG_MANIFEST, 'host = { path = "../host", image = "host" }', 'host = { path = "../state", image = "state" }')], "a `program` with `main`"),
+    "host-without": ([(HOST_MANIFEST, "image = { toolchain = true }\n", ""), ("host/host.vst", None, None)], "has the package `image`, which opens it"),
+    "objects": ([(PLUG_MANIFEST, 'entries = ["plug"]', 'entries = ["plug"]\nobjects = ["a.o"]')], "`objects` is for a `program`"),
+    "panic": ([(PLUG_MANIFEST, 'entries = ["plug"]', 'entries = ["plug"]\npanic = "abort"')], "`panic` is for a `program`"),
+    "uses": ([(PLUG_MANIFEST, 'entries = ["plug"]', 'entries = ["plug"]\nuses = ["state"]')], "`uses` is for a `program`"),
+    # A package that the host has for itself, and one that it has with other options.
+    "hidden": ([("host/inner.vst", None, ""), (PLUG_MANIFEST, "[[image]]", 'extra = { path = "../extra" }\n\n[[image]]'),
+                (HOST_MANIFEST, "[[image]]", 'extra = { path = "../extra" }\n\n[[image]]'),
+                ("extra/Vestra.toml", "", '[package]\nname = "extra"\n\n[modules]\n"extra" = ["extra.vst"]\n'),
+                ("extra/extra.vst", "", "module extra\npublic func one() -> Int { 1 }\n")],
+               "the package `extra` is in `host`, which does not export it"),
+    "features": ([("api/Vestra.toml", 'name = "api"', 'name = "api"\nfeatures = ["more"]'), (PLUG_MANIFEST, 'api = { path = "../api" }', 'api = { path = "../api", features = ["more"] }')],
+                 "`api` is in `host`, which was built without the feature `more`"),
+    "copied-features": ([("low/Vestra.toml", 'name = "low"', 'name = "low"\nfeatures = ["more"]'), (PLUG_MANIFEST, 'low = { path = "../low" }', 'low = { path = "../low", features = ["more"] }')],
+                        "its copy of `low` is not the same build as that of an image it is loaded with"),
+    "nofp": ([(PLUG_MANIFEST, "[modules]", "[build]\nnofp = true\n\n[modules]")], "`[build] nofp` is true, and false for its `host`"),
+    "suspends": ([("api/api.vst", "@stack(max: 4096) public func rest", "public func rest")], "`rest` is in the interface of its package and suspends, and so declares a budget"),
+    "budget": ([(PLUG, "@stack(max: 8192) public func wait", "@stack(max: 64) public func wait")], "and its budget is 64"),
+    "host-budget": ([("api/api.vst", "@stack(max: 4096)", "@stack(max: 9000)")], "and its budget is 8192"),
+    "not-an-fn": ([("host/inner.vst", "module host.inner\n", "module host.inner\nimport image\npublic func bad(_ one: image.Image) throws(image.LoadError) -> Int { try one.find(\"a\") }\n")], "is an `fn` type"),
+    "a-parameter": ([("host/inner.vst", "module host.inner\n", "module host.inner\nimport image\npublic func bad[F: Escapable](_ one: image.Image) throws(image.LoadError) -> F { try one.find(\"a\") }\n")], "is an `fn` type"),
+    "signature": ([("host/inner.vst", None, "public func bad() -> StrConst { comptime { Type.of(Int).signature } }\n")], "signature"),
+    "used": ([(HOST_MANIFEST, 'uses = ["state"]', 'uses = ["state", "plug"]'), (HOST_MANIFEST, "[[image]]", 'plug = { path = "../plug" }\n\n[[image]]')], "`uses` names `plug`"),
+}
+
+
+def edited(folder: pathlib.Path, edits: list) -> None:
+    for path, old, new in edits:
+        file = folder / path
+        file.parent.mkdir(exist_ok=True)
+        if old is None:
+            # With no text either, a program that does nothing.
+            file.write_text("module host\nfunc main() {}\n" if new is None else file.read_text() + new)
+        elif old == "":
+            file.write_text(new)
+        else:
+            assert old in file.read_text(), (path, old)
+            file.write_text(file.read_text().replace(old, new))
+
+
+def loadable(vestrac: str, here: pathlib.Path, scratch: str) -> list:
+    """Images that a program opens while it runs (§13.4)."""
+    problems = []
+    dll = "dylib" if HOST_OS == "macos" else "so"
+
+    def run(*command, cwd):
+        return subprocess.run([str(one) for one in command], cwd=cwd, capture_output=True, text=True, errors="replace", timeout=300)
+
+    def build(what, folder, package, output, *flags):
+        made = run(vestrac, "build", "--package", folder / package, "-o", output, *flags, cwd=folder)
+        if made.returncode != 0:
+            problems.append(f"{what}: does not build\n{made.stderr}{made.stdout}")
+        return made
+
+    def says(what, program, files, lines):
+        ran = run(program, *files, cwd=program.parent)
+        if ran.returncode != 0 or ran.stdout.splitlines() != lines:
+            problems.append(f"{what}: expected {lines}, got status {ran.returncode}\n{ran.stdout}{ran.stderr}")
+
+    for flags in [[], ["--release"]]:
+        profile = "release" if flags else "debug"
+        folder = pathlib.Path(scratch, "loadable-" + profile)
+        shutil.copytree(here / "loadable", folder)
+        out = folder / "out"
+        out.mkdir()
+        host, one, two = out / "host", out / f"one.{dll}", out / f"two.{dll}"
+        made = build(profile, folder, "host", host, *flags)
+        built = build(f"{profile}, one", folder, "plug", one, *flags)
+        if problems:
+            return problems
+        if "`plug.any` is no entry point of the image `plug`, and cannot be found in it: it is generic (§13.4)" not in built.stderr:
+            problems.append(f"{profile}: no warning of a generic function\n{built.stderr}")
+        listed = run(*(["nm", "-gU"] if HOST_OS == "macos" else ["nm", "-D", "--defined-only"]), one, cwd=folder).stdout
+        shown = [line.split()[-1].removeprefix("_" if HOST_OS == "macos" else "") for line in listed.splitlines() if line.strip()]
+        if shown != ["_Vloadable"]:
+            problems.append(f"{profile}: the image shows {shown}")
+        again = out / f"again.{dll}"
+        build(f"{profile}, again", folder, "plug", again, *flags)
+        if again.read_bytes() != one.read_bytes():
+            problems.append(f"{profile}: two builds of one image differ")
+        # Two builds are open at once, and one of them twice.
+        edited(folder, [(PLUG, "const step: Int = 10", "const step: Int = 20")])
+        build(f"{profile}, two", folder, "plug", two, *flags)
+        says(f"{profile}, several", host, [one, two, one], ["eleven", "twenty-one", "eleven"])
+        says(f"{profile}, no file", host, [out / "none", out, one], ["file ", "file ", "eleven"])
+
+        # Files that are not what was built.
+        whole = one.read_bytes()
+        bad = out / f"bad.{dll}"
+        place = whole.index(b"VESTRA\0\0") + 12 + 300
+        for what, text, said in [
+                ("empty", b"", "file "), ("short", whole[:100], "format "), ("text", b"no image, but a text of some length, longer than a header is", "format "),
+                ("cut", whole[:-1000], "format " if HOST_OS == "macos" else "digest "), ("changed", whole[:place] + bytes([whole[place] ^ 1]) + whole[place + 1:], "digest "),
+                ("library", (out / f"libstate.{dll}").read_bytes(), "format ")]:
+            bad.write_bytes(text)
+            says(f"{profile}, {what}", host, [bad], [said])
+        if HOST_OS == "macos":
+            bad.write_bytes(whole)
+            run("codesign", "-f", "-s", "-", "-i", "another.name", bad, cwd=folder)
+            if bad.read_bytes() == whole:
+                problems.append("the file was not signed again")
+            says(f"{profile}, signed again", host, [bad], ["eleven"])
+
+        # C's functions, and one that no library has.
+        edited(folder, [(PLUG, None, '@extern("C") func abs(_ n: Int32) -> Int32\n@extern("C") func vestra_has_none(_ n: Int32) -> Int32\n'
+                         'public func far(_ n: Int32) -> Int32 {\n    // Safety: both take a number.\n    with Extern { abs(n) + vestra_has_none(n) }\n}\n')])
+        build(f"{profile}, C", folder, "plug", bad, *flags)
+        says(f"{profile}, C", host, [bad], ["function vestra_has_none"])
+        edited(folder, [(PLUG, " + vestra_has_none(n)", ""), (PLUG, '@extern("C") func vestra_has_none(_ n: Int32) -> Int32\n', "")])
+        build(f"{profile}, C alone", folder, "plug", bad, *flags)
+        says(f"{profile}, C alone", host, [bad], ["twenty-one"])
+        # In the other profile.
+        other = folder / "other"
+        other.mkdir()
+        build(f"{profile}, the other profile", folder, "plug", other / f"plug.{dll}", *([] if flags else ["--release"]))
+        ran = run(host, other / f"plug.{dll}", cwd=folder)
+        if ran.returncode != 0 or ran.stdout.split(" ")[0] not in ["settings", "interface"]:
+            problems.append(f"{profile}, the other profile: status {ran.returncode}\n{ran.stdout}{ran.stderr}")
+
+        # A program that was built anew since.
+        newer = pathlib.Path(scratch, "loadable-newer-" + profile)
+        shutil.copytree(folder, newer)
+        edited(newer, [("state/state.vst", "KEPT.fetchAdd(n) + n", "n + KEPT.fetchAdd(n)")])
+        build(f"{profile}, the same interfaces", newer, "host", newer / "out/host", *flags)
+        says(f"{profile}, the same interfaces", newer / "out/host", [one], ["eleven"])
+        edited(newer, [("api/api.vst", "public let scale: low.Size", "public let scale: low.Size\n    public let more: Int")])
+        edited(newer, [("host/host.vst", "api.State(total: 1, scale: low.Size(n: 3))", "api.made()"),
+                       ("api/api.vst", None, "public func made() -> State { State(total: 1, scale: low.Size(n: 3), more: 0) }\n")])
+        build(f"{profile}, another interface", newer, "host", newer / "out/host", *flags)
+        says(f"{profile}, another interface", newer / "out/host", [one], ["interface api"])
+        build(f"{profile}, built for it", newer, "plug", newer / f"out/one.{dll}", *flags)
+        says(f"{profile}, built for it", newer / "out/host", [newer / f"out/one.{dll}"], ["twenty-one"])
+        says(f"{profile}, built for a later one", host, [newer / f"out/one.{dll}"], ["interface api"])
+        # A program that has the image's own package itself.
+        linked = pathlib.Path(scratch, "loadable-linked-" + profile)
+        shutil.copytree(folder, linked)
+        edited(linked, [(HOST_MANIFEST, "[[image]]", 'plug = { path = "../plug" }\n\n[[image]]'), ("host/inner.vst", "module host.inner\n", "module host.inner\nimport plug\npublic func use() -> Int { plug.add(1) }\n")])
+        build(f"{profile}, linked", linked, "host", linked / "out/host", *flags)
+        says(f"{profile}, linked", linked / "out/host", [one], ["own plug"])
+
+    for name, (edits, message) in LOADABLE_REFUSED.items():
+        folder = pathlib.Path(scratch, "loadable-refused-" + name)
+        shutil.copytree(here / "loadable", folder)
+        edited(folder, edits)
+        # An error of the host's is one of the image's too.
+        made = run(vestrac, "build", "--package", folder / ("host" if name == "used" else "plug"), "-o", folder / "refused", cwd=folder)
         if made.returncode != 1 or message not in made.stderr:
             problems.append(f"{name}: expected {message!r}, got status {made.returncode}\n{made.stderr}{made.stdout}")
     return problems
@@ -1898,6 +2109,7 @@ def main() -> int:
             for name, test in [
                     ("images", lambda: images(vestrac, here, scratch)), ("images-copies", lambda: copied_package(vestrac, scratch)),
                     *([("images-called", lambda: called_back(vestrac, scratch))] if HOST_OS == "macos" else []),
+                    ("images-loadable", lambda: loadable(vestrac, here, scratch)),
                     ("images-std", lambda: standard_library(vestrac, here, scratch)),
                     *[(f"images-{one.stem}", lambda one=one: image_case(vestrac, one, scratch)) for one in sorted((here / "image_cases").glob("*.txt"))],
                     ("images-audit", lambda: images_audit(vestrac, here, scratch)),

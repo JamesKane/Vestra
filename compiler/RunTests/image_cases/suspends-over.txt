@@ -1,0 +1,16 @@
+its budget is 100
+What a function of another image may need counts as its budget.
+=== lib/lib.vst
+module lib
+@stack(max: 4096) public func twice(_ n: Int) using Suspend -> Int {
+    Fiber.pause()
+    n * 2
+}
+@stack(max: 100) public func small(_ n: Int) using Suspend -> Int {
+    twice(n)
+}
+=== app/app.vst
+module app
+import lib
+@stack(max: 100) public func all() using Suspend -> Int { lib.twice(1) }
+func main() -> Int32 { 0 }

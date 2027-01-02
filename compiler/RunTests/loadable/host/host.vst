@@ -1,0 +1,112 @@
+// It opens the images that its arguments name, and says what comes of it.
+module host
+import api
+import low
+import state
+import std.io
+import std.process
+import image
+import host.inner
+
+func said(_ check: image.Check) -> StrConst {
+    match check {
+        case .program: "program"
+        case .file: "file"
+        case .format: "format"
+        case .digest: "digest"
+        case .compiler: "compiler"
+        case .settings: "settings"
+        case .interface: "interface"
+        case .copied: "copied"
+        case .own: "own"
+        case .function: "function"
+        case .missing: "missing"
+        case .type: "type"
+    }
+}
+
+func report(_ error: image.LoadError) {
+    _ = io.write(said(error.check).str().bytes())
+    _ = io.write(b" ".span())
+    io.print(error.name())
+}
+
+static WRONG: Atomic[Int] = Atomic(0)
+func expect(_ n: Int, _ holds: Bool) { if !holds { _ = WRONG.fetchAdd(n) } }
+
+func refused(_ n: Int, _ plug: image.Image) {
+    // Each of these differs from the function in one thing.
+    do { let f: fn(Int) -> Int = try plug.find("plug.nowhere"); expect(n, f(1) == 0) } catch let e { expect(n, said(e.check).count == 7) }
+    do { let f: fn(Int32) -> Int = try plug.find("plug.add"); expect(n, f(1) == 0) } catch let e { expect(n, said(e.check).count == 4) }
+    do { let f = try plug.find[@nopanic fn(Int) -> Int]("plug.add"); expect(n, f(1) == 0) } catch let e { expect(n, said(e.check).count == 4) }
+    do { let f: fn(Int) -> UInt = try plug.find("plug.add"); expect(n, f(1) == 0) } catch let e { expect(n, said(e.check).count == 4) }
+    do { let f: fn(inout Int) -> Int = try plug.find("plug.add"); var one = 1; expect(n, f(&one) == 0) } catch let e { expect(n, said(e.check).count == 4) }
+    // Another image's type of the same name.
+    do { let f: fn(inner.Hidden) -> Int = try plug.find("plug.seen"); expect(n, f(inner.Hidden(n: 1)) == 0) } catch let e { expect(n, said(e.check).count == 4) }
+}
+
+@noinit @repr(align(16)) static STACK: [4096]UInt64
+
+func kept() -> Int { state.KEPT.load() }
+func keptAt() -> UInt { addr(state.KEPT).address }
+
+func use(_ plug: image.Image) throws(image.LoadError) -> Int {
+    let add: fn(Int) -> Int = try plug.find("plug.add")
+    let update: fn(inout api.State, Span[Int]) -> Unit = try plug.find("plug.update")
+    var state = api.State(total: 1, scale: low.Size(n: 3))
+    update(&state, [4, 5].span())
+    expect(1, state.total == 1 + 2 * 3 + 9)
+    // Its calls of the program's images, and theirs of it.
+    let shared: fn(Int) -> Int = try plug.find("plug.shared")
+    let before = kept()
+    expect(10, shared(2) == before + 2)
+    let there: fn() -> UInt = try plug.find("plug.addresses")
+    expect(100, there() == addr(api.CALLS).address ^ addr(api.TITLE).address ^ keptAt())
+    let depth: fn(Int) -> Int = try plug.find("plug.depth")
+    _ = depth(1)
+    expect(1000, api.DEPTH.access({ cell =>
+        // Safety: this thread's own.
+        with RawMemory { cell.ptr().load() }
+    }) == depth(0))
+    let shape: fn() -> Int = try plug.find("plug.Kind.measured")
+    expect(10000, shape() == 250 + 70)
+    let tickets: fn(sink api.Ticket) -> api.Ticket = try plug.find("plug.tickets")
+    let calls = api.CALLS.load()
+    if true { let one = tickets(api.ticket(7)) }
+    expect(100000, api.CALLS.load() == calls + 7 + 3)
+    let table: fn() -> api.Table = try plug.find("plug.table")
+    expect(1000000, table().area(4) == 16 && table().label().count == 4)
+    let odd: fn(Int) throws(api.Wrong) -> Int = try plug.find("plug.even")
+    do { expect(10000000, (try odd(4)) == 2); _ = try odd(3); expect(10000000, false) } catch .odd(let n) { expect(10000000, n == 3) }
+    let wait: @stack(max: 8192) fn(Int) using Suspend -> Int = try plug.find("plug.wait")
+    // Safety: the stack is larger than the body needs, and no one else's.
+    with RawMemory {
+        var next: Fiber? = Fiber.start(addr(STACK[0]).cast[UInt8](), { expect(100000000, wait(5) == 7) })
+        var turns = 0
+        while let fiber = sink next.take() {
+            next = fiber.resume()
+            turns += 1
+        }
+        expect(1000000000, turns == 3)
+    }
+    refused(10000000000, plug)
+    add(1)
+}
+
+func main() -> Int32 {
+    // Safety: the images that this is given are the test's own.
+    with Extern {
+        with image.Load = image.Load.trusted() {
+            let given = process.CommandLine.arguments()
+            for i in 1..<given.count {
+                do {
+                    let plug = try image.Image.open(Str.from(utf8: given.bytes(i)) ?? "")
+                    let result = try use(plug)
+                    if WRONG.load() != 0 { return 2 }
+                    io.print(if result == 11 { "eleven" } else if result == 21 { "twenty-one" } else { "other" })
+                } catch let error { report(error) }
+            }
+        }
+    }
+    0
+}

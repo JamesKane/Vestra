@@ -583,7 +583,9 @@ extension TypeChecker {
         usedCapabilities = []
         let bodyTy = checkBlock(body, expected: fSym.returnType)
         checkAsm(row: fSym.capabilities)
-        for entry in fSym.capabilities where !usedCapabilities.contains(entry.cap) && !isProofOnly(entry.cap) {
+        for entry in fSym.capabilities where !usedCapabilities.contains(entry.cap) && !isProofOnly(entry.cap)
+            // What the package `image` asks for is a promise of its caller's (§13.4).
+            && symbols[fSym.declModuleID].fullName != "image" {
             diagnostics.warning(.unusedCapability, "`\(fSym.name)` never uses `\(types.format(entry.cap, symbols: symbols))` (§8.1)", at: fn.span)
         }
         // A `@naked` function's `asm` returns for it (§12.3).

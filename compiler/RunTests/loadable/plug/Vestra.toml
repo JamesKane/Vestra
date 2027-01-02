@@ -1,0 +1,16 @@
+[package]
+name = "plug"
+
+[modules]
+"plug" = ["plug.vst"]
+
+[dependencies]
+api = { path = "../api" }
+low = { path = "../low" }
+state = { path = "../state" }
+
+[[image]]
+name = "plug"
+kind = "loadable"
+host = { path = "../host", image = "host" }
+entries = ["plug"]

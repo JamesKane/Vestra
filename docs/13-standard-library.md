@@ -27,6 +27,8 @@ in [15-math-and-text.md](15-math-and-text.md).
 ## Wiring
 
 - The source is a package named `std` in `std/` at the root of this repository.
+  In `std/image/` is a second package, `image`, which opens images while a program runs (SPEC §13.4, [17](17-vectraos-libraries.md)).
+  It is no part of `std`, as it has a `static` and so one home.
 - `vestrac` gives a `toolchain = true` dependency named `std` its folder, and from
   there it is an ordinary package.
 - The folder is found at `$VESTRA_STD`, then beside the installed compiler

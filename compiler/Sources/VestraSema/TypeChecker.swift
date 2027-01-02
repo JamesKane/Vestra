@@ -504,6 +504,7 @@ public final class TypeChecker {
         checkSuspendingRequirementsHaveBudgets()
         checkSuspendingRecursion()
         checkElementArguments()
+        checkFoundTypes()
         checkPackedFields()
         checkWrittenBounds()
         checkInstantiationLimits()

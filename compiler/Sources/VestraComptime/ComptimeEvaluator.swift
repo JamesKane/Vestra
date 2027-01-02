@@ -1822,6 +1822,9 @@ public final class ComptimeEvaluator {
         case "name":
             return .string(program.types.format(typeID, symbols: program.symbols))
 
+        case "signature":
+            return .string(program.signature(of: typeID))
+
         case "size":
             guard let l = layout.layout(of: typeID) else {
                 throw EvalSignal.fail(tag: .comptimeAssert, message: "type `\(program.types.format(typeID, symbols: program.symbols))` has no compile-time size", span: span)

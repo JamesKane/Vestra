@@ -1,0 +1,24 @@
+module plug
+import root
+import geo
+
+const step: Int = 10
+struct Bar { let n: Int }
+extension Bar: root.Shape {
+    func area() -> Int { self.n }
+    func name() -> StrConst { "bar" }
+}
+
+public func add(_ n: Int) -> Int { n + step }
+public func shapes(_ shape: dyn root.Shape) -> Int { root.measure(shape) + root.measure(geo.square(5)) + root.measure(Bar(n: 2)) }
+public func seen() -> UInt { addr(root.SEEN).address }
+public func asked() -> Int {
+    root.MARKS.access({ cell =>
+        // Safety: this thread's own cell.
+        with RawMemory { geo.asked() * 1000 + root.number() * 100 + cell.ptr().load()[0].to[Int]() + 5 }
+    })
+}
+@stack(max: 8192) public func wait(_ n: Int) using Suspend -> Int {
+    Fiber.pause()
+    root.measure(Bar(n: n))
+}

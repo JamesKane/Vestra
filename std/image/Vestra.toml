@@ -1,0 +1,9 @@
+# What opens an image while a program runs (SPEC §13.4). It comes with `vestrac`,
+# and is a package of its own, as a program has it in one image.
+
+[package]
+name = "image"
+targets = ["aarch64-macos", "aarch64-linux", "x86_64-windows", "aarch64-freestanding"]
+
+[modules]
+"image" = ["image.vst", "open.vst", "elsewhere.vst"]

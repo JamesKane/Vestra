@@ -519,6 +519,7 @@ extension CodeGenerator {
 extension CodeGenerator {
     /// The address of a `static`: for a `@thread_local`, of this thread's one.
     func staticPointer(_ id: Int) -> LLVMValueRef {
+        if bindsByRecords, program.statics[id].isImported { return boundAddress(program.statics[id].symbolName) }
         guard program.statics[id].isThreadLocal else { return statics[id] }
         return intrinsic("llvm.threadlocal.address", [pointerType], [statics[id]])
     }

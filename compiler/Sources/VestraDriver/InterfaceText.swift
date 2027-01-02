@@ -534,9 +534,9 @@ struct InterfaceText {
                 if case .nominal(let named, _) = program.types[$0.cap] { return named == program.symbols.builtinCapabilities["Suspend"] }
                 return false
             }
-            if suspends {
+            if suspends && f.stackBudget == nil {
                 diagnostics.error(
-                    .unimplemented, "`\(f.name)` is in the interface of its package and suspends, and a call of it from another image is not built yet (§13.1)", at: f.span)
+                    .stackBudget, "`\(f.name)` is in the interface of its package and suspends, and so declares a budget, `@stack(max: N)` (§13.1)", at: f.span)
             }
             if holdsSome(f.returnType) {
                 diagnostics.error(

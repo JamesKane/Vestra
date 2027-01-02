@@ -1,0 +1,22 @@
+[package]
+name = "host"
+
+[modules]
+"host" = ["host.vst"]
+"host.inner" = ["inner.vst"]
+
+[dependencies]
+api = { path = "../api" }
+low = { path = "../low" }
+state = { path = "../state" }
+std = { toolchain = true }
+image = { toolchain = true }
+
+[[image]]
+name = "host"
+kind = "program"
+main = "host.main"
+panic = "abort"
+exports = ["api"]
+copies = ["low"]
+uses = ["state"]

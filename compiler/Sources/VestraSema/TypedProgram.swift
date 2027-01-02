@@ -87,6 +87,10 @@ public final class TypedProgram {
     /// number under which the tables of that field's copy are (§10).
     public var reflectiveCopies: [ReflectiveDefaultKey: [Int: FileID]] = [:]
     public var build = BuildInputs()
+    /// The modules of a `loadable` image's own packages, and what tells its types
+    /// from those of any other image (§13.4).
+    public var ownModules: Set<String> = []
+    public var ownMark = ""
     /// Spans of declarations removed by `@when` for this target.
     public var prunedDecls: [FileID: [SourceSpan]] = [:]
     /// The arms of a `comptime if` or `comptime match` that `cfg` does not take.

@@ -1,0 +1,206 @@
+// Opening a file under a system that the compiler knows the C library of.
+@when(cfg.os == .macos || cfg.os == .linux)
+module image
+
+@extern("C") @symbol("open") func cOpen(_ path: Ptr[UInt8], _ flags: Int32, ...) -> Int32
+@extern("C") @symbol("close") func cClose(_ fd: Int32) -> Int32
+@extern("C") @symbol("read") func cRead(_ fd: Int32, _ into: MutPtr[UInt8], _ count: UInt) -> Int
+@extern("C") @symbol("write") func cWrite(_ fd: Int32, _ from: Ptr[UInt8], _ count: UInt) -> Int
+@extern("C") @symbol("lseek") func cSeek(_ fd: Int32, _ to: Int64, _ whence: Int32) -> Int64
+@extern("C") @symbol("malloc") func cMalloc(_ size: UInt) -> MutPtr[UInt8]?
+@extern("C") @symbol("free") func cFree(_ old: MutPtr[UInt8])
+@extern("C") @symbol("dlopen") func cLoad(_ path: Ptr[UInt8], _ mode: Int32) -> MutPtr[UInt8]?
+@extern("C") @symbol("dlclose") func cUnload(_ handle: MutPtr[UInt8]) -> Int32
+@extern("C") @symbol("dlsym") func cFind(_ handle: MutPtr[UInt8]?, _ name: Ptr[UInt8]) -> Ptr[UInt8]?
+@extern("C") @symbol("dladdr") func cImageOf(_ at: Ptr[UInt8], _ found: MutPtr[UInt]) -> Int32
+@when(cfg.os == .macos)
+@extern("C") @symbol("mkstemp") func cMake(_ path: MutPtr[UInt8]) -> Int32
+@when(cfg.os == .macos)
+@extern("C") @symbol("unlink") func cRemove(_ path: Ptr[UInt8]) -> Int32
+@when(cfg.os == .macos)
+@extern("C") @symbol("getenv") func cVariable(_ name: Ptr[UInt8]) -> Ptr[UInt8]?
+@when(cfg.os == .linux)
+@extern("C") @symbol("memfd_create") func cMake(_ name: Ptr[UInt8], _ flags: UInt32) -> Int32
+
+const pathRoom: Int = 1100
+
+/// Bytes of the C library's, which end with this.
+unique struct Bytes {
+    let base: MutPtr[UInt8]
+    let count: Int
+    @bounded(by: self)
+    func view() -> Span[UInt8] {
+        // Safety: `count` bytes are there, all written before this value was made.
+        with RawMemory { Span.raw(Ptr[UInt8].fromAddress(self.base.address), count: self.count) }
+    }
+    deinit {
+        // Safety: this value owns them.
+        with Extern { cFree(self.base) }
+    }
+}
+
+/// An open file, which ends with this.
+unique struct File {
+    let fd: Int32
+    deinit {
+        // Safety: this value owns the descriptor.
+        with Extern { _ = cClose(self.fd) }
+    }
+}
+
+func given(_ pointer: MutPtr[UInt8]?) throws(LoadError) -> MutPtr[UInt8] {
+    if let here = pointer { return here }
+    throw failure(.file)
+}
+
+func readAll(_ path: Ptr[UInt8]) throws(LoadError) -> Bytes {
+    // Safety: the path ends in a zero byte, and the calls are given what is theirs.
+    with Extern, RawMemory {
+        let fd = cOpen(path, 0)
+        if fd < 0 { throw failure(.file) }
+        let file = File(fd: fd)
+        let size = cSeek(file.fd, 0, 2)
+        if size <= 0 || cSeek(file.fd, 0, 0) != 0 { throw failure(.file) }
+        let base = try given(cMalloc(size.toWrapping[UInt]()))
+        var done = 0
+        while done < size.to[Int]() {
+            let got = cRead(file.fd, base.offset(by: done), (size.to[Int]() - done).toWrapping[UInt]())
+            if got <= 0 {
+                cFree(base)
+                throw failure(.file)
+            }
+            done += got
+        }
+        return Bytes(base: base, count: done)
+    }
+}
+
+func writeAll(_ fd: Int32, _ bytes: Span[UInt8]) -> Bool {
+    var done = 0
+    while done < bytes.count {
+        // Safety: from `done` on, `bytes` has `count - done` bytes.
+        let wrote = with Extern, RawMemory { cWrite(fd, bytes.pointer.offset(by: done), (bytes.count - done).toWrapping[UInt]()) }
+        if wrote <= 0 { return false }
+        done += wrote
+    }
+    true
+}
+
+/// Puts `text` and a zero byte into `path` from `start` on, and gives its end.
+func put(_ path: inout [pathRoom]UInt8, _ start: Int, _ text: Span[UInt8]) throws(LoadError) -> Int {
+    if text.count >= pathRoom - start { throw failure(.file) }
+    for i in 0..<text.count {
+        if text[i] == 0 { throw failure(.file) }
+        path[start + i] = text[i]
+    }
+    path[start + text.count] = 0
+    start + text.count
+}
+
+@when(cfg.os == .macos) const bindsNow: Int32 = 0x2 | 0x4
+@when(cfg.os == .linux) const bindsNow: Int32 = 0x2
+
+/// Loads a copy of these bytes, which has no name when this returns.
+@when(cfg.os == .macos)
+func load(_ bytes: Span[UInt8]) throws(LoadError) -> MutPtr[UInt8] {
+    var path: [pathRoom]UInt8 = [0; pathRoom]
+    // Safety: the variable's text ends in a zero byte, and is copied at once.
+    let start = with Extern, RawMemory {
+        var length = 0
+        if let folder = cVariable(b"TMPDIR\0".span().pointer) {
+            while folder.offset(by: length).load() != 0 && length < 1000 { length += 1 }
+            try put(&path, 0, Span.raw(folder, count: length))
+        } else { try put(&path, 0, b"/tmp".span()) }
+    }
+    _ = try put(&path, start, b"/vestra-image-XXXXXX".span())
+    // Safety: the template ends in a zero byte, and the file is this call's own.
+    with Extern, RawMemory {
+        let fd = cMake(path.mutSpan().pointer)
+        if fd < 0 { throw failure(.file) }
+        let file = File(fd: fd)
+        let loaded = if writeAll(file.fd, bytes) { cLoad(path.span().pointer, bindsNow) } else { nil }
+        _ = cRemove(path.span().pointer)
+        return try given(loaded)
+    }
+}
+
+/// How many were loaded.
+@when(cfg.os == .linux)
+static LOADED: Atomic[UInt] = Atomic(0)
+
+/// As above. The copy is in memory alone. The C library takes two files of one
+/// path for one, and a descriptor's number comes again, so each path is written
+/// in its own way, which leads to the same place.
+@when(cfg.os == .linux)
+func load(_ bytes: Span[UInt8]) throws(LoadError) -> MutPtr[UInt8] {
+    // Safety: each name ends in a zero byte, and the file is this call's own.
+    with Extern, RawMemory {
+        let fd = cMake(b"vestra-image\0".span().pointer, 1)
+        if fd < 0 { throw failure(.file) }
+        let file = File(fd: fd)
+        if !writeAll(file.fd, bytes) { throw failure(.file) }
+        var path: [pathRoom]UInt8 = [0; pathRoom]
+        var end = try put(&path, 0, b"/proc/self/fd".span())
+        let turn = LOADED.fetchAdd(1)
+        for i in 0..<32 {
+            end = try put(&path, end, if (turn >> i.to[UInt]()) & 1 == 1 { b"/.".span() } else { b"/".span() })
+        }
+        end = try put(&path, end, b"/".span())
+        var size = 1
+        while fd.to[Int]() / size >= 10 { size *= 10 }
+        while size > 0 {
+            path[end] = (fd.to[Int]() / size % 10).to[UInt8]() + b'0'
+            end += 1
+            size /= 10
+        }
+        return try given(cLoad(path.span().pointer, bindsNow))
+    }
+}
+
+extension Image {
+    /// Opens a copy of the file, so that a later build may replace it. Opening it
+    /// again gives another image.
+    public static func open(_ path: Str) using Load throws(LoadError) -> Image {
+        let program = try started()
+        var ended: [pathRoom]UInt8 = [0; pathRoom]
+        _ = try put(&ended, 0, path.bytes())
+        let bytes = try readAll(ended.span().pointer)
+        try compare(try recordOf(bytes.view()), program)
+        let handle = try load(bytes.view())
+        // Safety: the file is one that was just checked, and it shows one name.
+        // Its data is writable, and it is unmapped only if nothing was given of it.
+        with Extern, RawMemory {
+            do {
+                if let note = cFind(handle, b"_Vloadable\0".span().pointer) { return try bind(note.address + 24, program) }
+                throw failure(.format)
+            } catch let error {
+                _ = cUnload(handle)
+                throw error
+            }
+        }
+    }
+}
+
+@when(cfg.os == .macos) const anywhere: UInt = 0xffff_ffff_ffff_fffe
+@when(cfg.os == .linux) const anywhere: UInt = 0
+
+/// Whether a C library that is loaded has the name, which ends in a zero byte
+/// in the record. One that an image of Vestra has is not C's.
+func isLoaded(_ name: Span[UInt8], _ program: UInt) -> Bool {
+    // Safety: the system is asked for a name and for the image of an address.
+    with Extern, RawMemory {
+        let scope: [1]UInt = [anywhere]
+        let given = cFind(Ptr[MutPtr[UInt8]?].fromAddress(scope.span().baseAddress).load(), name.pointer)
+        if given == nil { return false }
+        let found = given!
+        var home: [4]UInt = [0; 4]
+        if cImageOf(found, home.mutSpan().pointer) == 0 { return true }
+        var image = program
+        while image != 0 {
+            var other: [4]UInt = [0; 4]
+            if cImageOf(Ptr[UInt8].fromAddress(image), other.mutSpan().pointer) != 0 && other[1] == home[1] { return false }
+            image = next(image)
+        }
+        true
+    }
+}

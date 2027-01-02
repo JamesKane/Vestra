@@ -1,0 +1,4 @@
+// A package that each image has a copy of.
+module low
+public struct Size { public let n: Int }
+public func twice(_ size: Size) -> Int { size.n * 2 }

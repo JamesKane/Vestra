@@ -1,0 +1,543 @@
+// Images that a program opens while it runs (SPEC §13.4). Each record here is
+// written by the compiler, and its places are those of `ImageRecord` and
+// `defineLoadableRecord` in the compiler's sources.
+module image
+
+forbid Mmio, Asm
+
+/// Where the program's record is. The start function writes it, once it has
+/// compared the images of the program. It is 0 until then.
+static PROGRAM: Atomic[UInt] = Atomic(0)
+
+/// The authority to load code.
+public capability struct Load {
+    private let token: Unit
+}
+
+extension Load {
+    /// What is loaded is trusted with the whole process.
+    public static func trusted() using Extern -> Load { Load(token: ()) }
+}
+
+/// Which check an image failed.
+public enum Check {
+    /// The program has not started, or was not built to open images.
+    case program
+    /// The file could not be read or copied, or the system did not load it.
+    case file
+    /// It is no image of this kind, or is cut short.
+    case format
+    /// Its digest is not that of the file.
+    case digest
+    /// It was built by another compiler.
+    case compiler
+    /// It was built for another target, or with another `nofp` or `stack-factor`.
+    case settings
+    /// It was built against another interface of the named package.
+    case interface
+    /// It has another build of the named package, which images copy.
+    case copied
+    /// The named package is its own, and is in the program too.
+    case own
+    /// No C library of the program has the named function.
+    case function
+    /// It has no entry point of the name.
+    case missing
+    /// The entry point is of another type.
+    case type
+}
+
+const room: Int = 120
+
+/// Which check failed, and the name that it is about, if there is one. A longer
+/// name is cut.
+public struct LoadError {
+    public let check: Check
+    private let length: Int
+    private let text: [room]UInt8
+
+    public func name() -> Str {
+        // What was copied is a text, cut between two characters.
+        Str.from(utf8: self.text.span().slice(from: 0, to: self.length)!) ?? ""
+    }
+}
+
+func failure(_ check: Check) -> LoadError { LoadError(check: check, length: 0, text: [0; room]) }
+
+func failed(_ check: Check, about name: Span[UInt8]) -> LoadError {
+    var text: [room]UInt8 = [0; room]
+    var length = if name.count < room { name.count } else { room }
+    while length > 0 && length < name.count && name[length] & 0xC0 == 0x80 { length -= 1 }
+    for i in 0..<length { text[i] = name[i] }
+    LoadError(check: check, length: length, text: text)
+}
+
+// MARK: - The records of the program's images
+
+func at(_ place: UInt) -> UInt {
+    // Safety: each is a place in a record of an image that `vestra_start` has
+    // compared with the program's, and a multiple of 8.
+    with RawMemory { Ptr[UInt].fromAddress(place).load() }
+}
+
+func next(_ image: UInt) -> UInt { at(at(image + 104) + 8) }
+
+/// Whether the 32 bytes of a record in memory are those at `from` in `bytes`.
+func same(_ place: UInt, _ bytes: Span[UInt8], _ from: Int) -> Bool {
+    for i in 0..<4 {
+        if at(place + i.to[UInt]() * 8) != number(bytes, from + i * 8) { return false }
+    }
+    true
+}
+
+/// The entry of that hash in a list of entries of 72 bytes, or 0.
+func entry(_ list: UInt, _ bytes: Span[UInt8], _ from: Int) -> UInt {
+    var place = at(list)
+    for _ in 0..<at(list + 8) {
+        if same(place, bytes, from) { return place }
+        place += 72
+    }
+    0
+}
+
+/// Where the item of that hash is in the program, or 0. Each list is in order.
+func item(_ program: UInt, _ bytes: Span[UInt8], _ from: Int) -> UInt {
+    var image = program
+    while image != 0 {
+        var low: UInt = 0
+        var high = at(image + 224)
+        while low < high {
+            let middle = low + (high - low) / 2
+            let place = at(image + 216) + middle * 40
+            var order = 0
+            for i in 0..<4 {
+                if order == 0 {
+                    let a = at(place + i.to[UInt]() * 8)
+                    let b = number(bytes, from + i * 8)
+                    if a < b { order = -1 } else if a > b { order = 1 }
+                }
+            }
+            if order == 0 { return at(place + 32) }
+            if order < 0 { low = middle + 1 } else { high = middle }
+        }
+        image = next(image)
+    }
+    0
+}
+
+// MARK: - The record of an image that is opened
+
+/// The word at `from`, which the caller knows to be there.
+func number(_ bytes: Span[UInt8], _ from: Int) -> UInt {
+    var value: UInt = 0
+    for i in 0..<8 { value = value | (bytes[from + i].to[UInt]() << (i * 8).to[UInt]()) }
+    value
+}
+
+/// The number of `size` bytes at `from`, if the file goes that far.
+func get(_ bytes: Span[UInt8], _ from: Int, _ size: Int) throws(LoadError) -> Int {
+    if from < 0 || from > bytes.count - size { throw failure(.format) }
+    var value: UInt = 0
+    for i in 0..<size { value = value | (bytes[from + i].to[UInt]() << (i * 8).to[UInt]()) }
+    // No count and no place is this large, and sums of them stay in range.
+    if value > 0xffff_ffff_ffff { throw failure(.format) }
+    value.to[Int]()
+}
+
+/// A list of the record: where it is, how many it has, and the size of each.
+struct List { let start: Int; let count: Int; let stride: Int }
+
+const packages: Int = 128
+const interfaces: Int = 144
+const copies: Int = 160
+const entries: Int = 176
+const functions: Int = 192
+const items: Int = 208
+const slots: Int = 224
+
+/// A list whose entries and their names are all inside the record.
+func list(_ record: Span[UInt8], _ place: Int) throws(LoadError) -> List {
+    let stride = if place == packages || place == items { 48 } else if place == functions { 16 } else if place == entries { 56 } else { 80 }
+    let start = try get(record, place, 8)
+    let count = try get(record, place + 8, 8)
+    if start > record.count || count > (record.count - start) / stride { throw failure(.format) }
+    for i in 0..<count {
+        let name = try get(record, start + i * stride, 8)
+        let length = try get(record, start + i * stride + 8, 8)
+        if name > record.count || length > record.count - name { throw failure(.format) }
+    }
+    List(start: start, count: count, stride: stride)
+}
+
+@bounded(by: record)
+func name(_ record: Span[UInt8], _ entry: Int) -> Span[UInt8] {
+    let start = number(record, entry).to[Int]()
+    record.slice(from: start, to: start + number(record, entry + 8).to[Int]())!
+}
+
+/// All but the digest.
+func compare(_ record: Span[UInt8], _ program: UInt) throws(LoadError) {
+    if record.count < 232 { throw failure(.format) }
+    // The mark is that of every record.
+    if number(record, 0) != at(program) { throw failure(.format) }
+    if !same(program + 8, record, 8) { throw failure(.compiler) }
+    if number(record, 80) != 3 { throw failure(.format) }
+    if !same(program + 40, record, 40) || number(record, 72) != at(program + 72) { throw failure(.settings) }
+    let read = try list(record, interfaces)
+    for i in 0..<read.count {
+        let one = read.start + i * read.stride
+        var image = program
+        var fits = false
+        while image != 0 {
+            let found = entry(image + 128, record, one + 16)
+            if found != 0 && same(found + 32, record, one + 48) { fits = true }
+            image = next(image)
+        }
+        if !fits { throw failed(.interface, about: name(record, one)) }
+    }
+    let copied = try list(record, copies)
+    for i in 0..<copied.count {
+        let one = copied.start + i * copied.stride
+        var image = program
+        var fits = false
+        while image != 0 {
+            let found = entry(image + 160, record, one + 16)
+            if found != 0 && same(found + 32, record, one + 48) { fits = true }
+            image = next(image)
+        }
+        if !fits { throw failed(.copied, about: name(record, one)) }
+    }
+    let own = try list(record, packages)
+    for i in 0..<own.count {
+        let one = own.start + i * own.stride
+        var image = program
+        while image != 0 {
+            if entry(image + 128, record, one + 16) != 0 || entry(image + 160, record, one + 16) != 0 {
+                throw failed(.own, about: name(record, one))
+            }
+            image = next(image)
+        }
+    }
+    let taken = try list(record, items)
+    for i in 0..<taken.count {
+        let one = taken.start + i * taken.stride
+        // Equal interfaces have the same items, so this is no honest image.
+        if item(program, record, one + 16) == 0 { throw failed(.interface, about: name(record, one)) }
+    }
+    _ = try list(record, entries)
+    let asked = try list(record, functions)
+    for i in 0..<asked.count {
+        let one = name(record, asked.start + i * asked.stride)
+        if !isLoaded(one, program) { throw failed(.function, about: one) }
+    }
+}
+
+func started() throws(LoadError) -> UInt {
+    let program = PROGRAM.load(order: .acquire)
+    if program == 0 { throw failure(.program) }
+    program
+}
+
+// MARK: - The file
+
+const header: Int = 24
+const digest: Int = 96
+
+/// Where the note is in a file of ELF, or in an image of one in memory. The two
+/// differ in whether the program headers' offsets or their addresses count.
+func note(_ bytes: Span[UInt8], isFile: Bool) throws(LoadError) -> Int {
+    let table = try get(bytes, 32, 8)
+    let count = try get(bytes, 56, 2)
+    for i in 0..<count {
+        let one = table + i * 56
+        let kind = try get(bytes, one, 4)
+        if kind != 4 { continue }
+        let start = try get(bytes, one + (if isFile { 8 } else { 16 }), 8)
+        let size = try get(bytes, one + 32, 8)
+        let align = try get(bytes, one + 48, 8)
+        if start > bytes.count || size > bytes.count - start { throw failure(.format) }
+        let step = if align == 8 { 8 } else { 4 }
+        var place = start
+        while place + header <= start + size {
+            let length = try get(bytes, place, 4)
+            let held = try get(bytes, place + 4, 4)
+            if length == 8 && number(bytes, place + 12) == 0x0000_4152_5453_4556 { return place }
+            place = (place + 12 + length + step - 1) / step * step
+            place = (place + held + step - 1) / step * step
+        }
+    }
+    throw failure(.format)
+}
+
+func known(_ place: Int?) throws(LoadError) -> Int {
+    if let here = place { return here }
+    throw failure(.format)
+}
+
+/// Where the section is in a file of macOS, and the part that the digest is of.
+func section(_ bytes: Span[UInt8]) throws(LoadError) -> (Int, Int, Int) {
+    let count = try get(bytes, 16, 4)
+    let size = try get(bytes, 20, 4)
+    var found: Int? = nil
+    var end = bytes.count
+    var place = 32
+    for _ in 0..<count {
+        let kind = try get(bytes, place, 4)
+        let length = try get(bytes, place + 4, 4)
+        if length < 8 { throw failure(.format) }
+        if kind == 0x1d {
+            let signature = try get(bytes, place + 8, 4)
+            end = signature
+        }
+        if kind == 0x19 {
+            let sections = try get(bytes, place + 64, 4)
+            for i in 0..<sections {
+                let one = place + 72 + i * 80
+                let offset = try get(bytes, one + 48, 4)
+                // `__vestra`, and a zero byte after it.
+                if number(bytes, one) == 0x6172_7473_6576_5f5f && bytes[one + 8] == 0 { found = offset }
+            }
+        }
+        place += length
+    }
+    (try known(found), 32 + size, end)
+}
+
+/// The checks of §13.4 on the bytes of a file, without the record of the program.
+@bounded(by: file)
+func recordOf(_ file: Span[UInt8]) throws(LoadError) -> Span[UInt8] {
+    var place = 0
+    var start = 0
+    var end = file.count
+    let kind = try get(file, 0, 4)
+    if kind == 0x464c_457f {
+        place = try note(file, isFile: true)
+    } else if kind == 0xfeed_facf {
+        let (found, first, last) = try section(file)
+        place = found
+        start = first
+        end = last
+    } else {
+        throw failure(.format)
+    }
+    let size = try get(file, place + 4, 4)
+    if size < 232 || end > file.count || start > place || place + header + size > end { throw failure(.format) }
+    let record = file.slice(from: place + header, to: place + header + size)!
+    var hash = Digest.start()
+    hash.add(file, from: start, to: end, zero: place + header + digest)
+    if !hash.matches((record.slice(from: digest, to: digest + 32)!)) { throw failure(.digest) }
+    record
+}
+
+// MARK: - Images
+
+/// An image that is open, and stays so as long as the program runs.
+public struct Image {
+    /// Where its record is.
+    private let record: UInt
+}
+
+extension Image {
+    /// Whether the bytes of a file are an image that this program can open. A
+    /// loader asks it before it maps anything.
+    public static func check(_ file: Span[UInt8]) throws(LoadError) {
+        let program = try started()
+        try compare(try recordOf(file), program)
+    }
+
+    /// Binds an image that is in memory from `base` on. Whoever discharges
+    /// `Extern` for it promises that a file that `check` accepted has been mapped
+    /// and relocated there, with its C functions bound and its data still
+    /// writable; that every processor can run it, that every thread sees it
+    /// complete before it gets an `fn` from it; and that it is never unmapped.
+    public static func adopt(at base: Ptr[UInt8]) using Load, Extern throws(LoadError) -> Image {
+        let program = try started()
+        // Safety: the caller promises that an image is there, whose first page
+        // has its headers.
+        let place = with RawMemory { try recordIn(base) }
+        try bind(place, program)
+    }
+
+    /// The function of that name: its module, its type if it is a `static`
+    /// method, and its own name. `F` has to be its type exactly, as `addr` gives it.
+    public func find[F: Escapable](_ name: Str) throws(LoadError) -> F {
+        let wanted = comptime { Type.of(F).signature }
+        let place = try entryPoint(self, name, wanted)
+        let words: [1]UInt = [place]
+        // Safety: the function at this address has the type `F`, as the compiler
+        // has described both in the same words, and it is never unmapped.
+        with RawMemory { MutPtr[F].fromAddress(words.span().baseAddress).take() }
+    }
+}
+
+extension Image {
+    @bounded(by: self)
+    func view() -> Span[UInt8] {
+        // Safety: a record is there as long as the program runs, and its note
+        // says how long it is.
+        with RawMemory { Span.raw(Ptr[UInt8].fromAddress(self.record), count: at32(self.record - 20)) }
+    }
+}
+
+/// Where the record is of an image in memory, which starts at `base`.
+func recordIn(_ base: Ptr[UInt8]) using RawMemory throws(LoadError) -> UInt {
+    // Safety: the headers of an image are in its first page, and the note is
+    // where they say, in an image that `check` accepted.
+    let word = base.cast[UInt32]().load()
+    if word == 0xfeed_facf {
+        let commands = base.offset(by: 20).cast[UInt32]().load().to[Int]()
+        let head = Span.raw(base, count: 32 + commands)
+        return base.address + (try address(head)).to[UInt]() + 24
+    }
+    if word != 0x464c_457f { throw failure(.format) }
+    let table = base.offset(by: 32).cast[UInt]().load().to[Int]()
+    let count = base.offset(by: 56).cast[UInt16]().load().to[Int]()
+    var end = 0
+    for i in 0..<count {
+        let one = base.offset(by: table + i * 56)
+        if one.cast[UInt32]().load() == 4 {
+            let last = (one.offset(by: 16).cast[UInt]().load() + one.offset(by: 40).cast[UInt]().load()).to[Int]()
+            if last > end { end = last }
+        }
+    }
+    base.address + (try note(Span.raw(base, count: end), isFile: false)).to[UInt]() + 24
+}
+
+/// How far the section is from the start of an image of macOS in memory.
+func address(_ head: Span[UInt8]) throws(LoadError) -> Int {
+    let count = try get(head, 16, 4)
+    var first: Int? = nil
+    var found: Int? = nil
+    var place = 32
+    for _ in 0..<count {
+        let kind = try get(head, place, 4)
+        let length = try get(head, place + 4, 4)
+        if kind == 0x19 {
+            let segment = try get(head, place + 24, 8)
+            let sections = try get(head, place + 64, 4)
+            if first == nil { first = segment }
+            for i in 0..<sections {
+                let one = place + 72 + i * 80
+                let at = try get(head, one + 32, 8)
+                if number(head, one) == 0x6172_7473_6576_5f5f && head[one + 8] == 0 { found = at }
+            }
+        }
+        place += length
+    }
+    let start = try known(first)
+    (try known(found)) - start
+}
+
+func at32(_ place: UInt) using RawMemory -> Int {
+    // Safety: the caller has a note there.
+    Ptr[UInt32].fromAddress(place).load().to[Int]()
+}
+
+/// Makes the checks again on a record in memory, and fills in what the image
+/// takes from others.
+func bind(_ place: UInt, _ program: UInt) throws(LoadError) -> Image {
+    let opened = Image(record: place)
+    let record = opened.view()
+    try compare(record, program)
+    let taken = try list(record, items)
+    // A table is as far from the note as the word says.
+    let table = place - 24 &+ number(record, slots)
+    for i in 0..<taken.count {
+        let found = item(program, record, taken.start + i * taken.stride + 16)
+        // Safety: the table has a word for each item, which the caller left writable.
+        with RawMemory { MutPtr[UInt].fromAddress(table + i.to[UInt]() * 8).store(found) }
+    }
+    opened
+}
+
+/// Where the function of this name and type is.
+func entryPoint(_ opened: Image, _ called: Str, _ wanted: StrConst) throws(LoadError) -> UInt {
+    let record = opened.view()
+    let all = try list(record, entries)
+    let wantedName = called.bytes()
+    for i in 0..<all.count {
+        let one = all.start + i * all.stride
+        if !equal(name(record, one), wantedName) { continue }
+        let digits = wanted.str().bytes()
+        for k in 0..<32 {
+            if record[one + 16 + k] != value(digits[k * 2]) * 16 + value(digits[k * 2 + 1]) { throw failed(.type, about: wantedName) }
+        }
+        return opened.record - 24 &+ number(record, one + 48)
+    }
+    throw failed(.missing, about: wantedName)
+}
+
+func value(_ digit: UInt8) -> UInt8 { if digit >= b'a' { digit - b'a' + 10 } else { digit - b'0' } }
+
+func equal(_ a: Span[UInt8], _ b: Span[UInt8]) -> Bool {
+    if a.count != b.count { return false }
+    for i in 0..<a.count { if a[i] != b[i] { return false } }
+    true
+}
+
+// MARK: - SHA-256 (FIPS 180-4)
+
+const rounds: [64]UInt32 = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]
+
+func rotated(_ x: UInt32, _ n: UInt32) -> UInt32 { (x >> n) | (x << (32 - n)) }
+
+struct Digest {
+    var state: [8]UInt32
+    var block: [64]UInt8
+    var total: Int
+
+    static func start() -> Digest {
+        Digest(state: [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19],
+             block: [0; 64], total: 0)
+    }
+
+    inout func put(_ byte: UInt8) {
+        self.block[self.total % 64] = byte
+        self.total += 1
+        if self.total % 64 == 0 { self.mix() }
+    }
+
+    /// The bytes of a part, with zeros for the 32 from `zero` on.
+    inout func add(_ bytes: Span[UInt8], from: Int, to: Int, zero: Int) {
+        for i in from..<to { self.put(if i >= zero && i < zero + 32 { 0 } else { bytes[i] }) }
+    }
+
+    inout func mix() {
+        var w: [64]UInt32 = [0; 64]
+        for i in 0..<16 {
+            for k in 0..<4 { w[i] = (w[i] << 8) | self.block[i * 4 + k].to[UInt32]() }
+        }
+        for i in 16..<64 {
+            let a = w[i - 15]
+            let b = w[i - 2]
+            w[i] = w[i - 16] &+ (rotated(a, 7) ^ rotated(a, 18) ^ (a >> 3)) &+ w[i - 7] &+ (rotated(b, 17) ^ rotated(b, 19) ^ (b >> 10))
+        }
+        var s = self.state
+        for i in 0..<64 {
+            let one = s[7] &+ (rotated(s[4], 6) ^ rotated(s[4], 11) ^ rotated(s[4], 25)) &+ ((s[4] & s[5]) ^ (~s[4] & s[6])) &+ rounds[i] &+ w[i]
+            let two = (rotated(s[0], 2) ^ rotated(s[0], 13) ^ rotated(s[0], 22)) &+ ((s[0] & s[1]) ^ (s[0] & s[2]) ^ (s[1] & s[2]))
+            s = [one &+ two, s[0], s[1], s[2], s[3] &+ one, s[4], s[5], s[6]]
+        }
+        for i in 0..<8 { self.state[i] = self.state[i] &+ s[i] }
+    }
+
+    inout func matches(_ digest: Span[UInt8]) -> Bool {
+        let bits = self.total.to[UInt]() * 8
+        self.put(0x80)
+        while self.total % 64 != 56 { self.put(0) }
+        for i in 0..<8 { self.put((bits >> (56 - i * 8).to[UInt]()).toWrapping[UInt8]()) }
+        for i in 0..<32 {
+            if (self.state[i / 4] >> (24 - i % 4 * 8).to[UInt32]()).toWrapping[UInt8]() != digest[i] { return false }
+        }
+        true
+    }
+}

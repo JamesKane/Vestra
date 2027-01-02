@@ -1,0 +1,19 @@
+# A program that opens an image with the loader of this system (§13.4).
+[package]
+name = "viewer"
+targets = ["toy-aarch64", "toy-x86_64"]
+
+[modules]
+"viewer" = ["viewer.vst"]
+
+[dependencies]
+platform = { path = "../platform" }
+root = { path = "../root" }
+geo = { path = "../geo" }
+image = { toolchain = true }
+
+[[image]]
+name = "viewer"
+kind = "program"
+main = "viewer.main"
+uses = ["geo"]

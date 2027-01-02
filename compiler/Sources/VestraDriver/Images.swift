@@ -36,6 +36,8 @@ final class Images {
         /// The libraries it names, and the folder of one that was built before.
         var libraries: [(name: String, folder: String?)] = []
         var stackFactor: UInt64 = 1
+        /// Every interface and copy of the images that are loaded with it.
+        var reaches: [String: PackageInterface] = [:]
         /// What it says of itself to the start function.
         var record = ImageRecord()
     }
@@ -51,6 +53,8 @@ final class Images {
     /// In the order they have to be linked.
     private(set) var order: [Part] = []
     private var outer: Images?
+    /// The copied packages that a host's images bring, by image that they open.
+    private var lent: [String: PackageInterface] = [:]
 
     init(graph: PackageGraph, target: String, profile: String, asts: [(path: String, ast: SourceFileAST)], sources: SourceManager, diagnostics: DiagnosticEngine) {
         self.graph = graph
@@ -61,7 +65,7 @@ final class Images {
         for one in asts { parsed[one.path] = one.ast }
     }
 
-    private func error(_ message: String, at span: SourceSpan?) { diagnostics.error(.typeMismatch, message, at: span) }
+    func error(_ message: String, at span: SourceSpan?) { diagnostics.error(.typeMismatch, message, at: span) }
 
     private var targetDescription: String {
         let config = graph.targets[target]!
@@ -75,6 +79,8 @@ final class Images {
     /// one image.
     static func shares(_ image: Image, in graph: PackageGraph, target: String) -> Bool {
         if image.kind == "c-library" { return false }
+        // One that opens images has a record for them to be compared with (§13.4).
+        if image.kind == "loadable" || image.kind == "program" && image.main != nil && (!image.exports.isEmpty || graph.hasImagePackage) { return true }
         return image.kind == "library" || !image.uses.isEmpty || graph.isLoaded(image, target) || graph.isSystem(image, target)
             || image.kind == "program" && graph.packages.values.contains { $0.interfaceFolder != nil }
     }
@@ -118,6 +124,11 @@ final class Images {
             }
             guard let found = part(library, of: home) else { return nil }
             used.append((found, false))
+        }
+        let isLoadable = image.kind == "loadable"
+        if isLoadable {
+            guard let host = hostPart(of: image) else { return nil }
+            used.append((host, false))
         }
         if graph.isLoaded(image, target) {
             guard let system = systemPart() else { return nil }
@@ -181,14 +192,22 @@ final class Images {
         var copies = Set(image.copies)
         for (other, _) in used {
             guard join(other.homes) else { return nil }
-            for one in other.read.values.sorted(by: { $0.package < $1.package }) + other.offered.values.sorted(by: { $0.package < $1.package }) where !one.isCopy {
+            for one in other.read.values.sorted(by: { $0.package < $1.package }) + other.offered.values.sorted(by: { $0.package < $1.package })
+                + (isLoadable ? other.reaches.values.sorted { $0.package < $1.package } : []) where !one.isCopy {
                 guard provide(one) else { return nil }
             }
             copies.formUnion(other.copies)
             guard record(other.copyHashes, other.copyWitnesses, other.images, other.symbols) else { return nil }
         }
-        let outside = self.outside()
-        guard let outside else { return nil }
+        guard var outside = self.outside() else { return nil }
+        lent = [:]
+        if isLoadable {
+            // Their text is the host's, as its interfaces name them.
+            for one in used.flatMap(\.part.reaches.values) where one.isCopy && outside[one.package] == nil && !hasSource(one.package) {
+                outside[one.package] = one
+                lent[one.package] = one
+            }
+        }
 
         // What is linked in, and what is read.
         var contents: [String] = [], read: [String] = []
@@ -222,7 +241,8 @@ final class Images {
             if !package.modules.isEmpty { contents.append(name) }
         }
         // A library is what it exports, with what that needs.
-        for name in image.kind == "library" ? image.exports : [package.config.name] { visit(name) }
+        // So is a `loadable` image what its entry points are in.
+        for name in image.kind == "library" ? image.exports : isLoadable ? image.entries : [package.config.name] { visit(name) }
         guard fits else { return nil }
         for name in contents where !copies.contains(name) {
             if let home = homes[name] {
@@ -237,6 +257,12 @@ final class Images {
                 return nil
             }
         }
+        // A copy is what the host has one of (§13.4).
+        if isLoadable { copies.formIntersection(copyHashes.keys) }
+        for name in image.entries where !contents.contains(name) || copies.contains(name) {
+            refuse("`entries` names `\(name)`, which is no package of its own, but \(homes[name].map { "in `\($0)`" } ?? "copied from the host") (§13.4)")
+            return nil
+        }
         let isProgram = image.kind == "program"
         for name in image.exports where !contents.contains(name) {
             refuse("`exports` names `\(name)`, which comes from `\(homes[name] ?? "another image")` (§13.1)")
@@ -250,7 +276,7 @@ final class Images {
         // What all of them have to agree on.
         let written = graph.root.stackFactors[profile]
         var factor = package.config.name == graph.root.config.name || image.kind == "library" ? written : nil
-        let elsewhere = used.filter(\.isSystem).map { ($0.part.image.name, $0.part.stackFactor) }
+        let elsewhere = used.filter { $0.isSystem || isLoadable }.map { ($0.part.image.name, $0.part.stackFactor) }
             + read.compactMap { provided[$0] }.map { ($0.image, $0.settings.stackFactor) }
             + contents.filter { !hasSource($0) }.compactMap { outside[$0] }.map { ($0.package, $0.settings.stackFactor) }
         for (home, other) in elsewhere {
@@ -311,23 +337,32 @@ final class Images {
         for one in made.read.values where one.image != system { libraries[one.image] = .some(one.folder) }
         made.libraries = libraries.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
 
+        made.reaches = made.read
+        for (other, _) in used { made.reaches.merge(other.reaches) { a, _ in a } }
+        if isLoadable {
+            // It is bound by records, and nothing by the name of a library.
+            made.libraries = []
+            guard checkLoadable(image, checked, own: Set(contents).subtracting(copies)) else { return nil }
+        }
         guard checkHandlers(image, checked.typed, in: Set(made.files)) else { return nil }
         guard checkHidden(checked, in: Set(made.files), provided), checkWitnesses(image, checked, provided, loaded: Set(names)) else { return nil }
         made.copyHashes = copyHashes
         made.copyWitnesses = copyWitnesses
         made.images = images
         made.symbols = symbols
-        if !isProgram || isSystem {
+        if !isProgram && !isLoadable || isSystem {
             guard record([:], [:], [image.name: package.config.name], [:]) else { return nil }
             made.images = images
         }
-        guard offer(&made, checked, provided: provided, contents: contents, offers: !isProgram || isSystem) else { return nil }
+        guard offer(&made, checked, provided: provided, contents: contents, offers: !isLoadable) else { return nil }
+        made.reaches.merge(made.offered) { a, _ in a }
         made.record = describe(made, checked, contents: contents)
+        if isLoadable { addEntryPoints(&made, checked, own: Set(contents).subtracting(made.copies)) }
         return made
     }
 
     /// Whether the source of a package is at hand, and not an interface alone.
-    private func hasSource(_ name: String) -> Bool {
+    func hasSource(_ name: String) -> Bool {
         graph.packages[name].map { $0.interfaceFolder == nil && !$0.modules.isEmpty } ?? false
     }
 
@@ -518,7 +553,7 @@ final class Images {
         }
     }
 
-    private struct Checked {
+    struct Checked {
         var typed: TypedProgram
         var files: [(ast: SourceFileAST, package: String)]
         var names: [FileID: String]
@@ -599,12 +634,12 @@ final class Images {
         let name = part.image.name
         var made = ImageRecord()
         made.image = name
-        made.kind = part.isSystem ? .system : part.image.kind == "library" ? .library : .program
+        made.kind = part.isSystem ? .system : part.image.kind == "library" ? .library : part.image.kind == "loadable" ? .loadable : .program
         made.compiler = PackageInterface.compiler
         made.settings = "\(targetDescription), nofp \(graph.root.noFloat)"
         made.stackFactor = part.stackFactor
         var others = part.libraries.map(\.name)
-        if graph.isLoaded(part.image, target), let system = graph.targets[target]!.system?.image { others.append(system) }
+        if made.kind != .loadable, graph.isLoaded(part.image, target), let system = graph.targets[target]!.system?.image { others.append(system) }
         made.images = others.sorted().map {
             .init(image: $0, messages: [
                 "`\($0)` was built by another compiler than `\(name)`",
@@ -673,7 +708,7 @@ final class Images {
     /// A package that each image has a copy of (§13.1).
     /// `known` has the hash of what this build has compiled of its dependencies.
     private func copied(_ name: String, _ checked: Checked, factor: UInt64, known: (String) -> String?) -> PackageInterface? {
-        if !hasSource(name), let one = outside()?[name] { return one }
+        if !hasSource(name), let one = outside()?[name] ?? lent[name] { return one }
         var made = started(name, factor: factor)
         made.dependencies = graph.packages[name]!.dependencies.map(\.name).filter { hasSource($0) || graph.packages[$0]?.interfaceFolder != nil }.sorted()
         // It is the same build only if these are (§13.1).

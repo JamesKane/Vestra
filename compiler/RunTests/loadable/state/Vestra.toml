@@ -1,0 +1,11 @@
+# A library that the program is loaded with.
+[package]
+name = "state"
+
+[modules]
+"state" = ["state.vst"]
+
+[[image]]
+name = "state"
+kind = "library"
+exports = ["state"]

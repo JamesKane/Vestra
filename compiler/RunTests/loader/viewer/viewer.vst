@@ -1,0 +1,74 @@
+module viewer
+import root
+import geo
+import image
+
+static WRONG: Atomic[Int] = Atomic(0)
+func expect(_ n: Int, _ holds: Bool) { if !holds { _ = WRONG.fetchAdd(n) } }
+
+@noinit @repr(align(16)) static STACK: [4096]UInt64
+
+/// What a package of the system's offers in place of `open`.
+func open(_ n: Int) using image.Load throws(image.LoadError) -> image.Image {
+    let (at, size) = root.file(n)
+    // Safety: the file is in memory as long as the system runs, and what `check`
+    // accepted is mapped where nothing else is, by the one processor there is.
+    with RawMemory, Extern {
+        let file = Ptr[UInt8].fromAddress(at)
+        try image.Image.check(Span.raw(file, count: size))
+        return try image.Image.adopt(at: Ptr[UInt8].fromAddress(root.mapFile(n)))
+    }
+}
+
+func use(_ plug: image.Image, _ step: Int) throws(image.LoadError) {
+    let add: fn(Int) -> Int = try plug.find("plug.add")
+    expect(1, add(1) == 1 + step)
+    let shapes: fn(dyn root.Shape) -> Int = try plug.find("plug.shapes")
+    expect(10, shapes(root.Disc(r: 2)) == 60 + 250 + 20)
+    let seen: fn() -> UInt = try plug.find("plug.seen")
+    expect(100, seen() == addr(root.SEEN).address)
+    // Each thread's own, in the system and in a library.
+    let asked: fn() -> Int = try plug.find("plug.asked")
+    for n in 0..<3 {
+        root.onThread(n, {
+            let before = geo.askedFor(0)
+            expect(1000, asked() == (before + 1) * 1000 + root.number() * 100 + 6)
+        })
+    }
+    let wait: @stack(max: 8192) fn(Int) using Suspend -> Int = try plug.find("plug.wait")
+    // Safety: the stack is larger than the body needs, and no one else's.
+    with RawMemory {
+        var next: Fiber? = Fiber.start(addr(STACK[0]).cast[UInt8](), { expect(10000, wait(5) == 50) })
+        while let fiber = sink next.take() { next = fiber.resume() }
+    }
+    do {
+        let other: fn(Int) -> UInt = try plug.find("plug.add")
+        expect(100000, other(1) == 0)
+    } catch let error { expect(100000, error.name().count == 8) }
+}
+
+func main() -> Int32 {
+    // Safety: the files are the test's own.
+    with Extern {
+        with image.Load = image.Load.trusted() {
+            do {
+                let one = try open(0)
+                let two = try open(1)
+                try use(one, 10)
+                try use(two, 20)
+                try use(one, 10)
+            } catch let error { return 100 }
+            // One byte of it is another.
+            do {
+                _ = try open(2)
+                return 101
+            } catch let error {
+                match error.check {
+                    case .digest: ()
+                    default: return 102
+                }
+            }
+        }
+    }
+    if WRONG.load() == 0 { 42 } else { WRONG.load().toWrapping[Int32]() }
+}

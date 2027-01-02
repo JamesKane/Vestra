@@ -40,7 +40,8 @@ public struct SuspendingValues {
             arguments.append(found)
         }
         // Through a table or an `fn` the body is unknown, and the budget counts.
-        if call.code != nil { return callee.budget.map { [.budget($0, arguments)] } }
+        // So it is with a function of another image (§13.1).
+        if call.code != nil || callee.isImported { return callee.budget.map { [.budget($0, arguments)] } }
         return [.of(call.callee, arguments)]
     }
 

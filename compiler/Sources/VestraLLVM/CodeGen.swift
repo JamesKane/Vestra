@@ -82,6 +82,14 @@ public final class CodeGenerator {
     /// the function that compares it with the others (§13.1).
     public var record: ImageRecord?
     public var startCheck: String?
+    /// What it takes from other images is bound by their records, when it is
+    /// opened, and not by the loader (§13.4).
+    public var bindsByRecords = false
+    /// The symbol of the word that the package `image` keeps, if it is here.
+    public var programWord: String?
+    /// The place of each such item in the image's table of addresses.
+    var slots: [String: Int] = [:]
+    var slotTable: LLVMValueRef?
     private var askedToBeSeen: Set<LLVMValueRef> = []
 
     public func size(_ type: TypeID) -> Int { properties.size(type) }
@@ -325,10 +333,11 @@ public final class CodeGenerator {
         for table in program.witnessTables { tables.append(declare(table)) }
         for (index, table) in program.witnessTables.enumerated() { define(table, as: tables[index]) }
         declarePanic(panicChoice)
+        if bindsByRecords { bindThroughSlots() }
         for (index, function) in program.functions.enumerated() where !function.blocks.isEmpty {
             define(index, function)
         }
-        let own = record.map(defineRecord)
+        let own = record.map { $0.kind == .loadable ? defineLoadableRecord($0) : defineRecord($0) }
         if let main = program.main { defineStart(main, record: own) }
         if runtimeSymbols {
             defineRuntimeSymbols()

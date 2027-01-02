@@ -79,8 +79,10 @@ extension CodeGenerator {
         let prefix = target.triple.contains("apple") ? "_" : ""
         var indirect: [String: Int] = [:]
         for summary in summaries.values { indirect[prefix + summary.symbol] = summary.indirect }
+        // One of another image is held to its budget there (§13.1).
         let allowed = Set(indirect.keys).union(
-            [FiberRuntime.onWorkerName, FiberRuntime.pauseName].map { prefix + $0 })
+            ([FiberRuntime.onWorkerName, FiberRuntime.pauseName]
+                + program.functions.filter { $0.isImported && $0.suspendLocal != nil }.map(\.symbolName)).map { prefix + $0 })
 
         for function in definedFunctions {
             let name = symbolName(of: function)

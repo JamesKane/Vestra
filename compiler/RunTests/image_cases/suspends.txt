@@ -1,0 +1,45 @@
+61
+A suspending function of a library is called at its budget, with and without a suspending closure, and through an `fn`.
+=== lib/lib.vst
+module lib
+@stack(max: 4096) public func twice(_ n: Int) using Suspend -> Int {
+    Fiber.pause()
+    n * 2
+}
+@stack(max: 4096) public func both(_ body: nonescaping () using Suspend -> Int) using Suspend -> Int {
+    Fiber.pause()
+    body() + body()
+}
+public struct Door { public let n: Int }
+extension Door {
+    @stack(max: 2048) public func open() using Suspend -> Int {
+        Fiber.pause()
+        self.n
+    }
+}
+=== app/app.vst
+module app
+import lib
+@noinit @repr(align(16)) static STACK: [8192]UInt64
+static SUM: Atomic[Int] = Atomic(0)
+func add(_ n: Int) { _ = SUM.fetchAdd(n) }
+func body() using Suspend {
+    add(lib.twice(4))
+    add(lib.both({ lib.twice(3) + 1 }))
+    add(lib.Door(n: 5).open())
+    let f: @stack(max: 4096) fn(Int) using Suspend -> Int = lib.twice
+    add(f(10))
+}
+func main() -> Int32 {
+    var turns = 0
+    // Safety: the stack is larger than the body needs, and no one else's.
+    with RawMemory {
+        var next: Fiber? = Fiber.start(addr(STACK[0]).cast[UInt8](), { body() })
+        while let fiber = sink next.take() {
+            next = fiber.resume()
+            turns += 1
+        }
+    }
+    // 8 + 14 + 5 + 20, and a turn more than the six pauses there are.
+    (SUM.load() + turns * 2).to[Int32]()
+}

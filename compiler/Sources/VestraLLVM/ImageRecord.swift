@@ -36,10 +36,27 @@ public struct ImageRecord: Sendable {
     public var conformances: [Entry] = []
     /// The names that other images see and that carry no package's (§12.3).
     public var names: [Entry] = []
+    /// A function of a `loadable` image that can be found in it: its name, the
+    /// hash of its type, and its symbol (§13.4).
+    public struct EntryPoint: Sendable {
+        public var name: String
+        public var signature: String
+        public var symbol: String
+        public init(name: String, signature: String, symbol: String) { (self.name, self.signature, self.symbol) = (name, signature, symbol) }
+    }
+    public var entryPoints: [EntryPoint] = []
+    /// The C names that a `loadable` image asks for.
+    public var foreign: [String] = []
     public init() {}
 
     public static let mark = Array("VESTRA\u{0}\u{1}".utf8)
     public static func symbol(_ image: String) -> String { "_Vrecord:\(image)" }
+    /// What a `loadable` image shows, and nothing else. It is a note of ELF, whose
+    /// header is 24 bytes, and a section of its own on macOS.
+    public static let loadableSymbol = "_Vloadable"
+    public static let noteHeader: [UInt8] = [8, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0] + Array("VESTRA\0\0".utf8) + [0, 0, 0, 0]
+    /// Where the digest of the file is, from the end of that header.
+    public static let digestOffset = 96
 
     static func bytes(_ hash: String) -> [UInt8] {
         if hash.isEmpty { return [UInt8](repeating: 0, count: 32) }
@@ -98,6 +115,14 @@ extension CodeGenerator {
         parts += list(entries(record.reads), "_Vrecord.reads") + list(entries(record.copies), "_Vrecord.copies")
         parts += list(entries(ordered(record.conformances)), "_Vrecord.conformances")
         parts += list(entries(ordered(record.names)), "_Vrecord.names")
+        // Where the package `image` keeps the program's record, if it is here.
+        parts.append(programWord.flatMap { LLVMGetNamedGlobal(module.module, $0) } ?? LLVMConstPointerNull(pointerType))
+        // What others may ask for by its name, in order.
+        var items = zip(program.functions, functions).filter { $0.0.isInterfaceExport && !$0.0.isShape }.map { ($0.0.symbolName, $0.1) }
+            + zip(program.statics, statics).filter { $0.0.isInterfaceExport && !$0.0.isThreadLocal }.map { ($0.0.symbolName, $0.1) }
+        if offersPanic, let panic { items.append(("__vestra_panic", panic.0)) }
+        let address = Dictionary(items) { a, _ in a }
+        parts += list(ordered(address.keys.map { .init(key: $0, hash: "", messages: []) }).map { data(ImageRecord.key($0.key)) + [address[$0.key]!] }, "_Vrecord.items")
         let made = constantData(parts, ImageRecord.symbol(record.image))
         if record.kind != .program {
             LLVMSetLinkage(made, LLVMExternalLinkage)

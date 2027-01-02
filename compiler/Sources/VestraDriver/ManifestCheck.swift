@@ -270,8 +270,11 @@ struct ManifestCheck {
                 diagnostics.error(.typeMismatch, "image `\(image.name)`: \(message)", at: image.span)
             }
             let isSystem = graph.isSystem(image, target), isLoaded = graph.isLoaded(image, target)
-            if image.kind == "program" && !image.exports.isEmpty && !isSystem {
-                error("`exports` is for a `library` or the image of a system (§13.2)")
+            if image.kind == "program" && !image.exports.isEmpty && !isSystem && image.main == nil {
+                error("`exports` is for a `library`, the image of a system or a program with `main` (§13.2)")
+            }
+            for name in image.entries where graph.packages[name] == nil {
+                error("`entries` names `\(name)`, which is not linked into it (§13.4)")
             }
             for name in image.exports where graph.packages[name] == nil {
                 error("`exports` names `\(name)`, which is not linked into it (§13.1)")
@@ -335,7 +338,7 @@ struct ManifestCheck {
                     }
                 }
             }
-            guard image.kind != "library" else { continue }
+            guard image.kind != "library" && image.kind != "loadable" else { continue }
             if isLoaded && image.kind == "program" {
                 if let main = image.main { checkMain(main, program, error) } else {
                     error("a program here has `main`, or an `entry` if it stands alone (§13.3)")
@@ -363,7 +366,7 @@ struct ManifestCheck {
     private func checkUses(_ image: Image, target: String, _ error: (String) -> Void) {
         let hasInterfaces = graph.packages.values.contains { $0.interfaceFolder != nil }
         if hasInterfaces && (image.entry != nil || image.kind == "c-library") {
-            error("a dependency given by its `interface` is for a `library`, or a `program` with `main` (§13.3)")
+            error("a dependency given by its `interface` is for a `library`, a `loadable` image, or a `program` with `main` (§13.3)")
         }
         for name in image.uses {
             let found = Images.library(name, in: graph, from: graph.root, target: target)

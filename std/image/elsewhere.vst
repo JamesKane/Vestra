@@ -1,0 +1,6 @@
+// A system that the compiler does not know loads images in its own way, with
+// `check` and `adopt`, and binds their C functions itself.
+@when(cfg.os != .macos && cfg.os != .linux)
+module image
+
+func isLoaded(_ name: Span[UInt8], _ program: UInt) -> Bool { true }
