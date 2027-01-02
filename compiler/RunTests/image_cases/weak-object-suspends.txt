@@ -1,0 +1,26 @@
+suspends, and may not give way to what an object defines
+What the object needs of a fiber's stack is not known.
+=== lib/lib.vst
+module lib
+@weak @symbol("sl") func sl() using Suspend -> Int { Fiber.pause(); 1 }
+public func hk() -> Int { 1 }
+@noinit @repr(align(16)) static STACK: [4096]UInt64
+public func go() {
+    // Safety: the stack is larger than the body needs, and no one else's.
+    with RawMemory {
+        var next: Fiber? = Fiber.start(addr(STACK[0]).cast[UInt8](), { _ = sl() })
+        while let fiber = sink next.take() { next = fiber.resume() }
+    }
+}
+=== lib/o.c
+long sl(void) { return 5; }
+=== lib/image
+[[image]]
+name = "lib"
+kind = "library"
+exports = ["lib"]
+objects = ["o.o"]
+=== app/app.vst
+module app
+import lib
+func main() -> Int32 { lib.hk().to[Int32]() }

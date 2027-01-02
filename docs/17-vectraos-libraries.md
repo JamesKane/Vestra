@@ -187,9 +187,7 @@ alone. M2 and steps 1 to 6 of M3 need none of it.
   ordinary shared libraries, found beside the program, which is how most of this is tested.
 - **Not built, and refused:** an opaque function in an interface that suspends or has a `some` result, `embedBytes` in
   an interface or a copied package, a `c-library` for a system, and a `@thread_local` in what a system loads or from another image.
-- **Not checked yet:** whether the libraries that a program is *loaded* with are those it was built with, and two
-  conformances of one type and protocol in two images. Both come with the records of stage 3. Until then a
-  library that was built anew needs its programs built anew. A build warns of this.
+- **Left to stage 3**, which has it: whether the libraries that a program is *loaded* with are those it was built with.
 - Shown by `RunTests/run.py images`: a program and a library exchange `dyn` values, closures, errors and values that the other one
   destroys; the same with the sources gone; the programs of `RunTests/std` with all of `std` in a library, which
   behave as with `std` linked in; the refusals; the form of the shared objects for both architectures. Each kind of
@@ -199,7 +197,44 @@ alone. M2 and steps 1 to 6 of M3 need none of it.
   symbol of the program in the place of a library's, and a comment that swallowed an attribute. They and nine lesser
   findings are fixed, and most are cases in `RunTests/image_cases`. A second review, of the fixes, found one more hole
   (a method that a third package adds), a crash that the fixes had caused, and three lesser defects, also fixed.
-  Those last fixes have tests, and no review of their own.
+  The review of stage 3 covered those last fixes, and found one hole in them.
+
+### Stage 3, as built (2027-01-01)
+
+- **The record** of an image is the constant `_Vrecord:<image>`, which a library and the system's image export and a
+  program keeps to itself. It starts with `VESTRA\0\1` and the hash of the compiler. Then come the target, `nofp` and stack
+  factor; the packages, with the hashes of the interfaces that it exports; the hashes of the interfaces it was built
+  against; its copies; its conformances; the C names that other images see; and the address of the record of each image it was built against.
+- **Every message is a text in a record**, written when the image is built. So the check composes nothing and needs no memory.
+- **The check** is written in Vestra (`StartCheck.swift`) and compiled into each program that is one of several images.
+  `vestra_start` calls it, and it follows the records from the program's own. Past the mark and the compiler's hash it reads a record only if
+  those are its own. It writes only to two words that each record has for a list of the images found.
+- **Refused at the start:** an image of another compiler or with other settings, an interface that changed or that no image
+  has, a package with two homes, copies of different builds or whose conformances use different methods, two conformances of
+  one type and protocol, and one C name in two images.
+  A conformance with methods of its own changes an interface more often than not, and is then refused for that.
+- **On macOS and Linux** the program writes the reason to the standard error and ends with -1.
+- **`build --relocations`** lists each relocation of what a system loads: offset, kind, symbol or `-`, and addend.
+  Without `-o` it leaves no file. A kind that §5 does not list fails the build, listed or not, as do initializers.
+- **Left to stage 5:** the address of each exported item in the record, which only `Image.find` (§13.4) reads.
+- Shown by `RunTests/loader`, a small system that boots in QEMU on both architectures. Its image loads a program and two
+  libraries from ELF files in memory, binds them and calls `vestra_start`. The program checks `dyn` values each way, a generic
+  type and function of a library, one `static` in four images, destruction in another image, and a fiber that calls other images.
+  `LOADER_STALE` in `RunTests/run.py` has the refusals, and the changes that are none. `images` does the same with a stale library on the host.
+- **Names that are refused** in an image that is one of several: a written name that starts with `_V`, which would stand for
+  another image's item; `vestra_start` and `vestra_start_error`; `_init` and `_fini`, but for macOS; `__vestra_panic` in what is not the
+  system or the program; and on macOS and Linux what the compiler's own code calls in the C library, unless it is private to a library.
+  The system's image may use them for itself. No package may be called `_vestra`. Module-level `asm` and the
+  `objects` of an image can still take such a name, for which their author vouches.
+- **`@weak` and `objects`:** the compiler reads which names the objects define. A `@weak` item gives way to one of them, and is
+  as any other if there is none, since macOS would share a weak name between images. An object that cannot be read is refused if the image
+  has such an item, as is one that hides what an interface offers.
+- **Reviewed** independently on 2027-01-01 in three rounds, with the last fixes of stage 2. The first found one hole in memory
+  safety: on macOS a private `@weak` `static` of a library was replaced by the program's of that name, which a fix of stage 2 had
+  caused. It also found two sets of images that started and did not fit (a C name that a library had taken since, and copies whose
+  conformances use different methods), two that fitted and were refused, and lesser defects. The second round, of the fixes, found a crash in the
+  refusal itself (a library's own `dprintf`), three regressions and lesser defects. The third found four minor ones. All are fixed, and
+  nearly all have a test. The fixes of the third round have tests, and no review of their own.
 
 ## 7. Decided by the owner, 2027-01-01
 

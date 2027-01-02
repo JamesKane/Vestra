@@ -1,0 +1,17 @@
+gives way to what an object defines as hidden
+No other image would find it.
+=== lib/lib.vst
+module lib
+@weak @symbol("hk") public func hk() -> Int { 1 }
+=== lib/o.c
+__attribute__((visibility("hidden"))) long hk(void) { return 5; }
+=== lib/image
+[[image]]
+name = "lib"
+kind = "library"
+exports = ["lib"]
+objects = ["o.o"]
+=== app/app.vst
+module app
+import lib
+func main() -> Int32 { lib.hk().to[Int32]() }

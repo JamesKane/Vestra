@@ -810,6 +810,15 @@ func main() -> Int32 {
         ran = subprocess.run([called / "back"], cwd=called, env={**os.environ, "DYLD_LIBRARY_PATH": str(called), "LD_LIBRARY_PATH": str(called)}).returncode if made.returncode == 0 else None
         if ran != 42:
             problems.append(f"a call back, {more!r}: status {ran}, not 42\n{made.stderr}")
+    # Objects that cannot be read for their names: broken, and of two forms of code.
+    broken = bytearray(64)
+    broken[:6] = b"\x7fELF\x02\x01"
+    broken[40:48] = (0x7fffffffffffffff).to_bytes(8, "little")
+    for what, data in [("broken", bytes(broken)), ("bitcode", b"BC\xc0\xde" + bytes(60)), ("universal", b"\xca\xfe\xba\xbe" + bytes(60))]:
+        (folder / "back" / "o.o").write_bytes(data)
+        made = subprocess.run([vestrac, "build", "--package", str(folder / "back"), "-o", str(called / "back")], capture_output=True, text=True)
+        if made.returncode != 1 or what != "broken" and "cannot be read" not in made.stderr:
+            problems.append(f"an object that is {what}: status {made.returncode}\n{made.stderr}")
     # A name of the compiler's own.
     manifest = folder / "low" / "Vestra.toml"
     manifest.write_text(manifest.read_text().replace('name = "low"\n[modules]', 'name = "_vestra"\n[modules]'))

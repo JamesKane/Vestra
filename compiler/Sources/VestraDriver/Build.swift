@@ -313,7 +313,28 @@ struct Build {
             // `@weak` has no effect between images (§13.1), but macOS uses one
             // definition of a weak name in all of them. So what gives way to one
             // of the image's `objects` is only declared, and the rest is as any other.
-            let given = plan.objects.reduce(into: Set<String>()) { $0.formUnion(ObjectSymbols.defined(in: $1)) }
+            var given: Set<String> = [], hidden: Set<String> = []
+            if program.functions.contains(where: { $0.isWeak && !$0.blocks.isEmpty }) || program.statics.contains(where: { $0.isWeak && !$0.isExternal }) {
+                for object in plan.objects {
+                    guard let found = ObjectSymbols.defined(in: object) else {
+                        diagnostics.error(.unimplemented, "image `\(plan.name)`: which names `\(object)` defines cannot be read, and a `@weak` item may have to give way to one: it is no 64-bit object file of one machine (§12.3)")
+                        return report(1)
+                    }
+                    given.formUnion(found.shown.union(found.hidden))
+                    hidden.formUnion(found.hidden)
+                }
+            }
+            for one in program.functions where one.isWeak && !one.blocks.isEmpty && given.contains(one.symbolName) {
+                if one.suspendLocal != nil {
+                    diagnostics.error(.typeMismatch, "`\(one.symbolName)` suspends, and may not give way to what an object defines, as what that needs of the stack is not known (§12.7)", at: one.span)
+                } else if one.isInterfaceExport && hidden.contains(one.symbolName) {
+                    diagnostics.error(.typeMismatch, "`\(one.symbolName)` is in an interface, and gives way to what an object defines as hidden (§12.3)", at: one.span)
+                }
+            }
+            for one in program.statics where one.isWeak && !one.isExternal && one.isInterfaceExport && hidden.contains(one.symbolName) {
+                diagnostics.error(.typeMismatch, "`\(one.symbolName)` is in an interface, and gives way to what an object defines as hidden (§12.3)")
+            }
+            if diagnostics.hasErrors { return report(1) }
             for index in program.functions.indices where program.functions[index].isWeak && !program.functions[index].blocks.isEmpty {
                 program.functions[index].isWeak = false
                 if given.contains(program.functions[index].symbolName) {
