@@ -1,0 +1,31 @@
+// exit: 31
+// A function or a closure that is given to a field of a generic struct becomes
+// what the field holds, also where the field's type names a parameter.
+module fieldconversions
+
+enum Wrong { case bad(Int) }
+capability struct Scale { let n: Int }
+
+struct Thrower[T] { let f: fn(T) throws(Wrong) -> Int }
+struct Asker[T] { let f: fn(T) using Scale -> Int }
+struct Maybe[T] { let f: (fn(T) throws(Wrong) -> Int)? }
+struct Rows[using C] { let f: fn(Int) using C -> Int }
+
+func plus(_ n: Int) -> Int { n + 4 }
+
+func main() -> Int32 {
+    var sum = 0
+    let a: Thrower[Int] = Thrower(f: plus)
+    let b = Thrower[Int](f: { n => n + 5 })
+    let c: Maybe[Int] = Maybe(f: plus)
+    do {
+        sum += try (a.f)(1)
+        sum += try (b.f)(1)
+        if let f = c.f { sum += try f(3) }
+    } catch .bad(let n) { sum = n }
+    let d: Asker[Int] = Asker(f: plus)
+    let e: Rows[using (Scale)] = Rows[using (Scale)](f: plus)
+    with Scale = Scale(n: 9) { sum += (d.f)(1) + (e.f)(4) }
+    // 5 + 6 + 7 + 5 + 8
+    sum.to[Int32]()
+}

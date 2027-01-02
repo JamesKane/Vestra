@@ -195,6 +195,11 @@ public final class TypeProperties {
         }
     }
 
+    func isFunctionValue(_ type: TypeID) -> Bool {
+        if case .function = types[type] { return true }
+        return false
+    }
+
     public func type(of projection: Projection, in type: TypeID) -> TypeID {
         switch projection {
         case .field(let i), .tupleElement(let i): return fields(of: type)[i]

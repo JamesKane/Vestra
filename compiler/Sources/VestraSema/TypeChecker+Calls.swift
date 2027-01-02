@@ -1005,6 +1005,8 @@ extension TypeChecker {
                 let wanted = rules.substitute(field.type, with: inferred)
                 let argTy = settleLiteral(arg.expr, inferredFrom, as: wanted)
                 checkAssignable(from: argTy, to: wanted, at: arg.span)
+                // It was not noted while the field's type had parameters in it.
+                noteConversion(arg.expr, from: argTy, to: wanted)
                 checkBitsStore(arg.expr, into: field)
             }
             let missing = s.fields.map(\.name).filter { !providedFields.contains($0) }

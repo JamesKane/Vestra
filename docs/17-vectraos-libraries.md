@@ -296,6 +296,9 @@ alone. M2 and steps 1 to 6 of M3 need none of it.
   few bytes of the adapter between them are counted as well, so the method's has to be that much smaller. The build warns within 128 bytes.
 - **A suspending function held by a local, a field or a tuple** does not become an `fn` with a budget, as its type does not say what it
   needs. It was accepted before, unchecked, also within one image. Name the function itself at the conversion.
+- **`embedBytes` and `embedSize`** are refused in what an interface shows and in copied packages, as the file would be read again elsewhere.
+- **Older, and fixed here:** a function given to a field of a generic struct, whose type names a parameter of the struct, was stored without being
+  converted. Its budget was not checked, and one with fewer errors or capabilities than the field's type was called wrongly.
 - **Entry points** that are refused get a warning, as §13.4 asks. `@interrupt` functions, `@cpu` functions, which
   need `Asm` to be called, and those that run at compile time are among them. Two of one name are an error: a type `Kind` in the module `plug` and a module `plug.Kind` can bring that about.
 - **The types of a plugin's own packages** are told from others by a hash of its sources, the files that `embedBytes` and `embedSize` read, its options, what it was built

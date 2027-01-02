@@ -160,7 +160,8 @@ extension FunctionBuilder {
             try lowerUnwrapped(expr, into: place)
         }
         if lowering.budget(of: target) != nil, types.closureInfo(source) == nil, case .function(let traits, _, _, _, _, _, _, _) = types[source],
-           !traits.contains(.pointer) {
+           !traits.contains(.pointer), case .function(_, _, _, _, _, let row, _, _) = types[target],
+           row.contains(where: { if case .nominal(let named, _) = types[$0.cap] { return named == symbols.builtinCapabilities["Suspend"] }; return false }) {
             // Which function it is, and so what it needs, is no longer known.
             lowering.diagnostics.error(
                 .stackBudget, "this value does not say how much stack it needs: name the function itself where it becomes an `fn` with a budget (§12.7)", at: span)

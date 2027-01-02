@@ -92,6 +92,18 @@ public struct MIRVerifier {
                        properties.type(of: p, in: f) != properties.type(of: source, in: f) {
                         fail(2, "an assignment between two types")
                     }
+                    // A function value that was not converted would be called in
+                    // another way than it is made.
+                    if case .aggregate(let type, let number, let parts) = r {
+                        let held = number.flatMap { properties.cases(of: type)?[$0] } ?? properties.fields(of: type)
+                        for (part, wanted) in zip(parts, held) where held.count == parts.count {
+                            guard let source = part.place, isValid(source, f) else { continue }
+                            let given = properties.type(of: source, in: f)
+                            if given != wanted, properties.isFunctionValue(given) || properties.isFunctionValue(wanted) {
+                                fail(2, "a part of another function type")
+                            }
+                        }
+                    }
                 case .call(let call, let destination):
                     if let destination { places.append(destination) }
                     if !program.functions.indices.contains(call.callee) {

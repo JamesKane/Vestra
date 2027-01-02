@@ -548,6 +548,9 @@ extension TypeChecker {
         if case .stringLiteral(let raw) = currentAST.arena[expr].kind {
             return .string(literalBytes(of: raw, quote: "\""))
         }
+        if case .arrayLiteral = currentAST.arena[expr].kind, elementType(of: expected) == types.strConstType {
+            diagnostics.error(.typeMismatch, "each text of a list that is a type's argument is written out here (§7.2)", at: currentAST.arena[expr].span)
+        }
         if let kind = constantKind(expr) ?? integerKind(expected) { checkConstantRange(expr, types.primitive(kind)) }
         return nil
     }

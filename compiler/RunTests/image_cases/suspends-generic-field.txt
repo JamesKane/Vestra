@@ -1,0 +1,17 @@
+`lib.twice` is in another image, where its budget is 4096, and 64 is what it has here
+A field whose type names a parameter of its struct has its budget too.
+=== lib/lib.vst
+module lib
+@stack(max: 4096) public func twice(_ n: Int) using Suspend -> Int {
+    Fiber.pause()
+    n * 2
+}
+=== app/app.vst
+module app
+import lib
+struct Held[T] { let f: @stack(max: 64) fn(T) using Suspend -> Int }
+func main() -> Int32 {
+    let held: Held[Int] = Held(f: lib.twice)
+    _ = held
+    0
+}
