@@ -50,6 +50,8 @@ public final class MIRLowering {
     var copiedIDs: [SymbolID: Int] = [:]
     /// The image can be loaded at any address (§13.2).
     public var positionIndependent = false
+    /// The files of the packages whose interface the image offers (§13.1).
+    public var exportedFiles: Set<FileID> = []
     /// Where each closure type's literal is.
     lazy var closureLiterals: [TypeID: (file: FileID, expr: ExprID)] = findClosureLiterals()
     /// What a closure type made for an instance was made from.
@@ -437,6 +439,80 @@ public final class MIRLowering {
         return "\(program.symbols[module].fullName).\(ownerName)\(name)"
     }
 
+    /// Whether users of the package call this function in this image: a `public`
+    /// one that they do not compile themselves (§13.1).
+    private func isOpaqueItem(_ f: FuncSymbol, _ symbol: SymbolID) -> Bool {
+        guard exportedFiles.contains(f.declFileID), f.visibility == .public, !f.isComptime, !f.isForeign, !isGeneric(f),
+              bodies[symbol]?.decl.body != nil else { return false }
+        if let owner = f.ownerType {
+            switch program.symbols[owner] {
+            case .struct(let s) where s.visibility != .public: return false
+            case .enum(let e) where e.visibility != .public: return false
+            default: break
+            }
+        }
+        return !f.attributes.contains { one in
+            guard one.name == "inline", let ast = program.asts[f.declFileID], let arg = one.args.first,
+                  case .implicitMember("always") = ast.arena[arg.expr].kind else { return false }
+            return true
+        }
+    }
+
+    /// The symbol of an item that other images name. No two items share one: a
+    /// `:` stands before the type of a method, which has its module with it if
+    /// that is another. In such an image all methods are named so, as one of the
+    /// image's own could otherwise take the name of a `static` of a module.
+    private func interfaceName(_ f: FuncSymbol, _ symbol: SymbolID) -> String {
+        let module = program.symbols[f.declModuleID].fullName
+        guard let owner = f.ownerType else { return "_V\(module).\(f.name)" }
+        // The types that the language has share one owner.
+        if owner == program.symbols.typeSym, let target = program.lowering.extensionSelfTypes[symbol] {
+            // Such as `A?`: which `A` it is follows in braces.
+            let homes = homes(in: target)
+            return "_V\(module):core.\(program.types.format(target, symbols: program.symbols))"
+                + (homes.isEmpty ? "" : "{\(homes.joined(separator: ","))}") + ".\(f.name)"
+        }
+        let home: ModuleID
+        switch program.symbols[owner] {
+        case .struct(let s): home = s.declModuleID
+        case .enum(let e): home = e.declModuleID
+        default: home = f.declModuleID
+        }
+        let place = home == f.declModuleID ? "" : "\(program.symbols[home].fullName)."
+        return "_V\(module):\(place)\(program.symbols.name(of: owner)).\(f.name)"
+    }
+
+    /// The modules of the declared types in a type, in the order it names them.
+    private func homes(in type: TypeID) -> [String] {
+        func written(_ argument: TypeArg) -> [String] {
+            switch argument {
+            case .pin(_, let value): return written(value)
+            case .type(let t): return homes(in: t)
+            case .const: return []
+            case .row(let r): return r.flatMap { homes(in: $0.cap) }
+            case .errors(let e): return e.flatMap { homes(in: $0) }
+            }
+        }
+        switch program.types[type] {
+        case .nominal(let symbol, let arguments):
+            let own: [String]
+            switch program.symbols[symbol] {
+            case .struct(let s): own = [program.symbols[s.declModuleID].fullName]
+            case .enum(let e): own = [program.symbols[e.declModuleID].fullName]
+            case .protocol(let p): own = [program.symbols[p.declModuleID].fullName]
+            default: own = []
+            }
+            return own + arguments.flatMap(written)
+        case .array(let element, _): return homes(in: element)
+        case .optional(let inner): return homes(in: inner)
+        case .tuple(let elements): return elements.flatMap { homes(in: $0) }
+        case .function(_, _, _, _, let parameters, let row, let error, let result):
+            return parameters.flatMap { homes(in: $0.type) } + row.flatMap { homes(in: $0.cap) }
+                + (error.map { homes(in: $0) } ?? []) + homes(in: result)
+        default: return []
+        }
+    }
+
     /// A type as it is in an instance: parameters, associated types and `some`
     /// results are what the arguments make them.
     func concrete(_ type: TypeID, _ arguments: Arguments) -> TypeID {
@@ -562,13 +638,21 @@ public final class MIRLowering {
             let external = f.attributes.first { $0.name == "extern" }
             let linkName = f.attributes.first { $0.name == "symbol" }.flatMap { string(of: $0, in: f.declFileID) }
             var header = MIRFunction(
-                symbolName: linkName ?? (external != nil ? f.name : unique("_V\(path(symbol))\(mangled(f, arguments))")),
+                symbolName: linkName ?? (external != nil ? f.name : unique(
+                    (exportedFiles.isEmpty ? "_V\(path(symbol))" : interfaceName(f, symbol)) + mangled(f, arguments))),
                 convention: external != nil ? .c : .vestra, result: result, span: f.span)
             header.returnsNever = result == program.types.neverType
             header.isNoPanic = f.attributes.contains { $0.name == "nopanic" } || bodies[symbol]?.decl.body == nil
             header.isExported = external != nil || linkName != nil
             header.isPanicHandler = f.attributes.contains { $0.name == "panic_handler" }
             apply(f.attributes, of: f.declFileID, to: &header, span: f.span)
+            if isOpaqueItem(f, symbol) {
+                // The name is the same in every build, which a number is not.
+                if external == nil && linkName == nil { header.symbolName = interfaceName(f, symbol) }
+                header.isInterfaceExport = true
+                header.isExported = true
+                header.visibility = "protected"
+            }
             header.isLibraryExport = external != nil && f.visibility == .public && header.visibility != "hidden"
             if let external {
                 let written = string(of: external, in: f.declFileID) ?? "C"

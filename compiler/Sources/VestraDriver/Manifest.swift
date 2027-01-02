@@ -19,6 +19,8 @@ struct Image {
     var usesLibraries = false
     /// Whether `uses` names one with a Vestra interface (§13.1).
     var usesImages = false
+    /// The packages whose interface it offers (§13.1).
+    var exports: [String] = []
     /// The C libraries it is loaded with, in the order to be searched (§13).
     var cLibraries: [String] = []
     var span: SourceSpan
@@ -39,7 +41,7 @@ struct Package {
     var targets: [String] = []
     var modules: [(name: String, files: [String])] = []
     var dependencies: [Dependency] = []
-    var targetDefinitions: [(name: String, base: String, os: String?, cpu: String?, guardSize: Int?, threadLocal: Bool?, span: SourceSpan)] = []
+    var targetDefinitions: [(name: String, base: String, os: String?, cpu: String?, guardSize: Int?, threadLocal: Bool?, system: TargetConfig.SystemImage?, span: SourceSpan)] = []
     var images: [Image] = []
     var noFloat = false
     /// What a profile multiplies every stack budget by (§12.7).
@@ -54,6 +56,21 @@ struct PackageGraph {
     var root: Package
     var packages: [String: Package]
     var targets: [String: TargetConfig]
+    /// The image of each target's `system`, as the manifest there has it, and
+    /// the package it is in (§13.3).
+    var systems: [String: (package: Package, image: Image)] = [:]
+
+    /// Whether an image of the package being built is the target's system.
+    func isSystem(_ image: Image, _ target: String) -> Bool {
+        guard let system = targets[target]?.system else { return false }
+        return system.package == root.config.root && system.image == image.name
+    }
+
+    /// Whether the system of the target loads it: all but the system itself
+    /// and a program that stands alone (§13.3).
+    func isLoaded(_ image: Image, _ target: String) -> Bool {
+        targets[target]?.system != nil && !(image.kind == "program" && image.entry != nil)
+    }
 
     /// The module and file of everything to check: each package after those it
     /// depends on, whatever they are called, and the one being built last.
@@ -233,7 +250,7 @@ private struct ManifestReader {
         }
 
         for (target, offset) in tables(top["target"], "target") {
-            checkKeys(target, ["name", "base", "os", "cpu", "guard-size", "thread-local"], in: "[[target]]")
+            checkKeys(target, ["name", "base", "os", "cpu", "guard-size", "thread-local", "system"], in: "[[target]]")
             let cpu = string(target["cpu"], "`cpu`")
             var guardSize = positive(target["guard-size"], "`guard-size`")
             // Probes step by half of it, which keeps the stack aligned.
@@ -242,11 +259,20 @@ private struct ManifestReader {
                 guardSize = nil
             }
             let threadLocal = boolean(target["thread-local"], "`thread-local`")
+            var system: TargetConfig.SystemImage? = nil
+            if let written = table(target["system"], "`system`") {
+                checkKeys(written, ["path", "image"], in: "`system`")
+                if let path = string(written["path"], "`path`"), let image = string(written["image"], "`image`") {
+                    system = .init(package: PackageGraph.canonical(directory + "/" + path), image: image)
+                } else {
+                    error("a `system` has the `path` of a package and the name of an `image` there", offset)
+                }
+            }
             guard let n = string(target["name"], "`name`"), let base = string(target["base"], "`base`") else {
                 error("a target has a `name` and a `base`", offset)
                 continue
             }
-            package.targetDefinitions.append((n, base, string(target["os"], "`os`"), cpu, guardSize, threadLocal, span(offset)))
+            package.targetDefinitions.append((n, base, string(target["os"], "`os`"), cpu, guardSize, threadLocal, system, span(offset)))
         }
 
         for (image, offset) in tables(top["image"], "image") {
@@ -261,7 +287,8 @@ private struct ManifestReader {
             read.entry = string(image["entry"], "`entry`")
             read.panic = string(image["panic"], "`panic`")
             if let p = read.panic, !["abort", "hang", "reset"].contains(p) { error("`panic` is \"abort\", \"hang\" or \"reset\"", offset) }
-            for key in ["exports", "copies"] { _ = strings(image[key], "`\(key)`") }
+            _ = strings(image["copies"], "`copies`")
+            read.exports = distinct(image["exports"], "`exports`")
             for key in ["uses", "c-libraries"] where !strings(image[key], "`\(key)`").isEmpty {
                 read.usesLibraries = true
                 if key == "uses" { read.usesImages = true }
@@ -278,7 +305,7 @@ private struct ManifestReader {
             read.pie = boolean(image["pie"], "`pie`") ?? false
             // The keys that are for some kinds only (§13.2).
             let only: [(String, [String])] = [
-                ("main", ["program"]), ("entry", ["program"]), ("exports", ["library"]),
+                ("main", ["program"]), ("entry", ["program"]), ("exports", ["program", "library"]),
                 ("uses", ["program", "library"]), ("panic", ["program", "c-library"]),
             ]
             for (key, kinds) in only where image[key] != nil && !kinds.contains(read.kind) && !read.kind.isEmpty {
@@ -332,6 +359,8 @@ private struct ManifestReader {
 }
 
 extension PackageGraph {
+    static func canonical(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path }
+
     private static func readPackage(at directory: String, sources: SourceManager, diagnostics: DiagnosticEngine) -> Package? {
         let path = directory + "/Vestra.toml"
         guard let file = try? sources.loadFile(at: path) else {
@@ -366,7 +395,6 @@ extension PackageGraph {
         _ directory: String, features: Set<String>, options: [String: String],
         sources: SourceManager, diagnostics: DiagnosticEngine
     ) -> PackageGraph? {
-        func canonical(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path }
         let start = canonical(directory)
         guard let root = readPackage(at: start, sources: sources, diagnostics: diagnostics) else { return nil }
         var packages = [root.config.name: root]
@@ -487,7 +515,47 @@ extension PackageGraph {
             }
             if let size = definition.guardSize { config.guardSize = size }
             if let threadLocal = definition.threadLocal { config.threadLocal = threadLocal }
+            // Its own or its base's.
+            if let system = definition.system ?? config.system {
+                config.system = nil
+                if config.isUEFI {
+                    diagnostics.error(.typeMismatch, "a target whose base is a `uefi` one names no `system` (§13.2)", at: definition.span)
+                } else if !config.hasNoKnownSystem {
+                    diagnostics.error(.typeMismatch, "a target with a `system` has a freestanding `base` and no `os` that the compiler knows (§13.3)", at: definition.span)
+                } else if config.pointerBits != 64 {
+                    // It loads 64-bit ELF.
+                    diagnostics.error(.typeMismatch, "a target with a `system` is 64-bit (§13.3)", at: definition.span)
+                } else {
+                    config.system = system
+                }
+            }
             targets[definition.name] = config
+        }
+        // The system's package is no dependency: only its manifest is read.
+        var systems: [String: (package: Package, image: Image)] = [:]
+        var readSystems: [String: Package] = [:]
+        for definition in packages.keys.sorted().flatMap({ packages[$0]!.targetDefinitions }) {
+            guard let system = targets[definition.name]?.system, systems[definition.name] == nil else { continue }
+            if readSystems[system.package] == nil {
+                readSystems[system.package] = packages.values.first { $0.config.root == system.package }
+                    ?? readPackage(at: system.package, sources: sources, diagnostics: diagnostics)
+            }
+            guard let package = readSystems[system.package] else { continue }
+            guard let image = package.images.first(where: {
+                $0.name == system.image && ($0.targets ?? package.targets).contains(definition.name)
+            }) else {
+                diagnostics.error(
+                    .noMember, "the package `\(package.config.name)` has no image `\(system.image)` for `\(definition.name)` (§13.3)",
+                    at: definition.span)
+                continue
+            }
+            if image.kind != "program" || image.entry == nil {
+                diagnostics.error(
+                    .typeMismatch, "`\(system.image)` is the `system` of `\(definition.name)`, and so a `program` with an `entry` (§13.3)",
+                    at: definition.span)
+                continue
+            }
+            systems[definition.name] = (package, image)
         }
         for definition in pendingTargets {
             diagnostics.error(.noMember, "`\(definition.base)` is not a target that is known (§13.2)", at: definition.span)
@@ -521,6 +589,6 @@ extension PackageGraph {
                 diagnostics.error(.noMember, "`\(target)` is not a target that is known (§13.2)", at: image.span)
             }
         }
-        return PackageGraph(root: packages[root.config.name]!, packages: packages, targets: targets)
+        return PackageGraph(root: packages[root.config.name]!, packages: packages, targets: targets, systems: systems)
     }
 }

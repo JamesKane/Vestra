@@ -16,6 +16,19 @@ public struct TargetConfig: Hashable, Sendable {
     public var guardSize: Int? = nil
     /// Whether the system gives a thread its thread-local block (§13.2).
     public var threadLocal = true
+    /// The image that every program for the target is loaded with (§13.3).
+    public var system: SystemImage? = nil
+
+    public struct SystemImage: Hashable, Sendable {
+        /// The folder of its package, and its name in the manifest there.
+        public var package: String
+        public var image: String
+
+        public init(package: String, image: String) {
+            self.package = package
+            self.image = image
+        }
+    }
 
     public init(triple: String, pointerBits: Int, endianness: Endianness = .little) {
         self.triple = triple
@@ -126,6 +139,10 @@ extension TargetConfig {
     /// No operating system was started before the program: freestanding, and
     /// UEFI, which is treated as it is but where §13.2 says.
     public var isBare: Bool { triple.contains("-none-") || isUEFI }
+    /// The systems whose way to start, end and load a program is known (§13.2).
+    public static let knownSystems: Set<String> = ["macos", "linux", "windows"]
+    /// Bare, and not said to be one of those.
+    public var hasNoKnownSystem: Bool { isBare && !Self.knownSystems.contains(osName) }
     public var isUEFI: Bool { triple.contains("uefi") }
 
     public var osName: String {

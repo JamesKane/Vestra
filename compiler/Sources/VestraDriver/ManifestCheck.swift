@@ -254,17 +254,46 @@ struct ManifestCheck {
 
     /// What `[[image]]` says of the program (§13.2).
     private func checkImages(_ program: TypedProgram, target: String, into diagnostics: DiagnosticEngine) {
-        let handlers = program.symbols.symbols.filter {
-            if case .func(let f) = $0 { return f.attributes.contains { $0.name == "panic_handler" } }
-            return false
-        }.count
+        let handlers: [FuncSymbol] = program.symbols.symbols.compactMap {
+            if case .func(let f) = $0, f.attributes.contains(where: { $0.name == "panic_handler" }) { return f }
+            return nil
+        }
         // How a program starts, ends and loads is known for these systems alone.
-        let hosted = ["macos", "linux", "windows"].contains(graph.targets[target]!.osName)
+        let hosted = TargetConfig.knownSystems.contains(graph.targets[target]!.osName)
         for image in graph.root.images where (image.targets?.contains(target) ?? true) {
             func error(_ message: String) {
                 diagnostics.error(.typeMismatch, "image `\(image.name)`: \(message)", at: image.span)
             }
-            if !hosted {
+            let isSystem = graph.isSystem(image, target), isLoaded = graph.isLoaded(image, target)
+            if image.kind == "program" && !image.exports.isEmpty && !isSystem {
+                error("`exports` is for a `library` or the image of a system (§13.2)")
+            }
+            for name in image.exports where graph.packages[name] == nil {
+                error("`exports` names `\(name)`, which is not linked into it (§13.1)")
+            }
+            if graph.targets[target]!.system != nil {
+                if image.panic == "abort" { error("`panic = \"abort\"` needs a system the compiler knows (§13.2)") }
+                if !isLoaded {
+                    if image.main != nil { error("it has an `entry`, and so no `main` (§13.3)") }
+                    if image.usesLibraries {
+                        error("neither the image of a system nor a program that stands alone has `uses` or `c-libraries` (§13.3)")
+                    }
+                } else {
+                    diagnostics.warning(
+                        .unimplemented, "image `\(image.name)`: what the system of `\(target)` loads is not built yet (§13.3); its packages are only checked",
+                        at: image.span)
+                    if image.kind != "c-library" {
+                        if image.panic != nil { error("the system has the `@panic_handler`, so it has no `panic` (§13.3)") }
+                        // What the system exports comes from there.
+                        let exported = graph.systems[target]?.image.exports ?? []
+                        for handler in handlers where !exported.contains(packageOfFile[handler.declFileID] ?? "") {
+                            diagnostics.error(
+                                .typeMismatch, "image `\(image.name)`: the system has the `@panic_handler`, and this is another (§13.3)",
+                                at: handler.span)
+                        }
+                    }
+                }
+            } else if !hosted {
                 if image.kind != "program" { error("the kind `\(image.kind)` needs a system the compiler knows (§13.2)") }
                 if image.panic == "abort" { error("`panic = \"abort\"` needs a system the compiler knows (§13.2)") }
                 if image.main != nil || image.usesLibraries { error("`main`, `uses` and `c-libraries` need a system the compiler knows (§13.2)") }
@@ -310,7 +339,13 @@ struct ManifestCheck {
                 }
             }
             guard image.kind != "library" else { continue }
-            let total = handlers + (image.panic == nil ? 0 : 1)
+            if isLoaded && image.kind == "program" {
+                if let main = image.main { checkMain(main, program, error) } else {
+                    error("a program here has `main`, or an `entry` if it stands alone (§13.3)")
+                }
+                continue
+            }
+            let total = handlers.count + (image.panic == nil ? 0 : 1)
             if total != 1 {
                 error("a program has exactly one `@panic_handler`, its own or the one `panic` chooses, and this has \(total) (§9)")
             }

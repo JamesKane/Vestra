@@ -16,7 +16,7 @@ language is under a feature freeze, so none is built until the owner accepts it.
 | [8](0008-pie-and-uefi.md) | Position-independent images, and UEFI applications | accepted and built | one blind pilot | 1 |
 | [9](0009-program-arguments.md) | A program reads its arguments | accepted, built | one blind pilot, one benchmark | 2 |
 | [10](0010-calls-that-do-not-return.md) | A call that does not return ends a path, and strands no `linear` value | accepted, built | one kernel, and a prototype run over two | 1 |
-| [11](0011-a-system-that-is-loaded-anywhere.md) | `pie` for the image of a system, and four gaps in §13 | **proposed** | VectraOS's loader, compared with §13 | before §13.3 |
+| [11](0011-a-system-that-is-loaded-anywhere.md) | `pie` for the image of a system, and four gaps in §13 | accepted; the first point is built | VectraOS's loader, compared with §13 | before §13.3 |
 
 ## Looked at, and no RFD written
 

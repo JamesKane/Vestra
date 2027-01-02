@@ -1,7 +1,7 @@
 # 17. Shared libraries for VectraOS: a design note
 
 2027-01-01. The owner has accepted the five answers of §7; [RFD 11](rfd/0011-a-system-that-is-loaded-anywhere.md),
-which carries the changes of §4, is proposed. Nothing here is built. It answers VectraOS's open question
+which carries the changes of §4, is accepted. Stage 1 of §6 is built. It answers VectraOS's open question
 VQ4: its loader ([system §11]) was designed for C libraries, and SPEC §13 has rules of its own, so which gives
 way? It also lists what SPEC.md has to change, and the order of building.
 
@@ -133,9 +133,32 @@ Not in the plan: replacing libraries in running programs (§13.5), which VectraO
 **Timing.** VectraOS needs this for step 7 of its M3, which may run beside its M4. Until then its programs can stand
 alone. M2 and steps 1 to 6 of M3 need none of it.
 
+### Stage 1, as built (2027-01-01)
+
+- `system` in a `[[target]]`. The manifest it points to is read, and the image has to be a `program` with an
+  `entry` for that target. What the system would load is checked, with a warning that it is not built.
+- The system's image exports the functions and `static`s of its `exports` that users do not compile themselves:
+  `public`, not generic, not `comptime`, not `@inline(.always)`. Without `pie` it has the same table.
+- **Names** are the same in every build: `_Vroot.answer` for a function or a `static`, `_Vroot:Counter.step` for a
+  method, `_Vroot:base.Tally.mine` for a method on a type of the module `base`, and
+  `_Vbase:core.Int.next` for one on a type of the language. Nothing outside the
+  compiler should rely on them.
+- Method tables hold distances in every image for such a target.
+- Without a `linker-script`, code, constants and data of a `pie` image for such a target are on pages of their own.
+- Each program with an `entry` in a package is built, so `-o` needs a package with one.
+- It was reviewed independently on the same day. The review found no hole in memory safety and seven defects,
+  which are fixed: exports that were missing or refused because of their names, a `@weak` item that gave way and was
+  not exported, an image not built without a word, and checks of a target that were too loose.
+- **Left to stage 2**, where the interface file settles what it is: the conformances and destruction of exported types, items
+  that are not `public` and that an exported generic body reaches, and the rule that signatures name only exported types.
+  A `@thread_local` is not exported; its function comes with stage 4. `@stack(max: N)` on an ordinary function,
+  which §13.1 asks of one that suspends, is refused by the compiler today.
+- Shown by `RunTests/run.py system`: on `aarch64` and `x86_64`, in debug and release, the image is loaded
+  where it was not linked, relocates itself, and finds and calls its exports through its own table.
+
 ## 7. Decided by the owner, 2027-01-01
 
-All five as recommended. RFD 11 itself is still to be accepted.
+All five as recommended, and RFD 11 as written.
 
 | # | Question | Answer |
 |---|---|---|

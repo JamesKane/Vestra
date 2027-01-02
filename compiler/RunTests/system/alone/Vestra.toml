@@ -1,0 +1,17 @@
+[package]
+name = "alone"
+targets = ["toy-aarch64", "toy-x86_64"]
+
+[modules]
+"alone" = ["alone.vst"]
+
+[dependencies]
+platform = { path = "../platform" }
+base = { path = "../base" }
+
+[[image]]
+name = "alone"
+kind = "program"
+entry = "_start"
+pie = true
+panic = "hang"

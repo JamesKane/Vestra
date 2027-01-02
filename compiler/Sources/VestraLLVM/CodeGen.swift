@@ -64,6 +64,10 @@ public final class CodeGenerator {
     public internal(set) var needRequests: Set<NeedSymbol> = []
     /// The image can be loaded at any address (§13.2).
     public var positionIndependent = false
+    /// Whether a method table holds how far each entry is, and no address. All
+    /// images that one system loads agree, as a `dyn` value may pass between
+    /// them; a `pie` image has to (§13.2).
+    private var tablesHoldDistances: Bool { positionIndependent || target.system != nil }
     private var askedToBeSeen: Set<LLVMValueRef> = []
 
     public func size(_ type: TypeID) -> Int { properties.size(type) }
@@ -319,8 +323,21 @@ public final class CodeGenerator {
         if positionIndependent { reachWithoutAddresses() }
         markSmall()
         generatedNames = functions.map(symbolName(of:))
+        try checkExports()
         try module.verify()
         try checkAccesses()
+    }
+
+    private struct ExportRenamed: Error, CustomStringConvertible { let description: String }
+
+    /// LLVM numbers the second of two equal names, and then the table of dynamic
+    /// symbols would lack an item without a word.
+    private func checkExports() throws {
+        let wanted = zip(program.functions, functions).filter { $0.0.isInterfaceExport && !$0.0.blocks.isEmpty }.map { ($0.0.symbolName, $0.1) }
+            + zip(program.statics, statics).filter { $0.0.isInterfaceExport }.map { ($0.0.symbolName, $0.1) }
+        for (name, value) in wanted where symbolName(of: value) != name {
+            throw ExportRenamed(description: "internal error: the exported `\(name)` shares its symbol with another item")
+        }
     }
 
     /// `optsize` makes a float remainder a call of `trunc`, which is not there
@@ -499,18 +516,18 @@ public final class CodeGenerator {
 
     /// A table is declared before any is filled, as one points at others.
     func declare(_ table: MIRWitnessTable) -> LLVMValueRef {
-        // In a `pie` image each entry is how far what it names is from its
-        // table: an address would have to be relocated (§13.2).
-        let entry = positionIndependent ? intType(32) : pointerType
+        // How far what it names is from its table: an address would have to be
+        // relocated (§13.2).
+        let entry = tablesHoldDistances ? intType(32) : pointerType
         let type = LLVMArrayType2(entry, UInt64(table.methods.count + table.parents.count))
         return LLVMAddGlobal(module.module, type, table.symbolName)!
     }
 
     func define(_ table: MIRWitnessTable, as made: LLVMValueRef) {
-        let entry = positionIndependent ? intType(32) : pointerType
+        let entry = tablesHoldDistances ? intType(32) : pointerType
         let named: [LLVMValueRef] = table.methods.map { functions[$0] } + table.parents.map { tables[$0] }
         var values: [LLVMValueRef?] = named.map { one in
-            guard positionIndependent else { return one }
+            guard tablesHoldDistances else { return one }
             let distance = LLVMConstSub(
                 LLVMConstPtrToInt(one, intType(64)), LLVMConstPtrToInt(made, intType(64)))
             return LLVMConstTrunc(distance, intType(32))
@@ -1882,7 +1899,7 @@ public final class CodeGenerator {
             store(tables[table], gep(destination, pointerBytes), pointerBytes)
         case .tableSlot(let table, let index):
             let start = load(pointerType, location(table, frame), pointerBytes)
-            guard positionIndependent else {
+            guard tablesHoldDistances else {
                 store(load(pointerType, gep(start, index * pointerBytes), pointerBytes), destination, pointerBytes)
                 break
             }

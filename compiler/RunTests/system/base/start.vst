@@ -1,0 +1,28 @@
+module base.start
+
+// The relocations of a `pie` image, which it applies itself (§13.2).
+
+@extern("C") static __vestra_image_start: UInt8
+@extern("C") static __vestra_rela_start: UInt8
+@extern("C") static __vestra_rela_end: UInt8
+
+public func bias() -> UInt { addr(__vestra_image_start).address }
+
+public func relocate() -> Int {
+    var count = 0
+    // Safety: the toolchain's symbols bound the records, and nothing has read a
+    // word that they name.
+    with RawMemory, Extern {
+        let bias = bias()
+        var at = addr(__vestra_rela_start).address
+        let end = addr(__vestra_rela_end).address
+        while at < end {
+            let offset = Ptr[UInt].fromAddress(at).load()
+            let addend = Ptr[UInt].fromAddress(at + 16).load()
+            MutPtr[UInt].fromAddress(bias + offset).store(bias &+ addend)
+            at += 24
+            count += 1
+        }
+    }
+    count
+}

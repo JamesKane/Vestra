@@ -1,0 +1,176 @@
+module root
+
+import base
+import base.start
+
+// The image of a system (§13.3): loaded where it was not linked, it applies its
+// relocations and then finds its own exports in its table of dynamic symbols, as
+// it would for a program it loads.
+
+// Safety: the first code to run. It sets a stack and calls `kmain`, which never
+// returns. Every address is taken from where the code is.
+@when(cfg.arch == .aarch64)
+@naked @section(".text.boot") @extern("C") func _start() {
+    // Safety: nothing else runs yet. Floating point is enabled before any
+    // compiled code, which may use its registers.
+    with Asm {
+        asm(sym: [main: kmain, stack: STACK]) {
+            "adrp x0, {stack}"
+            "add x0, x0, :lo12:{stack}"
+            "add x0, x0, #16384"
+            "mov sp, x0"
+            "mov x0, #(3 << 20)"
+            "msr cpacr_el1, x0"
+            "isb"
+            "bl {main}"
+        }
+    }
+}
+
+// Safety: as above. The run script's stub has enabled long mode and SSE.
+@when(cfg.arch == .x86_64)
+@naked @section(".text.boot") @extern("C") func _start() {
+    // Safety: nothing else runs yet.
+    with Asm {
+        asm(sym: [main: kmain, stack: STACK]) {
+            "lea rsp, [rip + {stack} + 16384]"
+            "call {main}"
+        }
+    }
+}
+
+@noinit @repr(align(16)) static STACK: [2048]UInt64
+
+@panic_handler @nopanic func onPanic(_ file: StrConst, _ line: UInt32) -> Never {
+    base.text("panic ")
+    base.text(file.str())
+    base.put(10)
+    base.powerOff()
+}
+
+public func answer(_ n: Int) -> Int { n + 42 }
+
+/// A word that holds an address, which another image reads in place.
+public static GREETING: StrConst = "greeting"
+public static CALLS: Atomic[Int] = Atomic(0)
+/// Not in the interface.
+static QUIET: Atomic[Int] = Atomic(0)
+
+public struct Counter { public let by: Int }
+
+extension Counter {
+    public static func step(_ n: Int) -> Int {
+        _ = CALLS.fetchAdd(1)
+        n * 2
+    }
+}
+
+/// A method of a type that another module has.
+extension base.Tally {
+    public static func mine(_ n: Int) -> Int { n + 3 }
+}
+
+protocol Shape { func area() -> Int }
+extension Counter: Shape { public func area() -> Int { self.by * self.by } }
+@inline(.never) func measure(_ shape: dyn Shape) -> Int { shape.area() }
+
+@extern("C") @visibility(.hidden) static _DYNAMIC: UInt8
+
+/// The value of an entry of the dynamic table, or 0.
+func dynamic(_ tag: UInt) -> UInt {
+    // Safety: the linker ends the table with an entry of tag 0.
+    with RawMemory, Extern {
+        var at = addr(_DYNAMIC).address
+        while true {
+            let found = Ptr[UInt].fromAddress(at).load()
+            if found == tag { return Ptr[UInt].fromAddress(at + 8).load() }
+            if found == 0 { return 0 }
+            at += 16
+        }
+    }
+}
+
+/// Whether the text at `at`, which ends in a zero byte, is `name`.
+func equal(_ start: UInt, _ name: Str) -> Bool {
+    var at = start
+    // Safety: a name in the table of strings ends in zero, and no read passes it.
+    with RawMemory {
+        for b in name.bytes() {
+            if Ptr[UInt8].fromAddress(at).load() != b { return false }
+            at += 1
+        }
+        Ptr[UInt8].fromAddress(at).load() == 0
+    }
+}
+
+func hash(_ name: Str) -> UInt32 {
+    var h: UInt32 = 0
+    for b in name.bytes() {
+        h = (h << 4) &+ b.to[UInt32]()
+        let top = h & 0xf000_0000
+        h = (h ^ (top >> 24)) & ~top
+    }
+    h
+}
+
+/// Where the image has the item of that symbol, by the System V hash table.
+func find(_ name: Str) -> UInt {
+    let table = start.bias() + dynamic(4)
+    let strings = start.bias() + dynamic(5)
+    let symbols = start.bias() + dynamic(6)
+    // Safety: the linker made the three tables for one another.
+    with RawMemory {
+        let buckets = Ptr[UInt32].fromAddress(table).load()
+        let chains = table + 8 + buckets.to[UInt]() * 4
+        var index = Ptr[UInt32].fromAddress(table + 8 + (hash(name) % buckets).to[UInt]() * 4).load()
+        while index != 0 {
+            let symbol = symbols + index.to[UInt]() * 24
+            if equal(strings + Ptr[UInt32].fromAddress(symbol).load().to[UInt](), name) {
+                return start.bias() + Ptr[UInt].fromAddress(symbol + 8).load()
+            }
+            index = Ptr[UInt32].fromAddress(chains + index.to[UInt]() * 4).load()
+        }
+    }
+    0
+}
+
+func call(_ name: Str, _ n: Int) -> Int {
+    let at = find(name)
+    if at == 0 { return 0 }
+    // Safety: an integer is passed and returned alike by the two conventions, and
+    // each function named below has this type.
+    with RawMemory, Extern {
+        Ptr[UInt8].fromAddress(at).asFunction[@extern("C") fn(Int) using Extern -> Int]()(n)
+    }
+}
+
+@symbol("shared") func strong(_ n: Int) -> Int { n + 4 }
+@symbol("shared_word") static STRONG: Int = 1
+
+/// The `Int` that the image exports by that name.
+func word(_ name: Str) -> Int {
+    let at = find(name)
+    if at == 0 { return 0 }
+    // Safety: each `static` named below is an `Int`.
+    with RawMemory { Ptr[Int].fromAddress(at).load() }
+}
+
+@extern("C") func kmain() -> Never {
+    base.line("dyn", measure(Counter(by: 3)))
+    base.line("applied", if start.relocate() > 0 { 1 } else { 0 })
+    base.line("answer", call("_Vroot.answer", 0))
+    base.line("step", call("_Vroot:Counter.step", 21))
+    base.line("calls", CALLS.load())
+    base.line("method", call("_Vbase:Tally.mark", 0))
+    base.line("function", call("_Vbase.Tally.mark", 0))
+    base.line("mine", call("_Vroot:base.Tally.mine", 0))
+    base.line("direct", base.Tally.mark(0) + base.Tally.mine(0))
+    // Safety: the symbol is that of a `StrConst`.
+    with RawMemory { base.text(Ptr[StrConst].fromAddress(find("_Vroot.GREETING")).load().str()) }
+    base.put(10)
+    base.line("same", if find("_Vroot.CALLS") == addr(CALLS).address { 1 } else { 0 })
+    base.line("missing", find("_Vroot.QUIET").to[Int]() + QUIET.load())
+    base.line("late", word("_Vbase.Tally.LATE"))
+    base.line("strong", call("shared", 0) + word("shared_word"))
+    base.powerOff()
+}

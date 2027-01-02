@@ -37,7 +37,7 @@ public struct FiberRuntime: Sendable {
         default: return nil
         }
         // The assembly is for Mach-O, ELF and the COFF of UEFI.
-        guard ["macos", "linux", "freestanding", "uefi"].contains(target.osName) else { return nil }
+        guard target.hasNoKnownSystem || ["macos", "linux", "freestanding"].contains(target.osName) else { return nil }
         isMachO = target.triple.contains("apple")
         isCOFF = target.isUEFI
         self.noFloat = noFloat

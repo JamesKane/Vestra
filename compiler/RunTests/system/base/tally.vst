@@ -1,0 +1,7 @@
+module base.Tally
+
+public func mark(_ n: Int) -> Int { n + 2 }
+
+public static LATE: Int = 7
+
+public struct Same { public let n: Int }

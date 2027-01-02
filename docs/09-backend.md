@@ -1,6 +1,6 @@
 # 9. Code generation (Phases 6 and 7)
 
-This is the design that the backend is built from. "§n" is a section of [SPEC.md](../SPEC.md). Dynamic linking (§13.1, §13.3–§13.5) is not in scope.
+This is the design that the backend is built from. "§n" is a section of [SPEC.md](../SPEC.md). Dynamic linking (§13.1, §13.3–§13.5) is not in scope; its plan is [17](17-vectraos-libraries.md).
 
 ## 9.1 The pipeline, and why there is a second IR
 
@@ -456,7 +456,7 @@ What remains:
   the linked image to the relative relocations. UEFI is COFF linked by
   `lld-link`. `--emit-object` cannot join two objects for it.
 - **`@interrupt` entered by the hardware** works on `riscv64` only, and is refused elsewhere, as §12.3 allows.
-- **Dynamic linking** (§13.1, §13.3–§13.5) is not started. A `library` is checked and not built, and a program links in what `uses` names; the compiler warns of both.
+- **Dynamic linking** (§13.1, §13.3–§13.5) is built for the image of a system and for programs that stand alone beside it ([17](17-vectraos-libraries.md) §6). A `library`, and a program that a system loads, are checked and not built, and elsewhere a program links in what `uses` names; the compiler warns of each.
 - **Compile-time floats** use the host's arithmetic, not a software IEEE one (§10).
 - **Open in the specification:** what `.min()` and `.max()` of float lanes give for NaN and signed zero (built as IEEE 754 `minimum` and `maximum`), and of `[0]T` (refused); and `select` is declared for any `T` but lowered only for numbers and `Bool`.
 

@@ -27,7 +27,7 @@ This roadmap sequences `vestrac` into **8 incremental phases**. A core goal is t
 | **Internal errors** | A default argument on a protocol requirement, called through a bound, stops in LLVM emission. `Type.of` of a `fn` or `dyn` type written directly is an error type. |
 | **Accepted and should not be** | 128-bit constant arithmetic that overflows (it traps at run time); an `asm` that writes a register it does not declare, or pins a value of another width; a `where` predicate that names no parameter; some discards in an inactive `comptime if` branch.; `vestra check` passes a read off `Type.of` that the build refuses, such as a field that is not there. |
 | **Refused and should not be** | A `linear` closure forgets that an `Optional` it captured was `nil`. A 128-bit raw value that is not written as a number. A type argument larger than 100,000 types. `Type.of(Self)` in an associated `const` of a generic type. |
-| **Dynamic linking** (§13.1, §13.3–§13.5) | Specified, not started. **It waits for the owner's go-ahead**, and for [RFD 11](rfd/0011-a-system-that-is-loaded-anywhere.md); the plan is in [17](17-vectraos-libraries.md). C libraries (§13) are built. |
+| **Dynamic linking** (§13.1, §13.3–§13.5) | Specified. Stage 1 of [17](17-vectraos-libraries.md) §6, the image of a system, is built and was reviewed independently (2027-01-01). The later stages wait for the owner's go-ahead. C libraries (§13) are built. |
 
 ### Before a release candidate
 

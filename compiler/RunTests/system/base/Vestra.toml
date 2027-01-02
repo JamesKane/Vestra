@@ -1,0 +1,11 @@
+[package]
+name = "base"
+targets = ["toy-aarch64", "toy-x86_64"]
+
+[modules]
+"base" = ["base.vst"]
+"base.start" = ["start.vst"]
+"base.Tally" = ["tally.vst"]
+
+[dependencies]
+platform = { path = "../platform" }

@@ -289,6 +289,8 @@ public struct MIRFunction: Sendable {
     /// A `public` function with a C convention that is not hidden, which a
     /// `c-library` of its package exports (§13).
     public var isLibraryExport = false
+    /// An item of an interface that the image offers to others (§13.1).
+    public var isInterfaceExport = false
     public var isExported = false
     public var isPanicHandler = false
     /// The C ABI that `convention` `.c` follows.
@@ -352,6 +354,8 @@ public struct MIRStatic: Sendable {
     /// holds none, and they are written into each copy (§13.2).
     public var isCopiedWithoutAddresses = false
     public var isExternal = false
+    /// As for a function.
+    public var isInterfaceExport = false
     public var isExported = false
     public var isWeak = false
     public var isThreadLocal = false

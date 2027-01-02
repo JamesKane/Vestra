@@ -34,6 +34,12 @@ extension MIRLowering {
         made.isExternal = s.isExtern
         made.isExported = linkName != nil || made.section != nil || decl.attributes.contains { $0.name == "weak" }
         made.isWeak = decl.attributes.contains { $0.name == "weak" }
+        // A `@thread_local` is reached by a call (§13.1).
+        if exportedFiles.contains(file) && s.visibility == .public && !s.isExtern && !s.isThreadLocal {
+            made.isInterfaceExport = true
+            made.isExported = true
+            made.visibility = "protected"
+        }
         made.isConstant = !s.isNoInit && !holdsInterior(s.type, [])
         let id = out.statics.count
         staticIDs[symbol] = id

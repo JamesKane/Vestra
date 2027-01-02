@@ -310,6 +310,149 @@ def pie_refused(vestrac: str, here: pathlib.Path, scratch: str) -> list:
     return problems
 
 
+# What `system/` writes: the image of a system (§13.3), and a program that
+# stands alone beside it. Each machine, and where it is given the flat image.
+SYSTEM = {
+    "root": ["dyn 9", "applied 1", "answer 42", "step 42", "calls 1", "method 1", "function 2", "mine 3", "direct 4",
+             "greeting", "same 1", "missing 0", "late 7", "strong 5"],
+    "alone": ["alone 1", "two"],
+}
+SYSTEM_MACHINES = {
+    "aarch64": (MACHINES["aarch64"], "0x40350000"),
+    "x86_64": (["qemu-system-x86_64", "-machine", "q35", "-nic", "none"], "0x1350000"),
+}
+# All that the image of the system exports.
+SYSTEM_EXPORTS = {
+    "_Vbase.Tally.mark", "_Vbase.line", "_Vbase.own", "_Vbase.powerOff", "_Vbase.put", "_Vbase.start.bias", "_Vbase.start.relocate",
+    "_Vbase.text", "_Vbase:Tally.mark", "_Vbase.Tally.LATE", "_Vbase:core.Int.next", "_Vbase:core.UInt.next", "_Vbase:core.Same?{base}.kind", "_Vbase:core.Same?{base.Tally}.kind", "shared", "shared_word", "_Vroot.CALLS", "_Vroot.GREETING", "_Vroot.answer", "_Vroot:Counter.area",
+    "_Vroot:Counter.step", "_Vroot:base.Tally.mine"}
+
+
+def system_image(image: str, exports: set) -> list:
+    """What a system needs of an image that it maps, read from its headers."""
+    read = subprocess.run([LLVM / "llvm-readelf", "-lW", "--dyn-syms", "-d", image], capture_output=True, text=True, check=True)
+    fields = [line.split() for line in read.stdout.splitlines()]
+    found = {one[-1] for one in fields if len(one) == 8 and one[4] == "GLOBAL"}
+    problems = [] if found == exports else [f"exports {sorted(found ^ exports)} more or less than expected"]
+    if "NEEDED" in read.stdout or "INTERP" in read.stdout:
+        problems.append("names another image")
+    pages = {}
+    for one in fields:
+        if one and one[0] == "LOAD":
+            rights = "".join(one[6:-1])
+            if "W" in rights and "E" in rights:
+                problems.append("has a segment that is writable and executable")
+            first, size = int(one[2], 16), int(one[5], 16)
+            for page in range(first // 4096, (first + size + 4095) // 4096):
+                if pages.setdefault(page, rights) != rights:
+                    problems.append(f"page {page} has two rights")
+    return problems
+
+
+def system(vestrac: str, here: pathlib.Path, scratch: str, arch: str) -> list:
+    """Boots the images of `system/` away from where they were linked."""
+    machine, at = SYSTEM_MACHINES[arch]
+    start = ["-device", f"loader,addr={at},cpu-num=0"]
+    if arch == "x86_64":
+        stub = os.path.join(scratch, "system-stub")
+        subprocess.run([LLVM / "clang", "--target=i386-none-elf", "-c", here / "system/stub.s", "-o", stub + ".o"], check=True)
+        subprocess.run(["ld.lld", "-m", "elf_i386", "--image-base=0x100000", "-e", "stub", stub + ".o", "-o", stub], check=True)
+        start = ["-kernel", stub]
+    for name, expected in SYSTEM.items():
+        for flags in [(), ("--release",)]:
+            what = f"{name} {' '.join(flags)}"
+            image = os.path.join(scratch, f"system-{name}-{arch}" + "".join(flags))
+            built = subprocess.run(
+                [vestrac, "build", "--package", str(here / "system" / name), "--target", f"toy-{arch}", "-o", image, *flags],
+                capture_output=True, text=True)
+            if built.returncode != 0:
+                return [f"{what} does not link\n{built.stderr}{built.stdout}"]
+            problems = system_image(image, SYSTEM_EXPORTS if name == "root" else set())
+            if problems:
+                return [f"{what} {one}" for one in problems]
+            subprocess.run([LLVM / "llvm-objcopy", "-O", "binary", image, image + ".bin"], check=True)
+            command = machine + ["-display", "none", "-monitor", "none", "-serial", "stdio",
+                                 "-device", f"loader,file={image}.bin,addr={at},force-raw=on"] + start
+            try:
+                ran = subprocess.run(command, capture_output=True, timeout=30, stdin=subprocess.DEVNULL)
+            except subprocess.TimeoutExpired as hung:
+                return [f"{what} did not power off; it wrote {hung.stdout!r}"]
+            # The firmware of the PC writes nothing to the serial port.
+            said = ran.stdout.decode("utf-8", "replace").splitlines()
+            if said != expected:
+                return [f"{what} output {said}\n  expected {expected}\n  {ran.stderr.decode('utf-8', 'replace')}"]
+    # At a fixed address it has the same table.
+    package = pathlib.Path(scratch, "system-fixed-" + arch)
+    shutil.copytree(here / "system", package)
+    manifest = package / "root" / "Vestra.toml"
+    manifest.write_text(manifest.read_text().replace("pie = true\n", "linker-script = \"fixed.ld\"\n"))
+    # Whether it is there is known when it is linked.
+    with (package / "root" / "root.vst").open("a") as out:
+        out.write("@weak @extern(\"C\") static maybe_there: UInt8\n"
+                  "@extern(\"C\") func isThere() -> Bool { addr(maybe_there) != nil }\n")
+    (package / "root" / "fixed.ld").write_text(
+        "SECTIONS { . = 0x40000000; __vestra_image_start = .; .text : { *(.text*) } . = ALIGN(4096); "
+        ".rela.dyn : { __vestra_rela_start = .; *(.rela*) __vestra_rela_end = .; } .rodata : { *(.rodata*) } "
+        ".dynsym : { *(.dynsym) } .hash : { *(.hash) } .dynstr : { *(.dynstr) } . = ALIGN(4096); "
+        ".data : { *(.data*) } .dynamic : { *(.dynamic) } .bss : { *(.bss*) } }\n")
+    image = str(package / "fixed")
+    built = subprocess.run(
+        [vestrac, "build", "--package", str(package / "root"), "--target", f"toy-{arch}", "-o", image],
+        capture_output=True, text=True)
+    if built.returncode != 0:
+        return [f"at a fixed address, does not link\n{built.stderr}{built.stdout}"]
+    problems = system_image(image, SYSTEM_EXPORTS)
+    if "R_" in subprocess.run(
+            [LLVM / "llvm-readelf", "-rW", image], capture_output=True, text=True, check=True).stdout:
+        problems.append("has relocations")
+    if problems:
+        return [f"at a fixed address, {one}" for one in problems]
+    # Each program with an `entry` is built.
+    with (package / "alone" / "Vestra.toml").open("a") as out:
+        out.write("\n[[image]]\nname = \"second\"\nkind = \"program\"\nentry = \"_start\"\npie = true\npanic = \"hang\"\n")
+    built = subprocess.run(
+        [vestrac, "build", "--package", ".", "--target", f"toy-{arch}"], capture_output=True, text=True, cwd=package / "alone")
+    made = [name for name in ["alone", "second"] if (package / "alone" / name).is_file()]
+    return [] if built.returncode == 0 and len(made) == 2 else [f"of two images builds {made}\n{built.stderr}{built.stdout}"]
+
+
+# What each refused package of a system is told: which package, what is replaced
+# in its manifest or its source and by what.
+SYSTEM_REFUSED = {
+    "uses": ("root/Vestra.toml", "pie = true\n", "uses = [\"base\"]\n", "root", "has `uses` or `c-libraries`"),
+    "alone-exports": ("alone/Vestra.toml", "pie = true\n", "exports = [\"base\"]\n", "alone", "or the image of a system"),
+    "unknown-export": ("root/Vestra.toml", "exports = [\"root\", \"base\"]", "exports = [\"other\"]", "root", "not linked into it"),
+    "no-image": ("platform/Vestra.toml", "image = \"root\"", "image = \"gone\"", "alone", "has no image `gone`"),
+    "not-entry": ("root/Vestra.toml", "entry = \"_start\"\n", "main = \"root.start\"\n", "alone", "a `program` with an `entry`"),
+    "hosted": ("platform/Vestra.toml", "os = \"toy\"", "os = \"linux\"", "alone", "no `os` that the compiler knows"),
+    "uefi": ("platform/Vestra.toml", "aarch64-freestanding\"\nos = \"toy\"\nguard-size = 16384", "aarch64-uefi\"", "alone", "names no `system`"),
+    "derived": (
+        "platform/Vestra.toml", "[[target]]\nname = \"toy-x86_64\"", "[[target]]\nname = \"mine\"\nbase = \"toy-aarch64\"\n"
+        "os = \"linux\"\n\n[[target]]\nname = \"toy-x86_64\"", "alone", "no `os` that the compiler knows"),
+    "system-key": ("platform/Vestra.toml", "image = \"root\"", "name = \"root\"", "alone", "unknown key `name`"),
+    "loaded": ("alone/Vestra.toml", "entry = \"_start\"\npie = true\npanic = \"hang\"", "main = \"alone.run\"", "alone", "loads is not built yet"),
+    "loaded-panic": ("alone/Vestra.toml", "entry = \"_start\"\npie = true", "main = \"alone.run\"", "alone", "so it has no `panic`"),
+}
+
+
+def system_refused(vestrac: str, here: pathlib.Path, scratch: str) -> list:
+    problems = []
+    for name, (path, old, new, package, message) in SYSTEM_REFUSED.items():
+        folder = pathlib.Path(scratch, "system-refused-" + name)
+        shutil.copytree(here / "system", folder)
+        text = (folder / path).read_text()
+        assert old in text, name
+        (folder / path).write_text(text.replace(old, new))
+        with (folder / "alone" / "alone.vst").open("a") as out:
+            out.write("\npublic func run() -> Int32 { 0 }\n")
+        built = subprocess.run(
+            [vestrac, "build", "--package", str(folder / package), "--target", "toy-aarch64", "-o", str(folder / "image")],
+            capture_output=True, text=True)
+        if built.returncode != 1 or message not in built.stderr + built.stdout:
+            problems.append(f"{name}: expected {message!r}, got status {built.returncode}\n{built.stderr}{built.stdout}")
+    return problems
+
+
 UEFI = ["two", "dyn 911", "fiber 1366", "second", "fn 42", "deep 41", "wide 1", "cabi 0", "first", "bounds 6",
         "panic uefi/uefi.vst"]
 # The machine, its firmware and where on the disk the firmware looks.
@@ -1031,6 +1174,23 @@ def main() -> int:
             if problems:
                 failed += 1
                 print("pie-refused: " + "\n  ".join(problems))
+        for arch, (machine, _) in SYSTEM_MACHINES.items():
+            if wanted and "system" not in wanted:
+                continue
+            if not shutil.which(machine[0]) or not shutil.which("ld.lld"):
+                print(f"system-{arch}: skipped, {machine[0]} or ld.lld is not installed")
+                continue
+            total += 1
+            problems = system(vestrac, here, scratch, arch)
+            if problems:
+                failed += 1
+                print(f"system-{arch}: " + "\n  ".join(problems))
+        if (not wanted or "system" in wanted) and shutil.which("ld.lld"):
+            total += 1
+            problems = system_refused(vestrac, here, scratch)
+            if problems:
+                failed += 1
+                print("system-refused: " + "\n  ".join(problems))
         for arch, machine in MACHINES.items():
             if wanted and "boot" not in wanted:
                 continue

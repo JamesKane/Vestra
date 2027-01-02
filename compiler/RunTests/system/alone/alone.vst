@@ -1,0 +1,52 @@
+module alone
+
+import base
+import base.start
+
+// A program that stands alone beside the system (§13.3): `base` is linked in,
+// and it exports nothing.
+
+// Safety: the first code to run. It sets a stack and calls `kmain`, which never
+// returns. Every address is taken from where the code is.
+@when(cfg.arch == .aarch64)
+@naked @section(".text.boot") @extern("C") func _start() {
+    // Safety: nothing else runs yet. Floating point is enabled before any
+    // compiled code, which may use its registers.
+    with Asm {
+        asm(sym: [main: kmain, stack: STACK]) {
+            "adrp x0, {stack}"
+            "add x0, x0, :lo12:{stack}"
+            "add x0, x0, #16384"
+            "mov sp, x0"
+            "mov x0, #(3 << 20)"
+            "msr cpacr_el1, x0"
+            "isb"
+            "bl {main}"
+        }
+    }
+}
+
+// Safety: as above. The run script's stub has enabled long mode and SSE.
+@when(cfg.arch == .x86_64)
+@naked @section(".text.boot") @extern("C") func _start() {
+    // Safety: nothing else runs yet.
+    with Asm {
+        asm(sym: [main: kmain, stack: STACK]) {
+            "lea rsp, [rip + {stack} + 16384]"
+            "call {main}"
+        }
+    }
+}
+
+@noinit @repr(align(16)) static STACK: [2048]UInt64
+
+static WORDS: [2]StrConst = ["one", "two"]
+
+@extern("C") func kmain() -> Never {
+    let applied = start.relocate()
+    base.line("alone", if applied > 0 { 1 } else { 0 })
+    // Not known when it is built, so the words are read from the image.
+    base.text(WORDS[if applied > 0 { 1 } else { 0 }].str())
+    base.put(10)
+    base.powerOff()
+}

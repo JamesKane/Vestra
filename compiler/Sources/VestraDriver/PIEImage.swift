@@ -22,6 +22,32 @@ struct PIEImage {
 
     """
 
+    /// The same for an image that a system maps, or that is the system: what has
+    /// other rights begins on another page (§13.3). The alignment is between
+    /// the sections, as an empty one is left out with its own.
+    static let pagedScript = """
+    SECTIONS
+    {
+        . = 0;
+        __vestra_image_start = .;
+        .text : { KEEP(*(.text.boot)) *(.text*) }
+        . = ALIGN(4096);
+        .rodata : { *(.rodata*) }
+        .rela.dyn : ALIGN(8) { __vestra_rela_start = .; *(.rela*) __vestra_rela_end = .; }
+        .dynsym : ALIGN(8) { *(.dynsym) }
+        .hash : ALIGN(8) { *(.hash) }
+        .dynstr : { *(.dynstr) }
+        . = ALIGN(4096);
+        .data : { *(.data.rel.ro*) *(.data*) }
+        .tdata : ALIGN(16) { *(.tdata*) }
+        .tbss : { *(.tbss*) }
+        .dynamic : ALIGN(8) { *(.dynamic) }
+        .got : ALIGN(8) { *(.got*) }
+        .bss : ALIGN(16) { *(.bss*) *(COMMON) }
+    }
+
+    """
+
     init(path: String) throws {
         let bytes = [UInt8](try Data(contentsOf: URL(fileURLWithPath: path)))
         func number(_ at: Int, _ size: Int) throws -> UInt64 {

@@ -48,6 +48,8 @@ struct Build {
         /// Whether the same build makes a `c-library`, which the program may
         /// name.
         var besideLibraries = false
+        /// The files of the packages that the image of a system exports (§13.3).
+        var exportedFiles: Set<FileID> = []
     }
 
     /// What a dynamic library is called on a system (§13).
@@ -147,6 +149,11 @@ struct Build {
                 }
                 // What gives way is only declared, and the other takes its place.
                 for index in found where index != strong[0] {
+                    if program.functions[index].isInterfaceExport {
+                        program.functions[strong[0]].isInterfaceExport = true
+                        program.functions[strong[0]].visibility = program.functions[index].visibility
+                        program.functions[index].isInterfaceExport = false
+                    }
                     program.functions[index].blocks = []
                     program.functions[index].isWeak = false
                 }
@@ -163,6 +170,11 @@ struct Build {
                 continue
             }
             for index in found where index != strong[0] {
+                if program.statics[index].isInterfaceExport {
+                    program.statics[strong[0]].isInterfaceExport = true
+                    program.statics[strong[0]].visibility = program.statics[index].visibility
+                    program.statics[index].isInterfaceExport = false
+                }
                 program.statics[index].isWeak = false
                 program.statics[index].isExternal = true
             }
@@ -173,6 +185,7 @@ struct Build {
 
         let lowering = MIRLowering(program: plan.typed, diagnostics: diagnostics)
         lowering.positionIndependent = plan.positionIndependent
+        lowering.exportedFiles = plan.exportedFiles
         var program = lowering.lower(files: plan.files, main: plan.main)
         if diagnostics.hasErrors { return report(1) }
         lowering.checkInstances(into: diagnostics)
@@ -319,13 +332,38 @@ struct Build {
                     // The linker's own choice on `aarch64` is 64 KiB, which pads
                     // the file. A script that aligns a section further is obeyed.
                     arguments += ["-z", "max-page-size=4096"]
+                    // It writes its own data while it relocates itself, so none
+                    // is set apart to be made read-only.
+                    if plan.target.system != nil { arguments += ["-z", "norelro"] }
                     if script == nil {
                         let made = scratch.appendingPathComponent("pie.ld")
-                        try PIEImage.script.write(to: made, atomically: true, encoding: .utf8)
+                        try (plan.target.system == nil ? PIEImage.script : PIEImage.pagedScript).write(to: made, atomically: true, encoding: .utf8)
                         script = made.path
                     }
                 }
                 if let script { arguments += ["-T", script] }
+                if !plan.exportedFiles.isEmpty {
+                    // The table of dynamic symbols has these and no others. A
+                    // name in quotes is no pattern to the linker.
+                    let names = (program.functions.filter { $0.isInterfaceExport && !$0.blocks.isEmpty }.map(\.symbolName)
+                        + program.statics.filter(\.isInterfaceExport).map(\.symbolName)).sorted()
+                    let list = scratch.appendingPathComponent("\(plan.name).exports")
+                    try ("{\n" + names.map { "  \"\($0)\";\n" }.joined() + "};\n").write(to: list, atomically: true, encoding: .utf8)
+                    arguments += ["--hash-style=sysv", "--dynamic-list", list.path]
+                    if !plan.positionIndependent {
+                        // For an image at a fixed address the linker makes the
+                        // table only beside a shared object. This one is empty,
+                        // and as nothing needs it, it is not named in the image.
+                        let empty = scratch.appendingPathComponent("empty"), beside = scratch.appendingPathComponent("beside.so").path
+                        try Data().write(to: empty)
+                        let format = ["aarch64": "aarch64elf", "x86_64": "elf_x86_64", "riscv64": "elf64lriscv"][plan.target.archName]!
+                        let made = try spawn(
+                            "/usr/bin/env", ["ld.lld", "-m", format, "-shared", "-o", beside, "--format=binary", empty.path])
+                        if made != 0 { return report(1) }
+                        // What is `@weak` and missing is 0, and no relocation.
+                        arguments += ["--no-dynamic-linker", "-z", "nodynamic-undefined-weak", "--as-needed", beside]
+                    }
+                }
                 let linked = try spawn("/usr/bin/env", arguments + objects + plan.objects)
                 if linked != 0 { return report(1) }
                 if plan.positionIndependent {
@@ -764,7 +802,7 @@ struct Build {
             return nil
         }
         let hosted = ["aarch64", "x86_64"].contains(target.archName)
-        guard target.osName == "macos" || target.osName == "freestanding" || target.isUEFI || target.osName == "linux" && hosted else {
+        guard target.osName == "macos" || target.osName == "freestanding" || target.hasNoKnownSystem || target.osName == "linux" && hosted else {
             fail("programs are built for macOS, for `aarch64` and `x86_64` Linux, and without a system")
             return nil
         }
@@ -777,7 +815,14 @@ struct Build {
         guard let typed, !diagnostics.hasErrors else { return nil }
         // The program, if there is one, and every `c-library` (§13).
         let here = graph.root.images.filter { $0.targets?.contains(name) ?? true }
-        let images = here.filter { $0.kind == "program" }.prefix(1) + here.filter { $0.kind == "c-library" }
+        if let loaded = here.first(where: { graph.isLoaded($0, name) }), !here.contains(where: { !graph.isLoaded($0, name) }) {
+            diagnostics.error(
+                .unimplemented, "image `\(loaded.name)`: what the system of `\(name)` loads is not built yet (§13.3)", at: loaded.span)
+            return nil
+        }
+        // Beside a system, each program with an `entry` is an image to build.
+        let programs = target.system != nil ? here.filter { !graph.isLoaded($0, name) } : Array(here.filter { $0.kind == "program" }.prefix(1))
+        let images = programs + here.filter { $0.kind == "c-library" && target.system == nil }
         if images.isEmpty {
             if let library = here.first(where: { $0.kind == "library" }) {
                 diagnostics.error(
@@ -809,7 +854,8 @@ struct Build {
                 stackFactor: graph.root.stackFactors[options.build.profile] ?? 1,
                 optimize: graph.root.optimize[options.build.profile], libraries: image.cLibraries,
                 isLibrary: image.kind == "c-library", ownFiles: own,
-                besideLibraries: images.contains { $0.kind == "c-library" }))
+                besideLibraries: images.contains { $0.kind == "c-library" },
+                exportedFiles: Set(asts.map(\.fileID).filter { graph.isSystem(image, name) && image.exports.contains(packageOfFile[$0]!) })))
         }
         return plans
     }
