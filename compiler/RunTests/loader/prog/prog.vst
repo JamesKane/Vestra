@@ -34,6 +34,81 @@ func fibers() -> Int {
     STEPS.load()
 }
 
+@repr(align(32)) @thread_local static OWN: RawCell[[2]Int] = RawCell([7, 8])
+static WRONG: Atomic[Int] = Atomic(0)
+
+func expect(_ n: Int, _ holds: Bool) { if !holds { _ = WRONG.fetchAdd(n) } }
+
+/// Adds to the first of this thread's own two, and gives them as one number.
+func own(_ n: Int) -> Int {
+    OWN.access({ cell =>
+        // Safety: this thread's own cell.
+        with RawMemory {
+            if cell.ptr().address % 32 != 0 { return -1 }
+            let now = cell.ptr().load()
+            cell.ptr().store([now[0] + n, now[1]])
+            (now[0] + n) * 100 + now[1]
+        }
+    })
+}
+
+func marks() -> Int {
+    root.MARKS.access({ cell =>
+        // Safety: as above.
+        with RawMemory {
+            if cell.ptr().address % 64 != 0 { return -1 }
+            let all = cell.ptr().load()
+            all[0].to[Int]() * 100 + all[1].to[Int]() * 10 + all[2].to[Int]()
+        }
+    })
+}
+
+@noinit static SLOT: [1]UInt64
+
+/// Reads the thread-locals of three images on whichever thread it runs.
+func wander() using Suspend {
+    expect(1000, root.number() == 1 && geo.asked() == 3 && own(0) == 1708)
+    Fiber.pause()
+    expect(2000, root.number() == 2 && geo.asked() == 4 && own(0) == 2708)
+}
+
+/// Each of three threads has its own of each image's, also those that were there
+/// before the images were loaded.
+func threads() -> Int {
+    for n in 0..<3 {
+        root.onThread(n, {
+            expect(1, root.number() == n)
+            expect(10, marks() == 123)
+            expect(100, geo.TITLE.access({ text => text.count }) == 8)
+            for i in 0..<(n + 1) { expect(1, geo.asked() == i + 1) }
+            expect(10, geo.askedFor(0) == n + 1)
+            expect(100, own(n * 10) == (7 + n * 10) * 100 + 8)
+        })
+    }
+    expect(1, root.number() == 0 && geo.askedFor(0) == 1 && own(0) == 708)
+    // A fiber that starts on one thread and ends on another.
+    root.onThread(1, {
+        // Safety: the stack is free again, and the other thread takes the fiber.
+        with RawMemory {
+            let made = Fiber.start(addr(STACK[0]).cast[UInt8](), { wander() })
+            if let rest = sink made.resume() {
+                addr(SLOT[0]).cast[Fiber]().initialize(rest)
+            }
+        }
+    })
+    root.onThread(2, {
+        // Safety: as above.
+        with RawMemory {
+            var rest: Fiber? = addr(SLOT[0]).cast[Fiber]().take().resume()
+            while let more = sink rest.take() {
+                rest = more.resume()
+                expect(4000, false)
+            }
+        }
+    })
+    WRONG.load()
+}
+
 func main() -> Int32 {
     // A table made in one image and read in another, each way.
     if root.measure(Dot(n: 4)) != 40 || root.measure(geo.square(3)) != 90 { return 1 }
@@ -57,5 +132,6 @@ func main() -> Int32 {
     if !geo.isLess(3, 4) || geo.isLess(2.to[UInt8](), 1) { return 8 }
     // `body` is switched into twice.
     if fibers() != 2110 { return 9 }
+    if threads() != 0 { return 10 }
     42
 }

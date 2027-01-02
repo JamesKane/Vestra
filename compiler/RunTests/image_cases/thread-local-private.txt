@@ -1,0 +1,10 @@
+`HID` is internal and not visible here
+A private thread-local is reached by the bodies of its package, and not by its name from another.
+=== lib/lib.vst
+module lib
+@thread_local static HID: Int = 1
+public func one[T: Copyable & Escapable](_ value: T) -> Int { HID.access({ n => n }) }
+=== app/app.vst
+module app
+import lib
+func main() -> Int32 { lib.one(1).to[Int32]() + lib.HID.access({ n => n }).to[Int32]() }

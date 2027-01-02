@@ -5,12 +5,32 @@ import VestraSyntax
 // §4.3: a `@thread_local static` is reached only by `name.access(f)`.
 
 extension TypeChecker {
-    /// The thread-local an identifier names, if it names one.
+    /// The thread-local that a name stands for, with its module or without.
     func threadLocal(_ expr: ExprID) -> (symbol: SymbolID, info: StaticSymbol)? {
-        guard case .ident(let name) = currentAST.arena[expr].kind, lookupLocal(name) == nil,
-              let sym = symbols[currentModule].members[name], case .staticVar(let s) = symbols[sym],
-              s.isThreadLocal else { return nil }
-        return (sym, s)
+        let found: SymbolID?
+        switch currentAST.arena[expr].kind {
+        case .ident(let name) where lookupLocal(name) == nil && genericScope[name] == nil:
+            found = symbols[currentModule].members[name]
+        case .member(let base, let name):
+            found = module(base).flatMap { symbols[$0].members[name] }
+        default:
+            return nil
+        }
+        guard let found, case .staticVar(let s) = symbols[found], s.isThreadLocal else { return nil }
+        return (found, s)
+    }
+
+    /// The module that an expression names. An ambiguous name is left to who
+    /// reports it.
+    private func module(_ expr: ExprID) -> ModuleID? {
+        switch currentAST.arena[expr].kind {
+        case .ident(let name):
+            guard lookupLocal(name) == nil, genericScope[name] == nil, symbols[currentModule].members[name] == nil,
+                  ambiguousImports[currentFile]?[name] == nil else { return nil }
+            return fileImports[currentFile]?[name]
+        case .member(let base, let name): return fullModuleName(base, name)
+        default: return nil
+        }
     }
 
     /// The type of `name.access`, which is `access[R, using C, throws E](f: nonescaping

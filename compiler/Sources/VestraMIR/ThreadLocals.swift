@@ -24,6 +24,38 @@ extension MIRLowering {
         return header
     }
 
+    /// The one function of an image through which others reach a thread-local of
+    /// it. No method has such a name, as that would have a `.` after the `:`.
+    func threadAddressHeader(_ symbol: SymbolID, span: SourceSpan) -> MIRFunction {
+        guard case .staticVar(let s) = program.symbols[symbol] else {
+            return MIRFunction(symbolName: "?", convention: .vestra, result: program.types.unitType, span: span)
+        }
+        let pointer = program.types.intern(.nominal(program.symbols.mutPtrSym, [.type(s.type)]))
+        var header = MIRFunction(
+            symbolName: "_V\(program.symbols[s.declModuleID].fullName).\(s.name):thread", convention: .vestra, result: pointer, span: span)
+        header.locals = [MIRLocal(type: .value(pointer), kind: .result, span: span)]
+        header.isNoPanic = true
+        header.isSynthesized = true
+        header.isImported = s.isOpaque
+        if !s.isOpaque {
+            header.isInterfaceExport = true
+            header.isExported = true
+            header.visibility = "protected"
+        }
+        return header
+    }
+
+    func lowerThreadAddress(_ symbol: SymbolID, _ id: InstanceID) throws {
+        guard !out.functions[id].isImported, let (file, _) = program.symbolDecls[symbol] else { return }
+        let span = out.functions[id].span
+        let storage = try staticID(symbol, span: span)
+        var builder = FunctionBuilder(lowering: self, function: out.functions[id], file: file, arguments: [:])
+        builder.open(span)
+        builder.emit(.assign(.local(0), .staticAddress(storage)), span)
+        builder.terminate(.returnNormally, span)
+        out.functions[id] = builder.f
+    }
+
     func lowerThreadAccess(_ symbol: SymbolID, _ type: TypeID, _ id: InstanceID) throws {
         guard let (file, _) = program.symbolDecls[symbol] else { return }
         var builder = FunctionBuilder(lowering: self, function: out.functions[id], file: file, arguments: [:])
@@ -57,9 +89,16 @@ extension FunctionBuilder {
         }
         open(span)
         takeCapabilities(shape.row)
-        let storage = try lowering.staticID(variable, span: span)
         let held = newLocal(.address(declared.type, writable: false), .temporary, span)
-        emit(.assign(.local(held), .staticAddress(storage)), span)
+        if declared.isOpaque {
+            let home = lowering.instance(.threadAddress(variable), span: span)
+            let found = scratch(lowering.out.functions[home].result, span)
+            emit(.call(Call(callee: home, arguments: []), destination: .local(found)), span)
+            emit(.assign(.local(held), .reinterpret(.copy(.local(found)), declared.type)), span)
+        } else {
+            let storage = try lowering.staticID(variable, span: span)
+            emit(.assign(.local(held), .staticAddress(storage)), span)
+        }
         let callee = lowering.instance(.shape(type, environment: true), span: span)
         let header = lowering.out.functions[callee]
         let data = scratch(pointerType, span), code = scratch(pointerType, span)

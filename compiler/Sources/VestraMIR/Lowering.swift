@@ -33,6 +33,9 @@ public final class MIRLowering {
         case requirement(SymbolID, TypeID)
         /// `access` of a `@thread_local static`, given a function of the type.
         case threadAccess(SymbolID, TypeID)
+        /// Where this thread's instance of a `@thread_local static` is, for other
+        /// images than that which has it (§13.1).
+        case threadAddress(SymbolID)
         /// A fiber operation; `body` is the closure's type where it has one.
         case fiber(FiberOperation, body: TypeID)
     }
@@ -296,6 +299,10 @@ public final class MIRLowering {
             guard let found = deinits[owner], files.contains(found.file) else { continue }
             _ = instance(.deinitBody(owner, [:]), span: found.span)
         }
+        for symbol in exported.statics.sorted(by: { $0.rawValue < $1.rawValue }) {
+            guard case .staticVar(let s) = program.symbols[symbol], s.isThreadLocal, files.contains(s.declFileID) else { continue }
+            _ = instance(.threadAddress(symbol), span: s.span)
+        }
         for file in files {
             for (declID, symbol) in (program.declSymbols[file] ?? [:]).sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
                 guard let ast = program.asts[file], case .static(let decl) = ast.arena.decls[Int(declID.rawValue)].kind else { continue }
@@ -334,6 +341,7 @@ public final class MIRLowering {
                 case .closure(let file, let expr, let arguments, _): try lowerClosureBody(file, expr, id, arguments)
                 case .adapter(let adapter): try lowerAdapter(adapter, id)
                 case .threadAccess(let symbol, let type): try lowerThreadAccess(symbol, type, id)
+                case .threadAddress(let symbol): try lowerThreadAddress(symbol, id)
                 case .witness(let witness): try lowerWitness(witness, id)
                 // A signature has no body.
                 case .shape, .requirement, .fiber: break
@@ -431,7 +439,7 @@ public final class MIRLowering {
             arguments[id] = found
         case .witness(let witness):
             arguments[id] = witness.arguments
-        case .dropGlue, .comparison, .clone, .hash, .shape, .adapter, .requirement, .fiber, .threadAccess: break
+        case .dropGlue, .comparison, .clone, .hash, .shape, .adapter, .requirement, .fiber, .threadAccess, .threadAddress: break
         }
         out.functions.append(header(key, span: span))
         pending.append((key, id))
@@ -750,6 +758,8 @@ public final class MIRLowering {
             return header
         case .threadAccess(_, let type):
             return threadAccessHeader(type, span: span)
+        case .threadAddress(let symbol):
+            return threadAddressHeader(symbol, span: span)
         case .fiber(let operation, let body):
             return fiberHeader(operation, body, span: span)
         case .dropGlue(let type):

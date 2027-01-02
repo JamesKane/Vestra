@@ -210,6 +210,7 @@ extension TypeChecker {
         case .member(let baseExpr, let name):
             defer { requireRawMemoryForUnion(exprID, baseExpr, at: node.span) }
             if let local = threadLocal(baseExpr) {
+                checkVisibility(of: local.symbol, name: local.info.name, at: currentAST.arena[baseExpr].span)
                 if name == "access" { return threadLocalAccess(local.symbol, local.info, exprID: exprID) }
                 diagnostics.error(.typeMismatch, "a `@thread_local static` is reached only by `\(local.info.name).access(f)` (§4.3)", at: node.span)
                 return types.errorType
@@ -1504,7 +1505,7 @@ extension TypeChecker {
 
 extension TypeChecker {
     /// `base.name` as the full name of an imported module, such as `a.log`.
-    private func fullModuleName(_ base: ExprID, _ name: String) -> ModuleID? {
+    func fullModuleName(_ base: ExprID, _ name: String) -> ModuleID? {
         var parts = [name], expr = base
         while true {
             switch currentAST.arena[expr].kind {

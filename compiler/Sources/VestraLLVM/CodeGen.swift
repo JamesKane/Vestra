@@ -72,6 +72,10 @@ public final class CodeGenerator {
     public var offersPanic = false
     /// The system calls `vestra_start` itself, and there is no `main` (§13.3).
     public var startedBySystem = false
+    /// A shared object that is loaded before `main` runs, so that its
+    /// thread-locals are at a fixed offset from the thread pointer (§13.3) and no
+    /// call that the program does not name is needed for one.
+    public var loadedAtStart = false
     /// `std.process` is in another image, with the words that hold the arguments.
     public var argumentsElsewhere = false
     /// What this image says of itself, if it is one of several, and the symbol of
@@ -332,6 +336,13 @@ public final class CodeGenerator {
         }
         if optimizing { keepSuspending() }
         if positionIndependent { reachWithoutAddresses() }
+        if loadedAtStart {
+            var global = LLVMGetFirstGlobal(module.module)
+            while let one = global {
+                if LLVMIsThreadLocal(one) != 0 { LLVMSetThreadLocalMode(one, LLVMInitialExecTLSModel) }
+                global = LLVMGetNextGlobal(one)
+            }
+        }
         markSmall()
         generatedNames = functions.map(symbolName(of:))
         try checkExports()

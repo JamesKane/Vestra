@@ -34,9 +34,9 @@ extension MIRLowering {
         made.isExternal = s.isExtern || s.isOpaque
         made.isExported = linkName != nil || made.section != nil || decl.attributes.contains { $0.name == "weak" }
         made.isWeak = decl.attributes.contains { $0.name == "weak" }
-        // A `@thread_local` is reached by a call (§13.1).
         if s.isOpaque {
-            if s.isThreadLocal { throw Unlowered(span: span, what: "a `@thread_local` of another image") }
+            // One is reached by a call (§13.1), and never as storage.
+            if s.isThreadLocal { throw Unlowered(span: span, what: "the storage of a `@thread_local` of another image") }
             made.isImported = true
             made.section = nil
             made.visibility = nil

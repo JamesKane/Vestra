@@ -411,6 +411,7 @@ struct Build {
             let links = plan.main == nil && !plan.isLibrary && !isSharedLibrary || isLoaded
             generator.offersPanic = plan.shared.map { $0.isSystem || !$0.isLibrary && !$0.isLoaded } ?? false
             generator.startedBySystem = isLoaded
+            generator.loadedAtStart = isLoaded || isSharedLibrary
             generator.argumentsElsewhere = plan.shared?.argumentsElsewhere ?? false
             generator.record = plan.shared.map { shared in
                 var record = shared.record
@@ -674,10 +675,6 @@ struct Build {
     /// The shared object that a system of §13.3 loads: a program or a library.
     private func linkLoaded(_ plan: Plan, _ program: MIRProgram, _ objects: [String], _ scratch: URL) throws -> Int32 {
         let shared = plan.shared!
-        if let one = program.statics.first(where: { $0.isThreadLocal && !$0.isExternal }) {
-            diagnostics.error(.unimplemented, "image `\(plan.name)`: the `@thread_local` `\(readable(one.symbolName))` in what a system loads is not built yet (§13.3)")
-            return report(1)
-        }
         let output = plan.output ?? (shared.isLibrary ? libraryName(plan) : plan.name)
         let names = exportedNames(program, plan) + (shared.isLibrary ? [ImageRecord.symbol(plan.name)] : ["vestra_start", "vestra_start_error"])
         var arguments = [

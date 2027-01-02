@@ -17,6 +17,28 @@ public struct Pair[T: Escapable & Discardable] {
 }
 public func isLess[T: Ord](_ a: T, _ b: T) -> Bool { a < b }
 
+/// How often each thread has asked, and a text, whose address the loader fills in.
+@repr(align(256)) @thread_local static ASKED: RawCell[Int] = RawCell(0)
+@thread_local public static TITLE: StrConst = "geometry"
+public func asked() -> Int {
+    ASKED.access({ cell =>
+        // Safety: this thread's own cell.
+        with RawMemory {
+            if cell.ptr().address % 256 != 0 { return -1 }
+            let now = cell.ptr().load() + 1
+            cell.ptr().store(now)
+            now
+        }
+    })
+}
+/// The same, compiled by who uses it.
+public func askedFor[T: Ord](_ a: T) -> Int {
+    ASKED.access({ cell =>
+        // Safety: as above.
+        with RawMemory { cell.ptr().load() }
+    })
+}
+
 func note(_ n: Int) { _ = root.SEEN.fetchAdd(n) }
 @inline(.never) public func seen() -> UInt { addr(root.SEEN).address }
 /// Ends here what another image made.

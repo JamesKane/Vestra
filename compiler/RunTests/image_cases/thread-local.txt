@@ -1,0 +1,57 @@
+0
+A thread-local of a library has one instance for each thread, whichever image reaches it, and from a body that users compile.
+=== lib/lib.vst
+module lib
+@thread_local public static COUNT: RawCell[Int] = RawCell(5)
+@repr(align(16)) @thread_local static WIDE: RawCell[[5]UInt8] = RawCell([1, 2, 3, 4, 5])
+@thread_local public static LIMIT: Int = 30
+public func add(_ n: Int) -> Int {
+    COUNT.access({ cell =>
+        // Safety: this thread's own cell.
+        with RawMemory { let now = cell.ptr().load() + n; cell.ptr().store(now); now }
+    })
+}
+public func place() -> UInt { COUNT.access({ cell => cell.ptr().address }) }
+public func wide[T: Copyable](_ one: T) -> (UInt, UInt8) {
+    WIDE.access({ cell =>
+        // Safety: as above.
+        with RawMemory { let all = cell.ptr().load(); (cell.ptr().address % 16, all[0] + all[4]) }
+    })
+}
+=== app/app.vst
+module app
+import lib
+@extern("C") func pthread_create(_ thread: MutPtr[UInt], _ attributes: UInt, _ body: @extern("C") fn(MutPtr[UInt8]) -> UInt, _ argument: MutPtr[UInt8]) using Extern -> Int32
+@extern("C") func pthread_join(_ thread: UInt, _ result: UInt) using Extern -> Int32
+@thread_local static OWN: RawCell[Int] = RawCell(100)
+@noinit static THREAD: UInt
+static SEEN: Atomic[UInt] = Atomic(0)
+static BAD: Atomic[Int32] = Atomic(0)
+func fails(_ n: Int32, _ holds: Bool) { if !holds { _ = BAD.fetchAdd(n) } }
+func here() -> UInt { lib.COUNT.access({ cell => cell.ptr().address }) }
+@extern("C") func other(_ argument: MutPtr[UInt8]) -> UInt {
+    fails(1, lib.add(1) == 6 && lib.add(1) == 7)
+    fails(2, here() == lib.place() && here() != SEEN.load())
+    let (rest, sum) = lib.wide(3)
+    fails(4, rest == 0 && sum == 6)
+    fails(8, OWN.access({ cell =>
+        // Safety: this thread's own cell.
+        with RawMemory { cell.ptr().load() }
+    }) == 100)
+    0
+}
+func main() -> Int32 {
+    SEEN.store(here())
+    fails(16, lib.add(10) == 15 && here() == lib.place())
+    OWN.access({ cell =>
+        // Safety: this thread's own cell.
+        with RawMemory { cell.ptr().store(1) }
+    })
+    // Safety: the thread is waited for, and each has the type that C says.
+    with RawMemory, Extern {
+        fails(32, pthread_create(addr(THREAD), 0, other, MutPtr[UInt8].fromAddress(8)) == 0)
+        fails(32, pthread_join(addr(THREAD).load(), 0) == 0)
+    }
+    fails(64, lib.add(0) == 15 && lib.LIMIT.access({ n => n + 1 }) == 31)
+    BAD.load()
+}
