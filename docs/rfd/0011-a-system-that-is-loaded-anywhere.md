@@ -1,6 +1,6 @@
 # RFD 11: a system's image that can be loaded anywhere, and four gaps in §13
 
-State: **accepted** 2027-01-01; the first point is built. Written 2027-01-01, against `vestrac` at `f30e911`.
+State: **accepted** 2027-01-01, and built. Written 2027-01-01, against `vestrac` at `f30e911`.
 Nothing of §13.3 was built then. An exception to the feature freeze.
 
 ## The problem
@@ -140,4 +140,4 @@ nothing now, and would be hard to change once a loader depends on a guess.
 ## Decision
 
 Accepted as written by the owner, 2027-01-01. It is in `SPEC.md` §13.1 to §13.3.
-Points 2 to 5 concern images that a system loads, which are not built yet.
+Points 2 to 5 concern images that a system loads, which are built since ([17](../17-vectraos-libraries.md) §6).

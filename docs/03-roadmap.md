@@ -4,11 +4,11 @@ This roadmap sequences `vestrac` into **8 incremental phases**. A core goal is t
 
 ---
 
-## 3.0 Status and handoff (2027-01-01)
+## 3.0 Status and handoff (2027-01-02)
 
-**All eight phases have reached their exit criteria.** The phase descriptions below are the original plan, kept as a record. All 276 conformance programs, all 440 run tests and `swift test` pass on macOS; on `x86_64` and `aarch64` Linux all conformance programs, the run tests that apply there and `swift test` pass. VestraBSD checks and builds for its three architectures once the second definitions of `memcpy`, `memmove`, `memset` and `memcmp` in its `modules/vb_ko_rt/src/rt.vst` are removed, which has not been done in its repository. What is built, and how, is in [09-backend.md](09-backend.md) (its §9.12 is the list to trust) and [10-fibers.md](10-fibers.md).
+**All eight phases have reached their exit criteria.** The phase descriptions below are the original plan, kept as a record. All 276 conformance programs, all 505 run tests and `swift test` pass on macOS; on `x86_64` and `aarch64` Linux all conformance programs, the run tests that apply there and `swift test` passed when they last ran in full, on 2026-12-31. VestraBSD checks and builds for its three architectures once the second definitions of `memcpy`, `memmove`, `memset` and `memcmp` in its `modules/vb_ko_rt/src/rt.vst` are removed, which has not been done in its repository. What is built, and how, is in [09-backend.md](09-backend.md) (its §9.12 is the list to trust) and [10-fibers.md](10-fibers.md).
 
-**Latest milestone:** finishing the language apart from dynamic linking. What a check of it against SPEC §3 to §14 left is in the table below. Vellum ([16](16-vellum-roadmap.md)) does not start until the language is feature complete.
+**Latest milestone:** dynamic linking, but for replacing a library while programs run (§13.5). What a check of it against SPEC §3 to §14 left is in the table below. Vellum ([16](16-vellum-roadmap.md)) does not start until the language is feature complete.
 
 ### What is left in the compiler
 
@@ -31,7 +31,7 @@ This roadmap sequences `vestrac` into **8 incremental phases**. A core goal is t
 
 ### Before a release candidate
 
-- **Reproducible builds.** The same source, compiler and target must give the same bytes. They did not until 2026-12-28: `static`s were made in the order of a dictionary, which differs from run to run. That is fixed, and `swift test` builds one program three times. Checked by hand then: `program` images and their `.o`, `.s`, `.bc` and printed IR from two directories on macOS, and objects for `aarch64` and `riscv64` freestanding, and `x86_64` and `aarch64` Linux and macOS. **Not checked:** two host machines, linked Linux programs, a compiler rebuilt from the same sources, and the images of §13, which are not built. Nothing yet stops a later pass from iterating a dictionary where the order reaches the output. On macOS the signature of a program holds its file name, so compare outputs of the same name.
+- **Reproducible builds.** The same source, compiler and target must give the same bytes. They did not until 2026-12-28: `static`s were made in the order of a dictionary, which differs from run to run. That is fixed, and `swift test` builds one program three times. Checked by hand then: `program` images and their `.o`, `.s`, `.bc` and printed IR from two directories on macOS, and objects for `aarch64` and `riscv64` freestanding, and `x86_64` and `aarch64` Linux and macOS. **Not checked:** two host machines, linked Linux programs, a compiler rebuilt from the same sources, and the images of §13, which were not built then. Nothing yet stops a later pass from iterating a dictionary where the order reaches the output. On macOS the signature of a program holds its file name, so compare outputs of the same name.
 
 ### What is open in the specification
 
@@ -41,7 +41,7 @@ This roadmap sequences `vestrac` into **8 incremental phases**. A core goal is t
 
 ### Where to start
 
-Ask the owner which of the rows above to take next, and about the rest of dynamic linking.
+Ask the owner which of the rows above to take next, and whether §13.5 is to be built.
 
 ### How to check the compiler
 
