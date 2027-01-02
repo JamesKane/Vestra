@@ -296,12 +296,12 @@ struct InterfaceText {
         let hidden = asts.map { one in
             Set(one.ast.imports.map(\.path.joined).filter { !isAvailable($0) }.compactMap { $0.split(separator: ".").last.map(String.init) })
         }
-        func isThere(_ item: Item, _ range: Range) -> Bool {
+        func isThere(_ item: Item, _ range: Range, _ there: Set<String>) -> Bool {
             let names = identifiers(item.file, [range])
             return names.isDisjoint(with: hidden[item.file]) && names.intersection(declared).isSubset(of: there)
         }
         /// Whether a protocol is one that a user knows.
-        func isKnown(_ proto: SymbolID) -> Bool {
+        func isKnown(_ proto: SymbolID, _ there: Set<String>) -> Bool {
             guard case .protocol(let p) = program.symbols[proto] else { return false }
             // The language's own are declared nowhere.
             if p.isBuiltin || program.symbolDecls[proto] == nil { return true }
@@ -310,16 +310,16 @@ struct InterfaceText {
         }
         /// The parts of the list of conformances that are left out, with the
         /// commas between them.
-        func missing(_ item: Item) -> [Range] {
-            let all = item.conformances, kept = all.indices.filter { isThere(item, all[$0]) }
+        func missing(_ item: Item, _ there: Set<String>) -> [Range] {
+            let all = item.conformances, kept = all.indices.filter { isThere(item, all[$0], there) }
             guard let first = kept.first else { return all.isEmpty ? [] : [item.needs[0].upperBound..<all.last!.upperBound] }
             return (first > 0 ? [all[0].lowerBound..<all[first].lowerBound] : [])
                 + all.indices.dropFirst(first + 1).filter { !kept.contains($0) }.map { all[$0 - 1].upperBound..<all[$0].upperBound }
         }
 
         // What is left of an item, as ranges in the order of the file.
-        func left(_ item: Item) -> [Range] {
-            var gaps = item.cuts + missing(item)
+        func left(_ item: Item, _ there: Set<String>) -> [Range] {
+            var gaps = item.cuts + missing(item, there)
             for member in item.members {
                 if member.kept { gaps += member.cuts } else { gaps.append(member.range) }
             }
@@ -341,34 +341,38 @@ struct InterfaceText {
         var changed = true
         while changed {
             changed = false
-            func keep(_ item: Item) {
-                item.kept = true
-                changed = true
-            }
-            there = Set(items.filter(\.kept).flatMap(\.names))
+            let current = Set(items.filter(\.kept).flatMap(\.names))
+            there = current
             for item in items {
                 if !item.kept {
                     if item.isExtension {
-                        let conforms = item.conformances.contains { isThere(item, $0) }
+                        let conforms = item.conformances.contains { isThere(item, $0, current) }
                         let hasMembers = item.isRoot || conforms
-                            || item.members.contains { $0.isRoot || !$0.names.isDisjoint(with: named) || $0.meets.contains(where: isKnown) }
-                        if hasMembers && item.needs.allSatisfy({ isThere(item, $0) }) { keep(item) }
+                            || item.members.contains { $0.isRoot || !$0.names.isDisjoint(with: named) || $0.meets.contains { isKnown($0, current) } }
+                        if hasMembers && item.needs.allSatisfy({ isThere(item, $0, current) }) {
+                            item.kept = true
+                            changed = true
+                        }
                     } else if item.isRoot || !item.names.isDisjoint(with: named) || !item.offers.isDisjoint(with: called) {
-                        keep(item)
+                        item.kept = true
+                        changed = true
                     }
                 }
                 guard item.kept else { continue }
                 // What a conformance has is part of it.
                 if item.isExtension && !item.conformances.isEmpty && item.members.contains(where: { !$0.isFixed })
-                    && item.conformances.contains(where: { isThere(item, $0) }) {
+                    && item.conformances.contains(where: { isThere(item, $0, current) }) {
                     for member in item.members { member.isFixed = true }
                 }
                 for member in item.members where !member.kept {
-                    if member.isFixed || member.isRoot || !member.names.isDisjoint(with: named) || member.meets.contains(where: isKnown) { keep(member) }
+                    if member.isFixed || member.isRoot || !member.names.isDisjoint(with: named) || member.meets.contains(where: { isKnown($0, current) }) {
+                        member.kept = true
+                        changed = true
+                    }
                 }
             }
             for item in items where item.kept {
-                let parts = left(item)
+                let parts = left(item, current)
                 named.formUnion(identifiers(item.file, parts))
                 for part in parts {
                     for token in indices(item.file, part).dropFirst() where tokens[item.file][token].kind == .ident && tokens[item.file][token - 1].kind == .dot {
@@ -430,7 +434,7 @@ struct InterfaceText {
 
             var qualifiers: Set<String> = []
             for item in kept {
-                for range in left(item) {
+                for range in left(item, there) {
                     for token in indices(index, range) where tokens[index][token].kind == .ident {
                         let follows = token + 1 < tokens[index].count && tokens[index][token + 1].kind == .dot
                         if follows && (token == 0 || tokens[index][token - 1].kind != .dot) { qualifiers.insert(word(index, token)) }
@@ -485,7 +489,7 @@ struct InterfaceText {
                 skip(to: item.range.lowerBound, within: false)
                 // Where a function's body was.
                 let marks = Set(([item] + item.members).filter { $0.kept && $0.symbol?.kind == .function }.flatMap(\.cuts).map(\.lowerBound))
-                for one in left(item) {
+                for one in left(item, there) {
                     skip(to: one.lowerBound, within: true)
                     copy(one)
                     at = one.upperBound
