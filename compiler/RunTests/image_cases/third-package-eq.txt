@@ -1,0 +1,26 @@
+11
+The same of the `eq` of a derived conformance.
+=== low/low.vst
+module low
+public struct W { public let f: Int; public let g: Int }
+derive(Eq) for W
+public func same(_ x: W, _ y: W) -> Bool { x == y }
+=== pext/pext.vst
+module pext
+import low
+extension low.W { public func eq(_ o: low.W) -> Bool { self.f == o.f } }
+=== lib/lib.vst
+module lib
+import low
+import pext
+public func g() -> Int { 1 }
+=== lib/image
+[[image]]
+name = "lib"
+kind = "library"
+exports = ["lib", "low", "pext"]
+=== app/app.vst
+module app
+import lib
+import low
+func main() -> Int32 { let x = low.W(f: 1, g: 2); let y = low.W(f: 1, g: 3); (if x == y { 10 } else { 20 }) + (if low.same(x, y) { 1 } else { 2 }) + (lib.g() - 1).to[Int32]() }

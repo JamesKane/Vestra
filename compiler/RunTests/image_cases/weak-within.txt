@@ -1,0 +1,20 @@
+222
+A `@weak` symbol and a strong one in one library.
+=== low/low.vst
+module low
+@weak @symbol("hook") public func hook() -> Int { 1 }
+=== lib/lib.vst
+module lib
+import low
+@symbol("hook") public func hook() -> Int { 2 }
+public func g() -> Int { low.hook() * 10 + hook() }
+=== lib/image
+[[image]]
+name = "lib"
+kind = "library"
+exports = ["lib", "low"]
+=== app/app.vst
+module app
+import lib
+import low
+func main() -> Int32 { (lib.g() * 10 + low.hook()).to[Int32]() }

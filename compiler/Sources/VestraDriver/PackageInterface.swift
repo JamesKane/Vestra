@@ -39,6 +39,12 @@ struct PackageInterface {
     var symbols: [String: String] = [:]
     /// The methods that its text leaves out (`InterfaceText.hidden`).
     var hidden: [String] = []
+    /// The methods that a package in its image, or in one loaded with that, adds to
+    /// a type of another: the type, the name and the package.
+    var added: [String] = []
+    /// Each conformance in its image that uses one of these: the package that
+    /// declares it, the type, the protocol, and the method with its package.
+    var witnesses: [String] = []
     /// The budget of what users evaluate of it (§8.3).
     var comptimeSteps: Int? = nil
     var files: [InterfaceText.File] = []
@@ -62,6 +68,7 @@ struct PackageInterface {
     /// Takes the hash over `digested`, which stands for the files.
     mutating func seal(_ digested: [UInt8]) {
         let said = ([("package", package), ("kind", isCopy ? "copy" : "interface")] + configuration).map { "\($0.0) \($0.1)\n" }.joined()
+            + hidden.map { "hides \($0)\n" }.joined() + added.map { "adds \($0)\n" }.joined() + witnesses.map { "witness \($0)\n" }.joined()
         hash = SHA256.hash(Array(said.utf8) + [0] + digested)
     }
 
@@ -88,6 +95,8 @@ struct PackageInterface {
         for (image, package) in images.sorted(by: { $0.key < $1.key }) { line("with", "\(package) \(image)") }
         for (symbol, package) in symbols.sorted(by: { $0.key < $1.key }) { line("symbol", "\(package) \(symbol)") }
         for one in hidden { line("hides", one) }
+        for one in added { line("adds", one) }
+        for one in witnesses { line("witness", one) }
         if let comptimeSteps { line("comptime-steps", "\(comptimeSteps)") }
         for file in files {
             line("file", "\(file.text.utf8.count) \(file.module) \(file.path)")
@@ -146,6 +155,8 @@ struct PackageInterface {
                 guard let (package, symbol) = two(" ") else { return nil }
                 symbols[symbol] = package
             case "hides": hidden.append(value)
+            case "adds": added.append(value)
+            case "witness": witnesses.append(value)
             case "comptime-steps":
                 guard let steps = Int(value), steps > 0 else { return nil }
                 comptimeSteps = steps

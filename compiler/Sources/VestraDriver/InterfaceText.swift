@@ -50,6 +50,21 @@ struct InterfaceText {
         }
     }
 
+    /// A method as its type and its name, if that is not a protocol.
+    static func name(ofMethod id: SymbolID, in program: TypedProgram) -> String? {
+        guard case .func(let f) = program.symbols[id], let owner = f.ownerType else { return nil }
+        var target = ConformanceTarget.nominal(owner)
+        if let extended = program.lowering.extensionSelfTypes[id] {
+            switch program.types[extended] {
+            case .primitive(let kind): target = .primitive(kind)
+            case .nominal(let symbol, _): target = .nominal(symbol)
+            default: return nil
+            }
+        }
+        if case .nominal(let symbol) = target, case .protocol = program.symbols[symbol] { return nil }
+        return "\(name(of: target, in: program)) \(f.name)"
+    }
+
     /// The method of the type itself that a conformance uses for a requirement,
     /// or `nil` where the protocol's default stands.
     static func witness(of name: String, _ key: ConformanceKey, _ info: ConformanceInfo, in program: TypedProgram) -> SymbolID? {
@@ -123,6 +138,23 @@ struct InterfaceText {
         }
         func text(_ file: Int, _ range: Range) -> String { String(decoding: bytes(file, range), as: UTF8.self) }
         func range(_ span: SourceSpan) -> Range { Int(span.start)..<Int(span.end) }
+
+        /// The tokens in a part of a file, which has them in order.
+        func indices(_ file: Int, _ range: Range) -> Range {
+            func first(_ holds: (Token) -> Bool) -> Int {
+                var low = 0, high = tokens[file].count
+                while low < high {
+                    let middle = (low + high) / 2
+                    if holds(tokens[file][middle]) { high = middle } else { low = middle + 1 }
+                }
+                return low
+            }
+            let start = first { Int($0.span.start) >= range.lowerBound }
+            return start..<max(start, first { Int($0.span.end) > range.upperBound })
+        }
+        func word(_ file: Int, _ token: Int) -> String {
+            text(file, Int(tokens[file][token].span.start)..<Int(tokens[file][token].span.end))
+        }
 
         var meets: [SymbolID: [SymbolID]] = [:]
         for (key, info) in program.symbols.conformances {
@@ -217,8 +249,12 @@ struct InterfaceText {
                     item.names = [s.name]
                     item.isRoot = s.visibility == .public
                     // The type, then `=` and the value, which is the image's own.
-                    if let value = s.value {
-                        item.cuts.append(Int(ast.arena[s.type].span.end)..<Int(ast.arena[value].span.end))
+                    if s.value != nil {
+                        // A type in parentheses has the span of what is in them.
+                        let rest = indices(index, Int(ast.arena[s.type].span.end)..<item.range.upperBound)
+                        if let equals = rest.first(where: { word(index, $0) == "=" }) {
+                            item.cuts.append(Int(tokens[index][equals].span.start)..<item.range.upperBound)
+                        }
                     }
                     if let symbol = symbols[id], case .staticVar(let known) = program.symbols[symbol], !known.isExtern {
                         item.symbol = (.static, symbol)
@@ -245,22 +281,6 @@ struct InterfaceText {
             }
         }
 
-        /// The tokens in a part of a file, which has them in order.
-        func indices(_ file: Int, _ range: Range) -> Range {
-            func first(_ holds: (Token) -> Bool) -> Int {
-                var low = 0, high = tokens[file].count
-                while low < high {
-                    let middle = (low + high) / 2
-                    if holds(tokens[file][middle]) { high = middle } else { low = middle + 1 }
-                }
-                return low
-            }
-            let start = first { Int($0.span.start) >= range.lowerBound }
-            return start..<max(start, first { Int($0.span.end) > range.upperBound })
-        }
-        func word(_ file: Int, _ token: Int) -> String {
-            text(file, Int(tokens[file][token].span.start)..<Int(tokens[file][token].span.end))
-        }
         func identifiers(_ file: Int, _ ranges: [Range]) -> Set<String> {
             var found: Set<String> = []
             for range in ranges {
@@ -373,16 +393,7 @@ struct InterfaceText {
         }
         for item in items {
             for one in item.members where !(item.kept && one.kept) {
-                guard let id = one.method, case .func(let f) = program.symbols[id], let owner = f.ownerType else { continue }
-                var target = ConformanceTarget.nominal(owner)
-                if let extended = program.lowering.extensionSelfTypes[id] {
-                    switch program.types[extended] {
-                    case .primitive(let kind): target = .primitive(kind)
-                    case .nominal(let symbol, _): target = .nominal(symbol)
-                    default: continue
-                    }
-                }
-                self.hidden.insert("\(Self.name(of: target, in: program)) \(f.name)")
+                if let id = one.method, let name = Self.name(ofMethod: id, in: program) { self.hidden.insert(name) }
             }
         }
 

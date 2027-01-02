@@ -168,7 +168,9 @@ alone. M2 and steps 1 to 6 of M3 need none of it.
   numbers of lines and the insides of opaque bodies are not in it. An item that is not `public` is kept if its *name*
   is used in the text, whatever it is, so the hash may change a little more often than it has to. A method that a
   conformance uses is kept too, `public` or not (§7.3). The methods that are left out are listed by name, and a user's own
-  conformance that would have used one is an error.
+  conformance that would have used one is an error. So are the methods that one package adds to a type of another:
+  a conformance has to use the same methods in every image, or the build fails. These lists are in the hash, so adding
+  a method that is not `public` may change it.
 - **A library** has what it exports and what that needs, and not the rest of the package it is listed in. Its
   interface is compiled once more as a user would, with nothing else at hand, so what it lacks is an error when the
   library is built.
@@ -195,7 +197,9 @@ alone. M2 and steps 1 to 6 of M3 need none of it.
 - **Reviewed** independently on 2027-01-01. The review found six holes in memory safety, four of them shown by
   programs that ran: a private method of a conformance that users did not see, copies of different builds (three of the six), a
   symbol of the program in the place of a library's, and a comment that swallowed an attribute. They and nine lesser
-  findings are fixed, and most are cases in `RunTests/image_cases`.
+  findings are fixed, and most are cases in `RunTests/image_cases`. A second review, of the fixes, found one more hole
+  (a method that a third package adds), a crash that the fixes had caused, and three lesser defects, also fixed.
+  Those last fixes have tests, and no review of their own.
 
 ## 7. Decided by the owner, 2027-01-01
 

@@ -1,0 +1,9 @@
+4
+A type in parentheses before a value that is left out.
+=== lib/lib.vst
+module lib
+public static B: (Int) = 4
+=== app/app.vst
+module app
+import lib
+func main() -> Int32 { lib.B.to[Int32]() }

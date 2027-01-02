@@ -291,6 +291,11 @@ public final class MIRLowering {
             let id = instance(.function(symbol, [:]), span: f.span)
             if f.attributes.contains(where: { $0.name == "panic_handler" }) { out.panicHandler = id }
         }
+        // Who uses such a type destroys it with this, whether it is ever done here.
+        for owner in exported.deinits.sorted(by: { $0.rawValue < $1.rawValue }) {
+            guard let found = deinits[owner], files.contains(found.file) else { continue }
+            _ = instance(.deinitBody(owner, [:]), span: found.span)
+        }
         for file in files {
             for (declID, symbol) in (program.declSymbols[file] ?? [:]).sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
                 guard let ast = program.asts[file], case .static(let decl) = ast.arena.decls[Int(declID.rawValue)].kind else { continue }

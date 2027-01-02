@@ -624,6 +624,8 @@ def image_case(vestrac: str, path: pathlib.Path, scratch: str) -> list:
     build("with the sources")
     if "lib" in packages and not path.stem.startswith("embed"):
         made = subprocess.run([vestrac, "build", "--package", str(folder / "lib"), "-o", str(folder / "lib" / "liblib.x")], capture_output=True, text=True)
+        if made.returncode != 0 and not expect.isdigit() and expect in made.stderr:
+            return problems
         if made.returncode != 0:
             return problems + [f"the library does not build\n{made.stderr}"]
         for one in (folder / "lib").glob("*.vst"):
@@ -633,6 +635,31 @@ def image_case(vestrac: str, path: pathlib.Path, scratch: str) -> list:
         manifest.write_text(re.sub(r'path = "../\w+"', 'interface = "../lib"', manifest.read_text()).replace('uses = ["lib"]\n', ""))
         build("with the interface")
     return problems
+
+
+def called_back(vestrac: str, scratch: str) -> list:
+    """A C library that calls a function of the program by its name, in a program
+    that uses a library of Vestra too (§13)."""
+    folder = pathlib.Path(scratch, "images-called")
+    for name, text, image in [
+        ("lib", "module lib\npublic func one() -> Int { 1 }\n", '[[image]]\nname = "lib"\nkind = "library"\nexports = ["lib"]\n'),
+        ("app", 'module app\nimport lib\n@extern("C") func prog_cb(_ a: Int32) -> Int32 { a + 40 }\n'
+                '// Safety: as in C.\n@extern("C") func c_go(_ a: Int32) -> Int32\n'
+                "func main() -> Int32 {\n    // Safety: plain integers.\n    with Extern { c_go(lib.one().to[Int32]()) }\n}\n",
+         '[dependencies]\nlib = { path = "../lib" }\n[[image]]\nname = "app"\nkind = "program"\nmain = "app.main"\n'
+         'c-libraries = ["cgo"]\nuses = ["lib"]\npanic = "abort"\n')]:
+        (folder / name).mkdir(parents=True)
+        (folder / name / f"{name}.vst").write_text(text)
+        (folder / name / "Vestra.toml").write_text(f'[package]\nname = "{name}"\n[modules]\n"{name}" = ["{name}.vst"]\n{image}')
+    (folder / "c.c").write_text("int prog_cb(int);\nint c_go(int x) { return prog_cb(x) + 1; }\n")
+    made = subprocess.run(["cc", "-dynamiclib", "-undefined", "dynamic_lookup", "-install_name", "@rpath/libcgo.dylib", "-o",
+                           str(folder / "libcgo.dylib"), str(folder / "c.c")], capture_output=True, text=True)
+    if made.returncode != 0:
+        return [f"the C library does not build\n{made.stderr}"]
+    made = subprocess.run([vestrac, "build", "--package", str(folder / "app"), "-o", str(folder / "out")], capture_output=True, text=True,
+                          env={**os.environ, "LIBRARY_PATH": str(folder)})
+    ran = subprocess.run([str(folder / "out")]).returncode if made.returncode == 0 else None
+    return [] if ran == 42 else [f"status {ran}\n{made.stderr}{made.stdout}"]
 
 
 def copied_package(vestrac: str, scratch: str) -> list:
@@ -1511,6 +1538,7 @@ def main() -> int:
         if not wanted or "images" in wanted:
             for name, test in [
                     ("images", lambda: images(vestrac, here, scratch)), ("images-copies", lambda: copied_package(vestrac, scratch)),
+                    *([("images-called", lambda: called_back(vestrac, scratch))] if HOST_OS == "macos" else []),
                     ("images-std", lambda: standard_library(vestrac, here, scratch)),
                     *[(f"images-{one.stem}", lambda one=one: image_case(vestrac, one, scratch)) for one in sorted((here / "image_cases").glob("*.txt"))],
                     *[(f"images-{arch}", lambda arch=arch: loaded_by_system(vestrac, here, scratch, arch))

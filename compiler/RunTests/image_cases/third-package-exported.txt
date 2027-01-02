@@ -1,0 +1,32 @@
+14
+The same, where the user gets that package by the interface.
+=== low/low.vst
+module low
+public struct Foo { public let a: Int }
+public protocol P { comptime func n() -> Int { 3 } }
+public comptime func count[T: P](_ t: T) -> Int { t.n() }
+=== pext/pext.vst
+module pext
+import low
+extension low.Foo { public comptime func n() -> Int { 900 } }
+=== lib/lib.vst
+module lib
+import low
+import pext
+derive(low.P) for low.Foo
+public const N: Int = low.count(low.Foo(a: 1))
+public struct Buf { public var v: [N]Int }
+public func fill(_ k: Int) -> Buf { Buf(v: [k; N]) }
+=== lib/image
+[[image]]
+name = "lib"
+kind = "library"
+exports = ["lib", "low", "pext"]
+=== app/app.vst
+module app
+import lib
+struct Both { var b: lib.Buf; var after: [4]Int }
+func main() -> Int32 {
+  var x = Both(b: lib.fill(5), after: [7; 4])
+  x.b = lib.fill(6)
+  (x.after[0] + x.after[3]).to[Int32]() }

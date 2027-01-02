@@ -1,0 +1,28 @@
+adds a method `n` to `low.Foo` for `Mine`: import it
+The user's own conformance would use it.
+=== low/low.vst
+module low
+public struct Foo { public let a: Int }
+=== pext/pext.vst
+module pext
+import low
+extension low.Foo { public comptime func n() -> Int { 9 } }
+=== lib/lib.vst
+module lib
+import low
+import pext
+public func g() -> Int { low.Foo(a: 1).a }
+=== lib/image
+[[image]]
+name = "lib"
+kind = "library"
+exports = ["lib", "low", "pext"]
+=== app/app.vst
+module app
+import lib
+import low
+protocol Mine { comptime func n() -> Int { 3 } }
+derive(Mine) for low.Foo
+comptime func c[T: Mine](_ m: T) -> Int { m.n() }
+const N: Int = c(low.Foo(a: 1))
+func main() -> Int32 { (N * 10 + lib.g()).to[Int32]() }

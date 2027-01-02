@@ -257,15 +257,13 @@ struct Build {
                 program.statics[index].visibility = "protected"
             }
             // No other image sees what is not in an interface.
-            for index in program.functions.indices where program.functions[index].isExported && !program.functions[index].isInterfaceExport
-                && !program.functions[index].blocks.isEmpty && program.functions[index].visibility == nil
-                && !["main", "__vestra_panic"].contains(program.functions[index].symbolName) {
-                program.functions[index].visibility = "hidden"
-            }
-            for index in program.statics.indices where program.statics[index].isExported && !program.statics[index].isInterfaceExport
-                && !program.statics[index].isExternal && program.statics[index].visibility == nil
-                && !MIRStatic.argumentWords.contains(program.statics[index].symbolName) {
-                program.statics[index].visibility = "hidden"
+            // A program shows what it has a C name for, as one without libraries
+            // does: a C library may call it. `elsewhere` has refused the clashes.
+            if shared.isLibrary {
+                for index in program.functions.indices where program.functions[index].isExported && !program.functions[index].isInterfaceExport
+                    && !program.functions[index].blocks.isEmpty && program.functions[index].visibility == nil {
+                    program.functions[index].visibility = "hidden"
+                }
             }
         }
         // A `@weak` export is defined as any other: on macOS a weak one is

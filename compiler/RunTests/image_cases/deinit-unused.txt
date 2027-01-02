@@ -1,0 +1,12 @@
+5
+A `deinit` that the library itself never runs.
+=== lib/lib.vst
+module lib
+public static N: Atomic[Int] = Atomic(0)
+public struct Own { public let id: Int
+  deinit { _ = N.fetchAdd(5) } }
+public func own(_ k: Int) -> Own { Own(id: k) }
+=== app/app.vst
+module app
+import lib
+func main() -> Int32 { if true { let a = lib.own(1) }; lib.N.load().to[Int32]() }

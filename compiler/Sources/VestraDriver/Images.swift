@@ -293,7 +293,7 @@ final class Images {
         made.libraries = libraries.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
 
         guard checkHandlers(image, checked.typed, in: Set(made.files)) else { return nil }
-        guard checkHidden(checked.typed, in: Set(made.files), provided) else { return nil }
+        guard checkHidden(checked, in: Set(made.files), provided), checkWitnesses(image, checked, provided, loaded: Set(names)) else { return nil }
         made.copyHashes = copyHashes
         made.images = images
         made.symbols = symbols
@@ -312,14 +312,26 @@ final class Images {
 
     /// A method that an interface leaves out may be what a conformance here would
     /// use (§7.3). Taking the default in its place would not be seen (§13.1).
-    private func checkHidden(_ program: TypedProgram, in files: Set<FileID>, _ provided: [String: PackageInterface]) -> Bool {
+    private func checkHidden(_ checked: Checked, in files: Set<FileID>, _ provided: [String: PackageInterface]) -> Bool {
+        let program = checked.typed
         let hidden = Set(provided.values.flatMap(\.hidden))
-        if hidden.isEmpty { return true }
+        var added: [String: String] = [:]
+        for one in provided.values.flatMap(\.added) {
+            let parts = one.split(separator: " ").map(String.init)
+            if parts.count == 3 { added["\(parts[0]) \(parts[1])"] = parts[2] }
+        }
+        if hidden.isEmpty && added.isEmpty { return true }
         var found: [(message: String, span: SourceSpan)] = []
         for (key, info) in program.symbols.conformances where files.contains(info.declFileID) {
             let target = InterfaceText.name(of: key.target, in: program)
             for name in InterfaceText.requirements(key, in: program).sorted()
-            where hidden.contains("\(target) \(name)") && InterfaceText.witness(of: name, key, info, in: program) == nil {
+            where InterfaceText.witness(of: name, key, info, in: program) == nil {
+                if let package = added["\(target) \(name)"], !hidden.contains("\(target) \(name)") {
+                    found.append((
+                        "the package `\(package)`, which is loaded with this, adds a method `\(name)` to `\(target)` for `\(program.symbols.name(of: key.protocolSym))`: import it, so that it is used here too (§13.1)",
+                        info.span))
+                }
+                if !hidden.contains("\(target) \(name)") { continue }
                 found.append((
                     "`\(target)` has a method `\(name)` for `\(program.symbols.name(of: key.protocolSym))`, which is not in the interface of its package, as it is not `public` (§13.1)",
                     info.span))
@@ -327,6 +339,53 @@ final class Images {
         }
         for one in found.sorted(by: { ($0.span.start, $0.message) < ($1.span.start, $1.message) }) { error(one.message, at: one.span) }
         return found.isEmpty
+    }
+
+    /// The methods that one package adds to a type of another, and the conformances
+    /// that use one which is neither of the type's package nor of their own. Who
+    /// does not have that package would see another conformance.
+    private func additions(_ checked: Checked) -> (added: Set<String>, witnesses: Set<String>) {
+        let program = checked.typed, symbols = program.symbols
+        let packages = Dictionary(checked.files.map { ($0.ast.fileID, $0.package) }) { a, _ in a }
+        func package(_ symbol: SymbolID) -> String? { program.symbolDecls[symbol].flatMap { packages[$0.0] } }
+        var added: Set<String> = [], witnesses: Set<String> = []
+        for (file, declared) in program.declSymbols {
+            guard let here = packages[file] else { continue }
+            for id in declared.values {
+                guard case .func(let f) = symbols[id], let owner = f.ownerType, let name = InterfaceText.name(ofMethod: id, in: program) else { continue }
+                if package(owner) != here { added.insert("\(name) \(here)") }
+            }
+        }
+        for (key, info) in symbols.conformances {
+            guard let here = packages[info.declFileID] else { continue }
+            var type: String? = nil
+            if case .nominal(let symbol) = key.target { type = package(symbol) }
+            for name in InterfaceText.requirements(key, in: program) {
+                guard let method = InterfaceText.witness(of: name, key, info, in: program), let from = package(method), from != here, from != type else { continue }
+                var proto = symbols.name(of: key.protocolSym)
+                if let declared = package(key.protocolSym) { proto = "\(declared):\(proto)" }
+                witnesses.insert("\(here) \(InterfaceText.name(of: key.target, in: program)) \(proto) \(name) \(from)")
+            }
+        }
+        return (added, witnesses)
+    }
+
+    /// Every conformance uses the same methods here as where its package was
+    /// compiled (§7.3, §13.1).
+    private func checkWitnesses(_ image: Image, _ checked: Checked, _ provided: [String: PackageInterface], loaded: Set<String>) -> Bool {
+        let here = additions(checked).witnesses
+        func of(_ package: String, _ all: some Sequence<String>) -> Set<String> { Set(all.filter { $0.hasPrefix(package + " ") }) }
+        for one in provided.values.sorted(by: { $0.package < $1.package }) {
+            for package in ([one.package] + one.copies.keys.sorted()) where loaded.contains(package) {
+                guard let other = of(package, here).symmetricDifference(of(package, one.witnesses)).min() else { continue }
+                let parts = other.split(separator: " ").map(String.init)
+                error(
+                    "image `\(image.name)`: the conformance of `\(parts[1])` to `\(parts[2].split(separator: ":").last!)` would use another `\(parts[3])` here than in `\(one.image)`, as only one of the two has that of `\(parts[4])` (§13.1)",
+                    at: image.span)
+                return false
+            }
+        }
+        return true
     }
 
     /// Who uses a package takes it as it was built (§13.2).
@@ -568,6 +627,8 @@ final class Images {
             if made.image.exports.contains(package) || made.copies.contains(package) || provided[package] != nil { available[module] = package }
         }
         let before = diagnostics.errorCount
+        let (added, witnesses) = offers ? additions(checked) : ([], [])
+        let allAdded = added.union(provided.values.flatMap(\.added)).sorted()
         // Each after what it depends on.
         for name in contents {
             func known(_ name: String) -> String? { (made.offered[name] ?? provided[name])?.hash }
@@ -590,7 +651,19 @@ final class Images {
             one.image = made.image.name
             one.files = text.files
             one.hidden = text.hidden.sorted()
-            one.dependencies = Set(text.reached.compactMap { available[$0] }).subtracting([name]).sorted()
+            one.added = allAdded
+            one.witnesses = witnesses.sorted()
+            var needed = Set(text.reached.compactMap { available[$0] })
+            // The text does not name what adds a method that a conformance uses.
+            for one in one.witnesses where one.hasPrefix(name + " ") {
+                let parts = one.split(separator: " ").map(String.init)
+                guard available.values.contains(parts[4]) else {
+                    error("the conformance of `\(parts[1])` to `\(parts[2].split(separator: ":").last!)` in `\(name)` uses `\(parts[3])` of the package `\(parts[4])`, which the image neither exports nor copies (§13.1)", at: made.image.span)
+                    continue
+                }
+                needed.insert(parts[4])
+            }
+            one.dependencies = needed.subtracting([name]).sorted()
             // A copied type in a signature has no interface of a home to compare.
             let copied = one.dependencies.filter { made.copies.contains($0) }.map { "\($0) \(made.copyHashes[$0] ?? "")\n" }.joined()
             one.seal(Array(copied.utf8) + [0] + text.digested)
@@ -599,7 +672,8 @@ final class Images {
             made.exports.statics.formUnion(text.exports.statics)
             made.exports.deinits.formUnion(text.exports.deinits)
             for symbol in text.symbols.sorted() {
-                if let other = made.symbols[symbol], other != name {
+                // Two of one image are seen to where it is linked (§12.3).
+                if let other = made.symbols[symbol], other != name, made.homes[other] != made.image.name {
                     error("the symbol `\(symbol)` is defined both in `\(other)` and in `\(name)` (§12.3)", at: made.image.span)
                 }
                 made.symbols[symbol] = name
