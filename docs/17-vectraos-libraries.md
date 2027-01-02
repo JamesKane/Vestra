@@ -326,3 +326,5 @@ All five as recommended, and RFD 11 as written.
 
 So VectraOS changes its §11.1 to §11.5 and §11.8, the exit criteria of M3 that speak of thread-locals
 across `dlopen`, and closes VQ4. Its `status.md` should say that only step 7 of M3 waits for the compiler.
+
+Decided on 2027-01-02: `std` stays forbidden in `copies`, for plugins too. A host that wants to share it with its plugins exports it.
