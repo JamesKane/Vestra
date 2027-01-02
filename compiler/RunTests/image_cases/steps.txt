@@ -1,0 +1,12 @@
+0
+A constant that needs the package's `comptime-steps`.
+=== lib/+
+comptime-steps = 40000000
+=== lib/lib.vst
+module lib
+comptime func heavy() -> Int { var t = 0; for i in 0..<3000000 { t = (t + i) % 1000 }; t }
+public const H: Int = heavy()
+=== app/app.vst
+module app
+import lib
+func main() -> Int32 { (lib.H % 100).to[Int32]() }

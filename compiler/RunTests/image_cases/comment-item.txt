@@ -1,0 +1,12 @@
+12
+The same, before an item on its line.
+=== lib/lib.vst
+module lib
+func hid() -> Int { 1 }
+/* // Safety: hello
+ */ public func f() -> Int { 1 }
+public func g() -> Int { 2 }
+=== app/app.vst
+module app
+import lib
+func main() -> Int32 { (lib.f() * 10 + lib.g()).to[Int32]() }

@@ -1,7 +1,7 @@
 # 17. Shared libraries for VectraOS: a design note
 
 2027-01-01. The owner has accepted the five answers of §7; [RFD 11](rfd/0011-a-system-that-is-loaded-anywhere.md),
-which carries the changes of §4, is accepted. Stage 1 of §6 is built. It answers VectraOS's open question
+which carries the changes of §4, is accepted. Stages 1 and 2 of §6 are built. It answers VectraOS's open question
 VQ4: its loader ([system §11]) was designed for C libraries, and SPEC §13 has rules of its own, so which gives
 way? It also lists what SPEC.md has to change, and the order of building.
 
@@ -155,6 +155,47 @@ alone. M2 and steps 1 to 6 of M3 need none of it.
   which §13.1 asks of one that suspends, is refused by the compiler today.
 - Shown by `RunTests/run.py system`: on `aarch64` and `x86_64`, in debug and release, the image is loaded
   where it was not linked, relocates itself, and finds and calls its exports through its own table.
+
+### Stage 2, as built (2027-01-01)
+
+- **The interface file** is `<package>.<target>.vsti`, beside the library. It is the source of what a user
+  needs, which the ordinary parser reads: each `public` item and whatever the bodies that users compile reach.
+  Every other body is written `...`, a `static` has no value, and a `deinit` of a type that is not generic has no body.
+  Line breaks stay, so a panic names the right line. Before the text stand the compiler (the hash of its own file),
+  target, stack factor, `nofp`, profile, features, options, the packages that come with the library, and the
+  hash of each interface the library was built against.
+- **The hash** is over that configuration and the tokens of the text, with which of them begin a line. Comments, the
+  numbers of lines and the insides of opaque bodies are not in it. An item that is not `public` is kept if its *name*
+  is used in the text, whatever it is, so the hash may change a little more often than it has to. A method that a
+  conformance uses is kept too, `public` or not (§7.3). The methods that are left out are listed by name, and a user's own
+  conformance that would have used one is an error.
+- **A library** has what it exports and what that needs, and not the rest of the package it is listed in. Its
+  interface is compiled once more as a user would, with nothing else at hand, so what it lacks is an error when the
+  library is built.
+- **`uses`** builds the libraries too, beside the program. The program is checked first with all sources, as before,
+  and then with the interfaces alone. **`interface`** dependencies work with the sources gone.
+- **`copies`** puts the whole source of a package into a file of the same kind. `std` cannot be copied, since it
+  has `@symbol` items; a library that is used by a program that uses `std` has to export it. The hash of each copy
+  is recorded, and is part of the hash of an interface that names its types: two that differ are refused.
+- **Refused when built:** a package with two homes, interfaces of another compiler, target, stack factor or `nofp`,
+  another feature or option than asked for, libraries that use each other, two libraries of one name, a second
+  `@panic_handler`, a symbol that no image has, and a `@symbol` or C name that two images define. That last check does
+  not see the C `objects` of a hosted Linux program, whose names the system's loader may put before a library's.
+- **For a system** (§13.3) programs and libraries are shared objects as §5 asks. For macOS and Linux they are
+  ordinary shared libraries, found beside the program, which is how most of this is tested.
+- **Not built, and refused:** an opaque function in an interface that suspends or has a `some` result, `embedBytes` in
+  an interface or a copied package, a `c-library` for a system, and a `@thread_local` in what a system loads or from another image.
+- **Not checked yet:** whether the libraries that a program is *loaded* with are those it was built with, and two
+  conformances of one type and protocol in two images. Both come with the records of stage 3. Until then a
+  library that was built anew needs its programs built anew. A build warns of this.
+- Shown by `RunTests/run.py images`: a program and a library exchange `dyn` values, closures, errors and values that the other one
+  destroys; the same with the sources gone; the programs of `RunTests/std` with all of `std` in a library, which
+  behave as with `std` linked in; the refusals; the form of the shared objects for both architectures. Each kind of
+  edit that §13.1 lists is a case of `InterfaceTextTests`.
+- **Reviewed** independently on 2027-01-01. The review found six holes in memory safety, four of them shown by
+  programs that ran: a private method of a conformance that users did not see, copies of different builds (three of the six), a
+  symbol of the program in the place of a library's, and a comment that swallowed an attribute. They and nine lesser
+  findings are fixed, and most are cases in `RunTests/image_cases`.
 
 ## 7. Decided by the owner, 2027-01-01
 

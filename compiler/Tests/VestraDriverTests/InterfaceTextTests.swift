@@ -134,4 +134,34 @@ struct InterfaceTextTests {
         let gone = check(text, interface: true, user: "module u\nimport l\nfunc main() { l.Unseen(n: 1) }\n").errors
         #expect(!gone.isEmpty)
     }
+
+    @Test("What a conformance uses is there, and what is left out is named")
+    func witnesses() {
+        let made = interface("""
+        module l
+        public protocol Count { func count() -> Int }
+        public struct Foo { public let n: Int
+            func count() -> Int { 900 }
+            func other() -> Int { 1 } }
+        extension Foo: Count {}
+        protocol Walk { func steps() -> Int }
+        extension Foo: Walk { func steps() -> Int { 4 } }
+        @inline(.always) public func walk(_ f: Foo) -> Int { f.steps() }
+        """)
+        #expect(made.files[0].text.contains("func count() -> Int ..."))
+        #expect(made.files[0].text.contains("extension Foo: Walk"))
+        #expect(made.hidden == ["l.Foo other"])
+    }
+
+    @Test("A comment about safety does not take in what follows it")
+    func comments() {
+        let made = interface("""
+        module l
+        func gone() -> Int { 1 }
+        /* of old
+           // Safety: read where they lie. */ @repr(packed(1))
+        public struct Wire { public let tag: UInt8; public let value: UInt64 }
+        """)
+        #expect(made.files[0].text.split(separator: "\n").contains { $0.trimmingCharacters(in: .whitespaces) == "@repr(packed(1))" })
+    }
 }

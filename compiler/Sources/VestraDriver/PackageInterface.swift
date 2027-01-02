@@ -30,6 +30,17 @@ struct PackageInterface {
     var homes: [String: String] = [:]
     /// The hash of every interface that its image was compiled against.
     var reads: [String: String] = [:]
+    /// The hash of every copied package in its image, or in one loaded with that.
+    var copies: [String: String] = [:]
+    /// Every image that is loaded with it, its own too, and the package of each.
+    var images: [String: String] = [:]
+    /// The symbols that these show under a name of the source's own choice, and
+    /// the package of each.
+    var symbols: [String: String] = [:]
+    /// The methods that its text leaves out (`InterfaceText.hidden`).
+    var hidden: [String] = []
+    /// The budget of what users evaluate of it (§8.3).
+    var comptimeSteps: Int? = nil
     var files: [InterfaceText.File] = []
     var hash = ""
     /// Where the sources are, if they are at hand, and where its image is.
@@ -73,6 +84,11 @@ struct PackageInterface {
         for one in dependencies { line("dependency", one) }
         for (package, image) in homes.sorted(by: { $0.key < $1.key }) { line("home", "\(package) \(image)") }
         for (package, hash) in reads.sorted(by: { $0.key < $1.key }) { line("reads", "\(package) \(hash)") }
+        for (package, hash) in copies.sorted(by: { $0.key < $1.key }) { line("copy", "\(package) \(hash)") }
+        for (image, package) in images.sorted(by: { $0.key < $1.key }) { line("with", "\(package) \(image)") }
+        for (symbol, package) in symbols.sorted(by: { $0.key < $1.key }) { line("symbol", "\(package) \(symbol)") }
+        for one in hidden { line("hides", one) }
+        if let comptimeSteps { line("comptime-steps", "\(comptimeSteps)") }
         for file in files {
             line("file", "\(file.text.utf8.count) \(file.module) \(file.path)")
             out += Array(file.text.utf8) + [0x0A]
@@ -120,6 +136,19 @@ struct PackageInterface {
             case "reads":
                 guard let (package, hash) = two(" ") else { return nil }
                 reads[package] = hash
+            case "copy":
+                guard let (package, hash) = two(" ") else { return nil }
+                copies[package] = hash
+            case "with":
+                guard let (package, image) = two(" ") else { return nil }
+                images[image] = package
+            case "symbol":
+                guard let (package, symbol) = two(" ") else { return nil }
+                symbols[symbol] = package
+            case "hides": hidden.append(value)
+            case "comptime-steps":
+                guard let steps = Int(value), steps > 0 else { return nil }
+                comptimeSteps = steps
             case "file":
                 let parts = value.split(separator: " ", maxSplits: 2).map(String.init)
                 guard parts.count == 3, let count = Int(parts[0]), count >= 0, count < bytes.count - at else { return nil }
@@ -140,6 +169,7 @@ struct PackageInterface {
         made.options = options
         made.profile = profile
         made.dependencies = Set(dependencies)
+        made.comptimeSteps = comptimeSteps
         return made
     }
 }

@@ -1,0 +1,12 @@
+1
+The same for `Eq` of the language.
+=== lib/lib.vst
+module lib
+public struct Foo { public let a: Int; public let b: Int
+  func eq(_ o: Foo) -> Bool { self.a == o.a } }
+derive(Eq) for Foo
+public func same(_ x: Foo, _ y: Foo) -> Bool { x == y }
+=== app/app.vst
+module app
+import lib
+func main() -> Int32 { let x = lib.Foo(a: 1, b: 2); let y = lib.Foo(a: 1, b: 3); if x == y { 1 } else if lib.same(x, y) { 2 } else { 3 } }

@@ -1,0 +1,12 @@
+5
+A `derive` of two protocols, one of which no user knows.
+=== lib/lib.vst
+module lib
+public struct Two { public let n: Int }
+derive(Eq, Facts2) for Two
+protocol Facts2 { comptime static func zero() -> Self { Self.make({ f => 0 }) } }
+public func q() -> Int { Two.zero().n + 5 }
+=== app/app.vst
+module app
+import lib
+func main() -> Int32 { if lib.Two(n: 1) == lib.Two(n: 1) { lib.q().to[Int32]() } else { 2 } }

@@ -27,7 +27,55 @@ struct InterfaceText {
     /// a line may end a statement. So neither comments nor the numbers of lines.
     private(set) var digested: [UInt8] = []
 
+    /// The methods that are left out, each as its type and its name. A protocol of
+    /// the user's may ask for one of that name.
+    private(set) var hidden: Set<String> = []
+    /// The symbols among the exports that do not carry the name of the package.
+    private(set) var symbols: Set<String> = []
+
     private typealias Range = Swift.Range<Int>
+
+    /// The type of a conformance or an extension, as `hidden` names it.
+    static func name(of target: ConformanceTarget, in program: TypedProgram) -> String {
+        switch target {
+        case .primitive(let kind): return "\(kind)"
+        case .nominal(let symbol):
+            let module: ModuleID
+            switch program.symbols[symbol] {
+            case .struct(let s): module = s.declModuleID
+            case .enum(let e): module = e.declModuleID
+            default: return program.symbols.name(of: symbol)
+            }
+            return "\(program.symbols[module].fullName).\(program.symbols.name(of: symbol))"
+        }
+    }
+
+    /// The method of the type itself that a conformance uses for a requirement,
+    /// or `nil` where the protocol's default stands.
+    static func witness(of name: String, _ key: ConformanceKey, _ info: ConformanceInfo, in program: TypedProgram) -> SymbolID? {
+        func own(_ symbol: SymbolID?) -> SymbolID? {
+            guard let symbol, case .func(let f) = program.symbols[symbol], f.ownerType != key.protocolSym else { return nil }
+            return symbol
+        }
+        if let found = own(info.methods[name]) { return found }
+        switch key.target {
+        case .primitive(let kind): return own(program.symbols.primitiveMethods[kind]?[name])
+        case .nominal(let symbol):
+            switch program.symbols[symbol] {
+            case .struct(let s): return own(s.methods[name] ?? s.staticMethods[name])
+            case .enum(let e): return own(e.methods[name] ?? e.staticMethods[name])
+            default: return nil
+            }
+        }
+    }
+
+    /// What a protocol asks of a type, with what it has a default for.
+    static func requirements(_ key: ConformanceKey, in program: TypedProgram) -> Set<String> {
+        guard case .protocol(let proto) = program.symbols[key.protocolSym] else { return [] }
+        let symbols = program.symbols
+        let known = [symbols.eqProtoSym: "eq", symbols.ordProtoSym: "compare", symbols.cloneProtoSym: "clone", symbols.hashProtoSym: "hash"]
+        return Set(proto.methods.keys).union(proto.reflectiveDefaults.keys).union(known[key.protocolSym].map { [$0] } ?? [])
+    }
 
     /// One declaration, or a member of one, and what may be left out of it.
     private final class Item {
@@ -48,6 +96,12 @@ struct InterfaceText {
         var isFixed = false
         var kept = false
         var symbol: (kind: Kind, id: SymbolID)?
+        /// The symbol of a method, and the protocols whose requirements it meets for
+        /// its type: where one of them is there, so is the method.
+        var method: SymbolID?
+        var meets: [SymbolID] = []
+        /// The requirements of a protocol, by which a body may reach it.
+        var offers: Set<String> = []
         enum Kind { case function, `static`, `deinit` }
 
         init(file: Int, span: SourceSpan) {
@@ -70,6 +124,13 @@ struct InterfaceText {
         func text(_ file: Int, _ range: Range) -> String { String(decoding: bytes(file, range), as: UTF8.self) }
         func range(_ span: SourceSpan) -> Range { Int(span.start)..<Int(span.end) }
 
+        var meets: [SymbolID: [SymbolID]] = [:]
+        for (key, info) in program.symbols.conformances {
+            for name in Self.requirements(key, in: program) {
+                if let found = Self.witness(of: name, key, info, in: program) { meets[found, default: []].append(key.protocolSym) }
+            }
+        }
+
         for (index, (ast, _)) in asts.enumerated() {
             let pruned = program.prunedDecls[ast.fileID] ?? []
             let symbols = program.declSymbols[ast.fileID] ?? [:]
@@ -78,6 +139,8 @@ struct InterfaceText {
                 let item = Item(file: index, span: f.span)
                 item.names = [f.name]
                 item.isRoot = f.visibility == .public
+                item.method = symbols[id]
+                item.meets = symbols[id].flatMap { meets[$0] } ?? []
                 guard let symbol = symbols[id], let body = f.body, !lowering.isCompiledByUsers(symbol) else { return item }
                 item.cuts.append(range(body.span))
                 item.symbol = (.function, symbol)
@@ -144,6 +207,9 @@ struct InterfaceText {
                 case .protocol(let p):
                     item.names = [p.name]
                     item.isRoot = p.visibility == .public
+                    for one in p.members {
+                        if case .decl(let m) = one, case .function(let f) = ast.arena[m].kind { item.offers.insert(f.name) }
+                    }
                 case .const(let c):
                     item.names = [c.name]
                     item.isRoot = c.visibility == .public
@@ -170,8 +236,8 @@ struct InterfaceText {
                     }
                 case .derive(let d):
                     item.isExtension = true
-                    item.needs = ([d.targetType] + d.protocols).map { range(ast.arena[$0].span) }
-                    item.isRoot = true
+                    item.needs = [range(ast.arena[d.targetType].span)]
+                    item.conformances = d.protocols.map { range(ast.arena[$0].span) }
                 // Each is run or assembled once, where the package is built.
                 case .comptimeBlock, .moduleAsm: continue
                 }
@@ -214,6 +280,14 @@ struct InterfaceText {
             let names = identifiers(item.file, [range])
             return names.isDisjoint(with: hidden[item.file]) && names.intersection(declared).isSubset(of: there)
         }
+        /// Whether a protocol is one that a user knows.
+        func isKnown(_ proto: SymbolID) -> Bool {
+            guard case .protocol(let p) = program.symbols[proto] else { return false }
+            // The language's own are declared nowhere.
+            if p.isBuiltin || program.symbolDecls[proto] == nil { return true }
+            if asts.contains(where: { $0.ast.fileID == p.declFileID }) { return there.contains(p.name) }
+            return isAvailable(program.symbols[p.declModuleID].fullName)
+        }
         /// The parts of the list of conformances that are left out, with the
         /// commas between them.
         func missing(_ item: Item) -> [Range] {
@@ -242,6 +316,8 @@ struct InterfaceText {
         // an item that only shares the name, which costs a hash that changes more
         // often and nothing else.
         var named: Set<String> = []
+        /// Those after a `.`, which may be a member that a protocol gives.
+        var called: Set<String> = []
         var changed = true
         while changed {
             changed = false
@@ -255,9 +331,9 @@ struct InterfaceText {
                     if item.isExtension {
                         let conforms = item.conformances.contains { isThere(item, $0) }
                         let hasMembers = item.isRoot || conforms
-                            || item.members.contains { $0.isRoot || !$0.names.isDisjoint(with: named) }
+                            || item.members.contains { $0.isRoot || !$0.names.isDisjoint(with: named) || $0.meets.contains(where: isKnown) }
                         if hasMembers && item.needs.allSatisfy({ isThere(item, $0) }) { keep(item) }
-                    } else if item.isRoot || !item.names.isDisjoint(with: named) {
+                    } else if item.isRoot || !item.names.isDisjoint(with: named) || !item.offers.isDisjoint(with: called) {
                         keep(item)
                     }
                 }
@@ -268,10 +344,18 @@ struct InterfaceText {
                     for member in item.members { member.isFixed = true }
                 }
                 for member in item.members where !member.kept {
-                    if member.isFixed || member.isRoot || !member.names.isDisjoint(with: named) { keep(member) }
+                    if member.isFixed || member.isRoot || !member.names.isDisjoint(with: named) || member.meets.contains(where: isKnown) { keep(member) }
                 }
             }
-            for item in items where item.kept { named.formUnion(identifiers(item.file, left(item))) }
+            for item in items where item.kept {
+                let parts = left(item)
+                named.formUnion(identifiers(item.file, parts))
+                for part in parts {
+                    for token in indices(item.file, part).dropFirst() where tokens[item.file][token].kind == .ident && tokens[item.file][token - 1].kind == .dot {
+                        called.insert(word(item.file, token))
+                    }
+                }
+            }
         }
 
         for item in items where item.kept {
@@ -282,6 +366,23 @@ struct InterfaceText {
                 case .static: exports.statics.insert(id)
                 case .deinit: exports.deinits.insert(id)
                 }
+            }
+        }
+        for id in exports.functions.union(exports.statics) {
+            if let name = lowering.writtenSymbol(id) { self.symbols.insert(name) }
+        }
+        for item in items {
+            for one in item.members where !(item.kept && one.kept) {
+                guard let id = one.method, case .func(let f) = program.symbols[id], let owner = f.ownerType else { continue }
+                var target = ConformanceTarget.nominal(owner)
+                if let extended = program.lowering.extensionSelfTypes[id] {
+                    switch program.types[extended] {
+                    case .primitive(let kind): target = .primitive(kind)
+                    case .nominal(let symbol, _): target = .nominal(symbol)
+                    default: continue
+                    }
+                }
+                self.hidden.insert("\(Self.name(of: target, in: program)) \(f.name)")
             }
         }
 
@@ -345,27 +446,26 @@ struct InterfaceText {
                 reached.insert(module)
             }
             var written: [UInt8] = []
+            /// The tokens that the text has to have, one after the other.
+            var wanted: [UInt8] = []
+            func copy(_ range: Range) {
+                written += source.bytes[range]
+                for token in indices(index, range) { wanted += Array(word(index, token).utf8) }
+            }
             var at = 0
             func skip(to end: Int, within: Bool) {
-                let gap = source.bytes[at..<end]
-                // After the last of what is left out: what is before that is not
-                // said of what comes next.
-                let last = indices(index, 0..<end).last.map { Int(tokens[index][$0].span.end) } ?? 0
-                let words = String(decoding: source.bytes[max(at, last)..<end], as: UTF8.self)
+                let breaks = source.bytes[at..<end].filter { $0 == 0x0A }
                 // What a body that users compile says of its safety stays with it.
-                if !within, let comment = words.range(of: "// Safety:", options: .backwards) {
-                    written += source.bytes[at..<max(at, last)].filter { $0 == 0x0A }
-                    written += Array(words[..<comment.lowerBound].utf8).filter { $0 == 0x0A }
-                    written += Array(words[comment.lowerBound...].utf8)
+                if !within, let next = indices(index, end..<source.bytes.count).first, let comment = tokens[index][next].leadingSafetyComment {
+                    written += breaks.dropLast() + Array("// \(comment)\n".utf8)
                 } else {
-                    let breaks = gap.filter { $0 == 0x0A }
                     written += breaks.isEmpty && !written.isEmpty && !within ? [0x3B] : breaks
                 }
                 at = end
             }
             for one in ranges {
                 skip(to: one.lowerBound, within: false)
-                written += source.bytes[one]
+                copy(one)
                 at = one.upperBound
             }
             for item in kept {
@@ -374,7 +474,7 @@ struct InterfaceText {
                 let marks = Set(([item] + item.members).filter { $0.kept && $0.symbol?.kind == .function }.flatMap(\.cuts).map(\.lowerBound))
                 for one in left(item) {
                     skip(to: one.lowerBound, within: true)
-                    written += source.bytes[one]
+                    copy(one)
                     at = one.upperBound
                     for token in indices(index, one) {
                         let token = tokens[index][token]
@@ -382,12 +482,22 @@ struct InterfaceText {
                     }
                     if marks.contains(at) {
                         written += Array("...".utf8)
+                        wanted += Array("...".utf8)
                         digest(Array("...".utf8))
                     }
                 }
                 skip(to: item.range.upperBound, within: true)
             }
             written.append(0x0A)
+            // A user reads the same as was compiled here, or nothing.
+            let scratch = SourceManager()
+            let again = scratch.file(for: scratch.addFile(path: path, content: String(decoding: written, as: UTF8.self)))
+            var lexer = Lexer(file: again, diagnostics: DiagnosticEngine())
+            let found = lexer.lexAll().filter { $0.kind != .eof }.flatMap { again.bytes[Int($0.span.start)..<Int($0.span.end)] }
+            // A `;` may stand for what was between two items on one line.
+            if found.filter({ $0 != 0x3B }) != wanted.filter({ $0 != 0x3B }) {
+                diagnostics.error(.unimplemented, "the interface of `\(package)` cannot be written for `\(path)` (§13.1)")
+            }
             files.append(File(path: path, module: ast.moduleName?.joined ?? "", text: String(decoding: written, as: UTF8.self)))
         }
     }

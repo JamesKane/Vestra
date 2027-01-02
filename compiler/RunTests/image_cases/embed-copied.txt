@@ -1,0 +1,22 @@
+the copied package `bits` reads a file with `embedBytes`
+A file is not in the interface of a copied package.
+=== bits/bits.vst
+module bits
+public const DATA: [4]UInt8 = embedBytes("data.bin")
+=== bits/data.bin
+abc
+=== lib/lib.vst
+module lib
+import bits
+public func first() -> Int { bits.DATA[0].to[Int]() }
+public func two[T](_ t: T) -> Int { bits.DATA[1].to[Int]() }
+=== lib/image
+[[image]]
+name = "lib"
+kind = "library"
+exports = ["lib"]
+copies = ["bits"]
+=== app/app.vst
+module app
+import lib
+func main() -> Int32 { (lib.first() + lib.two(1)).to[Int32]() }

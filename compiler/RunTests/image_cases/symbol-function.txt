@@ -1,0 +1,10 @@
+`go` is defined here, and in the package `lib` of another image
+The same of a function.
+=== lib/lib.vst
+module lib
+@symbol("go") public func go(_ a: Int) -> Int { a + 1 }
+=== app/app.vst
+module app
+import lib
+@symbol("go") func mine(_ a: Span[Int]) -> Int { a[a.count - 1] }
+func main() -> Int32 { let a: [2]Int = [1, 2]; (mine(a.span()) * 10 + lib.go(5)).to[Int32]() }

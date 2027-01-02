@@ -1,0 +1,12 @@
+246
+A comment that says `// Safety:` inside another, before an attribute.
+=== lib/lib.vst
+module lib
+/* The bytes of the wire.
+   // Safety: read where they lie. */ @repr(packed(1))
+public struct Wire { public let tag: UInt8; public let value: UInt64 }
+public func wires() -> [3]Wire { [Wire(tag: 1, value: 2), Wire(tag: 3, value: 4), Wire(tag: 5, value: 6)] }
+=== app/app.vst
+module app
+import lib
+func main() -> Int32 { let w = lib.wires(); (w[0].value * 100 + w[1].value * 10 + w[2].value).to[Int32]() & 255 }

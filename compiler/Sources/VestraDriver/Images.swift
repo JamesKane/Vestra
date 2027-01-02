@@ -27,6 +27,10 @@ final class Images {
         /// Every package that is loaded with it, its own ones too, by image.
         var homes: [String: String] = [:]
         var copies: Set<String> = []
+        /// The same three as an interface records, of all that is loaded with it.
+        var copyHashes: [String: String] = [:]
+        var images: [String: String] = [:]
+        var symbols: [String: String] = [:]
         /// The libraries it names, and the folder of one that was built before.
         var libraries: [(name: String, folder: String?)] = []
         var stackFactor: UInt64 = 1
@@ -103,7 +107,11 @@ final class Images {
         let isSystem = graph.isSystem(image, target)
         var used: [(part: Part, isSystem: Bool)] = []
         for name in image.uses {
-            guard let (home, library) = Self.library(name, in: graph, from: package, target: target).first(where: { $0.1.kind == "library" }) else { return nil }
+            let found = Self.library(name, in: graph, from: package, target: target)
+            guard let (home, library) = found.first(where: { $0.1.kind == "library" }), found.count == 1 else {
+                if !diagnostics.hasErrors { refuse("`uses` names `\(name)`, which is \(found.count > 1 ? "in more than one package" : "no `library` here") (§13.2)") }
+                return nil
+            }
             guard let found = part(library, of: home) else { return nil }
             used.append((found, false))
         }
@@ -133,6 +141,32 @@ final class Images {
             provided[one.package] = one
             return true
         }
+        /// Takes what an image that it is loaded with records of itself and others.
+        var copyHashes: [String: String] = [:], images: [String: String] = [:], symbols: [String: String] = [:]
+        func record(_ otherCopies: [String: String], _ otherImages: [String: String], _ otherSymbols: [String: String]) -> Bool {
+            for (name, hash) in otherCopies.sorted(by: { $0.key < $1.key }) {
+                if let other = copyHashes[name], other != hash {
+                    refuse("two images have copies of `\(name)` that are not the same build: its source, configuration, profile or what it was compiled against differs (§13.1)")
+                    return false
+                }
+                copyHashes[name] = hash
+            }
+            for (name, owner) in otherImages.sorted(by: { $0.key < $1.key }) {
+                if let other = images[name], other != owner {
+                    refuse("the packages `\(min(other, owner))` and `\(max(other, owner))` both have a library `\(name)`, and two that are loaded may not have one name (§13.3)")
+                    return false
+                }
+                images[name] = owner
+            }
+            for (name, owner) in otherSymbols.sorted(by: { $0.key < $1.key }) {
+                if let other = symbols[name], other != owner {
+                    refuse("the symbol `\(name)` is defined both in `\(min(other, owner))` and in `\(max(other, owner))` (§12.3)")
+                    return false
+                }
+                symbols[name] = owner
+            }
+            return true
+        }
         var copies = Set(image.copies)
         for (other, _) in used {
             guard join(other.homes) else { return nil }
@@ -140,6 +174,7 @@ final class Images {
                 guard provide(one) else { return nil }
             }
             copies.formUnion(other.copies)
+            guard record(other.copyHashes, other.images, other.symbols) else { return nil }
         }
         let outside = self.outside()
         guard let outside else { return nil }
@@ -151,14 +186,14 @@ final class Images {
         func visit(_ name: String) {
             guard seen.insert(name).inserted else { return }
             if let one = outside[name], !one.isCopy {
-                fits = fits && provide(one) && join(one.homes)
+                fits = fits && provide(one) && join(one.homes) && record(one.copies, one.images, one.symbols)
             }
             if let one = provided[name] {
                 for next in one.dependencies { visit(next) }
                 read.append(name)
                 return
             }
-            if let one = outside[name] {
+            if let one = outside[name], !hasSource(name) {
                 for next in one.dependencies { visit(next) }
                 copies.insert(name)
                 contents.append(name)
@@ -170,6 +205,7 @@ final class Images {
                 return
             }
             for next in package.dependencies.map(\.name).sorted() { visit(next) }
+            if outside[name] != nil { copies.insert(name) }
             // One that only defines targets is in no image.
             if !package.modules.isEmpty { contents.append(name) }
         }
@@ -197,6 +233,7 @@ final class Images {
         var factor = package.config.name == graph.root.config.name || image.kind == "library" ? written : nil
         let elsewhere = used.filter(\.isSystem).map { ($0.part.image.name, $0.part.stackFactor) }
             + read.compactMap { provided[$0] }.map { ($0.image, $0.settings.stackFactor) }
+            + contents.filter { !hasSource($0) }.compactMap { outside[$0] }.map { ($0.package, $0.settings.stackFactor) }
         for (home, other) in elsewhere {
             if let factor, factor != other {
                 refuse("its `stack-factor` is \(factor), and that of `\(home)` is \(other) (§13.1)")
@@ -204,8 +241,8 @@ final class Images {
             }
             factor = other
         }
-        for name in read {
-            let one = provided[name]!
+        for name in read + contents.filter({ !hasSource($0) && outside[$0] != nil }) {
+            let one = provided[name] ?? outside[name]!
             if one.settings.compiler != PackageInterface.compiler {
                 refuse("the interface of `\(name)` was written by another build of the compiler (§13.1)")
                 return nil
@@ -215,24 +252,28 @@ final class Images {
                 return nil
             }
             if one.settings.noFloat != graph.root.noFloat {
-                refuse("`[build] nofp` is \(graph.root.noFloat), and \(one.settings.noFloat) for `\(one.image)`, which has `\(name)` (§13.1)")
+                refuse("`[build] nofp` is \(graph.root.noFloat), and \(one.settings.noFloat) for `\(one.isCopy ? "the copied package" : one.image)`, which has `\(name)` (§13.1)")
                 return nil
             }
             guard agrees(one, in: contents) else { return nil }
         }
 
         // Every image was compiled against the same.
+        var against: [String: String] = [:]
         for one in read.map({ provided[$0]! }) {
-            for (name, hash) in one.reads.sorted(by: { $0.key < $1.key }) where provided[name].map({ $0.hash != hash }) == true {
-                refuse("`\(one.image)` was built against another interface of `\(name)` than the one here (§13.1)")
-                return nil
+            for (name, hash) in one.reads.sorted(by: { $0.key < $1.key }) {
+                if let other = provided[name]?.hash ?? against[name], other != hash {
+                    refuse("`\(one.image)` was built against another interface of `\(name)` than the one here (§13.1)")
+                    return nil
+                }
+                against[name] = hash
             }
         }
 
         let order = (read + contents).filter { provided[$0] != nil } + contents
         var seenNames: Set<String> = []
         let names = order.filter { seenNames.insert($0).inserted }
-        let interfaces = provided.merging(outside.filter { contents.contains($0.key) }) { a, _ in a }
+        let interfaces = provided.merging(outside.filter { contents.contains($0.key) && !hasSource($0.key) }) { a, _ in a }
         guard let checked = check(names, interfaces, root: package.config.name, factor: factor ?? 1, lower: true, into: diagnostics) else { return nil }
 
         var made = Part(image: image, package: package, isSystem: isSystem, typed: checked.typed)
@@ -252,14 +293,40 @@ final class Images {
         made.libraries = libraries.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
 
         guard checkHandlers(image, checked.typed, in: Set(made.files)) else { return nil }
-        for name in copies.sorted() where contents.contains(name) {
-            guard let one = copied(name, checked, factor: made.stackFactor) else { return nil }
-            made.offered[name] = one
-        }
+        guard checkHidden(checked.typed, in: Set(made.files), provided) else { return nil }
+        made.copyHashes = copyHashes
+        made.images = images
+        made.symbols = symbols
         if !isProgram || isSystem {
-            guard offer(&made, checked, provided: provided, contents: contents) else { return nil }
+            guard record([:], [image.name: package.config.name], [:]) else { return nil }
+            made.images = images
         }
+        guard offer(&made, checked, provided: provided, contents: contents, offers: !isProgram || isSystem) else { return nil }
         return made
+    }
+
+    /// Whether the source of a package is at hand, and not an interface alone.
+    private func hasSource(_ name: String) -> Bool {
+        graph.packages[name].map { $0.interfaceFolder == nil && !$0.modules.isEmpty } ?? false
+    }
+
+    /// A method that an interface leaves out may be what a conformance here would
+    /// use (§7.3). Taking the default in its place would not be seen (§13.1).
+    private func checkHidden(_ program: TypedProgram, in files: Set<FileID>, _ provided: [String: PackageInterface]) -> Bool {
+        let hidden = Set(provided.values.flatMap(\.hidden))
+        if hidden.isEmpty { return true }
+        var found: [(message: String, span: SourceSpan)] = []
+        for (key, info) in program.symbols.conformances where files.contains(info.declFileID) {
+            let target = InterfaceText.name(of: key.target, in: program)
+            for name in InterfaceText.requirements(key, in: program).sorted()
+            where hidden.contains("\(target) \(name)") && InterfaceText.witness(of: name, key, info, in: program) == nil {
+                found.append((
+                    "`\(target)` has a method `\(name)` for `\(program.symbols.name(of: key.protocolSym))`, which is not in the interface of its package, as it is not `public` (§13.1)",
+                    info.span))
+            }
+        }
+        for one in found.sorted(by: { ($0.span.start, $0.message) < ($1.span.start, $1.message) }) { error(one.message, at: one.span) }
+        return found.isEmpty
     }
 
     /// Who uses a package takes it as it was built (§13.2).
@@ -310,8 +377,9 @@ final class Images {
         if let readOutside { return readOutside }
         var found: [String: PackageInterface] = [:]
         var fits = true
+        var looked: Set<String> = []
         func read(_ name: String, _ folder: String, _ span: SourceSpan) {
-            if found[name] != nil { return }
+            guard looked.insert("\(folder)/\(name)").inserted else { return }
             let path = folder + "/" + PackageInterface.fileName(name, target)
             guard let bytes = FileManager.default.contents(atPath: path) else {
                 diagnostics.error(.ioError, "there is no interface of `\(name)` for `\(target)`: `\(path)` is missing (§13.2)", at: span)
@@ -324,7 +392,17 @@ final class Images {
                 return
             }
             one.folder = folder
-            found[name] = one
+            if let other = found[name], other.hash != one.hash || other.image != one.image {
+                error("the interfaces of `\(name)` in `\(other.folder!)` and in `\(folder)` are not of one build (§13.1)", at: span)
+                fits = false
+                return
+            }
+            if !one.isCopy && hasSource(name) {
+                error("the source of `\(name)` is a dependency here, and its image `\(one.image)` is given by its `interface` in `\(folder)`: one of the two is meant (§13.2)", at: span)
+                fits = false
+                return
+            }
+            if found[name] == nil { found[name] = one }
             for next in one.dependencies { read(next, folder, span) }
         }
         for package in graph.packages.values.sorted(by: { $0.config.name < $1.config.name }) {
@@ -340,7 +418,8 @@ final class Images {
     /// Puts packages that are known by an interface into a build that has the
     /// sources of all others.
     func include(_ outside: [String: PackageInterface], in graph: inout PackageGraph, _ add: (SourceFileAST, String, String) -> Void) {
-        for (name, one) in outside.sorted(by: { $0.key < $1.key }) {
+        // A copied package may be here with its source, which is compared later.
+        for (name, one) in outside.sorted(by: { $0.key < $1.key }) where !hasSource(name) {
             var package = Package(config: one.config, span: graph.packages[name]?.span ?? graph.root.span)
             package.interfaceFolder = one.folder
             package.systems = one.systems
@@ -432,21 +511,32 @@ final class Images {
         made.options = package.config.options
         made.systems = Set(package.targets.compactMap { graph.targets[$0]?.osName }).sorted()
         made.root = package.config.root
+        made.comptimeSteps = package.config.comptimeSteps
         return made
     }
 
     /// A package that each image has a copy of (§13.1).
-    private func copied(_ name: String, _ checked: Checked, factor: UInt64) -> PackageInterface? {
-        if let one = outside()?[name] { return one }
+    /// `known` has the hash of what this build has compiled of its dependencies.
+    private func copied(_ name: String, _ checked: Checked, factor: UInt64, known: (String) -> String?) -> PackageInterface? {
+        if !hasSource(name), let one = outside()?[name] { return one }
         var made = started(name, factor: factor)
-        made.dependencies = graph.packages[name]!.dependencies.map(\.name).sorted()
-        var digested: [UInt8] = []
+        made.dependencies = graph.packages[name]!.dependencies.map(\.name).filter { hasSource($0) || graph.packages[$0]?.interfaceFolder != nil }.sorted()
+        // It is the same build only if these are (§13.1).
+        for next in made.dependencies { made.reads[next] = known(next) }
+        var digested: [UInt8] = made.reads.sorted { $0.key < $1.key }.flatMap { Array("\($0.key) \($0.value)\n".utf8) } + [0]
         for (ast, path) in files(of: name, nil) {
             if let found = Self.whyNotCopied(ast, checked.typed) {
                 error("`\(name)` cannot be copied into several images, as it has \(found.what) (§13.1)", at: found.span)
                 return nil
             }
             let source = sources.file(for: ast.fileID).bytes
+            var lexer = Lexer(file: sources.file(for: ast.fileID), diagnostics: DiagnosticEngine())
+            if let found = lexer.lexAll().first(where: {
+                $0.kind == .ident && String(decoding: source[Int($0.span.start)..<Int($0.span.end)], as: UTF8.self) == "embedBytes"
+            }) {
+                diagnostics.error(.unimplemented, "the copied package `\(name)` reads a file with `embedBytes`, which is not built yet (§13.1)", at: found.span)
+                return nil
+            }
             made.files.append(.init(path: path, module: ast.moduleName?.joined ?? "", text: String(decoding: source, as: UTF8.self)))
             digested += Array(path.utf8) + [0] + withUnsafeBytes(of: UInt64(source.count).littleEndian) { Array($0) } + source
         }
@@ -469,14 +559,29 @@ final class Images {
         return nil
     }
 
-    private func offer(_ made: inout Part, _ checked: Checked, provided: [String: PackageInterface], contents: [String]) -> Bool {
+    private func offer(
+        _ made: inout Part, _ checked: Checked, provided: [String: PackageInterface], contents: [String], offers: Bool
+    ) -> Bool {
         var available: [String: String] = [:]
         for (ast, package) in checked.files {
             guard let module = ast.moduleName?.joined else { continue }
             if made.image.exports.contains(package) || made.copies.contains(package) || provided[package] != nil { available[module] = package }
         }
         let before = diagnostics.errorCount
-        for name in made.image.exports {
+        // Each after what it depends on.
+        for name in contents {
+            func known(_ name: String) -> String? { (made.offered[name] ?? provided[name])?.hash }
+            if made.copies.contains(name) {
+                guard let one = copied(name, checked, factor: made.stackFactor, known: known) else { return false }
+                if let other = made.copyHashes[name], other != one.hash {
+                    error("image `\(made.image.name)`: its copy of `\(name)` is not the same build as that of an image it is loaded with: the source, configuration, profile or what it was compiled against differs (§13.1)", at: made.image.span)
+                    return false
+                }
+                made.copyHashes[name] = one.hash
+                made.offered[name] = one
+                continue
+            }
+            guard offers, made.image.exports.contains(name) else { continue }
             let asts = files(of: name, nil).filter { checked.typed.fileOrder.contains($0.ast.fileID) }
             let text = InterfaceText(
                 of: asts.map { ($0.ast, $0.name) }, in: checked.typed, sources: sources, diagnostics: diagnostics, package: name,
@@ -484,16 +589,31 @@ final class Images {
             var one = started(name, factor: made.stackFactor)
             one.image = made.image.name
             one.files = text.files
+            one.hidden = text.hidden.sorted()
             one.dependencies = Set(text.reached.compactMap { available[$0] }).subtracting([name]).sorted()
-            one.homes = made.homes
-            one.reads = made.read.mapValues(\.hash)
-            one.seal(text.digested)
+            // A copied type in a signature has no interface of a home to compare.
+            let copied = one.dependencies.filter { made.copies.contains($0) }.map { "\($0) \(made.copyHashes[$0] ?? "")\n" }.joined()
+            one.seal(Array(copied.utf8) + [0] + text.digested)
             made.offered[name] = one
             made.exports.functions.formUnion(text.exports.functions)
             made.exports.statics.formUnion(text.exports.statics)
             made.exports.deinits.formUnion(text.exports.deinits)
+            for symbol in text.symbols.sorted() {
+                if let other = made.symbols[symbol], other != name {
+                    error("the symbol `\(symbol)` is defined both in `\(other)` and in `\(name)` (§12.3)", at: made.image.span)
+                }
+                made.symbols[symbol] = name
+            }
         }
         if diagnostics.errorCount != before { return false }
+        if !offers { return true }
+        for name in made.offered.keys where !made.offered[name]!.isCopy {
+            made.offered[name]!.homes = made.homes
+            made.offered[name]!.reads = made.read.mapValues(\.hash)
+            made.offered[name]!.copies = made.copyHashes
+            made.offered[name]!.images = made.images
+            made.offered[name]!.symbols = made.symbols
+        }
 
         // A user has nothing else, so it has to be enough.
         var names: [String] = [], seen: Set<String> = []

@@ -1,0 +1,25 @@
+22
+The same of a `clone`, which is not a copy of the bytes.
+=== lib/lib.vst
+module lib
+public static LIVE: Atomic[Int] = Atomic(0)
+// A handle with a private number; only the library can copy one.
+public struct Own { let id: Int
+  deinit { _ = LIVE.fetchSub(1) } }
+extension Own: Clone { public func clone() -> Own { own(self.id) } }
+public func own(_ n: Int) -> Own { _ = LIVE.fetchAdd(1); Own(id: n) }
+public struct Two { let a: Own }
+derive(Clone) for Two
+public func two() -> Two { Two(a: own(1)) }
+public struct Plain { public let a: Int }
+extension Plain: Clone { public func clone() -> Plain { Plain(a: self.a + 1) } }
+public func both[T: Clone](_ t: T) -> T { t.clone() }
+=== app/app.vst
+module app
+import lib
+func main() -> Int32 {
+    let p = lib.Plain(a: 1)
+    let q = p.clone()
+    let r = lib.both(p)
+    (q.a * 10 + r.a).to[Int32]()
+}

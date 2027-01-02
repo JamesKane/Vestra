@@ -82,7 +82,7 @@ extension MIRLowering {
         }
         candidate = candidate ?? symbols.conformances[ConformanceKey(target: .nominal(sym), protocolSym: proto)]?.methods[name]
         guard let candidate, case .func(let f) = symbols[candidate], f.ownerType != proto, !f.isStatic,
-              f.params.count == (name == "clone" ? 0 : 1), bodies[candidate]?.decl.body != nil else { return nil }
+              f.params.count == (name == "clone" ? 0 : 1), f.isOpaque || bodies[candidate]?.decl.body != nil else { return nil }
         return (candidate, program.rules.buildSubstitution(params: genericParams(of: sym), args: args))
     }
 

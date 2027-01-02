@@ -1,0 +1,10 @@
+`go` is defined here, and in the package `lib` of another image
+A symbol that the source names is defined once in all images (§12.3).
+=== lib/lib.vst
+module lib
+@symbol("go") public static G: Int = 5
+=== app/app.vst
+module app
+import lib
+@symbol("go") static H: [3]Int = [7, 8, 9]
+func main() -> Int32 { (H[1] * 10 + lib.G).to[Int32]() }

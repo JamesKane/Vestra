@@ -1,0 +1,12 @@
+7
+An `eq` that the library compiles is the one that `==` calls.
+=== lib/lib.vst
+module lib
+public struct Fold { public let n: Int; public let junk: Int }
+extension Fold: Eq { public func eq(_ o: Fold) -> Bool { self.n == o.n } }
+=== app/app.vst
+module app
+import lib
+func main() -> Int32 {
+    if lib.Fold(n: 1, junk: 2) == lib.Fold(n: 1, junk: 3) { 7 } else { 8 }
+}

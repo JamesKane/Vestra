@@ -452,6 +452,21 @@ public final class MIRLowering {
         return "\(program.symbols[module].fullName).\(ownerName)\(name)"
     }
 
+    /// The symbol that the source itself gives to an item, which does not carry
+    /// the name of its package.
+    public func writtenSymbol(_ symbol: SymbolID) -> String? {
+        switch program.symbols[symbol] {
+        case .func(let f):
+            if let named = f.attributes.first(where: { $0.name == "symbol" }) { return string(of: named, in: f.declFileID) }
+            return f.attributes.contains { $0.name == "extern" } ? f.name : nil
+        case .staticVar(let s):
+            guard let (file, id) = program.symbolDecls[symbol], let ast = program.asts[file],
+                  case .static(let decl) = ast.arena[id].kind else { return nil }
+            return decl.attributes.first { $0.name == "symbol" }.flatMap { string(of: $0, in: file) } ?? (s.isExtern ? s.name : nil)
+        default: return nil
+        }
+    }
+
     /// Whether whoever uses a function compiles its body (§13.1), or there is none
     /// here to call. The others are compiled once, in the image of their package.
     public func isCompiledByUsers(_ symbol: SymbolID) -> Bool {

@@ -3033,7 +3033,7 @@ public final class ComptimeEvaluator {
             ConformanceKey(target: .nominal(symbol), protocolSym: protocolSym)]?.methods[name]
         guard let candidate, case .func(let f) = program.symbols[candidate], f.ownerType != protocolSym, !f.isStatic,
               f.params.count == (name == "clone" ? 0 : 1), let (file, decl) = program.symbolDecls[candidate],
-              let ast = program.asts[file], case .function(let written) = ast.arena[decl].kind, written.body != nil else { return nil }
+              let ast = program.asts[file], case .function(let written) = ast.arena[decl].kind, f.isOpaque || written.body != nil else { return nil }
         return (candidate, program.rules.buildSubstitution(params: generics, args: arguments))
     }
 

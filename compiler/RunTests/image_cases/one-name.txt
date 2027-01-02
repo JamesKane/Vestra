@@ -1,0 +1,48 @@
+the packages `a` and `b` both have a library `core`
+Two libraries that are loaded may not have one name (§13.3).
+=== ca/ca.vst
+module ca
+public func one() -> Int { 1 }
+=== cb/cb.vst
+module cb
+public func two() -> Int { 2 }
+=== a/a.vst
+module a
+import ca
+public func x() -> Int { ca.one() }
+=== a/image
+[[image]]
+name = "la"
+kind = "library"
+exports = ["a"]
+uses = ["core"]
+[[image]]
+name = "core"
+kind = "library"
+exports = ["ca"]
+=== b/b.vst
+module b
+import cb
+public func y() -> Int { cb.two() }
+=== b/image
+[[image]]
+name = "lb"
+kind = "library"
+exports = ["b"]
+uses = ["core"]
+[[image]]
+name = "core"
+kind = "library"
+exports = ["cb"]
+=== app/app.vst
+module app
+import a
+import b
+func main() -> Int32 { (a.x() + b.y()).to[Int32]() }
+=== app/image
+[[image]]
+name = "app"
+kind = "program"
+main = "app.main"
+uses = ["la", "lb"]
+panic = "abort"

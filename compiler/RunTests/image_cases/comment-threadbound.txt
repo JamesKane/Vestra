@@ -1,0 +1,12 @@
+`Guard` does not conform to protocol `Sendable`
+The same, before an attribute that only the checker reads.
+=== lib/lib.vst
+module lib
+/* // Safety: it is of this thread. */ @threadbound
+public struct Guard { let n: Int }
+public func guard_() -> Guard { Guard(n: 1) }
+=== app/app.vst
+module app
+import lib
+func s[T: Sendable](_ t: T) -> Int32 { 5 }
+func main() -> Int32 { s(lib.guard_()) }

@@ -523,6 +523,8 @@ def images(vestrac: str, here: pathlib.Path, scratch: str) -> list:
         made = run(vestrac, "build", "--package", folder / "app", "-o", out / "app", *flags, cwd=folder)
         if made.returncode != 0:
             return [f"{build}: does not build\n{made.stderr}{made.stdout}"]
+        if "does not check yet that it starts with the images it was built with" not in made.stderr:
+            problems.append(f"{build}: does not warn that nothing is checked when it starts")
         files = sorted(one.name for one in out.iterdir())
         if files != ["app", f"libshapes.{dll}", f"low.{host}.vsti", f"shapes.{host}.vsti"]:
             problems.append(f"{build}: wrote {files}")
@@ -586,6 +588,53 @@ def images(vestrac: str, here: pathlib.Path, scratch: str) -> list:
     return problems
 
 
+def image_case(vestrac: str, path: pathlib.Path, scratch: str) -> list:
+    """A library and a program in one file: what it ends with or is told, then
+    what it is about, then files after `=== package/file`. `package/image` is the
+    end of a manifest, and `package/+` more of `[package]`. It is built with the
+    sources, and then with the interfaces alone."""
+    expect, _, rest = path.read_text().split("\n", 2)
+    parts = re.split(r"^=== (.*)\n", rest, flags=re.M)[1:]
+    packages = {}
+    for name, text in zip(parts[::2], parts[1::2]):
+        package, file = name.strip().split("/", 1)
+        packages.setdefault(package, {})[file] = text
+    problems = []
+    folder = pathlib.Path(scratch, "case-" + path.stem)
+    for package, files in packages.items():
+        (folder / package).mkdir(parents=True)
+        for file, text in files.items():
+            if file not in ("image", "+"):
+                (folder / package / file).write_text(text)
+        imports = {one for text in files.values() for one in re.findall(r"^import (\w+)", text, re.M)}
+        image = files.get("image") or ('[[image]]\nname = "app"\nkind = "program"\nmain = "app.main"\nuses = ["lib"]\npanic = "abort"\n' if package == "app"
+                                       else f'[[image]]\nname = "{package}"\nkind = "library"\nexports = ["{package}"]\n' if package == "lib" else "")
+        (folder / package / "Vestra.toml").write_text(
+            f'[package]\nname = "{package}"\n{files.get("+", "")}[modules]\n"{package}" = ["{package}.vst"]\n[dependencies]\n'
+            + "".join(f'{one} = {{ path = "../{one}" }}\n' for one in sorted(imports)) + image)
+
+    def build(what):
+        made = subprocess.run([vestrac, "build", "--package", str(folder / "app"), "-o", str(folder / "out")], capture_output=True, text=True)
+        if expect.isdigit():
+            ran = subprocess.run([str(folder / "out")]).returncode if made.returncode == 0 else None
+            if ran != int(expect):
+                problems.append(f"{what}: status {ran}, not {expect}\n{made.stderr}{made.stdout}")
+        elif made.returncode != 1 or expect not in made.stderr:
+            problems.append(f"{what}: expected {expect!r}, got status {made.returncode}\n{made.stderr}{made.stdout}")
+    build("with the sources")
+    if "lib" in packages and not path.stem.startswith("embed"):
+        made = subprocess.run([vestrac, "build", "--package", str(folder / "lib"), "-o", str(folder / "lib" / "liblib.x")], capture_output=True, text=True)
+        if made.returncode != 0:
+            return problems + [f"the library does not build\n{made.stderr}"]
+        for one in (folder / "lib").glob("*.vst"):
+            one.unlink()
+        shutil.copy(folder / "lib" / "liblib.x", folder / "lib" / ("liblib.dylib" if HOST_OS == "macos" else "liblib.so"))
+        manifest = folder / "app" / "Vestra.toml"
+        manifest.write_text(re.sub(r'path = "../\w+"', 'interface = "../lib"', manifest.read_text()).replace('uses = ["lib"]\n', ""))
+        build("with the interface")
+    return problems
+
+
 def copied_package(vestrac: str, scratch: str) -> list:
     """A package that the program and a library have a copy of each (§13.1)."""
     folder = pathlib.Path(scratch, "images-copies")
@@ -608,8 +657,18 @@ def copied_package(vestrac: str, scratch: str) -> list:
     build("a copied package")
     manifest = folder / "app" / "Vestra.toml"
     manifest.write_text(manifest.read_text().replace('path = "../bits"', 'interface = ".."').replace('path = "../lib"', 'interface = ".."').replace('uses = ["lib"]\n', ""))
-    for name in ["bits", "lib"]:
-        shutil.rmtree(folder / name)
+    gone = manifest.read_text()
+    shutil.rmtree(folder / "lib")
+    # The source of the copy may be here too, if it is the same build.
+    manifest.write_text(gone.replace('bits = { interface = ".." }', 'bits = { path = "../bits" }'))
+    build("a copied package with its source beside an interface")
+    with (folder / "bits" / "bits.vst").open("a") as file:
+        file.write("public struct More { public let a: Int }\n")
+    made = subprocess.run([vestrac, "build", "--package", str(folder / "app"), "-o", str(folder / "other")], capture_output=True, text=True)
+    if made.returncode != 1 or "its copy of `bits` is not the same build" not in made.stderr:
+        problems.append(f"another build of a copied package: status {made.returncode}\n{made.stderr}")
+    manifest.write_text(gone)
+    shutil.rmtree(folder / "bits")
     build("a copied package with its source gone")
     return problems
 
@@ -1453,6 +1512,7 @@ def main() -> int:
             for name, test in [
                     ("images", lambda: images(vestrac, here, scratch)), ("images-copies", lambda: copied_package(vestrac, scratch)),
                     ("images-std", lambda: standard_library(vestrac, here, scratch)),
+                    *[(f"images-{one.stem}", lambda one=one: image_case(vestrac, one, scratch)) for one in sorted((here / "image_cases").glob("*.txt"))],
                     *[(f"images-{arch}", lambda arch=arch: loaded_by_system(vestrac, here, scratch, arch))
                       for arch in SYSTEM_MACHINES if shutil.which("ld.lld")]]:
                 total += 1

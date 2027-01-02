@@ -1,0 +1,14 @@
+`lib.Foo` has a method `n` for `Count`, which is not in the interface
+A conformance of the user's own that would use what the interface leaves out.
+=== lib/lib.vst
+module lib
+public struct Foo { public let a: Int
+  comptime func n() -> Int { 900 } }
+=== app/app.vst
+module app
+import lib
+protocol Count { comptime func n() -> Int { 3 } }
+derive(Count) for lib.Foo
+comptime func c[T: Count](_ t: T) -> Int { t.n() }
+const N: Int = c(lib.Foo(a: 1))
+func main() -> Int32 { if N == 3 { 4 } else { 5 } }

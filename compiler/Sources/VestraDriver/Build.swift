@@ -67,6 +67,8 @@ struct Build {
         var interfaces: [PackageInterface] = []
         var targetName = ""
         var argumentsElsewhere = false
+        /// The symbols of other images that do not carry the name of a package.
+        var elsewhere: [String: String] = [:]
     }
 
     /// What a dynamic library is called on a system (§13).
@@ -138,6 +140,14 @@ struct Build {
             writeStderr("error[cli]: this package builds more than one image, and `-o` or `--emit-object` names one file\n")
             return 2
         }
+        // `run` starts a program with the libraries that it has just built.
+        if let program = plans.first(where: { $0.shared.map { !$0.isLibrary && !$0.isSystem && (!$0.libraries.isEmpty || $0.isLoaded) } ?? false }) {
+            // Said once: each image that is built prints what there is to say of all.
+            let said = DiagnosticEngine()
+            said.warning(
+                .unimplemented, "`\(program.name)` does not check yet that it starts with the images it was built with: build it again when one of them changes (§13.1)")
+            writeStderr(said.renderAll(using: sources) + "\n")
+        }
         // The libraries first, since the program may name one of them.
         // Images that share packages are in the order they need each other.
         for plan in plans.filter(\.isLibrary) + plans.filter({ !$0.isLibrary }) {
@@ -150,7 +160,8 @@ struct Build {
     /// A name has one definition, except that a `@weak` one gives way to one
     /// that is not (§12.3). The code generator would rename one of two, and what
     /// is meant by the name could not be known.
-    private func oneDefinitionOfEachName(_ program: inout MIRProgram) {
+    /// `elsewhere` has the symbols that other images define, and the package of each.
+    private func oneDefinitionOfEachName(_ program: inout MIRProgram, elsewhere: [String: String] = [:]) {
         var functions: [String: [Int]] = [:]
         for (index, function) in program.functions.enumerated()
         where function.isExported && !function.blocks.isEmpty && !function.isShape {
@@ -164,8 +175,13 @@ struct Build {
             ["\(f.convention)", "\(String(describing: f.foreign))", "\(f.result.rawValue)", "\(f.returnsNever)", "\(f.isVariadic)"]
                 + f.parameters.map { "\(f.locals[$0.local].type.type.rawValue) \($0.byPointer)" }
         }
-        func refuse(_ name: String, _ what: String, at span: SourceSpan) {
+        func refuse(_ name: String, _ what: String, at span: SourceSpan?) {
             diagnostics.error(.duplicateMember, "`\(name)` \(what) (§12.3)", at: span)
+        }
+        // None is ever used in place of another image's (§13.1).
+        for (name, home) in elsewhere.sorted(by: { $0.key < $1.key }) {
+            if functions[name] == nil && statics[name] == nil { continue }
+            refuse(name, "is defined here, and in the package `\(home)` of another image", at: functions[name].map { program.functions[$0[0]].span })
         }
         // The program's entry is a `main` of the compiler's own, unless the
         // program's is itself called that.
@@ -231,7 +247,7 @@ struct Build {
         if diagnostics.hasErrors { return report(1) }
         lowering.checkInstances(into: diagnostics)
         if diagnostics.hasErrors { return report(1) }
-        oneDefinitionOfEachName(&program)
+        oneDefinitionOfEachName(&program, elsewhere: plan.shared?.elsewhere ?? [:])
         if diagnostics.hasErrors { return report(1) }
         if let shared = plan.shared, !shared.isSystem && !shared.isLoaded {
             // `std.process` may be in a library, and the program writes what it reads.
@@ -241,11 +257,15 @@ struct Build {
                 program.statics[index].visibility = "protected"
             }
             // No other image sees what is not in an interface.
-            if shared.isLibrary {
-                for index in program.functions.indices where program.functions[index].isExported && !program.functions[index].isInterfaceExport
-                    && !program.functions[index].blocks.isEmpty && program.functions[index].visibility == nil {
-                    program.functions[index].visibility = "hidden"
-                }
+            for index in program.functions.indices where program.functions[index].isExported && !program.functions[index].isInterfaceExport
+                && !program.functions[index].blocks.isEmpty && program.functions[index].visibility == nil
+                && !["main", "__vestra_panic"].contains(program.functions[index].symbolName) {
+                program.functions[index].visibility = "hidden"
+            }
+            for index in program.statics.indices where program.statics[index].isExported && !program.statics[index].isInterfaceExport
+                && !program.statics[index].isExternal && program.statics[index].visibility == nil
+                && !MIRStatic.argumentWords.contains(program.statics[index].symbolName) {
+                program.statics[index].visibility = "hidden"
             }
         }
         // A `@weak` export is defined as any other: on macOS a weak one is
@@ -1029,6 +1049,10 @@ struct Build {
             let parts = written.split(separator: ".").map(String.init)
             guard let module = part.typed.symbols.findModule(fullName: parts.dropLast().joined(separator: ".")),
                   let found = part.typed.symbols[module].members[parts.last!] else {
+                if let home = part.read[parts[0]] {
+                    fail("`\(written)` is in the library `\(home.image)`, and has to be `public` there for the program to start with it (§13.1)")
+                    return nil
+                }
                 fail("there is no function `\(written)` (§13.2)")
                 return nil
             }
@@ -1042,6 +1066,7 @@ struct Build {
         shared.libraries = part.libraries
         shared.interfaces = part.isSystem || shared.isLibrary ? part.offered.values.sorted { $0.package < $1.package } : []
         shared.targetName = target
+        shared.elsewhere = part.symbols.filter { part.read[$0.value] != nil || part.homes[$0.value] != image.name }
         shared.argumentsElsewhere = part.read.values.contains { $0.files.contains { $0.module == "std.process" } }
         let root = part.package.config.root + "/"
         // A program writes its libraries beside itself.
