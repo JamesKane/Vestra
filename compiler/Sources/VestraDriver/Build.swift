@@ -452,7 +452,7 @@ struct Build {
                 assembly: options.emitAssembly ? "\(plan.output ?? plan.name).s" : nil,
                 bitcode: options.emitBitcode ? "\(plan.output ?? plan.name).bc" : nil)
             var objects = [object]
-            if !generator.summaries.isEmpty {
+            if !generator.summaries.isEmpty || !program.budgets.isEmpty {
                 // Which also reports recursion and what is over its budget.
                 guard let data = try needs(of: generator, frames, program, plan, scratch) else { return report(1) }
                 objects += data

@@ -159,6 +159,12 @@ extension FunctionBuilder {
             place = .local(temporary(source, span))
             try lowerUnwrapped(expr, into: place)
         }
+        if lowering.budget(of: target) != nil, types.closureInfo(source) == nil, case .function(let traits, _, _, _, _, _, _, _) = types[source],
+           !traits.contains(.pointer) {
+            // Which function it is, and so what it needs, is no longer known.
+            lowering.diagnostics.error(
+                .stackBudget, "this value does not say how much stack it needs: name the function itself where it becomes an `fn` with a budget (§12.7)", at: span)
+        }
         let once = isLinearSignature(target)
         if let info = types.closureInfo(source) {
             if !isNonescaping(target) {

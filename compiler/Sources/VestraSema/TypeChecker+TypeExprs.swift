@@ -461,7 +461,10 @@ extension TypeChecker {
             return nil
         case .arrayLiteral(let elements):
             let element = elementType(of: expected)
-            let values = elements.compactMap { evalConstExpr($0, as: element) }
+            let values = elements.compactMap { one -> ConstArgValue? in
+                if case .stringLiteral(let raw) = currentAST.arena[one].kind { return .string(literalBytes(of: raw, quote: "\"")) }
+                return evalConstExpr(one, as: element)
+            }
             return values.count == elements.count ? .list(values) : nil
         case .arrayRepeat(let value, let count):
             guard let element = evalConstExpr(value, as: elementType(of: expected)),

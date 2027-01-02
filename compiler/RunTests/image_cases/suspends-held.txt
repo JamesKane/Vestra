@@ -1,0 +1,17 @@
+this value does not say how much stack it needs
+A function that a local holds is not known to fit a budget.
+=== lib/lib.vst
+module lib
+@stack(max: 4096) public func twice(_ n: Int) using Suspend -> Int {
+    Fiber.pause()
+    n * 2
+}
+=== app/app.vst
+module app
+import lib
+func main() -> Int32 {
+    let held = lib.twice
+    let f: @stack(max: 64) fn(Int) using Suspend -> Int = held
+    _ = f
+    0
+}

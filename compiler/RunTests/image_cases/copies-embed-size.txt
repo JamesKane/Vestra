@@ -1,0 +1,20 @@
+reads a file with `embedBytes` or `embedSize`
+The size of a file is in no hash of a copy.
+=== k/k.vst
+module k
+public const N: Int = embedSize("k.vst")
+public func v() -> Int { N }
+=== lib/lib.vst
+module lib
+import k
+public func g() -> Int { k.v() }
+=== lib/image
+[[image]]
+name = "lib"
+kind = "library"
+exports = ["lib"]
+copies = ["k"]
+=== app/app.vst
+module app
+import lib
+func main() -> Int32 { lib.g().to[Int32]() }

@@ -1893,6 +1893,10 @@ extension TypeChecker {
         if let bytes = reqFn.stackBudget {
             if let own = implFn.stackBudget, own > bytes {
                 diagnostics.error(.stackBudget, "`\(implFn.name)` declares a budget of \(own), and its requirement in `\(protoName)` has \(bytes) (§12.7)", at: implFn.span)
+            } else if let own = implFn.stackBudget, own + 128 > bytes, !implFn.isOpaque {
+                diagnostics.warning(
+                    .stackBudget,
+                    "another image that calls `\(implFn.name)` through `\(protoName)` counts up to 128 bytes more, and may be over the budget of \(bytes) there (§12.7)", at: implFn.span)
             }
             budgetObligations.append(BudgetObligation(function: implFn.span, bytes: bytes))
         }

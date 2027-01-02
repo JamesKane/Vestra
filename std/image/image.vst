@@ -315,13 +315,16 @@ func big(_ bytes: Span[UInt8], _ from: Int) throws(LoadError) -> Int {
 /// that its signature is of. The system ends a process that reads another one.
 func checkSigned(_ file: Span[UInt8], _ signature: Int) throws(LoadError) {
     if (try big(file, signature)) != 0xfade_0cc0 { throw failure(.digest) }
-    var found = false
+    var isOther = false
     for i in 0..<(try big(file, signature + 8)) {
         let one = signature + (try big(file, signature + 12 + i * 8 + 4))
         // A list of hashes, here the SHA-256 of each page.
         if (try big(file, one)) != 0xfade_0c02 { continue }
         let kind = try big(file, one + 36)
-        if (kind >> 16) & 0xff != 2 { continue }
+        if (kind >> 16) & 0xff != 2 {
+            isOther = true
+            continue
+        }
         let hashes = one + (try big(file, one + 16))
         let count = try big(file, one + 28)
         let shift = kind & 0xff
@@ -335,9 +338,11 @@ func checkSigned(_ file: Span[UInt8], _ signature: Int) throws(LoadError) {
             hash.add(file, from: k * page, to: end, zero: end)
             if !hash.matches((file.slice(from: hashes + k * 32, to: hashes + k * 32 + 32)!)) { throw failure(.digest) }
         }
-        found = true
+        // One is enough, and a file may not ask for more work than this.
+        return
     }
-    if !found { throw failure(.digest) }
+    // Hashes of another kind are left to the system.
+    if !isOther { throw failure(.digest) }
 }
 
 /// The checks of §13.4 on the bytes of a file, without the record of the program.

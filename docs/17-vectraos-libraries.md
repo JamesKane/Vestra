@@ -281,7 +281,7 @@ alone. M2 and steps 1 to 6 of M3 need none of it.
 - **The digest** is a SHA-256. In ELF it is that of the whole file, with zeros where it is itself. On macOS it leaves out the load
   commands and the signature, so the file can be signed again. What they say is compared with the hashes of pages in the
   signature instead, since macOS ends a process that reads a page that does not fit. A file without a signature, which macOS loads on
-  `x86_64` only, is loaded with its load commands unchecked.
+  `x86_64` only, is loaded with its load commands unchecked. Of a signature that also or only has hashes other than SHA-256, those are left to macOS.
 - **`open`** loads a copy without a name: on Linux one in memory (`memfd_create`), on macOS one in `$TMPDIR` that is removed at once.
   macOS looks at each new file before it runs code of it, which can take seconds.
 - **What a system has to do** is in `RunTests/loader`: `root.mapFile` maps and relocates a file, and `viewer.open` calls `check`, then that,
@@ -293,7 +293,9 @@ alone. M2 and steps 1 to 6 of M3 need none of it.
 - **An opaque function that suspends** can be called from another image now, at its budget. `@stack(max: N)` is accepted on a
   function that suspends and is not generic, `public` or not. A conforming method in an interface has to write one too, where §13.1 would
   take the requirement's. It may not be larger than that, and where another image calls the method through the requirement, the
-  few bytes of the adapter between them are counted as well, so the method's has to be that much smaller.
+  few bytes of the adapter between them are counted as well, so the method's has to be that much smaller. The build warns within 128 bytes.
+- **A suspending function held by a local, a field or a tuple** does not become an `fn` with a budget, as its type does not say what it
+  needs. It was accepted before, unchecked, also within one image. Name the function itself at the conversion.
 - **Entry points** that are refused get a warning, as §13.4 asks. `@interrupt` functions, `@cpu` functions, which
   need `Asm` to be called, and those that run at compile time are among them. Two of one name are an error: a type `Kind` in the module `plug` and a module `plug.Kind` can bring that about.
 - **The types of a plugin's own packages** are told from others by a hash of its sources, the files that `embedBytes` and `embedSize` read, its options, what it was built

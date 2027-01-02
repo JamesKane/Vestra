@@ -35,6 +35,8 @@ extension TypedProgram {
             switch one {
             case .string(let bytes): return "text(\(bytes.map(String.init).joined(separator: " ")))"
             case .list(let parts): return "list(\(parts.map(constant).joined(separator: ",")))"
+            // Nothing says what it is, so no other image's is the same.
+            case .unevaluated(let text): return "unknown(\(text) \(ownMark))"
             default: return "\(one)"
             }
         }

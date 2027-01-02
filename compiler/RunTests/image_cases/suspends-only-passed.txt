@@ -1,0 +1,16 @@
+`lib.twice` is in another image, where its budget is 4096, and 64 is what it has here
+Also where nothing in the image suspends.
+=== lib/lib.vst
+module lib
+@stack(max: 4096) public func twice(_ n: Int) using Suspend -> Int {
+    Fiber.pause()
+    n * 2
+}
+=== app/app.vst
+module app
+import lib
+func pick() -> @stack(max: 64) fn(Int) using Suspend -> Int { lib.twice }
+func main() -> Int32 {
+    _ = pick()
+    0
+}

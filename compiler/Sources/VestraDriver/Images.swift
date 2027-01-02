@@ -722,9 +722,9 @@ final class Images {
             let source = sources.file(for: ast.fileID).bytes
             var lexer = Lexer(file: sources.file(for: ast.fileID), diagnostics: DiagnosticEngine())
             if let found = lexer.lexAll().first(where: {
-                $0.kind == .ident && String(decoding: source[Int($0.span.start)..<Int($0.span.end)], as: UTF8.self) == "embedBytes"
+                $0.kind == .ident && ["embedBytes", "embedSize"].contains(String(decoding: source[Int($0.span.start)..<Int($0.span.end)], as: UTF8.self))
             }) {
-                diagnostics.error(.unimplemented, "the copied package `\(name)` reads a file with `embedBytes`, which is not built yet (§13.1)", at: found.span)
+                diagnostics.error(.unimplemented, "the copied package `\(name)` reads a file with `embedBytes` or `embedSize`, which is not built yet (§13.1)", at: found.span)
                 return nil
             }
             made.files.append(.init(path: path, module: ast.moduleName?.joined ?? "", text: String(decoding: source, as: UTF8.self)))

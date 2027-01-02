@@ -400,8 +400,8 @@ struct InterfaceText {
         }
 
         refuse(exports, of: program, to: diagnostics)
-        if named.contains("embedBytes") {
-            diagnostics.error(.unimplemented, "the interface of `\(package)` reads a file with `embedBytes`, which is not built yet (§13.1)")
+        if let reader = ["embedBytes", "embedSize"].first(where: named.contains) {
+            diagnostics.error(.unimplemented, "the interface of `\(package)` reads a file with `\(reader)`, which is not built yet (§13.1)")
         }
 
         // What a module adds to types of others is used without its name.
