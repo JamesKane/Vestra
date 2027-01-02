@@ -1,0 +1,10 @@
+[package]
+name = "mid"
+targets = ["toy-aarch64", "toy-x86_64"]
+
+[modules]
+"mid" = ["mid.vst", "wide.vst"]
+
+[dependencies]
+platform = { path = "../platform" }
+root = { path = "../root" }

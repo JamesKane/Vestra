@@ -69,6 +69,7 @@ struct Build {
         var argumentsElsewhere = false
         /// The symbols of other images that do not carry the name of a package.
         var elsewhere: [String: String] = [:]
+        var record = ImageRecord()
     }
 
     /// What a dynamic library is called on a system (§13).
@@ -140,17 +141,18 @@ struct Build {
             writeStderr("error[cli]: this package builds more than one image, and `-o` or `--emit-object` names one file\n")
             return 2
         }
-        // `run` starts a program with the libraries that it has just built.
-        if let program = plans.first(where: { $0.shared.map { !$0.isLibrary && !$0.isSystem && (!$0.libraries.isEmpty || $0.isLoaded) } ?? false }) {
-            // Said once: each image that is built prints what there is to say of all.
-            let said = DiagnosticEngine()
-            said.warning(
-                .unimplemented, "`\(program.name)` does not check yet that it starts with the images it was built with: build it again when one of them changes (§13.1)")
-            writeStderr(said.renderAll(using: sources) + "\n")
-        }
         // The libraries first, since the program may name one of them.
         // Images that share packages are in the order they need each other.
-        for plan in plans.filter(\.isLibrary) + plans.filter({ !$0.isLibrary }) {
+        let listed = options.listsRelocations ? plans.count { $0.shared?.isUsed != true } : 0
+        // A list without `-o` leaves no file, nor one of a library it was linked with.
+        let listing = FileManager.default.temporaryDirectory.appendingPathComponent("vestrac-list-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: listing) }
+        for var plan in plans.filter(\.isLibrary) + plans.filter({ !$0.isLibrary }) {
+            if listed > 0, options.output == nil, let shared = plan.shared, shared.isLibrary || shared.isLoaded {
+                try? FileManager.default.createDirectory(at: listing, withIntermediateDirectories: true)
+                plan.output = listing.appendingPathComponent(shared.isLibrary ? libraryName(plan) : plan.name).path
+            }
+            if listed > 1 && plan.shared?.isUsed != true { print("== \(plan.name) ==") }
             let status = build(plan, run: false)
             if status != 0 { return status }
         }
@@ -266,6 +268,10 @@ struct Build {
                 }
             }
         }
+        // It is the program's own, and no image calls it.
+        for index in program.functions.indices where plan.shared != nil && program.functions[index].symbolName == StartCheck.symbol {
+            program.functions[index].visibility = "hidden"
+        }
         // A `@weak` export is defined as any other: on macOS a weak one is
         // shared with every image that has the name, and each library is a
         // program of its own (§13). With `objects`, one of them may yet take its
@@ -322,10 +328,12 @@ struct Build {
             generator.offersPanic = plan.shared.map { $0.isSystem || !$0.isLibrary && !$0.isLoaded } ?? false
             generator.startedBySystem = isLoaded
             generator.argumentsElsewhere = plan.shared?.argumentsElsewhere ?? false
+            generator.record = plan.shared?.record
+            generator.startCheck = StartCheck.symbol
             generator.noFloat = plan.noFloat
             generator.positionIndependent = plan.positionIndependent
-            if options.listsRelocations && !plan.positionIndependent {
-                writeStderr("error[cli]: `--relocations` lists the records of a `pie` image\n")
+            if options.listsRelocations && !plan.positionIndependent && !isLoaded {
+                writeStderr("error[cli]: `--relocations` lists those of a `pie` image, or of one that a system loads\n")
                 return 2
             }
             let (passes, codeGen) = optimization(plan)
@@ -425,7 +433,7 @@ struct Build {
                 if let shared = plan.shared, shared.isSystem {
                     // The table of dynamic symbols has these and no others. A
                     // name in quotes is no pattern to the linker.
-                    let names = (exportedNames(program) + ["__vestra_panic"]).sorted()
+                    let names = (exportedNames(program) + ["__vestra_panic", ImageRecord.symbol(plan.name)]).sorted()
                     let list = scratch.appendingPathComponent("\(plan.name).exports")
                     try ("{\n" + names.map { "  \"\($0)\";\n" }.joined() + "};\n").write(to: list, atomically: true, encoding: .utf8)
                     arguments += ["--hash-style=sysv", "--dynamic-list", list.path]
@@ -549,7 +557,7 @@ struct Build {
         }
         let name = "lib\(plan.name).\(isMac ? "dylib" : "so")"
         if isMac { return made + ["-dynamiclib", "-install_name", "@rpath/\(name)", "-Wl,-U,___vestra_panic"] }
-        return made + ["-shared", "-Wl,-soname,\(name)", "-Wl,-Bsymbolic", "-Wl,--version-script=\(try versionScript(exportedNames(program), plan, scratch))"]
+        return made + ["-shared", "-Wl,-soname,\(name)", "-Wl,-Bsymbolic", "-Wl,--version-script=\(try versionScript(exportedNames(program) + [ImageRecord.symbol(plan.name)], plan, scratch))"]
     }
 
     /// The linker shows these names and no others. One in quotes is no pattern.
@@ -563,16 +571,12 @@ struct Build {
     /// The shared object that a system of §13.3 loads: a program or a library.
     private func linkLoaded(_ plan: Plan, _ program: MIRProgram, _ objects: [String], _ scratch: URL) throws -> Int32 {
         let shared = plan.shared!
-        if options.listsRelocations {
-            writeStderr("error[cli]: `--relocations` lists the records of a `pie` image\n")
-            return 2
-        }
         if let one = program.statics.first(where: { $0.isThreadLocal && !$0.isExternal }) {
             diagnostics.error(.unimplemented, "image `\(plan.name)`: the `@thread_local` `\(readable(one.symbolName))` in what a system loads is not built yet (§13.3)")
             return report(1)
         }
         let output = plan.output ?? (shared.isLibrary ? libraryName(plan) : plan.name)
-        let names = exportedNames(program) + (shared.isLibrary ? [] : ["vestra_start", "vestra_start_error"])
+        let names = exportedNames(program) + (shared.isLibrary ? [ImageRecord.symbol(plan.name)] : ["vestra_start", "vestra_start_error"])
         var arguments = [
             "ld.lld", "--fatal-warnings", "-shared", "-o", output, "-z", "now", "-z", "text", "-z", "max-page-size=4096",
             "-z", "separate-loadable-segments", "-z", "nocopyreloc", "--pack-dyn-relocs=none", "--hash-style=sysv", "-Bsymbolic",
@@ -584,9 +588,14 @@ struct Build {
         if try spawn("/usr/bin/env", arguments) != 0 { return report(1) }
         // The system's image is not given to the linker, so what is missing is
         // found here: whatever no interface says another image has.
-        let imported = Set(program.functions.filter(\.isImported).map(\.symbolName) + program.statics.filter(\.isImported).map(\.symbolName) + ["__vestra_panic"])
-        let missing: [String]
-        do { missing = try SharedObject.undefined(in: output) } catch let refused as PIEImage.Refused {
+        let imported = Set(program.functions.filter(\.isImported).map(\.symbolName) + program.statics.filter(\.isImported).map(\.symbolName) + ["__vestra_panic"]
+            + shared.record.images.map { ImageRecord.symbol($0.image) })
+        let missing: [String], relocations: [SharedObject.Relocation]
+        do {
+            let made = try SharedObject(path: output)
+            (missing, relocations) = (try made.undefined(), try made.relocations())
+        } catch let refused as PIEImage.Refused {
+            try? FileManager.default.removeItem(atPath: output)
             diagnostics.error(.typeMismatch, "image `\(plan.name)`: \(refused.message) (§13.3)")
             return report(1)
         }
@@ -594,6 +603,11 @@ struct Build {
             try? FileManager.default.removeItem(atPath: output)
             diagnostics.error(.typeMismatch, "image `\(plan.name)`: nothing that it is loaded with defines `\(name)` (§13.3)")
             return report(1)
+        }
+        if options.listsRelocations && !shared.isUsed {
+            for one in relocations {
+                print("0x\(String(one.offset, radix: 16)) \(one.kind) \(one.symbol.isEmpty ? "-" : one.symbol) 0x\(String(UInt64(bitPattern: Int64(one.addend)), radix: 16))")
+            }
         }
         return report(0)
     }
@@ -1064,6 +1078,7 @@ struct Build {
         shared.libraries = part.libraries
         shared.interfaces = part.isSystem || shared.isLibrary ? part.offered.values.sorted { $0.package < $1.package } : []
         shared.targetName = target
+        shared.record = part.record
         shared.elsewhere = part.symbols.filter { part.read[$0.value] != nil || part.homes[$0.value] != image.name }
         shared.argumentsElsewhere = part.read.values.contains { $0.files.contains { $0.module == "std.process" } }
         let root = part.package.config.root + "/"

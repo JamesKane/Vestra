@@ -1,0 +1,24 @@
+module geo
+import root
+
+public struct Square { public let side: Int; private let tag: Int }
+extension Square: root.Shape {
+    public func area() -> Int { self.side * self.side }
+    public func name() -> StrConst { "square" }
+}
+public func square(_ side: Int) -> Square { Square(side: side, tag: 1) }
+
+/// Each user compiles these.
+public struct Pair[T: Escapable & Discardable] {
+    public let a: T
+    public let b: T
+    public static func of(_ a: sink T, _ b: sink T) -> Pair[T] { Pair(a: a, b: b) }
+    deinit { note(100) }
+}
+public func isLess[T: Ord](_ a: T, _ b: T) -> Bool { a < b }
+
+func note(_ n: Int) { _ = root.SEEN.fetchAdd(n) }
+@inline(.never) public func seen() -> UInt { addr(root.SEEN).address }
+/// Ends here what another image made.
+public func end(_ one: sink root.Ticket) { _ = one }
+public func at(_ values: Span[Int], _ i: Int) -> Int { values[i] }

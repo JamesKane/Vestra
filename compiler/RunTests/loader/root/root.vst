@@ -1,0 +1,265 @@
+module root
+
+import root.port
+
+// The image of a small system (§13.3) that loads a program and its libraries, and
+// what they share with it. The run script puts each ELF file in memory, 1 MiB
+// apart, the program first. Nothing here checks that a file is well formed.
+
+// MARK: - What the images share
+
+public static SEEN: Atomic[Int] = Atomic(0)
+
+public protocol Shape {
+    func area() -> Int
+    func name() -> StrConst
+}
+
+/// It asks nothing, so a conformance to it is in no interface by a method.
+public protocol Tagged {}
+
+public struct Disc { public let r: Int }
+extension Disc: Shape {
+    public func area() -> Int { self.r * 3 }
+    public func name() -> StrConst { "disc" }
+}
+
+@inline(.never) public func measure(_ shape: dyn Shape) -> Int { shape.area() * 10 }
+
+/// Its `deinit` is here, whoever ends it.
+public struct Ticket {
+    public let n: Int
+    deinit { _ = SEEN.fetchAdd(self.n) }
+}
+public func ticket(_ n: Int) -> Ticket { Ticket(n: n) }
+
+// MARK: - The loader
+
+@when(cfg.arch == .aarch64) const FILES: UInt = 0x4800_0000
+@when(cfg.arch == .x86_64) const FILES: UInt = 0x0800_0000
+const ROOM: UInt = 0x0200_0000
+const MOST: Int = 6
+
+// Safety: the first code to run. It sets a stack and calls `kmain`, which never
+// returns. Every address is taken from where the code is.
+@when(cfg.arch == .aarch64)
+@naked @section(".text.boot") @extern("C") func _start() {
+    // Safety: nothing else runs yet. Floating point is enabled before any
+    // compiled code, which may use its registers.
+    with Asm {
+        asm(sym: [main: kmain, stack: STACK]) {
+            "adrp x0, {stack}"
+            "add x0, x0, :lo12:{stack}"
+            "add x0, x0, #65536"
+            "mov sp, x0"
+            "mov x0, #(3 << 20)"
+            "msr cpacr_el1, x0"
+            "isb"
+            "bl {main}"
+        }
+    }
+}
+
+// Safety: as above. The run script's stub has enabled long mode and SSE.
+@when(cfg.arch == .x86_64)
+@naked @section(".text.boot") @extern("C") func _start() {
+    // Safety: nothing else runs yet.
+    with Asm {
+        asm(sym: [main: kmain, stack: STACK]) {
+            "lea rsp, [rip + {stack} + 65536]"
+            "call {main}"
+        }
+    }
+}
+
+@noinit @repr(align(16)) static STACK: [8192]UInt64
+
+@panic_handler @nopanic func onPanic(_ file: StrConst, _ line: UInt32) -> Never {
+    port.text("panic ")
+    port.text(file.str())
+    port.put(10)
+    port.powerOff()
+}
+
+@extern("C") static __vestra_image_start: UInt8
+@extern("C") static __vestra_rela_start: UInt8
+@extern("C") static __vestra_rela_end: UInt8
+@extern("C") @visibility(.hidden) static _DYNAMIC: UInt8
+
+/// A mapped image: where its address 0 is, and its dynamic table.
+struct Mapped { let base: UInt; let dynamic: UInt }
+
+func word(_ at: UInt) -> UInt {
+    // Safety: each address is in a file or an image that the run script put there.
+    with RawMemory { Ptr[UInt].fromAddress(at).load() }
+}
+func half(_ at: UInt) -> UInt {
+    // Safety: as above.
+    with RawMemory { Ptr[UInt32].fromAddress(at).load().to[UInt]() }
+}
+func byte(_ at: UInt) -> UInt8 {
+    // Safety: as above.
+    with RawMemory { Ptr[UInt8].fromAddress(at).load() }
+}
+
+func relocateSelf() {
+    // Safety: the toolchain's symbols bound the records, and nothing has read a
+    // word that they name.
+    with RawMemory, Extern {
+        let bias = addr(__vestra_image_start).address
+        var at = addr(__vestra_rela_start).address
+        let end = addr(__vestra_rela_end).address
+        while at < end {
+            MutPtr[UInt].fromAddress(bias + word(at)).store(bias &+ word(at + 16))
+            at += 24
+        }
+    }
+}
+
+/// The value of an entry of a dynamic table, or 0.
+func entry(_ image: Mapped, _ tag: UInt) -> UInt {
+    var at = image.dynamic
+    while word(at) != 0 {
+        if word(at) == tag { return word(at + 8) }
+        at += 16
+    }
+    0
+}
+
+/// Whether two texts that end in a zero byte are equal.
+func equal(_ a: UInt, _ b: UInt) -> Bool {
+    var i: UInt = 0
+    while byte(a + i) == byte(b + i) {
+        if byte(a + i) == 0 { return true }
+        i += 1
+    }
+    false
+}
+
+func say(_ start: UInt) {
+    var at = start
+    while byte(at) != 0 {
+        port.put(byte(at))
+        at += 1
+    }
+}
+
+/// Copies the segments of a file to `base`, and gives its end.
+func map(_ file: UInt, _ base: UInt) -> (Mapped, UInt) {
+    var header = file + word(file + 32)
+    var dynamic: UInt = 0
+    var end = base
+    for _ in 0..<(half(file + 56) & 0xffff) {
+        let address = base + word(header + 16)
+        if half(header) == 2 { dynamic = address }
+        if half(header) == 1 {
+            let from = file + word(header + 8)
+            let filled = word(header + 32)
+            let size = word(header + 40)
+            // Safety: the room for images is no one else's.
+            with RawMemory {
+                for i in 0..<size {
+                    MutPtr[UInt8].fromAddress(address + i).store(if i < filled { byte(from + i) } else { 0 })
+                }
+            }
+            if address + size > end { end = address + size }
+        }
+        header += 56
+    }
+    (Mapped(base: base, dynamic: dynamic), (end + 0x1fff) & ~0xfff)
+}
+
+/// Where an image defines the symbol of that name, or 0.
+func find(_ image: Mapped, _ name: UInt) -> UInt {
+    var h: UInt = 0
+    var at = name
+    while byte(at) != 0 {
+        h = ((h << 4) + byte(at).to[UInt]()) & 0xffff_ffff
+        let top = h & 0xf000_0000
+        h = (h ^ (top >> 24)) & ~top
+        at += 1
+    }
+    let table = image.base + entry(image, 4)
+    let buckets = half(table)
+    var index = half(table + 8 + (h % buckets) * 4)
+    while index != 0 {
+        let symbol = image.base + entry(image, 6) + index * 24
+        // One that is not defined is in section 0, the upper half of this word.
+        if half(symbol + 4) >> 16 != 0 && equal(image.base + entry(image, 5) + half(symbol), name) { return image.base + word(symbol + 8) }
+        index = half(table + 8 + (buckets + index) * 4)
+    }
+    0
+}
+
+func lookUp(_ images: Span[Mapped], _ count: Int, _ name: UInt) -> UInt {
+    var found: UInt = 0
+    for i in 0..<count {
+        let here = find(images[i], name)
+        if here != 0 && found != 0 {
+            port.text("twice ")
+            say(name)
+            port.put(10)
+            port.powerOff()
+        }
+        if here != 0 { found = here }
+    }
+    if found == 0 {
+        port.text("missing ")
+        say(name)
+        port.put(10)
+        port.powerOff()
+    }
+    found
+}
+
+/// Applies one table of records.
+func bind(_ images: Span[Mapped], _ count: Int, _ image: Mapped, _ table: UInt, _ size: UInt) {
+    var at = image.base + table
+    let end = at + size
+    while at < end {
+        let kind = half(at + 8)
+        let symbol = half(at + 12)
+        // 8 and 1027 are `RELATIVE`. The others all ask for the address of a symbol.
+        let base = if kind == 8 || kind == 1027 { image.base } else {
+            lookUp(images, count, image.base + entry(image, 5) + half(image.base + entry(image, 6) + symbol * 24))
+        }
+        // Safety: the record names a word of the image.
+        with RawMemory { MutPtr[UInt].fromAddress(image.base + word(at)).store(base &+ word(at + 16)) }
+        at += 24
+    }
+}
+
+/// What the loader looks for itself, each ending in a zero byte.
+static START: [13]UInt8 = [118, 101, 115, 116, 114, 97, 95, 115, 116, 97, 114, 116, 0]
+static ERROR: [19]UInt8 = [118, 101, 115, 116, 114, 97, 95, 115, 116, 97, 114, 116, 95, 101, 114, 114, 111, 114, 0]
+
+@extern("C") func kmain() -> Never {
+    relocateSelf()
+    // Safety: the linker's symbols.
+    let own = with RawMemory, Extern { Mapped(base: addr(__vestra_image_start).address, dynamic: addr(_DYNAMIC).address) }
+    var images: [MOST]Mapped = [own; MOST]
+    var count = 1
+    var room = FILES + ROOM
+    while count < MOST && half(FILES + (count - 1).to[UInt]() * 0x10_0000) == 0x464c_457f {
+        let (made, end) = map(FILES + (count - 1).to[UInt]() * 0x10_0000, room)
+        images[count] = made
+        room = end
+        count += 1
+    }
+    for i in 1..<count {
+        bind(images.span(), count, images[i], entry(images[i], 7), entry(images[i], 8))
+        bind(images.span(), count, images[i], entry(images[i], 23), entry(images[i], 2))
+    }
+    let start = lookUp(images.span(), count, addr(START[0]).address)
+    let error = lookUp(images.span(), count, addr(ERROR[0]).address)
+    // Safety: the compiler gave it this type, and every image is bound.
+    let status = with RawMemory, Extern { Ptr[UInt8].fromAddress(start).asFunction[@extern("C") fn() using Extern -> Int32]()() }
+    if word(error) != 0 {
+        port.text("refused: ")
+        say(word(error))
+        port.put(10)
+    }
+    port.line("status", status.to[Int]())
+    port.line("seen", SEEN.load())
+    port.powerOff()
+}

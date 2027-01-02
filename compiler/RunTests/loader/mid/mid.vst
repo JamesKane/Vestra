@@ -1,0 +1,5 @@
+module mid
+
+// In no library as it stands: `run.py` puts it in one, which does not export it.
+
+public func three() -> Int { 3 }

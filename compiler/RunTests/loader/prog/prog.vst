@@ -1,0 +1,61 @@
+module prog
+import root
+import geo
+import kit
+
+// A program of four images: this one, two libraries and the system's. Each
+// step that fails gives its number for the status.
+
+struct Dot { let n: Int }
+extension Dot: root.Shape {
+    func area() -> Int { self.n }
+    func name() -> StrConst { "dot" }
+}
+
+@noinit @repr(align(16)) static STACK: [4096]UInt64
+static STEPS: Atomic[Int] = Atomic(0)
+
+/// Calls other images between two switches.
+func body() using Suspend {
+    _ = STEPS.fetchAdd(root.measure(Dot(n: 1)))
+    Fiber.pause()
+    _ = STEPS.fetchAdd(kit.both(2))
+}
+
+func fibers() -> Int {
+    // Safety: the stack is larger than the body needs, and no one else's.
+    with RawMemory {
+        var next: Fiber? = Fiber.start(addr(STACK[0]).cast[UInt8](), { body() })
+        while let fiber = sink next.take() {
+            next = fiber.resume()
+            _ = STEPS.fetchAdd(1000)
+        }
+    }
+    STEPS.load()
+}
+
+func main() -> Int32 {
+    // A table made in one image and read in another, each way.
+    if root.measure(Dot(n: 4)) != 40 || root.measure(geo.square(3)) != 90 { return 1 }
+    if kit.read(Dot(n: 4)) != 7 || kit.read(root.Disc(r: 2)) != 10 || kit.both(2) != 100 { return 2 }
+    let square = geo.square(5)
+    if square.area() != 25 || square.name().count != 6 { return 3 }
+    // One `static`, in all four.
+    let here = addr(root.SEEN).address
+    if here != geo.seen() || here != kit.seen() { return 4 }
+    // Made there, ended here, and the other way.
+    if true { let one = root.ticket(5) }
+    geo.end(root.ticket(6))
+    if root.SEEN.load() != 11 { return 5 }
+    // A generic type of one library that another has made, which three images destroy.
+    if true {
+        let made = kit.pair()
+        if made.b.n != 2 { return 6 }
+    }
+    if true { let made = geo.Pair.of(7, 8) }
+    if root.SEEN.load() != 214 { return 7 }
+    if !geo.isLess(3, 4) || geo.isLess(2.to[UInt8](), 1) { return 8 }
+    // `body` is switched into twice.
+    if fibers() != 2110 { return 9 }
+    42
+}

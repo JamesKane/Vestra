@@ -1,0 +1,10 @@
+[package]
+name = "low"
+targets = ["toy-aarch64", "toy-x86_64"]
+
+[modules]
+"low" = ["low.vst", "wide.vst"]
+
+[dependencies]
+platform = { path = "../platform" }
+root = { path = "../root" }

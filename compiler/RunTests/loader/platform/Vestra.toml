@@ -1,0 +1,17 @@
+# The targets of a system that the compiler does not know (§13.3).
+[package]
+name = "platform"
+targets = ["toy-aarch64", "toy-x86_64"]
+
+[[target]]
+name = "toy-aarch64"
+base = "aarch64-freestanding"
+os = "toy"
+guard-size = 16384
+system = { path = "../root", image = "root" }
+
+[[target]]
+name = "toy-x86_64"
+base = "x86_64-freestanding"
+os = "toy"
+system = { path = "../root", image = "root" }

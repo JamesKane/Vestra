@@ -1,0 +1,15 @@
+[package]
+name = "geo"
+targets = ["toy-aarch64", "toy-x86_64"]
+
+[modules]
+"geo" = ["geo.vst"]
+
+[dependencies]
+platform = { path = "../platform" }
+root = { path = "../root" }
+
+[[image]]
+name = "geo"
+kind = "library"
+exports = ["geo"]

@@ -1,0 +1,5 @@
+module low
+import root
+
+/// Neither the type nor the protocol is this package's, so another can say it too.
+@retroactive extension UInt16: root.Tagged {}

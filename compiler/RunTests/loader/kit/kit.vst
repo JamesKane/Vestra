@@ -1,0 +1,8 @@
+module kit
+import root
+import geo
+
+@inline(.never) public func seen() -> UInt { addr(root.SEEN).address }
+public func both(_ n: Int) -> Int { root.measure(geo.square(n)) + root.measure(root.Disc(r: n)) }
+public func read(_ shape: dyn root.Shape) -> Int { shape.area() + shape.name().count }
+public func pair() -> geo.Pair[root.Ticket] { geo.Pair.of(root.ticket(1), root.ticket(2)) }

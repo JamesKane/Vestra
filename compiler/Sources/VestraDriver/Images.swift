@@ -34,6 +34,8 @@ final class Images {
         /// The libraries it names, and the folder of one that was built before.
         var libraries: [(name: String, folder: String?)] = []
         var stackFactor: UInt64 = 1
+        /// What it says of itself to the start function.
+        var record = ImageRecord()
     }
 
     let graph: PackageGraph
@@ -274,7 +276,7 @@ final class Images {
         var seenNames: Set<String> = []
         let names = order.filter { seenNames.insert($0).inserted }
         let interfaces = provided.merging(outside.filter { contents.contains($0.key) && !hasSource($0.key) }) { a, _ in a }
-        guard let checked = check(names, interfaces, root: package.config.name, factor: factor ?? 1, lower: true, into: diagnostics) else { return nil }
+        guard let checked = check(names, interfaces, root: package.config.name, factor: factor ?? 1, lower: true, starts: image.main != nil, into: diagnostics) else { return nil }
 
         var made = Part(image: image, package: package, isSystem: isSystem, typed: checked.typed)
         made.files = checked.files.filter { !$0.ast.isInterface }.map(\.ast.fileID)
@@ -302,6 +304,7 @@ final class Images {
             made.images = images
         }
         guard offer(&made, checked, provided: provided, contents: contents, offers: !isProgram || isSystem) else { return nil }
+        made.record = describe(made, checked, contents: contents)
         return made
     }
 
@@ -514,7 +517,8 @@ final class Images {
     }
 
     private func check(
-        _ names: [String], _ interfaces: [String: PackageInterface], root: String, factor: UInt64, lower: Bool, into diagnostics: DiagnosticEngine
+        _ names: [String], _ interfaces: [String: PackageInterface], root: String, factor: UInt64, lower: Bool, starts: Bool = false,
+        into diagnostics: DiagnosticEngine
     ) -> Checked? {
         var here = graph
         here.packages = [:]
@@ -531,6 +535,13 @@ final class Images {
                 all.append((ast, name))
                 called[ast.fileID] = path
             }
+        }
+        // The check that a program makes when it starts is compiled with it.
+        if starts {
+            here.packages[StartCheck.package] = Package(config: PackageConfig(name: StartCheck.package, root: ""), span: graph.root.span)
+            let id = sources.addFile(path: "vestra/start.vst", content: StartCheck.source)
+            all.append((Parser.parse(file: sources.file(for: id), diagnostics: diagnostics), StartCheck.package))
+            called[id] = "vestra/start.vst"
         }
         if self.diagnostics.hasErrors { return nil }
         here.root.stackFactors[profile] = factor
@@ -552,6 +563,58 @@ final class Images {
             return false
         }
         return true
+    }
+
+    // MARK: - What an image says of itself
+
+    private func describe(_ part: Part, _ checked: Checked, contents: [String]) -> ImageRecord {
+        let name = part.image.name
+        var made = ImageRecord()
+        made.image = name
+        made.kind = part.isSystem ? .system : part.image.kind == "library" ? .library : .program
+        made.compiler = PackageInterface.compiler
+        made.settings = "\(targetDescription), nofp \(graph.root.noFloat)"
+        made.stackFactor = part.stackFactor
+        var others = part.libraries.map(\.name)
+        if graph.isLoaded(part.image, target), let system = graph.targets[target]!.system?.image { others.append(system) }
+        made.images = others.sorted().map {
+            .init(image: $0, messages: [
+                "`\($0)` was built by another compiler than `\(name)`",
+                "`\($0)` was built for another target, or with another `nofp` or `stack-factor`, than `\(name)`",
+            ])
+        }
+        for package in contents.sorted() {
+            if part.copies.contains(package) {
+                made.copies.append(.init(key: package, hash: part.copyHashes[package] ?? "", messages: [
+                    "`\(name)` has a copy of the package `\(package)`, and an image that is loaded with it has another build of it",
+                ]))
+            } else {
+                made.packages.append(.init(key: package, hash: part.offered[package]?.hash ?? "", messages: [
+                    "the package `\(package)` is in `\(name)`, and in another image that is loaded with it",
+                ]))
+            }
+        }
+        made.reads = part.read.values.sorted { $0.package < $1.package }.map {
+            .init(key: $0.package, hash: $0.hash, messages: [
+                "`\(name)` was built against another interface of the package `\($0.package)` than that of `\($0.image)` here",
+                "`\(name)` was built against the package `\($0.package)`, which no image that is loaded offers",
+            ])
+        }
+        // All that are compiled here, but for those that no other package could have.
+        let program = checked.typed, symbols = program.symbols
+        let packages = Dictionary(checked.files.map { ($0.ast.fileID, $0.package) }) { a, _ in a }
+        func package(_ symbol: SymbolID) -> String? { program.symbolDecls[symbol].flatMap { packages[$0.0] } }
+        for (key, info) in symbols.conformances {
+            guard let here = packages[info.declFileID], contents.contains(here) else { continue }
+            if case .nominal(let type) = key.target, package(type) == here, package(key.protocolSym) == here { continue }
+            var proto = symbols.name(of: key.protocolSym)
+            if package(key.protocolSym) != nil, case .protocol(let p) = symbols[key.protocolSym] { proto = "\(symbols[p.declModuleID].fullName).\(proto)" }
+            let type = InterfaceText.name(of: key.target, in: program)
+            made.conformances.append(.init(key: "\(type) \(proto)", hash: part.copies.contains(here) ? part.copyHashes[here] ?? "" : "", messages: [
+                "the conformance of `\(type)` to `\(proto)` is in the package `\(here)` of `\(name)`, and in another image that is loaded with it",
+            ]))
+        }
+        return made
     }
 
     // MARK: - What an image offers

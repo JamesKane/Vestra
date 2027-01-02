@@ -355,7 +355,7 @@ public enum Driver {
                                                         --emit-asm, --emit-bitcode write .o, .s, .bc)
           build --runtime-symbols [--target <name>]     List what the compiler may call that a program
                                                         does not name
-          build --relocations --package <dir>           Also list the records of a `pie` image
+          build --relocations --package <dir>           Also list the relocations of a `pie` image, or of one a system loads
           run [--panic <choice>] <file.vst> [-- <arg>...]
                                                 Build a program and run it with the arguments
           fmt [--check | --stdout | --stdin] [--indent <N>] [--tabs] <file.vst>...

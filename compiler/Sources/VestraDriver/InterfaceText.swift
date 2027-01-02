@@ -38,7 +38,7 @@ struct InterfaceText {
     /// The type of a conformance or an extension, as `hidden` names it.
     static func name(of target: ConformanceTarget, in program: TypedProgram) -> String {
         switch target {
-        case .primitive(let kind): return "\(kind)"
+        case .primitive(let kind): return kind.rawValue
         case .nominal(let symbol):
             let module: ModuleID
             switch program.symbols[symbol] {

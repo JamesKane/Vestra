@@ -1,0 +1,44 @@
+module root.port
+
+// The serial port and the power switch of the two machines, as in `system/base`.
+
+@when(cfg.arch == .aarch64)
+@nopanic public func put(_ byte: UInt8) {
+    // Safety: the data register of the serial port of QEMU's `virt`.
+    with RawMemory, Mmio { volatileStore(MutPtr[UInt8].fromAddress(0x0900_0000), byte) }
+}
+
+@when(cfg.arch == .x86_64)
+@nopanic public func put(_ byte: UInt8) {
+    // Safety: the data register of the first serial port.
+    with Asm { asm(in: ["al": byte], clobbers: ["rdx"]) { "mov dx, 0x3f8\nout dx, al" } }
+}
+
+@when(cfg.arch == .aarch64)
+@nopanic public func powerOff() -> Never {
+    // Safety: PSCI `SYSTEM_OFF`, which does not return.
+    with Asm { asm(clobbers: ["x0"], options: [noreturn]) { "movz x0, #0x0008\nmovk x0, #0x8400, lsl #16\nhvc #0\nb ." } }
+}
+
+@when(cfg.arch == .x86_64)
+@nopanic public func powerOff() -> Never {
+    // Safety: the power management register of QEMU's `q35`.
+    with Asm { asm(options: [noreturn]) { "mov dx, 0x604\nmov ax, 0x2000\nout dx, ax\n2: jmp 2b" } }
+}
+
+@nopanic public func text(_ s: Str) {
+    for b in s.bytes() { put(b) }
+}
+
+func digits(_ n: Int) {
+    if n >= 10 { digits(n / 10) }
+    put(48 + (n % 10).to[UInt8]())
+}
+
+public func line(_ label: Str, _ n: Int) {
+    text(label)
+    put(32)
+    if n < 0 { put(45) }
+    digits(if n < 0 { -n } else { n })
+    put(10)
+}

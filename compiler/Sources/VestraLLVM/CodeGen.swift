@@ -74,6 +74,10 @@ public final class CodeGenerator {
     public var startedBySystem = false
     /// `std.process` is in another image, with the words that hold the arguments.
     public var argumentsElsewhere = false
+    /// What this image says of itself, if it is one of several, and the symbol of
+    /// the function that compares it with the others (§13.1).
+    public var record: ImageRecord?
+    public var startCheck: String?
     private var askedToBeSeen: Set<LLVMValueRef> = []
 
     public func size(_ type: TypeID) -> Int { properties.size(type) }
@@ -320,7 +324,8 @@ public final class CodeGenerator {
         for (index, function) in program.functions.enumerated() where !function.blocks.isEmpty {
             define(index, function)
         }
-        if let main = program.main { defineStart(main) }
+        let own = record.map(defineRecord)
+        if let main = program.main { defineStart(main, record: own) }
         if runtimeSymbols {
             defineRuntimeSymbols()
             try defineArithmeticHelpers()
@@ -891,17 +896,35 @@ public final class CodeGenerator {
     }
 
     /// `vestra_start` runs `main` and returns its status (§13.1).
-    func defineStart(_ main: InstanceID) {
+    func defineStart(_ main: InstanceID, record: LLVMValueRef?) {
         let i32 = intType(32)
         let startType = functionType(i32, [])
         let start = LLVMAddFunction(module.module, "vestra_start", startType)!
         decorate(start)
         LLVMPositionBuilderAtEnd(builder, LLVMAppendBasicBlockInContext(context, start, "entry"))
+        let error = LLVMAddGlobal(module.module, pointerType, "vestra_start_error")!
+        LLVMSetInitializer(error, LLVMConstPointerNull(pointerType))
+        if let record, let startCheck, let index = program.functions.firstIndex(where: { $0.symbolName == startCheck && !$0.blocks.isEmpty }) {
+            var given: [LLVMValueRef?] = [LLVMBuildPtrToInt(builder, record, wordType, "")]
+            let found = LLVMBuildCall2(builder, functionTypes[index], functions[index], &given, 1, "")
+            let fits = LLVMAppendBasicBlockInContext(context, start, "fits"), refused = LLVMAppendBasicBlockInContext(context, start, "refused")
+            LLVMBuildCondBr(builder, LLVMBuildICmp(builder, LLVMIntEQ, found, constant(wordType, 0), ""), fits, refused)
+            LLVMPositionBuilderAtEnd(builder, refused)
+            let text = LLVMBuildIntToPtr(builder, found, pointerType, "")!
+            LLVMBuildStore(builder, text, error)
+            if !startedBySystem {
+                // There is no one else to say it.
+                let dprintfType = functionType(i32, [i32, pointerType], variadic: true)
+                let dprintf = LLVMGetNamedFunction(module.module, "dprintf") ?? LLVMAddFunction(module.module, "dprintf", dprintfType)!
+                var print: [LLVMValueRef?] = [constant(i32, 2), global(Array("the program cannot start: %s\n".utf8) + [0]), text]
+                LLVMBuildCall2(builder, dprintfType, dprintf, &print, 3, "")
+            }
+            LLVMBuildRet(builder, constant(i32, 0xffff_ffff))
+            LLVMPositionBuilderAtEnd(builder, fits)
+        }
         let result = LLVMBuildCall2(builder, functionTypes[main], functions[main], nil, 0, "")
         let returnsStatus = properties.size(program.functions[main].result) == 4
         LLVMBuildRet(builder, returnsStatus ? result : constant(i32, 0))
-        let error = LLVMAddGlobal(module.module, pointerType, "vestra_start_error")!
-        LLVMSetInitializer(error, LLVMConstPointerNull(pointerType))
         if startedBySystem {
             for one in [start, error] { setVisibility(one, "protected") }
             return

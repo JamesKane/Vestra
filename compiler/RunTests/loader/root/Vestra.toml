@@ -1,0 +1,17 @@
+[package]
+name = "root"
+targets = ["toy-aarch64", "toy-x86_64"]
+
+[modules]
+"root" = ["root.vst"]
+"root.port" = ["port.vst"]
+
+[dependencies]
+platform = { path = "../platform" }
+
+[[image]]
+name = "root"
+kind = "program"
+entry = "_start"
+exports = ["root"]
+pie = true

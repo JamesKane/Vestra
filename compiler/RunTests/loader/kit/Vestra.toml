@@ -1,0 +1,17 @@
+[package]
+name = "kit"
+targets = ["toy-aarch64", "toy-x86_64"]
+
+[modules]
+"kit" = ["kit.vst"]
+
+[dependencies]
+platform = { path = "../platform" }
+root = { path = "../root" }
+geo = { path = "../geo" }
+
+[[image]]
+name = "kit"
+kind = "library"
+exports = ["kit"]
+uses = ["geo"]
