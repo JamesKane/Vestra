@@ -18,9 +18,19 @@ public func wide[T: Copyable](_ one: T) -> (UInt, UInt8) {
         with RawMemory { let all = cell.ptr().load(); (cell.ptr().address % 16, all[0] + all[4]) }
     })
 }
+/// A name of the source's own choice, and no bytes at all.
+@symbol("lib_mark") @thread_local public static MARK: RawCell[UInt8] = RawCell(9)
+public struct Empty {}
+@thread_local public static NONE: Empty = Empty()
+@weak @symbol("lib_soft") @thread_local static SOFT: Int = 12
+public func soft() -> Int { SOFT.access({ n => n }) }
+=== own/own.vst
+module own
+@thread_local public static TWO: Int = 2
 === app/app.vst
 module app
 import lib
+import own
 @extern("C") func pthread_create(_ thread: MutPtr[UInt], _ attributes: UInt, _ body: @extern("C") fn(MutPtr[UInt8]) -> UInt, _ argument: MutPtr[UInt8]) using Extern -> Int32
 @extern("C") func pthread_join(_ thread: UInt, _ result: UInt) using Extern -> Int32
 @thread_local static OWN: RawCell[Int] = RawCell(100)
@@ -53,5 +63,8 @@ func main() -> Int32 {
         fails(32, pthread_join(addr(THREAD).load(), 0) == 0)
     }
     fails(64, lib.add(0) == 15 && lib.LIMIT.access({ n => n + 1 }) == 31)
-    BAD.load()
+    // Linked into the program, and named by its module all the same.
+    fails(128, own.TWO.access({ n => n }) == 2)
+    fails(256, lib.MARK.access({ cell => cell.ptr().address }) != 0 && lib.NONE.access({ _ => 3 }) == 3 && lib.soft() == 12)
+    if BAD.load() == 0 { 0 } else { 1 + BAD.load() % 255 }
 }

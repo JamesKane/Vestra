@@ -458,6 +458,11 @@ def loader(vestrac: str, here: pathlib.Path, scratch: str, arch: str) -> list:
                 capture_output=True, text=True)
             if made.returncode != 0 or made.stderr:
                 return [f"{what}: `{name}` does not build\n{made.stderr}{made.stdout}"]
+        # A thread-local is at an offset from the thread pointer, and nothing is called for it.
+        listed = subprocess.run([vestrac, "build", "--package", str(here / "loader/geo"), "--target", f"toy-{arch}", "--relocations", *flags],
+                                capture_output=True, text=True, cwd=out).stdout
+        if {"aarch64": " TLS_TPREL64 - ", "x86_64": " TPOFF64 - "}[arch] not in listed:
+            problems.append(f"{what}: `geo` has no offset of a thread-local\n{listed}")
         said = load_images(vestrac, here, scratch, arch, out / "root", [out / one for one in ["prog", "libkit.so", "libgeo.so"]])
         if said != LOADER_SAYS:
             problems.append(f"{what}: output {said}")
@@ -567,7 +572,7 @@ def loader_refusals(vestrac: str, here: pathlib.Path, scratch: str, arch: str) -
     # A list with `-o` writes the image, and so its interface.
     made = geo("--relocations")
     left = sorted(one.name for one in (folder / "out").iterdir())
-    if made.returncode != 0 or left != [f"geo.toy-{arch}.vsti", "libgeo.so"]:
+    if made.returncode != 0 or left != [f"geo.toy-{arch}.vsta", f"geo.toy-{arch}.vsti", "libgeo.so"]:
         problems.append(f"`--relocations -o`: status {made.returncode}, leaves {left}\n{made.stderr}")
     return problems
 
@@ -677,7 +682,7 @@ def images(vestrac: str, here: pathlib.Path, scratch: str) -> list:
         if made.returncode != 0:
             return [f"{build}: does not build\n{made.stderr}{made.stdout}"]
         files = sorted(one.name for one in out.iterdir())
-        if files != ["app", f"libshapes.{dll}", f"low.{host}.vsti", f"shapes.{host}.vsti"]:
+        if files != ["app", f"libshapes.{dll}", f"low.{host}.vsti", f"shapes.{host}.vsta", f"shapes.{host}.vsti"]:
             problems.append(f"{build}: wrote {files}")
         expect(build, run(out / "app", cwd=folder))
         expect(f"{build}, `run`", run(vestrac, "run", "--package", folder / "app", *flags, cwd=folder))
@@ -753,6 +758,85 @@ def images(vestrac: str, here: pathlib.Path, scratch: str) -> list:
         made = run(vestrac, "build", "--package", folder / package, "-o", folder / "refused", cwd=folder)
         if made.returncode != 1 or message not in made.stderr:
             problems.append(f"{name}: expected {message!r}, got status {made.returncode}\n{made.stderr}{made.stdout}")
+    return problems
+
+
+# What is put into the library of `images/` for an audit to find.
+AUDITED = """
+/// Safe to call, and not in its interface how it is done.
+public func peek() -> Int {
+    // Safety: a constant's own address,
+    // which is never written.
+    with RawMemory { addr(TEN).load() + below(1) }
+}
+static TEN: Int = 10
+func below(_ n: Int) -> Int { n * 2 }
+public capability struct Gate { let n: Int }
+"""
+
+
+def images_audit(vestrac: str, here: pathlib.Path, scratch: str) -> list:
+    """An audit says the same of a library by its record as by its sources (§13.1)."""
+    problems = []
+    dll = "dylib" if HOST_OS == "macos" else "so"
+    host = f"{HOST_ARCH}-{HOST_OS}"
+    folder = pathlib.Path(scratch, "images-audit")
+    shutil.copytree(here / "images", folder)
+    with (folder / "shapes/shapes.vst").open("a") as source:
+        source.write(AUDITED)
+    with (folder / "app/app.vst").open("a") as source:
+        source.write("func asks() -> Int { shapes.peek() }\n")
+    out = folder / "out"
+    out.mkdir()
+
+    def run(*command):
+        return subprocess.run([str(one) for one in command], cwd=folder, capture_output=True, text=True)
+
+    def audit(*flags):
+        made = run(vestrac, "audit", *flags, "--package", folder / "app")
+        return made.returncode, made.stdout, made.stderr
+
+    def lines(text):
+        # By section, and the lines that belong to one place together.
+        found = re.sub(r"\n    ", "  ", text.replace(str(folder.resolve()) + "/", "").replace(str(folder) + "/", ""))
+        return sorted(one for one in found.splitlines() if not one.startswith("(in the image"))
+
+    made = run(vestrac, "build", "--package", folder / "app", "-o", out / "app")
+    if made.returncode != 0:
+        return [f"does not build\n{made.stderr}{made.stdout}"]
+    whole, stack = audit(), audit("--stack")
+    for name, (status, text, said) in [("audit", whole), ("audit --stack", stack)]:
+        if status != 0 or said:
+            problems.append(f"{name}: status {status}\n{said}")
+    frames = dict(re.findall(r"^(\S+): frame (\d+)", stack[1], re.M))
+    depth = re.search(r"^app\.asks: frame \d+, depth (\d+)", stack[1], re.M)
+    wanted = sum(int(frames[one]) for one in ["app.asks", "shapes.peek", "shapes.below"])
+    if not depth or int(depth[1]) != wanted:
+        problems.append(f"the depth through a library is {depth and depth[1]}, not {wanted}")
+    for name in ["low", "shapes"]:
+        shutil.rmtree(folder / name)
+    manifest = folder / "app/Vestra.toml"
+    manifest.write_text(manifest.read_text().replace('path = "../low"', 'interface = "../out"')
+                        .replace('path = "../shapes"', 'interface = "../out"').replace('uses = ["shapes"]\n', ""))
+    for name, before, after in [("audit", whole, audit()), ("audit --stack", stack, audit("--stack"))]:
+        if after[0] != 0 or after[2] or lines(after[1]) != lines(before[1]):
+            different = set(lines(before[1])) ^ set(lines(after[1]))
+            problems.append(f"{name} from the record: status {after[0]}, differs in {sorted(different)}\n{after[2]}")
+    if "which is never written." not in whole[1] or "capability struct Gate" not in whole[1]:
+        problems.append(f"audit lacks a line\n{whole[1]}")
+    record, library = out / f"shapes.{host}.vsta", out / f"libshapes.{dll}"
+    kept, code = record.read_bytes(), library.read_bytes()
+    for name, (file, data, message) in {
+            "no-record": (record, None, "shapes.%s.vsta` is missing" % host), "no-library": (library, None, f"libshapes.{dll}` is missing"),
+            "other-build": (library, code + b"\0", "is of another build than"), "cut": (record, kept[:-4], "is not a record of it"),
+            "unsaid": (record, kept.replace(b"\nend\n", b"\nproblem shapes shapes/shapes.vst:1: an unsafe thing\nend\n"), "shapes.vst:1: an unsafe thing")}.items():
+        was = file.read_bytes()
+        file.unlink() if data is None else file.write_bytes(data)
+        for flags in [[], ["--stack"]] if name != "unsaid" else [[]]:
+            status, _, said = audit(*flags)
+            if status != 1 or message not in said:
+                problems.append(f"{name} {flags}: status {status}\n{said}")
+        file.write_bytes(was)
     return problems
 
 
@@ -1039,8 +1123,16 @@ def loaded_by_system(vestrac: str, here: pathlib.Path, scratch: str, arch: str) 
     listed = [line.split() for line in made.stdout.splitlines()]
     if made.returncode != 0 or wanted == 0 or len(listed) != wanted or any(len(one) != 4 for one in listed):
         problems.append(f"`--relocations` lists {len(listed)} of {wanted}\n{made.stdout}{made.stderr}")
-    if sorted(one.name for one in (folder / "out").iterdir()) != sorted(["app", "libshapes.so", f"low.toy-{arch}.vsti", f"shapes.toy-{arch}.vsti"]):
+    if sorted(one.name for one in (folder / "out").iterdir()) != sorted(["app", "libshapes.so", f"low.toy-{arch}.vsti", f"shapes.toy-{arch}.vsti", f"shapes.toy-{arch}.vsta"]):
         problems.append(f"`--relocations` leaves {sorted(one.name for one in (folder / 'out').iterdir())}")
+    # The system's image is audited with what it loads, which does not name its packages.
+    made = subprocess.run([vestrac, "audit", "--unsafe", "--linkage", "--package", str(folder / "images/app"), "--target", f"toy-{arch}"],
+                          capture_output=True, text=True)
+    if made.returncode != 0 or made.stdout.count("(in the image `root`)") != 2 or "\nbase/start.vst:" not in made.stdout or "@panic_handler on" not in made.stdout:
+        problems.append(f"`audit`: status {made.returncode}\n{made.stdout}{made.stderr}")
+    made = subprocess.run([vestrac, "audit", "--stack", "--package", str(folder / "images/app"), "--target", f"toy-{arch}"], capture_output=True, text=True)
+    if made.returncode != 0 or [one for one in made.stdout.splitlines() if one.startswith("==")] != [f"== stack of `{one}` ==" for one in ["root", "shapes", "app"]]:
+        problems.append(f"`audit --stack`: status {made.returncode}\n{made.stdout}{made.stderr}")
     # What no image has is found when it is built.
     with (folder / "images/app/app.vst").open("a") as out_file:
         out_file.write('@extern("C") func nowhere() -> Int32\npublic func lost() -> Int32 {\n    // Safety: it is never called.\n    with Extern { nowhere() }\n}\n')
@@ -1795,6 +1887,7 @@ def main() -> int:
                     *([("images-called", lambda: called_back(vestrac, scratch))] if HOST_OS == "macos" else []),
                     ("images-std", lambda: standard_library(vestrac, here, scratch)),
                     *[(f"images-{one.stem}", lambda one=one: image_case(vestrac, one, scratch)) for one in sorted((here / "image_cases").glob("*.txt"))],
+                    ("images-audit", lambda: images_audit(vestrac, here, scratch)),
                     ("images-stale-name", lambda: image_stale_name(vestrac, scratch)),
                     *[(f"images-loader-{arch}", lambda arch=arch: loader(vestrac, here, scratch, arch) + loader_refusals(vestrac, here, scratch, arch))
                       for arch in SYSTEM_MACHINES if shutil.which("ld.lld") and shutil.which(SYSTEM_MACHINES[arch][0][0])],

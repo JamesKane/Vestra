@@ -186,7 +186,7 @@ alone. M2 and steps 1 to 6 of M3 need none of it.
 - **For a system** (§13.3) programs and libraries are shared objects as §5 asks. For macOS and Linux they are
   ordinary shared libraries, found beside the program, which is how most of this is tested.
 - **Not built, and refused:** an opaque function in an interface that suspends or has a `some` result, `embedBytes` in
-  an interface or a copied package, a `c-library` for a system, and a `@thread_local` in what a system loads or from another image.
+  an interface or a copied package, a `c-library` for a system, and, until stage 4, a `@thread_local` in what a system loads or from another image.
 - **Left to stage 3**, which has it: whether the libraries that a program is *loaded* with are those it was built with.
 - Shown by `RunTests/run.py images`: a program and a library exchange `dyn` values, closures, errors and values that the other one
   destroys; the same with the sources gone; the programs of `RunTests/std` with all of `std` in a library, which
@@ -235,6 +235,31 @@ alone. M2 and steps 1 to 6 of M3 need none of it.
   conformances use different methods), two that fitted and were refused, and lesser defects. The second round, of the fixes, found a crash in the
   refusal itself (a library's own `dprintf`), three regressions and lesser defects. The third found four minor ones. All are fixed, and
   nearly all have a test. The fixes of the third round have tests, and no review of their own.
+
+### Stage 4, as built (2027-01-02)
+
+- **A `@thread_local` of another image** is reached through a function of its home, `_Vgeo.TITLE:thread`, which returns where
+  the calling thread's instance is. An image exports one for each thread-local in its interface, `public` or reached by a
+  body that users compile. The variable itself is exported nowhere. Within its home it is reached directly.
+- **`module.NAME.access(f)`** was refused, also within one image: only the module of the variable could name it. It is accepted now,
+  as §4.3 says "by `name.access(f)`" and says nothing of whose.
+- **Relocations:** what a system loads has `TLS_TPREL64` or `TPOFF64` and no descriptor, and calls nothing for a
+  thread-local. A C object that is compiled for the general model brings others, and the build refuses it.
+- **What a system has to do** is in `RunTests/loader/root/root.vst`: `placed` lays out the blocks for both architectures, and `fill` copies
+  them for a thread, once the relocations are applied, as a starting value may hold an address. A block's address has to
+  equal that of its template but for a multiple of `p_align`, and `p_align` may be larger than a word. The
+  system's own image finds its template by names in its `linker-script` (`root.ld`): the compiler's own script defines none.
+- **The audit record** `<image>.<target>.vsta` is written beside each library: what `--unsafe`, `--capabilities`, `--asm` and `--linkage`
+  list of every package in it, the frames of its functions, and the hash of the library's file. No compilation
+  reads it, and it is in no hash.
+- **`audit --package`** covers every image of a program: packages with their sources as before, then the system's image, then each
+  library known by its interface, from its record. It fails, and says so, if a record is missing, cannot be read or is of another
+  build than the library beside it.
+- **`audit --stack`** lists each image, and the depth of a function counts what it calls in others.
+- **On macOS** the system aligns thread-locals to 16 bytes at most, for C too, whatever `@repr(align(N))` asks for.
+- Shown by `RunTests/loader`: thread-locals of the system, the program and a library, aligned to 32, 64 and 256 bytes, on two threads
+  that were there before the images were loaded and one that came after, and a fiber that goes from one to another. On the host by
+  `image_cases/beside-thread-local`, and for the audit by `images-audit`, which compares what is said from the sources with what is said from the record.
 
 ## 7. Decided by the owner, 2027-01-01
 

@@ -437,8 +437,11 @@ final class Images {
         return true
     }
 
+    /// The graph that `systemPart` is of, if that is another package's.
+    var systemGraph: PackageGraph? { outer?.graph }
+
     /// The image of the system, as the build of its own package makes it (§13.3).
-    private func systemPart() -> Part? {
+    func systemPart() -> Part? {
         guard let (package, image) = graph.systems[target] else { return nil }
         if package.config.root == graph.root.config.root { return part(image, of: graph.root) }
         if outer == nil {

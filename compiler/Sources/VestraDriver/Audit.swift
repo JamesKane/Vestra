@@ -24,6 +24,8 @@ struct Audit {
     /// When auditing for an explicit `--target`, leave out what `@when`, `comptime if`
     /// and `comptime match` leave out of it.
     var targetOnly: Bool = false
+    /// What to call a file, if not by its path.
+    var names: [FileID: String] = [:]
 
     private func isPruned(_ span: SourceSpan) -> Bool {
         guard targetOnly else { return false }
@@ -45,24 +47,40 @@ struct Audit {
 
     /// The reports asked for, and what is wrong with them: an unsafe site without
     /// its `// Safety:` comment.
-    func render(_ reports: [AuditReport]) -> (text: String, problems: [String]) {
+    func render(_ reports: [AuditReport], with others: OtherImages = .init()) -> (text: String, problems: [String]) {
         var out: [String] = []
         var problems: [String] = []
         for report in AuditReport.allCases where reports.contains(report) {
-            let lines: [String]
-            switch report {
-            case .unsafe: lines = unsafeReport(&problems)
-            case .capabilities: lines = capabilityReport()
-            case .asm: lines = asmReport()
-            case .linkage: lines = linkageReport()
             // `Build` writes it, from the code.
-            case .stack: continue
+            if report == .stack { continue }
+            var lines = lines(of: report, &problems)
+            // A package that several images have a copy of is listed once.
+            var seen: Set<String> = []
+            for other in others.found {
+                let found = other.lines.filter { $0.report == report && !seen.contains($0.package) && !isHere($0.package) }.map(\.text)
+                if !found.isEmpty { lines += ["(in the image `\(other.image)`)"] + found }
+                if report == .unsafe { problems += other.problems.filter { !seen.contains($0.package) && !isHere($0.package) }.map(\.text) }
+                seen.formUnion(other.packages)
             }
             out.append("== \(report.rawValue) ==")
             out += lines.isEmpty ? ["(none)"] : lines
         }
-        return (out.joined(separator: "\n") + "\n", problems)
+        return (out.joined(separator: "\n") + "\n", problems + others.problems)
     }
+
+    func lines(of report: AuditReport, _ problems: inout [String]) -> [String] {
+        switch report {
+        case .unsafe: return unsafeReport(&problems)
+        case .capabilities: return capabilityReport()
+        case .asm: return asmReport()
+        case .linkage: return linkageReport()
+        case .stack: return []
+        }
+    }
+
+    /// The packages whose sources are walked.
+    var packages: Set<String> = []
+    private func isHere(_ package: String) -> Bool { packages.contains(package) }
 
     // MARK: - Source text
 
@@ -73,7 +91,7 @@ struct Audit {
 
     private func place(_ span: SourceSpan) -> String {
         let file = sources.file(for: span.fileID)
-        return "\(file.path):\(file.lineColumn(for: span.start).line)"
+        return "\(names[span.fileID] ?? file.path):\(file.lineColumn(for: span.start).line)"
     }
 
     /// The comment that starts at the line holding `first`, above `span`, with

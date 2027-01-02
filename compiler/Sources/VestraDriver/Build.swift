@@ -15,6 +15,8 @@ struct Build {
     let diagnostics = DiagnosticEngine()
     /// `audit --stack`: print what stack each function takes and link nothing.
     var reportsStack = false
+    /// The stack of each image that was built, for that and for its record.
+    private let stacks = StackTable()
 
     /// What a checked program starts at and how it is built.
     private struct Plan {
@@ -158,6 +160,7 @@ struct Build {
             let status = build(plan, run: false)
             if status != 0 { return status }
         }
+        if reportsStack { print(stacks.text(), terminator: "") }
         return 0
     }
 
@@ -436,18 +439,18 @@ struct Build {
             let frames = FrameSizes()
             try module.emitObject(
                 to: object, targetTriple: plan.target.triple, cpu: plan.target.cpu ?? "generic", features: generator.targetFeatures,
-                optLevel: codeGen, positionIndependent: plan.positionIndependent || isLoaded, passes: passes, refine: passes == nil ? [] : generator.summaries.values.map(\.symbol), frames: generator.summaries.isEmpty && !reportsStack ? nil : frames,
+                optLevel: codeGen, positionIndependent: plan.positionIndependent || isLoaded, passes: passes, refine: passes == nil ? [] : generator.summaries.values.map(\.symbol), frames: generator.summaries.isEmpty && !reportsStack && !isSharedLibrary ? nil : frames,
                 inspect: generator.summaries.isEmpty ? nil : generator.checkSuspending,
                 assembly: options.emitAssembly ? "\(plan.output ?? plan.name).s" : nil,
                 bitcode: options.emitBitcode ? "\(plan.output ?? plan.name).bc" : nil)
             var objects = [object]
-            if reportsStack {
-                return try stackReport(generator, frames, program, plan, scratch) ? report(0) : report(1)
-            }
             if !generator.summaries.isEmpty {
+                // Which also reports recursion and what is over its budget.
                 guard let data = try needs(of: generator, frames, program, plan, scratch) else { return report(1) }
                 objects += data
             }
+            if reportsStack || isSharedLibrary { stacks.add(plan.name, try stackEntries(generator, frames, program, plan)) }
+            if reportsStack { return report(0) }
             if run && (plan.main == nil || !Self.canRunOnHost(plan.target)) {
                 writeStderr("error[cli]: a program for another system cannot be run here\n")
                 return 2
@@ -636,6 +639,23 @@ struct Build {
             let path = folder(of: plan) + "/" + PackageInterface.fileName(one.package, shared.targetName)
             try Data(one.written()).write(to: URL(fileURLWithPath: path), options: .atomic)
         }
+        if shared.isLibrary { try writeAudit(shared, plan) }
+    }
+
+    /// What `audit` lists of a library whose sources are not at hand (§13.1).
+    private func writeAudit(_ shared: Shared, _ plan: Plan) throws {
+        var made = AuditRecord()
+        made.image = plan.name
+        made.target = shared.targetName
+        made.library = SHA256.hash([UInt8](try Data(contentsOf: URL(fileURLWithPath: plan.output ?? libraryName(plan)))))
+        // Each file is called `package/file`.
+        let packages = Dictionary(grouping: plan.files) { plan.names[$0]?.split(separator: "/").first.map(String.init) ?? "" }
+        made.read(packages.map { ($0.key, $0.value.compactMap { plan.typed.asts[$0] }) }) {
+            Audit(asts: $0, sources: sources, typed: plan.typed, targetOnly: true, names: plan.names)
+        }
+        made.stack = stacks.images.last { $0.name == plan.name }?.entries ?? []
+        let path = folder(of: plan) + "/" + AuditRecord.fileName(plan.name, shared.targetName)
+        try Data(made.written()).write(to: URL(fileURLWithPath: path), options: .atomic)
     }
 
     /// The files of the libraries that an image is built against.
@@ -825,39 +845,31 @@ struct Build {
         return [object]
     }
 
-    /// Writes what `audit --stack` lists (§9.1); false if the program is in error.
-    private func stackReport(
-        _ generator: CodeGenerator, _ frames: FrameSizes, _ program: MIRProgram, _ plan: Plan, _ scratch: URL
-    ) throws -> Bool {
+    /// What `audit --stack` lists (§9.1) of one image.
+    private func stackEntries(
+        _ generator: CodeGenerator, _ frames: FrameSizes, _ program: MIRProgram, _ plan: Plan
+    ) throws -> [StackEntry] {
         var needs: [InstanceID: Need] = [:]
         var solver = StackNeeds(
             summaries: generator.summaries, frames: frames.sizes, savedSize: generator.savedSize,
             factor: Int(clamping: plan.stackFactor))
-        if !generator.summaries.isEmpty {
-            // Which also reports recursion and what is over its budget.
-            guard try self.needs(of: generator, frames, program, plan, scratch) != nil else { return false }
-            needs = try solver.solve()
-        }
-        print("== stack ==")
-        print("(Depths leave out failed checks and the helpers the compiler calls.)")
-        // `nil` where it is not known: a call through a value, a foreign
-        // function or recursion.
-        var depths: [InstanceID: Int?] = [:]
+        if !generator.summaries.isEmpty { needs = try solver.solve() }
+        var depths: [InstanceID: StackEntry] = [:]
         var entered: Set<InstanceID> = []
-        func depth(_ id: InstanceID) -> Int? {
+        func depth(_ id: InstanceID) -> StackEntry {
             if let found = depths[id] { return found }
             let function = program.functions[id]
-            guard !function.blocks.isEmpty, entered.insert(id).inserted else { return nil }
+            if function.isImported { return StackEntry(through: [function.symbolName: 0]) }
+            guard !function.blocks.isEmpty, entered.insert(id).inserted else { return StackEntry(isKnown: false) }
             defer { entered.remove(id) }
-            var deepest = 0
-            var known = true
+            var made = StackEntry()
             for block in function.blocks {
                 for (statement, _) in block.statements {
                     var callee: InstanceID? = nil
                     switch statement {
                     case .call(let call, _):
                         let operation = program.functions[call.callee].fiber
-                        if call.code != nil || operation == .resume { known = false }
+                        if call.code != nil || operation == .resume { made.isKnown = false }
                         else if operation == nil { callee = call.callee }
                     case .drop(let place):
                         callee = generator.glue(place, in: function)
@@ -865,18 +877,28 @@ struct Build {
                         break
                     }
                     if let callee {
-                        if let below = depth(callee) { deepest = max(deepest, below) } else { known = false }
+                        let below = depth(callee)
+                        made.isKnown = made.isKnown && below.isKnown
+                        made.depth = max(made.depth, below.depth)
+                        made.through.merge(below.through, uniquingKeysWith: max)
                     }
                 }
             }
             // A function that was inlined away has no frame of its own.
-            let made = known ? deepest + (frames.sizes[generator.symbol(of: id)] ?? 0) : nil
-            depths[id] = .some(made)
+            made.symbol = generator.symbol(of: id)
+            made.frame = frames.sizes[made.symbol] ?? 0
+            made.isShown = function.isInterfaceExport
+            made.depth += made.frame
+            made.through = made.through.mapValues { $0 + made.frame }
+            if !made.isKnown { (made.depth, made.through) = (0, [:]) }
+            depths[id] = made
             return made
         }
+        var entries: [StackEntry] = []
         for id in program.functions.indices where !program.functions[id].blocks.isEmpty {
             let symbol = generator.symbol(of: id)
             guard let frame = frames.sizes[symbol] else { continue }
+            var made = depth(id)
             if let need = needs[id] {
                 var line = "\(readable(symbol)): frame \(frame)"
                 if let counted = generator.summaries[id]?.floor, counted > frame { line += ", counted \(counted) (§12.7)" }
@@ -884,13 +906,11 @@ struct Build {
                 for (source, value) in need.sources.sorted(by: { $0.key < $1.key }) {
                     line += ", or \(value) plus the need of suspending value \(source + 1)"
                 }
-                print(line)
-                print("    " + chain([.function(id)] + need.chain, program, generator, solver))
-            } else {
-                print("\(readable(symbol)): frame \(frame), depth \(depth(id).map { String($0) } ?? "unknown")")
+                made.said = [line, "    " + chain([.function(id)] + need.chain, program, generator, solver)]
             }
+            entries.append(made)
         }
-        return true
+        return entries
     }
 
     /// Whether every need fits the budget declared for it; each that does not is
@@ -1127,6 +1147,18 @@ struct Build {
         for part in several.order {
             guard let plan = sharedPlan(part, graph, name, here) else { return nil }
             plans.append(plan)
+        }
+        // The stack is that of all images, also of those that are not built here.
+        if reportsStack {
+            if images.contains(where: { graph.isLoaded($0, name) }), let system = several.systemPart(), let theirs = several.systemGraph,
+               !several.order.contains(where: { $0.isSystem }) {
+                guard var plan = sharedPlan(system, theirs, name, []) else { return nil }
+                plan.shared!.isUsed = true
+                plans.insert(plan, at: 0)
+            }
+            let known = Set(asts.filter { !$0.isInterface }.compactMap { packageOfFile[$0.fileID] })
+            guard let (records, _) = several.records(known: known) else { return nil }
+            for one in records { stacks.add(one.image, one.stack) }
         }
         for image in images where !Images.shares(image, in: graph, target: name) {
             var main: SymbolID? = nil

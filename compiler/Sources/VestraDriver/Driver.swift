@@ -364,7 +364,7 @@ public enum Driver {
 
         A package, from its `Vestra.toml`:
           check --package <dir> [--target <name> | --all-targets]
-          audit --package <dir> [--target <name>]
+          audit --package <dir> [--target <name>]  Every image that a program is loaded with
           build | run --package <dir> [--target <name>] (run takes `-- <arg>...` too)
 
         Build inputs, which a manifest may also state:
@@ -377,7 +377,14 @@ public enum Driver {
         """
 
     /// What a program that passed the check is made of.
-    private typealias Checked = (asts: [SourceFileAST], sources: SourceManager, typed: TypedProgram)
+    private struct Checked {
+        var asts: [SourceFileAST]
+        var sources: SourceManager
+        var typed: TypedProgram
+        /// The packages of `asts`, and what there is beside them (§13.1).
+        var packages: Set<String> = []
+        var others = OtherImages()
+    }
 
     private static func runAudit(options: DriverOptions) -> Int32 {
         var checked: Checked? = nil
@@ -388,11 +395,15 @@ public enum Driver {
         if reports != [.stack] {
             let (text, problems) = Audit(
                 asts: checked.asts, sources: checked.sources, typed: checked.typed,
-                targetOnly: options.target != nil
-            ).render(reports)
+                targetOnly: options.target != nil, packages: checked.packages
+            ).render(reports, with: checked.others)
             print(text, terminator: "")
             for problem in problems { writeStderr("error[audit]: \(problem)\n") }
             if !problems.isEmpty { found = 1 }
+        }
+        if reports == [.stack] && !checked.others.problems.isEmpty {
+            for problem in checked.others.problems { writeStderr("error[audit]: \(problem)\n") }
+            found = 1
         }
         if reports.contains(.stack) {
             fflush(nil)
@@ -460,7 +471,17 @@ public enum Driver {
                 check = ManifestCheck(graph: graph, asts: asts, libraries: libraries, packageOfFile: packages, profile: options.build.profile)
             }
             let typed = check.run(target: target, into: found)
-            if let typed, !found.hasErrors { then((asts, sources, typed)) }
+            if let typed, !found.hasErrors {
+                var checked = Checked(asts: asts, sources: sources, typed: typed)
+                if options.command == .audit {
+                    // What an interface lacks is in the record of its image.
+                    checked.asts = check.asts.filter { !$0.isInterface }
+                    checked.packages = Set(checked.asts.compactMap { check.packageOfFile[$0.fileID] })
+                    guard let others = several.others(known: checked.packages) else { continue }
+                    checked.others = others
+                }
+                then(checked)
+            }
             for one in found.diagnostics where said.insert(one).inserted { diagnostics.emit(one) }
         }
         Attributes.reportUnknown(in: asts, to: diagnostics)
@@ -661,7 +682,7 @@ public enum Driver {
         if !diagnostics.diagnostics.isEmpty {
             writeStderr(diagnostics.renderAll(using: sources) + "\n")
         }
-        if status == 0, let typed { then((libASTs + inputASTs, sources, typed)) }
+        if status == 0, let typed { then(Checked(asts: libASTs + inputASTs, sources: sources, typed: typed)) }
         return status
     }
 
