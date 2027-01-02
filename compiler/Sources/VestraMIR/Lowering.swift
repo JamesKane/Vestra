@@ -50,8 +50,20 @@ public final class MIRLowering {
     var copiedIDs: [SymbolID: Int] = [:]
     /// The image can be loaded at any address (§13.2).
     public var positionIndependent = false
-    /// The files of the packages whose interface the image offers (§13.1).
-    public var exportedFiles: Set<FileID> = []
+    /// The items that other images use, by the interface of their package.
+    public var exported = Exports()
+
+    public struct Exports: Sendable {
+        public var functions: Set<SymbolID> = []
+        public var statics: Set<SymbolID> = []
+        public var deinits: Set<SymbolID> = []
+        public init() {}
+        public var isEmpty: Bool { functions.isEmpty && statics.isEmpty && deinits.isEmpty }
+    }
+
+    /// Whether this is one of several images of Vestra (§13.1), which agree on
+    /// the names of what they share.
+    public var isOneOfSeveral = false
     /// Where each closure type's literal is.
     lazy var closureLiterals: [TypeID: (file: FileID, expr: ExprID)] = findClosureLiterals()
     /// What a closure type made for an instance was made from.
@@ -272,6 +284,7 @@ public final class MIRLowering {
     /// program, where it starts.
     public func lower(files: [FileID], main: SymbolID?) -> MIRProgram {
         if let main { out.main = instance(.function(main, [:]), span: span(of: main)) }
+        let files = files.filter { program.asts[$0]?.isInterface != true }
         let roots = bodies.filter { files.contains($0.value.file) }.keys.sorted { $0.rawValue < $1.rawValue }
         for symbol in roots {
             guard case .func(let f) = program.symbols[symbol], !isGeneric(f), !f.isComptime else { continue }
@@ -439,20 +452,6 @@ public final class MIRLowering {
         return "\(program.symbols[module].fullName).\(ownerName)\(name)"
     }
 
-    /// Whether users of the package call this function in this image: a `public`
-    /// one that they do not compile themselves (§13.1).
-    private func isOpaqueItem(_ f: FuncSymbol, _ symbol: SymbolID) -> Bool {
-        guard exportedFiles.contains(f.declFileID), f.visibility == .public, !isCompiledByUsers(symbol) else { return false }
-        if let owner = f.ownerType {
-            switch program.symbols[owner] {
-            case .struct(let s) where s.visibility != .public: return false
-            case .enum(let e) where e.visibility != .public: return false
-            default: break
-            }
-        }
-        return true
-    }
-
     /// Whether whoever uses a function compiles its body (§13.1), or there is none
     /// here to call. The others are compiled once, in the image of their package.
     public func isCompiledByUsers(_ symbol: SymbolID) -> Bool {
@@ -475,48 +474,20 @@ public final class MIRLowering {
         // The types that the language has share one owner.
         if owner == program.symbols.typeSym, let target = program.lowering.extensionSelfTypes[symbol] {
             // Such as `A?`: which `A` it is follows in braces.
-            let homes = homes(in: target)
+            let homes = properties.homes(in: target)
             return "_V\(module):core.\(program.types.format(target, symbols: program.symbols))"
                 + (homes.isEmpty ? "" : "{\(homes.joined(separator: ","))}") + ".\(f.name)"
         }
-        let home: ModuleID
-        switch program.symbols[owner] {
-        case .struct(let s): home = s.declModuleID
-        case .enum(let e): home = e.declModuleID
-        default: home = f.declModuleID
-        }
+        let home = home(of: owner) ?? f.declModuleID
         let place = home == f.declModuleID ? "" : "\(program.symbols[home].fullName)."
         return "_V\(module):\(place)\(program.symbols.name(of: owner)).\(f.name)"
     }
 
-    /// The modules of the declared types in a type, in the order it names them.
-    private func homes(in type: TypeID) -> [String] {
-        func written(_ argument: TypeArg) -> [String] {
-            switch argument {
-            case .pin(_, let value): return written(value)
-            case .type(let t): return homes(in: t)
-            case .const: return []
-            case .row(let r): return r.flatMap { homes(in: $0.cap) }
-            case .errors(let e): return e.flatMap { homes(in: $0) }
-            }
-        }
-        switch program.types[type] {
-        case .nominal(let symbol, let arguments):
-            let own: [String]
-            switch program.symbols[symbol] {
-            case .struct(let s): own = [program.symbols[s.declModuleID].fullName]
-            case .enum(let e): own = [program.symbols[e.declModuleID].fullName]
-            case .protocol(let p): own = [program.symbols[p.declModuleID].fullName]
-            default: own = []
-            }
-            return own + arguments.flatMap(written)
-        case .array(let element, _): return homes(in: element)
-        case .optional(let inner): return homes(in: inner)
-        case .tuple(let elements): return elements.flatMap { homes(in: $0) }
-        case .function(_, _, _, _, let parameters, let row, let error, let result):
-            return parameters.flatMap { homes(in: $0.type) } + row.flatMap { homes(in: $0.cap) }
-                + (error.map { homes(in: $0) } ?? []) + homes(in: result)
-        default: return []
+    private func home(of owner: SymbolID) -> ModuleID? {
+        switch program.symbols[owner] {
+        case .struct(let s): return s.declModuleID
+        case .enum(let e): return e.declModuleID
+        default: return nil
         }
     }
 
@@ -646,16 +617,25 @@ public final class MIRLowering {
             let linkName = f.attributes.first { $0.name == "symbol" }.flatMap { string(of: $0, in: f.declFileID) }
             var header = MIRFunction(
                 symbolName: linkName ?? (external != nil ? f.name : unique(
-                    (exportedFiles.isEmpty ? "_V\(path(symbol))" : interfaceName(f, symbol)) + mangled(f, arguments))),
+                    (isOneOfSeveral ? interfaceName(f, symbol) : "_V\(path(symbol))") + mangled(f, arguments))),
                 convention: external != nil ? .c : .vestra, result: result, span: f.span)
             header.returnsNever = result == program.types.neverType
-            header.isNoPanic = f.attributes.contains { $0.name == "nopanic" } || bodies[symbol]?.decl.body == nil
+            header.isNoPanic = f.attributes.contains { $0.name == "nopanic" } || bodies[symbol]?.decl.body == nil && !f.isOpaque
             header.isExported = external != nil || linkName != nil
             header.isPanicHandler = f.attributes.contains { $0.name == "panic_handler" }
             apply(f.attributes, of: f.declFileID, to: &header, span: f.span)
-            if isOpaqueItem(f, symbol) {
-                // The name is the same in every build, which a number is not.
-                if external == nil && linkName == nil { header.symbolName = interfaceName(f, symbol) }
+            // The name is the same in every build, which a number is not.
+            if (f.isOpaque || exported.functions.contains(symbol)) && external == nil && linkName == nil {
+                header.symbolName = interfaceName(f, symbol)
+            }
+            if f.isOpaque {
+                header.isImported = true
+                // What these ask is asked where it is defined.
+                header.section = nil
+                header.visibility = nil
+                header.isWeak = false
+            }
+            if exported.functions.contains(symbol) {
                 header.isInterfaceExport = true
                 header.isExported = true
                 header.visibility = "protected"
@@ -711,6 +691,15 @@ public final class MIRLowering {
             let suffix = genericParams(of: owner).isEmpty ? "" : "[\(out.functions.count)]"
             var header = MIRFunction(symbolName: "_V\(path(owner)).deinit\(suffix)", convention: .vestra, result: unit, span: span)
             header.isNoPanic = deinits[owner]?.attributes.contains { $0.name == "nopanic" } ?? false
+            if suffix.isEmpty && isOneOfSeveral {
+                header.symbolName = "_V\(program.symbols[home(of: owner)!].fullName):\(program.symbols.name(of: owner)).deinit"
+                header.isImported = deinits[owner].map { program.asts[$0.file]?.isInterface == true } ?? false
+                if exported.deinits.contains(owner) {
+                    header.isInterfaceExport = true
+                    header.isExported = true
+                    header.visibility = "protected"
+                }
+            }
             header.locals = [MIRLocal(type: .value(unit), kind: .result, span: span),
                              MIRLocal(type: .address(type, writable: true), kind: .parameter(0), span: span)]
             header.parameters = [MIRParameter(local: 1, byPointer: true)]
@@ -840,6 +829,9 @@ public final class MIRLowering {
             && architecture != "riscv64" {
             throw Unlowered(span: f.span, what: "an `@interrupt` handler that the hardware enters on this target")
         }
+        if f.isOpaque && out.functions[id].suspendLocal != nil {
+            throw Unlowered(span: f.span, what: "a suspending function in another image")
+        }
         // A declaration of something defined elsewhere.
         guard let (file, decl) = bodies[symbol], let body = decl.body else { return }
         let reflection = reflection(of: symbol, arguments)
@@ -852,6 +844,8 @@ public final class MIRLowering {
 
     private func lowerDeinit(_ owner: SymbolID, _ id: InstanceID, _ arguments: Arguments) throws {
         guard let (file, body, _, span) = deinits[owner] else { return }
+        // That of a type that is not generic is in the image of its package (§13.1).
+        if program.asts[file]?.isInterface == true && genericParams(of: owner).isEmpty { return }
         var builder = FunctionBuilder(lowering: self, function: out.functions[id], file: file, arguments: arguments)
         out.functions[id] = try builder.lowerDeinit(body: body, span: span)
     }

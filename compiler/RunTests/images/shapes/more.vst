@@ -1,0 +1,7 @@
+module shapes.more
+import low
+
+public struct Keeper { let kept: low.Guard; var count: Int
+    public static func around(_ id: Int) -> Keeper { Keeper(kept: low.Guard.make(id), count: 0) }
+    public inout func touch() -> Int { self.count += 1; self.count + self.kept.id }
+}

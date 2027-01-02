@@ -412,6 +412,13 @@ public struct Parser {
         if current.kind == .lBrace {
             body = parseBlock()
         }
+        // In an interface `...` stands for a body that is in another image (§13.1).
+        var isOpaque = false
+        if isInterface && current.kind == .dotDot && peek().kind == .dot {
+            advance()
+            advance()
+            isOpaque = true
+        }
         let endSpan = body?.span ?? previous.span
         if isVariadic && (!attrs.contains { $0.name == "extern" } || body != nil) {
             diagnostics.error(.syntax, "only a foreign `@extern` declaration ends in `...` (§12.3)", at: startSpan)
@@ -434,6 +441,7 @@ public struct Parser {
         )
         var declared = fn
         declared.isVariadic = isVariadic
+        declared.isOpaque = isOpaque
         return arena.addDecl(DeclNode(kind: .function(declared), span: fn.span))
     }
 

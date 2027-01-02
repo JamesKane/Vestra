@@ -31,11 +31,18 @@ extension MIRLowering {
         made.visibility = visibility(decl.attributes, in: file)
         made.isWeak = s.isWeak
         made.isThreadLocal = s.isThreadLocal
-        made.isExternal = s.isExtern
+        made.isExternal = s.isExtern || s.isOpaque
         made.isExported = linkName != nil || made.section != nil || decl.attributes.contains { $0.name == "weak" }
         made.isWeak = decl.attributes.contains { $0.name == "weak" }
         // A `@thread_local` is reached by a call (§13.1).
-        if exportedFiles.contains(file) && s.visibility == .public && !s.isExtern && !s.isThreadLocal {
+        if s.isOpaque {
+            if s.isThreadLocal { throw Unlowered(span: span, what: "a `@thread_local` of another image") }
+            made.isImported = true
+            made.section = nil
+            made.visibility = nil
+            made.isWeak = false
+        }
+        if exported.statics.contains(symbol) && !s.isThreadLocal {
             made.isInterfaceExport = true
             made.isExported = true
             made.visibility = "protected"
@@ -44,7 +51,7 @@ extension MIRLowering {
         let id = out.statics.count
         staticIDs[symbol] = id
         out.statics.append(made)
-        if !s.isExtern && !s.isNoInit {
+        if !s.isExtern && !s.isOpaque && !s.isNoInit {
             guard let value = decl.value else { throw Unlowered(span: decl.span, what: "a `static` without a value") }
             try initialize(id, with: value, in: file, type: s.type)
         }

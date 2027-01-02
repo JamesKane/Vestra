@@ -48,8 +48,25 @@ struct Build {
         /// Whether the same build makes a `c-library`, which the program may
         /// name.
         var besideLibraries = false
-        /// The files of the packages that the image of a system exports (§13.3).
-        var exportedFiles: Set<FileID> = []
+        /// Where the image is written, if it is not by its name here.
+        var output: String? = nil
+        /// What it shares with other images, if it is one of several (§13.1).
+        var shared: Shared? = nil
+    }
+
+    private struct Shared {
+        var exports = MIRLowering.Exports()
+        /// The image of a system, or a library, or what a system loads (§13.3).
+        var isSystem = false
+        var isLibrary = false
+        var isLoaded = false
+        /// Built since another image uses it, and not for itself.
+        var isUsed = false
+        var libraries: [(name: String, folder: String?)] = []
+        /// The interface files to write: for each package, its file.
+        var interfaces: [PackageInterface] = []
+        var targetName = ""
+        var argumentsElsewhere = false
     }
 
     /// What a dynamic library is called on a system (§13).
@@ -89,17 +106,40 @@ struct Build {
         let plans = options.package.map(packagePlan) ?? loosePlan().map { [$0] }
         guard let plans, !diagnostics.hasErrors else { return report(1) }
         if run {
-            guard let program = plans.first(where: { !$0.isLibrary }) else {
-                writeStderr("error[cli]: a `c-library` cannot be run\n")
+            guard let program = plans.first(where: { !$0.isLibrary && $0.shared?.isLibrary != true }) else {
+                writeStderr("error[cli]: a library cannot be run\n")
                 return 2
             }
-            return build(program, run: true)
+            // The libraries are loaded from beside it.
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("vestrac-run-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: folder) }
+            var needed: [String] = program.shared?.libraries.filter { $0.folder == nil }.map(\.name) ?? []
+            var libraries: [Plan] = []
+            while let name = needed.popLast() {
+                guard !libraries.contains(where: { $0.name == name }), let found = plans.first(where: { $0.name == name && $0.shared?.isLibrary == true }) else { continue }
+                libraries.append(found)
+                needed += found.shared!.libraries.filter { $0.folder == nil }.map(\.name)
+            }
+            if libraries.isEmpty { return build(program, run: true) }
+            do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) } catch {
+                writeStderr("error[build]: \(error)\n")
+                return 1
+            }
+            for var plan in plans where libraries.contains(where: { $0.name == plan.name }) && plan.shared?.isLibrary == true {
+                plan.output = folder.appendingPathComponent(libraryName(plan)).path
+                let status = build(plan, run: false)
+                if status != 0 { return status }
+            }
+            var placed = program
+            placed.output = folder.appendingPathComponent(program.name).path
+            return build(placed, run: true)
         }
-        if plans.count > 1 && (options.output != nil || options.emitObject) {
+        if plans.count(where: { $0.shared?.isUsed != true }) > 1 && (options.output != nil || options.emitObject) {
             writeStderr("error[cli]: this package builds more than one image, and `-o` or `--emit-object` names one file\n")
             return 2
         }
         // The libraries first, since the program may name one of them.
+        // Images that share packages are in the order they need each other.
         for plan in plans.filter(\.isLibrary) + plans.filter({ !$0.isLibrary }) {
             let status = build(plan, run: false)
             if status != 0 { return status }
@@ -185,13 +225,29 @@ struct Build {
 
         let lowering = MIRLowering(program: plan.typed, diagnostics: diagnostics)
         lowering.positionIndependent = plan.positionIndependent
-        lowering.exportedFiles = plan.exportedFiles
+        lowering.exported = plan.shared?.exports ?? .init()
+        lowering.isOneOfSeveral = plan.shared != nil
         var program = lowering.lower(files: plan.files, main: plan.main)
         if diagnostics.hasErrors { return report(1) }
         lowering.checkInstances(into: diagnostics)
         if diagnostics.hasErrors { return report(1) }
         oneDefinitionOfEachName(&program)
         if diagnostics.hasErrors { return report(1) }
+        if let shared = plan.shared, !shared.isSystem && !shared.isLoaded {
+            // `std.process` may be in a library, and the program writes what it reads.
+            for index in program.statics.indices where MIRStatic.argumentWords.contains(program.statics[index].symbolName) && shared.isLibrary {
+                program.statics[index].isInterfaceExport = true
+                program.statics[index].isExported = true
+                program.statics[index].visibility = "protected"
+            }
+            // No other image sees what is not in an interface.
+            if shared.isLibrary {
+                for index in program.functions.indices where program.functions[index].isExported && !program.functions[index].isInterfaceExport
+                    && !program.functions[index].blocks.isEmpty && program.functions[index].visibility == nil {
+                    program.functions[index].visibility = "hidden"
+                }
+            }
+        }
         // A `@weak` export is defined as any other: on macOS a weak one is
         // shared with every image that has the name, and each library is a
         // program of its own (§13). With `objects`, one of them may yet take its
@@ -243,7 +299,11 @@ struct Build {
         defer { try? FileManager.default.removeItem(at: scratch) }
         do {
             try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-            let links = plan.main == nil && !plan.isLibrary
+            let isLoaded = plan.shared?.isLoaded == true, isSharedLibrary = plan.shared?.isLibrary == true
+            let links = plan.main == nil && !plan.isLibrary && !isSharedLibrary || isLoaded
+            generator.offersPanic = plan.shared.map { $0.isSystem || !$0.isLibrary && !$0.isLoaded } ?? false
+            generator.startedBySystem = isLoaded
+            generator.argumentsElsewhere = plan.shared?.argumentsElsewhere ?? false
             generator.noFloat = plan.noFloat
             generator.positionIndependent = plan.positionIndependent
             if options.listsRelocations && !plan.positionIndependent {
@@ -259,10 +319,10 @@ struct Build {
             let frames = FrameSizes()
             try module.emitObject(
                 to: object, targetTriple: plan.target.triple, cpu: plan.target.cpu ?? "generic", features: generator.targetFeatures,
-                optLevel: codeGen, positionIndependent: plan.positionIndependent, passes: passes, refine: passes == nil ? [] : generator.summaries.values.map(\.symbol), frames: generator.summaries.isEmpty && !reportsStack ? nil : frames,
+                optLevel: codeGen, positionIndependent: plan.positionIndependent || isLoaded, passes: passes, refine: passes == nil ? [] : generator.summaries.values.map(\.symbol), frames: generator.summaries.isEmpty && !reportsStack ? nil : frames,
                 inspect: generator.summaries.isEmpty ? nil : generator.checkSuspending,
-                assembly: options.emitAssembly ? "\(options.output ?? plan.name).s" : nil,
-                bitcode: options.emitBitcode ? "\(options.output ?? plan.name).bc" : nil)
+                assembly: options.emitAssembly ? "\(plan.output ?? plan.name).s" : nil,
+                bitcode: options.emitBitcode ? "\(plan.output ?? plan.name).bc" : nil)
             var objects = [object]
             if reportsStack {
                 return try stackReport(generator, frames, program, plan, scratch) ? report(0) : report(1)
@@ -276,7 +336,7 @@ struct Build {
                 return 2
             }
             if options.emitObject {
-                let output = options.output ?? "\(plan.name).o"
+                let output = plan.output ?? "\(plan.name).o"
                 try? FileManager.default.removeItem(atPath: output)
                 if objects.count == 1 {
                     try FileManager.default.copyItem(atPath: object, toPath: output)
@@ -291,13 +351,15 @@ struct Build {
                     : ["ld.lld", "-r"]
                 return try spawn("/usr/bin/env", linker + objects + ["-o", output]) == 0 ? report(0) : 1
             }
-            guard plan.main != nil || plan.isLibrary else {
+            if let shared = plan.shared { try writeInterfaces(shared, plan) }
+            if isLoaded { return try linkLoaded(plan, program, objects, scratch) }
+            guard plan.main != nil || plan.isLibrary || isSharedLibrary else {
                 guard let entry = plan.entry else {
                     writeStderr("error[cli]: the image has no `entry`\n")
                     return 1
                 }
                 if plan.target.isUEFI {
-                    let output = options.output ?? "\(plan.name).efi"
+                    let output = plan.output ?? "\(plan.name).efi"
                     // `/Brepro`: the same program is the same bytes.
                     // The linker writes no base relocation for a 32-bit
                     // address on `aarch64`, so the objects are read for one.
@@ -322,7 +384,7 @@ struct Build {
                     return report(0)
                 }
                 // A missing entry symbol is a warning to the linker.
-                let output = options.output ?? (options.listsRelocations ? scratch.appendingPathComponent(plan.name).path : plan.name)
+                let output = plan.output ?? (options.listsRelocations ? scratch.appendingPathComponent(plan.name).path : plan.name)
                 var arguments = ["ld.lld", "--fatal-warnings", "-e", entry, "-o", output]
                 var script = plan.linkerScript
                 if plan.positionIndependent {
@@ -342,11 +404,10 @@ struct Build {
                     }
                 }
                 if let script { arguments += ["-T", script] }
-                if !plan.exportedFiles.isEmpty {
+                if let shared = plan.shared, shared.isSystem {
                     // The table of dynamic symbols has these and no others. A
                     // name in quotes is no pattern to the linker.
-                    let names = (program.functions.filter { $0.isInterfaceExport && !$0.blocks.isEmpty }.map(\.symbolName)
-                        + program.statics.filter(\.isInterfaceExport).map(\.symbolName)).sorted()
+                    let names = (exportedNames(program) + ["__vestra_panic"]).sorted()
                     let list = scratch.appendingPathComponent("\(plan.name).exports")
                     try ("{\n" + names.map { "  \"\($0)\";\n" }.joined() + "};\n").write(to: list, atomically: true, encoding: .utf8)
                     arguments += ["--hash-style=sysv", "--dynamic-list", list.path]
@@ -381,8 +442,8 @@ struct Build {
                 }
                 return report(0)
             }
-            let output = options.output
-                ?? (plan.isLibrary ? libraryName(plan) : run ? scratch.appendingPathComponent(plan.name).path : plan.name)
+            let output = plan.output
+                ?? (plan.isLibrary || isSharedLibrary ? libraryName(plan) : run ? scratch.appendingPathComponent(plan.name).path : plan.name)
             // Every library named is loaded, whether or not anything is taken
             // from it, in the order of the manifest (§13).
             let named = plan.target.osName == "linux" && !plan.libraries.isEmpty ? ["-Wl,--no-as-needed"] : []
@@ -390,6 +451,7 @@ struct Build {
                 ? [] : ["-L" + FileManager.default.currentDirectoryPath]
             var inputs = objects + plan.objects + named + here + plan.libraries.map { "-l\($0)" }
             if plan.isLibrary { inputs += try libraryArguments(plan, program, scratch) }
+            if let shared = plan.shared { inputs += try sharedArguments(shared, plan, program, scratch) }
             // A `@weak` `static` may be missing (§4.3, §13): on macOS the linker
             // has to be told so of each one that no library it sees defines.
             if plan.target.osName == "macos" {
@@ -428,6 +490,96 @@ struct Build {
         }
     }
 
+    private func exportedNames(_ program: MIRProgram) -> [String] {
+        program.functions.filter { $0.isInterfaceExport && !$0.blocks.isEmpty }.map(\.symbolName)
+            + program.statics.filter(\.isInterfaceExport).map(\.symbolName)
+    }
+
+    private func folder(of plan: Plan) -> String {
+        plan.output.map { URL(fileURLWithPath: $0).deletingLastPathComponent().path } ?? FileManager.default.currentDirectoryPath
+    }
+
+    /// One for each package that the image offers, beside it (§13.1).
+    private func writeInterfaces(_ shared: Shared, _ plan: Plan) throws {
+        if options.emitObject || options.listsRelocations { return }
+        for one in shared.interfaces {
+            let path = folder(of: plan) + "/" + PackageInterface.fileName(one.package, shared.targetName)
+            try Data(one.written()).write(to: URL(fileURLWithPath: path), options: .atomic)
+        }
+    }
+
+    /// The files of the libraries that an image is built against.
+    private func libraryFiles(_ shared: Shared, _ plan: Plan) -> [String] {
+        shared.libraries.map { library in
+            (library.folder ?? folder(of: plan)) + "/lib\(library.name).\(plan.target.osName == "macos" ? "dylib" : "so")"
+        }
+    }
+
+    /// How an image that shares packages is linked for a system that the
+    /// compiler knows (§13.1).
+    private func sharedArguments(_ shared: Shared, _ plan: Plan, _ program: MIRProgram, _ scratch: URL) throws -> [String] {
+        let isMac = plan.target.osName == "macos"
+        var made = libraryFiles(shared, plan)
+        if !isMac && !made.isEmpty { made.insert("-Wl,--no-as-needed", at: 0) }
+        // A library is found beside what needs it, or where it was built.
+        for folder in [isMac ? "@loader_path" : "$ORIGIN"] + Set(shared.libraries.compactMap(\.folder)).sorted() {
+            made += ["-Wl,-rpath,\(folder)"]
+        }
+        guard shared.isLibrary else {
+            // The libraries call its `@panic_handler`.
+            return made + (isMac ? [] : ["-Wl,--export-dynamic-symbol=__vestra_panic"])
+        }
+        let name = "lib\(plan.name).\(isMac ? "dylib" : "so")"
+        if isMac { return made + ["-dynamiclib", "-install_name", "@rpath/\(name)", "-Wl,-U,___vestra_panic"] }
+        return made + ["-shared", "-Wl,-soname,\(name)", "-Wl,-Bsymbolic", "-Wl,--version-script=\(try versionScript(exportedNames(program), plan, scratch))"]
+    }
+
+    /// The linker shows these names and no others. One in quotes is no pattern.
+    private func versionScript(_ names: [String], _ plan: Plan, _ scratch: URL) throws -> String {
+        let list = scratch.appendingPathComponent("\(plan.name).exports")
+        let global = names.isEmpty ? "" : "global:\n" + names.sorted().map { "  \"\($0)\";\n" }.joined()
+        try "{\n\(global)local: *;\n};\n".write(to: list, atomically: true, encoding: .utf8)
+        return list.path
+    }
+
+    /// The shared object that a system of §13.3 loads: a program or a library.
+    private func linkLoaded(_ plan: Plan, _ program: MIRProgram, _ objects: [String], _ scratch: URL) throws -> Int32 {
+        let shared = plan.shared!
+        if options.listsRelocations {
+            writeStderr("error[cli]: `--relocations` lists the records of a `pie` image\n")
+            return 2
+        }
+        if let one = program.statics.first(where: { $0.isThreadLocal && !$0.isExternal }) {
+            diagnostics.error(.unimplemented, "image `\(plan.name)`: the `@thread_local` `\(readable(one.symbolName))` in what a system loads is not built yet (§13.3)")
+            return report(1)
+        }
+        let output = plan.output ?? (shared.isLibrary ? libraryName(plan) : plan.name)
+        let names = exportedNames(program) + (shared.isLibrary ? [] : ["vestra_start", "vestra_start_error"])
+        var arguments = [
+            "ld.lld", "--fatal-warnings", "-shared", "-o", output, "-z", "now", "-z", "text", "-z", "max-page-size=4096",
+            "-z", "separate-loadable-segments", "-z", "nocopyreloc", "--pack-dyn-relocs=none", "--hash-style=sysv", "-Bsymbolic",
+            "--version-script", try versionScript(names, plan, scratch),
+        ]
+        if shared.isLibrary { arguments += ["-soname", libraryName(plan)] }
+        if let script = plan.linkerScript { arguments += ["-T", script] }
+        arguments += objects + plan.objects + ["--no-as-needed"] + libraryFiles(shared, plan)
+        if try spawn("/usr/bin/env", arguments) != 0 { return report(1) }
+        // The system's image is not given to the linker, so what is missing is
+        // found here: whatever no interface says another image has.
+        let imported = Set(program.functions.filter(\.isImported).map(\.symbolName) + program.statics.filter(\.isImported).map(\.symbolName) + ["__vestra_panic"])
+        let missing: [String]
+        do { missing = try SharedObject.undefined(in: output) } catch let refused as PIEImage.Refused {
+            diagnostics.error(.typeMismatch, "image `\(plan.name)`: \(refused.message) (§13.3)")
+            return report(1)
+        }
+        if let name = missing.first(where: { !imported.contains($0) }) {
+            try? FileManager.default.removeItem(atPath: output)
+            diagnostics.error(.typeMismatch, "image `\(plan.name)`: nothing that it is loaded with defines `\(name)` (§13.3)")
+            return report(1)
+        }
+        return report(0)
+    }
+
     private struct LibraryName: Error, CustomStringConvertible { let description: String }
 
     /// A `c-library` exports the `public` functions of its package that name a C
@@ -439,7 +591,7 @@ struct Build {
             .map(\.symbolName).sorted()
         let list = scratch.appendingPathComponent("\(plan.name).exports")
         // What is loaded is looked for by the name of the file that was linked.
-        let name = options.output.map { URL(fileURLWithPath: $0).lastPathComponent } ?? libraryName(plan)
+        let name = plan.output.map { URL(fileURLWithPath: $0).lastPathComponent } ?? libraryName(plan)
         // Both linkers read these as patterns, which would export what is not named.
         if let pattern = exports.first(where: { $0.contains { "*?[]".contains($0) } }) {
             throw LibraryName(description: "a `c-library` cannot export `\(pattern)`, which a linker reads as a pattern (§13)")
@@ -770,18 +922,19 @@ struct Build {
         return Plan(
             typed: typed, files: asts.map(\.fileID), main: found[0], target: target,
             panic: handles ? nil : PanicChoice(rawValue: options.panic ?? "abort"),
-            names: names, name: (names[input]! as NSString).deletingPathExtension)
+            names: names, name: (names[input]! as NSString).deletingPathExtension, output: options.output)
     }
 
     /// The first program that the manifest lists for the target.
     private func packagePlan(_ directory: String) -> [Plan]? {
-        guard let graph = PackageGraph.load(
+        guard var graph = PackageGraph.load(
             directory, features: options.build.features, options: options.build.options,
             sources: sources, diagnostics: diagnostics), !diagnostics.hasErrors else { return nil }
         var asts: [SourceFileAST] = []
         var packageOfFile: [FileID: String] = [:]
         var libraries: Set<FileID> = []
         var names: [FileID: String] = [:]
+        var parsed: [(path: String, ast: SourceFileAST)] = []
         for file in graph.files {
             for ast in Driver.loadAndParse(paths: [file.path], sources: sources, diagnostics: diagnostics) {
                 if let declared = ast.moduleName?.joined, declared != file.module {
@@ -790,6 +943,7 @@ struct Build {
                 packageOfFile[ast.fileID] = file.package
                 if file.package != graph.root.config.name { libraries.insert(ast.fileID) }
                 asts.append(ast)
+                parsed.append((file.path, ast))
                 let root = graph.packages[file.package]!.config.root + "/"
                 let path = URL(fileURLWithPath: file.path).resolvingSymlinksInPath().standardizedFileURL.path
                 names[ast.fileID] = file.package + "/" + (path.hasPrefix(root) ? String(path.dropFirst(root.count)) : path)
@@ -806,6 +960,16 @@ struct Build {
             fail("programs are built for macOS, for `aarch64` and `x86_64` Linux, and without a system")
             return nil
         }
+        let several = Images(
+            graph: graph, target: name, profile: options.build.profile, asts: parsed, sources: sources, diagnostics: diagnostics)
+        // What is known by its interface is checked with that.
+        guard let outside = several.outside() else { return nil }
+        several.include(outside, in: &graph) { ast, package, path in
+            asts.append(ast)
+            packageOfFile[ast.fileID] = package
+            libraries.insert(ast.fileID)
+            names[ast.fileID] = path
+        }
         let check = ManifestCheck(
             graph: graph, asts: asts, libraries: libraries, packageOfFile: packageOfFile, profile: options.build.profile)
         check.checkNames(into: diagnostics)
@@ -815,26 +979,24 @@ struct Build {
         guard let typed, !diagnostics.hasErrors else { return nil }
         // The program, if there is one, and every `c-library` (§13).
         let here = graph.root.images.filter { $0.targets?.contains(name) ?? true }
-        if let loaded = here.first(where: { graph.isLoaded($0, name) }), !here.contains(where: { !graph.isLoaded($0, name) }) {
-            diagnostics.error(
-                .unimplemented, "image `\(loaded.name)`: what the system of `\(name)` loads is not built yet (§13.3)", at: loaded.span)
-            return nil
-        }
         // Beside a system, each program with an `entry` is an image to build.
-        let programs = target.system != nil ? here.filter { !graph.isLoaded($0, name) } : Array(here.filter { $0.kind == "program" }.prefix(1))
-        let images = programs + here.filter { $0.kind == "c-library" && target.system == nil }
+        let programs = target.system != nil ? here.filter { $0.kind == "program" } : Array(here.filter { $0.kind == "program" }.prefix(1))
+        let images = programs + here.filter { $0.kind == "library" || $0.kind == "c-library" && target.system == nil }
         if images.isEmpty {
-            if let library = here.first(where: { $0.kind == "library" }) {
-                diagnostics.error(
-                    .unimplemented, "image `\(library.name)`: the kind `library` is not built yet (§13.1)", at: library.span)
-                return nil
-            }
-            fail("the package lists no program or `c-library` for `\(name)`")
+            fail("the package lists no program or library for `\(name)`")
             return nil
         }
         let own = Set(asts.map(\.fileID).filter { packageOfFile[$0] == graph.root.config.name })
         var plans: [Plan] = []
-        for image in images {
+        for image in images where Images.shares(image, in: graph, target: name) {
+            guard several.part(image, of: graph.root) != nil else { return nil }
+        }
+        if diagnostics.hasErrors { return nil }
+        for part in several.order {
+            guard let plan = sharedPlan(part, graph, name, here) else { return nil }
+            plans.append(plan)
+        }
+        for image in images where !Images.shares(image, in: graph, target: name) {
             var main: SymbolID? = nil
             if let written = image.main {
                 let parts = written.split(separator: ".").map(String.init)
@@ -854,9 +1016,44 @@ struct Build {
                 stackFactor: graph.root.stackFactors[options.build.profile] ?? 1,
                 optimize: graph.root.optimize[options.build.profile], libraries: image.cLibraries,
                 isLibrary: image.kind == "c-library", ownFiles: own,
-                besideLibraries: images.contains { $0.kind == "c-library" },
-                exportedFiles: Set(asts.map(\.fileID).filter { graph.isSystem(image, name) && image.exports.contains(packageOfFile[$0]!) })))
+                besideLibraries: images.contains { $0.kind == "c-library" }, output: options.output))
         }
         return plans
+    }
+
+    /// An image that shares packages with others (§13.1).
+    private func sharedPlan(_ part: Images.Part, _ graph: PackageGraph, _ target: String, _ here: [Image]) -> Plan? {
+        let image = part.image, isOwn = part.package.config.name == graph.root.config.name
+        var main: SymbolID? = nil
+        if let written = image.main {
+            let parts = written.split(separator: ".").map(String.init)
+            guard let module = part.typed.symbols.findModule(fullName: parts.dropLast().joined(separator: ".")),
+                  let found = part.typed.symbols[module].members[parts.last!] else {
+                fail("there is no function `\(written)` (§13.2)")
+                return nil
+            }
+            main = found
+        }
+        var shared = Shared(exports: part.exports)
+        shared.isSystem = part.isSystem
+        shared.isLibrary = image.kind == "library"
+        shared.isLoaded = graph.isLoaded(image, target)
+        shared.isUsed = !isOwn
+        shared.libraries = part.libraries
+        shared.interfaces = part.isSystem || shared.isLibrary ? part.offered.values.sorted { $0.package < $1.package } : []
+        shared.targetName = target
+        shared.argumentsElsewhere = part.read.values.contains { $0.files.contains { $0.module == "std.process" } }
+        let root = part.package.config.root + "/"
+        // A program writes its libraries beside itself.
+        let folder = options.output.map { URL(fileURLWithPath: $0).deletingLastPathComponent().path + "/" } ?? ""
+        let system = graph.targets[target]!
+        let file = "lib\(image.name).\(system.osName == "macos" ? "dylib" : "so")"
+        return Plan(
+            typed: part.typed, files: part.files, main: main, target: system,
+            panic: image.panic.flatMap(PanicChoice.init(rawValue:)), names: part.names, name: image.name,
+            entry: image.entry, objects: image.objects.map { root + $0 }, linkerScript: image.linkerScript.map { root + $0 },
+            positionIndependent: image.pie, noFloat: graph.root.noFloat, stackFactor: part.stackFactor,
+            optimize: graph.root.optimize[options.build.profile], libraries: image.cLibraries,
+            output: isOwn ? options.output : folder + file, shared: shared)
     }
 }

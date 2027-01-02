@@ -446,6 +446,19 @@ public enum Driver {
                 continue
             }
             let found = DiagnosticEngine()
+            var check = check
+            // What is known by its interface is checked with that.
+            let several = Images(graph: graph, target: target, profile: options.build.profile, asts: [], sources: sources, diagnostics: diagnostics)
+            guard let outside = several.outside() else { continue }
+            if !outside.isEmpty {
+                var (graph, asts, packages, libraries) = (graph, asts, packageOfFile, libraries)
+                several.include(outside, in: &graph) { ast, package, _ in
+                    asts.append(ast)
+                    packages[ast.fileID] = package
+                    libraries.insert(ast.fileID)
+                }
+                check = ManifestCheck(graph: graph, asts: asts, libraries: libraries, packageOfFile: packages, profile: options.build.profile)
+            }
             let typed = check.run(target: target, into: found)
             if let typed, !found.hasErrors { then((asts, sources, typed)) }
             for one in found.diagnostics where said.insert(one).inserted { diagnostics.emit(one) }

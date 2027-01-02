@@ -78,8 +78,8 @@ struct KernelPortTests {
         #expect(try check("func f(_ x: UInt64, _ k: Int, _ n: UInt8) -> UInt64 { x << (8 * k + n) }") == 1)
     }
 
-    @Test("A `library` is checked with a warning, and its build says that it is not built yet")
-    func libraryNotBuilt() throws {
+    @Test("A `library` is built, with the interface of what it exports beside it")
+    func libraryBuilt() throws {
         let root = try package([
             "l/Vestra.toml": """
             [package]
@@ -97,6 +97,11 @@ struct KernelPortTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let folder = root.appendingPathComponent("l").path
         #expect(DriverTestRunner.run(["check", "--package", folder, "--target", "aarch64-macos"]) == 0)
-        #expect(DriverTestRunner.run(["build", "--package", folder, "--target", "aarch64-macos"]) == 1)
+        #if os(macOS)
+        let made = root.appendingPathComponent("libl.dylib").path
+        #expect(DriverTestRunner.run(["build", "--package", folder, "--target", "aarch64-macos", "-o", made]) == 0)
+        #expect(FileManager.default.fileExists(atPath: made))
+        #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("l.aarch64-macos.vsti").path))
+        #endif
     }
 }

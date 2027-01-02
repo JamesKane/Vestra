@@ -45,7 +45,7 @@ extension TypeChecker {
         case "arch": return target.archName == wanted
         case "os": return target.osName == wanted
         case "endian": return target.endianness.rawValue == wanted
-        case "profile": return build.profile == wanted
+        case "profile": return build.profile(in: currentFile) == wanted
         default: return nil
         }
     }

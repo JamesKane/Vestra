@@ -1910,8 +1910,8 @@ public final class ComptimeEvaluator {
 
     /// What `cfg.name` is in the configuration being built, for code that
     /// reads it when it runs.
-    public func configured(_ name: String) -> ComptimeValue? {
-        try? evalCfgMember(name: name, span: SourceSpan(fileID: FileID(0), start: 0, end: 0))
+    public func configured(_ name: String, in file: FileID) -> ComptimeValue? {
+        try? evalCfgMember(name: name, span: SourceSpan(fileID: file, start: 0, end: 0))
     }
 
     private func evalCfgMember(name: String, span: SourceSpan) throws -> ComptimeValue {
@@ -1925,7 +1925,7 @@ public final class ComptimeEvaluator {
         case "pointerBits":
             return .int(TargetInt(signed: Int64(layout.target.pointerBits), kind: .int, pointerBits: layout.target.pointerBits))
         case "profile":
-            return .enum(typeID: program.types.intern(.nominal(program.symbols.cfgProfileSym, [])), caseName: cfgProfile, payloads: [])
+            return .enum(typeID: program.types.intern(.nominal(program.symbols.cfgProfileSym, [])), caseName: program.build.packages[span.fileID]?.profile ?? cfgProfile, payloads: [])
         default:
             throw EvalSignal.fail(tag: .comptimeAssert, message: "`cfg` has no member `.\(name)`", span: span)
         }

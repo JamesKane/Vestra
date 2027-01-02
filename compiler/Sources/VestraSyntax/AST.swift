@@ -433,6 +433,8 @@ public struct FuncDecl: Equatable, Sendable {
     public let span: SourceSpan
     /// Ends in `...`: a foreign C function with variable arguments (§12.3).
     public var isVariadic = false
+    /// In the interface of a package: the body is in another image (§13.1).
+    public var isOpaque = false
 
     public init(
         attributes: [Attribute],

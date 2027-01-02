@@ -1,0 +1,16 @@
+[package]
+name = "app"
+
+[modules]
+"app" = ["app.vst"]
+
+[dependencies]
+shapes = { path = "../shapes" }
+low = { path = "../low" }
+
+[[image]]
+name = "app"
+kind = "program"
+main = "app.main"
+uses = ["shapes"]
+panic = "abort"

@@ -140,7 +140,7 @@ extension TypeChecker {
             case "arch": return .some(target.archName)
             case "os": return .some(target.osName)
             case "endian": return .some(target.endianness.rawValue)
-            case "profile": return .some(build.profile)
+            case "profile": return .some(build.profile(in: currentFile))
             case "pointerBits": return .some(String(target.pointerBits))
             default: return nil
             }

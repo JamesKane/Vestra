@@ -1,0 +1,19 @@
+module low
+
+public static DROPS: Atomic[Int] = Atomic(0)
+
+/// Not generic, so the library destroys it, whoever owns it.
+public struct Guard {
+    public let id: Int
+    private let weight: Int
+    public static func make(_ id: Int) -> Guard { Guard(id: id, weight: scale(id)) }
+    public func heavy() -> Int { self.weight }
+    deinit { _ = DROPS.fetchAdd(scale(self.id)) }
+}
+
+func scale(_ n: Int) -> Int { n * 10 }
+
+public protocol Area {
+    func area() -> Int
+    func name() -> StrConst
+}

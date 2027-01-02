@@ -8,15 +8,15 @@ extension TypeChecker {
         if fn.attributes.contains(where: { $0.name == "extern" }) {
             foreignSignatures.append(ForeignSignature(
                 params: sym.params.map(\.type), result: sym.returnType, throwsType: sym.throwsType,
-                row: sym.capabilities, span: sym.span, isForeign: fn.body == nil, isGeneric: !sym.genericParams.isEmpty,
+                row: sym.capabilities, span: sym.span, isForeign: fn.body == nil && !fn.isOpaque, isGeneric: !sym.genericParams.isEmpty,
                 hasSink: sym.params.contains { $0.mode == .sink }))
-            if fn.body == nil, let weak = fn.attributes.first(where: { $0.name == "weak" }) {
+            if fn.body == nil && !fn.isOpaque, let weak = fn.attributes.first(where: { $0.name == "weak" }) {
                 diagnostics.error(.typeMismatch, "`@weak` marks a `static`, not a foreign function (§13)", at: weak.span)
             }
         }
         let named = Set(fn.attributes.map(\.name))
         // An interface leaves out the bodies that are in another image (§13.1).
-        if fn.body == nil && !named.contains("extern") && allASTs[sym.declFileID]?.isInterface != true {
+        if fn.body == nil && !named.contains("extern") && !fn.isOpaque {
             diagnostics.error(.typeMismatch, "`\(fn.name)` needs a body, or `@extern` to refer to a foreign one", at: fn.span)
         }
         for attribute in fn.attributes {

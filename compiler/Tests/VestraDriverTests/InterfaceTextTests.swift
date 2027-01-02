@@ -23,6 +23,11 @@ struct InterfaceTextTests {
     struct Unseen { let n: Int }
     func helper(_ n: Int) -> Int { n + 1 }
     func opaque(_ n: Int) -> Int { deeper(n) }
+    // Safety: this is said of a function that is not there.
+    func quiet() -> Int {
+        // Safety: and this within it.
+        7
+    }
     func deeper(_ n: Int) -> Int { n * 2 }
     func count(_ n: Int) { _ = TOTAL.fetchAdd(n) }
     const LIMIT: Int = twice(4)
@@ -34,6 +39,9 @@ struct InterfaceTextTests {
     extension Shape { public func name() -> Int { 3 } }
     extension Plain: Shape { func area() -> Int { deeper(self.n) } }
     extension Unseen: Shape { func area() -> Int { 0 } }
+    protocol Inner { func depth() -> Int }
+    protocol Deep { func ends() -> Int }
+    extension Side: Inner, Deep { public func depth() -> Int { 3 }; func ends() -> Int { 4 } }
     public func make(_ n: Int) -> Plain { Plain(n: n, spare: 0) }
     public func generic[T](_ value: sink T) -> T { value }
     public enum Side { case left; case right; public func flip() -> Side { .left } }
@@ -70,10 +78,10 @@ struct InterfaceTextTests {
         let made = interface(Self.library).files[0].text
         if ProcessInfo.processInfo.environment["SHOW_INTERFACE"] != nil { print(made) }
         for there in ["helper(LIMIT)", "func helper(_ n: Int) -> Int", "const LIMIT: Int = twice(4)", "{ n * 2 }", "let held: T", "var spare: Int",
-                      "func double() -> Int", "func name() -> Int { 3 }", "extension Plain: Shape", "static SEEN: Atomic[Int]", "func flip() -> Side"] {
+                      "func double() -> Int", "func name() -> Int { 3 }", "extension Plain: Shape", "extension Side {", "func depth() -> Int ...", "static SEEN: Atomic[Int]", "func flip() -> Side"] {
             #expect(made.contains(there), "\(there) is missing")
         }
-        for gone in ["Unseen", "UNUSED", "deeper", "opaque", "TOTAL", "Atomic(5)", "n + 1", "own()", "count(", "Plain(n:", ".left }", "Said"] {
+        for gone in ["Unseen", "UNUSED", "deeper", "opaque", "TOTAL", "Atomic(5)", "n + 1", "own()", "count(", "Plain(n:", ".left }", "Said", "quiet", "within it", "Inner", "Deep", "ends"] {
             #expect(!made.contains(gone), "\(gone) is there")
         }
         let before = Self.library.split(separator: "\n", omittingEmptySubsequences: false).firstIndex { $0.contains("func helper") }

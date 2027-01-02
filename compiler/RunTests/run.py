@@ -323,6 +323,9 @@ SYSTEM_MACHINES = {
 }
 # All that the image of the system exports.
 SYSTEM_EXPORTS = {
+    # `__vestra_panic` is the system's handler, which every image uses.
+    # `Tally.LATE` is not public: it has the name of a `static` that is used.
+    "__vestra_panic", "_Vbase:Tally.LATE",
     "_Vbase.Tally.mark", "_Vbase.line", "_Vbase.own", "_Vbase.powerOff", "_Vbase.put", "_Vbase.start.bias", "_Vbase.start.relocate",
     "_Vbase.text", "_Vbase:Tally.mark", "_Vbase.Tally.LATE", "_Vbase:core.Int.next", "_Vbase:core.UInt.next", "_Vbase:core.Same?{base}.kind", "_Vbase:core.Same?{base.Tally}.kind", "shared", "shared_word", "_Vroot.CALLS", "_Vroot.GREETING", "_Vroot.answer", "_Vroot:Counter.area",
     "_Vroot:Counter.step", "_Vroot:base.Tally.mine"}
@@ -430,7 +433,6 @@ SYSTEM_REFUSED = {
         "platform/Vestra.toml", "[[target]]\nname = \"toy-x86_64\"", "[[target]]\nname = \"mine\"\nbase = \"toy-aarch64\"\n"
         "os = \"linux\"\n\n[[target]]\nname = \"toy-x86_64\"", "alone", "no `os` that the compiler knows"),
     "system-key": ("platform/Vestra.toml", "image = \"root\"", "name = \"root\"", "alone", "unknown key `name`"),
-    "loaded": ("alone/Vestra.toml", "entry = \"_start\"\npie = true\npanic = \"hang\"", "main = \"alone.run\"", "alone", "loads is not built yet"),
     "loaded-panic": ("alone/Vestra.toml", "entry = \"_start\"\npie = true", "main = \"alone.run\"", "alone", "so it has no `panic`"),
 }
 
@@ -450,6 +452,262 @@ def system_refused(vestrac: str, here: pathlib.Path, scratch: str) -> list:
             capture_output=True, text=True)
         if built.returncode != 1 or message not in built.stderr + built.stdout:
             problems.append(f"{name}: expected {message!r}, got status {built.returncode}\n{built.stderr}{built.stdout}")
+    return problems
+
+
+# What each refused set of images is told: the package built, what is replaced
+# or added in the files of `images/`, and the message. The file `None` is added to.
+IMAGES_REFUSED = {
+    "unknown": ("app", [("app/Vestra.toml", 'uses = ["shapes"]', 'uses = ["gone"]')], "`uses` names `gone`, which is no image"),
+    "not-a-library": ("app", [("app/Vestra.toml", 'uses = ["shapes"]', 'uses = ["app"]')], "`uses` names `app`, which is not a `library`"),
+    "second-home": ("app", [("shapes/Vestra.toml", 'exports = ["shapes", "low"]', 'exports = ["shapes"]')], "names `low`, whose package the image neither exports nor copies"),
+    "contained": (
+        "app", [("shapes/Vestra.toml", 'exports = ["shapes", "low"]', 'exports = ["shapes"]'),
+                ("shapes/shapes.vst", None, "module shapes\nimport low\npublic func drops() -> Int { low.DROPS.load() }\n"),
+                ("shapes/more.vst", None, "module shapes.more\n"),
+                ("app/app.vst", None, "module app\nimport shapes\nimport low\nfunc main() { _ = shapes.drops() + low.DROPS.load() }\n")],
+        "the package `low` is in `shapes`, which does not export it, and would have a second home here"),
+    "copied-static": (
+        "app", [("shapes/Vestra.toml", 'exports = ["shapes", "low"]', 'exports = ["shapes"]\ncopies = ["low"]')],
+        "`low` cannot be copied into several images, as it has a `static`"),
+    "handler": (
+        "app", [("low/low.vst", "func scale(", "@panic_handler @nopanic func stop(_ f: StrConst, _ l: UInt32) -> Never { while true {} }\nfunc scale("),
+                ("app/Vestra.toml", 'panic = "abort"\n', "")],
+        "the program has the `@panic_handler`, and this is another"),
+    "circle": (
+        "app", [("shapes/Vestra.toml", 'exports = ["shapes", "low"]', 'exports = ["shapes", "low"]\nuses = ["shapes"]')],
+        "libraries may not use each other in a circle"),
+    "some": (
+        "app", [("low/low.vst", "func scale(", "extension Guard: Area { public func area() -> Int { 1 }; public func name() -> StrConst { \"g\" } }\n"
+                 "public func hiding() -> some Area { Guard.make(1) }\nfunc scale(")],
+        "with a `some` result, which is not built yet"),
+    "suspends": (
+        "app", [("low/low.vst", "func scale(", "public func waiting() using Suspend { }\nfunc scale(")],
+        "suspends, and a call of it from another image is not built yet"),
+    "two-names": ("app", [("app/Vestra.toml", 'uses = ["shapes"]', 'uses = ["shapes"]\nc-libraries = ["shapes"]')], "two libraries named `shapes`"),
+}
+# The same of a program that has only the interface files, one of which is changed.
+INTERFACES_REFUSED = {
+    "missing": ("low", None, None, "there is no interface of `low`"),
+    "compiler": ("low", "\ncompiler ", "\ncompiler 0", "was written by another build of the compiler"),
+    "target": ("low", "guard default", "guard 65536", "the interface of `low` is for"),
+    "stack-factor": ("low", "stack-factor 1", "stack-factor 3", "`stack-factor` is"),
+    "nofp": ("low", "nofp false", "nofp true", "`[build] nofp` is false"),
+    "cut": ("low", "struct Guard", "", "is not an interface of `low` that this compiler can read"),
+    "other-hash": ("shapes", "\nhome low shapes", "\nreads low 00\nhome low shapes", "was built against another interface of `low`"),
+    "home": ("low", "\nhome low shapes", "\nhome low other", "both in"),
+}
+
+
+def images(vestrac: str, here: pathlib.Path, scratch: str) -> list:
+    """Programs and libraries that share packages by their interfaces (§13.1)."""
+    problems = []
+    dll = "dylib" if HOST_OS == "macos" else "so"
+    host = f"{HOST_ARCH}-{HOST_OS}"
+    said = f"panic at shapes/shapes.vst:{1 + (here / 'images/shapes/shapes.vst').read_text().splitlines().index('public func at(_ values: Span[Int], _ i: Int) -> Int { values[i] }')}\n"
+
+    def run(*command, cwd):
+        return subprocess.run([str(one) for one in command], cwd=cwd, capture_output=True, text=True, timeout=300)
+
+    def expect(what, ran):
+        # It ends in the check that a function of the library makes.
+        if ran.stderr != said or ran.returncode not in (-6, 134):
+            problems.append(f"{what}: status {ran.returncode}\n{ran.stdout}{ran.stderr}")
+
+    for flags in [[], ["--release"]]:
+        build = "release" if flags else "debug"
+        folder = pathlib.Path(scratch, "images-" + build)
+        shutil.copytree(here / "images", folder)
+        out = folder / "out"
+        out.mkdir()
+        made = run(vestrac, "build", "--package", folder / "app", "-o", out / "app", *flags, cwd=folder)
+        if made.returncode != 0:
+            return [f"{build}: does not build\n{made.stderr}{made.stdout}"]
+        files = sorted(one.name for one in out.iterdir())
+        if files != ["app", f"libshapes.{dll}", f"low.{host}.vsti", f"shapes.{host}.vsti"]:
+            problems.append(f"{build}: wrote {files}")
+        expect(build, run(out / "app", cwd=folder))
+        expect(f"{build}, `run`", run(vestrac, "run", "--package", folder / "app", *flags, cwd=folder))
+        listed = run(*(["nm", "-gU"] if HOST_OS == "macos" else ["nm", "-D", "--defined-only"]), out / f"libshapes.{dll}", cwd=folder).stdout
+        shown = {one.split()[-1] for one in listed.splitlines() if one.strip()}
+        for name in ["_Vshapes.hidden", "_Vlow:Guard.deinit", "_Vlow.DROPS", "shapes_add"]:
+            if name not in {one.removeprefix("_") if HOST_OS == "macos" else one for one in shown}:
+                problems.append(f"{build}: does not show `{name}`")
+        for name in ["scale", "plus"]:
+            if any(one.endswith("." + name) for one in shown):
+                problems.append(f"{build}: shows `{name}`, which is in no interface")
+        # A second build of the library alone, somewhere else, has the same interface.
+        again = folder / "again"
+        again.mkdir()
+        made = run(vestrac, "build", "--package", folder / "shapes", "-o", again / f"libshapes.{dll}", *flags, cwd=again)
+        if made.returncode != 0:
+            return [f"{build}: the library does not build\n{made.stderr}{made.stdout}"]
+        for name in ["low", "shapes"]:
+            if (again / f"{name}.{host}.vsti").read_bytes() != (out / f"{name}.{host}.vsti").read_bytes():
+                problems.append(f"{build}: two builds have different interfaces of `{name}`")
+        # With the sources of both gone.
+        for name in ["low", "shapes"]:
+            shutil.rmtree(folder / name)
+        manifest = folder / "app" / "Vestra.toml"
+        manifest.write_text(manifest.read_text().replace('path = "../low"', 'interface = "../again"')
+                            .replace('path = "../shapes"', 'interface = "../again"').replace('uses = ["shapes"]\n', ""))
+        checked = run(vestrac, "check", "--package", folder / "app", cwd=folder)
+        if checked.returncode != 0:
+            problems.append(f"{build}: the interfaces alone do not check\n{checked.stderr}")
+        made = run(vestrac, "build", "--package", folder / "app", "-o", folder / "alone", *flags, cwd=folder)
+        if made.returncode != 0:
+            problems.append(f"{build}: does not build from the interfaces\n{made.stderr}{made.stdout}")
+        else:
+            expect(f"{build}, from the interfaces", run(folder / "alone", cwd=folder))
+        if flags:
+            continue
+        for name, (package, old, new, message) in INTERFACES_REFUSED.items():
+            file = again / f"{package}.{host}.vsti"
+            kept = file.read_text()
+            if old is None:
+                file.unlink()
+            else:
+                assert old in kept, name
+                file.write_text(kept.replace(old, new))
+            made = run(vestrac, "build", "--package", folder / "app", "-o", folder / "refused", cwd=folder)
+            if made.returncode != 1 or message not in made.stderr:
+                problems.append(f"{name}: expected {message!r}, got status {made.returncode}\n{made.stderr}{made.stdout}")
+            file.write_text(kept)
+    for name, (package, edits, message) in IMAGES_REFUSED.items():
+        folder = pathlib.Path(scratch, "images-refused-" + name)
+        shutil.copytree(here / "images", folder)
+        for path, old, new in edits:
+            text = (folder / path).read_text()
+            assert old is None or old in text, name
+            (folder / path).write_text(new if old is None else text.replace(old, new))
+        made = run(vestrac, "build", "--package", folder / package, "-o", folder / "refused", cwd=folder)
+        if made.returncode != 1 or message not in made.stderr:
+            problems.append(f"{name}: expected {message!r}, got status {made.returncode}\n{made.stderr}{made.stdout}")
+    return problems
+
+
+def copied_package(vestrac: str, scratch: str) -> list:
+    """A package that the program and a library have a copy of each (§13.1)."""
+    folder = pathlib.Path(scratch, "images-copies")
+    for name, text, rest in [
+        ("bits", "module bits\npublic struct Pair { public let a: Int; public let b: Int }\npublic func sum(_ p: Pair) -> Int { p.a + p.b }\n", ""),
+        ("lib", "module lib\nimport bits\npublic func made() -> bits.Pair { bits.Pair(a: 1, b: 2) }\npublic func twice[T](_ v: T) -> Int { bits.sum(made()) * 2 }\n",
+         '[dependencies]\nbits = { path = "../bits" }\n[[image]]\nname = "lib"\nkind = "library"\nexports = ["lib"]\ncopies = ["bits"]\n'),
+        ("app", "module app\nimport bits\nimport lib\nfunc main() -> Int32 { if bits.sum(lib.made()) + lib.twice(true) == 9 { 7 } else { 1 } }\n",
+         '[dependencies]\nbits = { path = "../bits" }\nlib = { path = "../lib" }\n[[image]]\nname = "app"\nkind = "program"\n'
+         'main = "app.main"\nuses = ["lib"]\npanic = "abort"\n')]:
+        (folder / name).mkdir(parents=True)
+        (folder / name / f"{name}.vst").write_text(text)
+        (folder / name / "Vestra.toml").write_text(f'[package]\nname = "{name}"\n[modules]\n"{name}" = ["{name}.vst"]\n{rest}')
+    problems = []
+    def build(what):
+        made = subprocess.run([vestrac, "build", "--package", str(folder / "app"), "-o", str(folder / "out")], capture_output=True, text=True)
+        ran = subprocess.run([str(folder / "out")]).returncode if made.returncode == 0 else None
+        if ran != 7:
+            problems.append(f"{what}: status {ran}\n{made.stderr}{made.stdout}")
+    build("a copied package")
+    manifest = folder / "app" / "Vestra.toml"
+    manifest.write_text(manifest.read_text().replace('path = "../bits"', 'interface = ".."').replace('path = "../lib"', 'interface = ".."').replace('uses = ["lib"]\n', ""))
+    for name in ["bits", "lib"]:
+        shutil.rmtree(folder / name)
+    build("a copied package with its source gone")
+    return problems
+
+
+def standard_library(vestrac: str, here: pathlib.Path, scratch: str) -> list:
+    """The programs of `std/`, with `std` in a library."""
+    root = pathlib.Path(scratch, "images-std")
+    (root / "all").mkdir(parents=True)
+    (root / "all" / "all.vst").write_text("module all\n")
+    (root / "all" / "Vestra.toml").write_text(
+        '[package]\nname = "all"\n[modules]\n"all" = ["all.vst"]\n[dependencies]\nstd = { toolchain = true }\n'
+        '[[image]]\nname = "all"\nkind = "library"\nexports = ["std"]\n')
+    problems, same = [], 0
+    for source in sorted((here / "std").glob("*.vst")):
+        text = source.read_text()
+        module = source.stem
+        if "\nfunc main(" not in text or "panic_handler" in text or f"module {module}\n" not in text:
+            continue
+        results = []
+        for uses in ["", 'uses = ["all"]\n']:
+            package = root / f"{module}{len(uses)}"
+            package.mkdir()
+            shutil.copy(source, package / source.name)
+            (package / "Vestra.toml").write_text(
+                f'[package]\nname = "{module}"\n[modules]\n"{module}" = ["{source.name}"]\n[dependencies]\nstd = {{ toolchain = true }}\n'
+                f'all = {{ path = "../all" }}\n[[image]]\nname = "{module}"\nkind = "program"\nmain = "{module}.main"\npanic = "abort"\n{uses}')
+            made = subprocess.run([vestrac, "build", "--package", str(package), "-o", str(package / "prog")], capture_output=True, text=True)
+            if made.returncode != 0:
+                results.append(("does not build", made.stderr))
+                continue
+            ran = subprocess.run([str(package / "prog"), "a", "bc"], capture_output=True, timeout=60, cwd=root)
+            results.append((ran.returncode, ran.stdout.replace(str(package).encode(), b""), ran.stderr))
+        if results[0] != results[1]:
+            problems.append(f"{module}: {results[1]}\n  with `std` linked in: {results[0]}")
+        elif results[0][0] != "does not build":
+            same += 1
+    return problems if same >= 12 else problems + [f"only {same} programs were compared"]
+
+
+def loaded_by_system(vestrac: str, here: pathlib.Path, scratch: str, arch: str) -> list:
+    """The shared objects that a system loads (§13.3, docs/17 §5)."""
+    folder = pathlib.Path(scratch, "loaded-" + arch)
+    shutil.copytree(here / "system", folder)
+    shutil.copytree(here / "images", folder / "images")
+    for name in ["low", "shapes", "app"]:
+        manifest = folder / "images" / name / "Vestra.toml"
+        text = manifest.read_text().replace("[modules]", f'targets = ["toy-aarch64", "toy-x86_64"]\n\n[modules]').replace('panic = "abort"\n', "")
+        if name == "low":
+            text += '\n[dependencies]\nplatform = { path = "../../platform" }\n'
+        manifest.write_text(text)
+    problems = []
+    for flags in [[], ["--release"]]:
+        out = folder / ("out" + "".join(flags))
+        out.mkdir()
+        made = subprocess.run(
+            [vestrac, "build", "--package", str(folder / "images/app"), "--target", f"toy-{arch}", "-o", str(out / "app"), *flags],
+            capture_output=True, text=True)
+        if made.returncode != 0:
+            return [f"does not build\n{made.stderr}{made.stdout}"]
+        for file, soname, needed in [("app", [], ["libshapes.so"]), ("libshapes.so", ["libshapes.so"], [])]:
+            what = f"{file} {' '.join(flags)}"
+            read = subprocess.run([LLVM / "llvm-readelf", "-lW", "--dyn-syms", "-dr", out / file], capture_output=True, text=True, check=True).stdout
+            def named(tag):
+                return [line.split("[")[-1].rstrip("]") for line in read.splitlines() if f"({tag})" in line]
+            if named("SONAME") != soname or named("NEEDED") != needed:
+                problems.append(f"{what}: is {named('SONAME')} and needs {named('NEEDED')}")
+            for bad in ["(INIT", "(FINI", "TEXTREL", "INTERP", "(GNU_HASH)", "(RELR)", " TLS "]:
+                if bad in read:
+                    problems.append(f"{what}: has `{bad}`")
+            kinds = set(re.findall(r"R_(?:AARCH64|X86_64)_(\w+)", read))
+            allowed = {"RELATIVE", "ABS64", "GLOB_DAT", "JUMP_SLOT"} if arch == "aarch64" else {"RELATIVE", "64", "GLOB_DAT", "JUMP_SLOT"}
+            # Names are cut in this listing.
+            if not {one.replace("JUMP_SLO", "JUMP_SLOT").replace("TT", "T") for one in kinds} <= allowed:
+                problems.append(f"{what}: has relocations {kinds}")
+            pages = []
+            for line in read.splitlines():
+                one = line.split()
+                if one and one[0] == "LOAD":
+                    rights, offset, address, size = "".join(one[6:-1]), int(one[1], 16), int(one[2], 16), int(one[4], 16)
+                    if offset % 4096 or address % 4096 or "WE" in rights:
+                        problems.append(f"{what}: a segment at {one[1]} with {rights}")
+                    pages.append(range(offset // 4096, (offset + size + 4095) // 4096))
+            if any(set(a) & set(b) for i, a in enumerate(pages) for b in pages[i + 1:]):
+                problems.append(f"{what}: two segments share a page of the file")
+            symbols = [line.split() for line in read.splitlines() if len(line.split()) == 8 and line.split()[4] == "GLOBAL"]
+            defined = {one[-1] for one in symbols if one[6] != "UND"}
+            missing = {one[-1] for one in symbols if one[6] == "UND"}
+            if file == "app" and defined != {"vestra_start", "vestra_start_error"}:
+                problems.append(f"{what}: shows {sorted(defined)}")
+            if file != "app" and missing != {"__vestra_panic"}:
+                problems.append(f"{what}: takes {sorted(missing)} from others")
+    # What no image has is found when it is built.
+    with (folder / "images/app/app.vst").open("a") as out_file:
+        out_file.write('@extern("C") func nowhere() -> Int32\npublic func lost() -> Int32 {\n    // Safety: it is never called.\n    with Extern { nowhere() }\n}\n')
+    made = subprocess.run(
+        [vestrac, "build", "--package", str(folder / "images/app"), "--target", f"toy-{arch}", "-o", str(folder / "lost")], capture_output=True, text=True)
+    if made.returncode != 1 or "nothing that it is loaded with defines `nowhere`" not in made.stderr:
+        problems.append(f"a symbol that is nowhere: status {made.returncode}\n{made.stderr}")
     return problems
 
 
@@ -1191,6 +1449,17 @@ def main() -> int:
             if problems:
                 failed += 1
                 print("system-refused: " + "\n  ".join(problems))
+        if not wanted or "images" in wanted:
+            for name, test in [
+                    ("images", lambda: images(vestrac, here, scratch)), ("images-copies", lambda: copied_package(vestrac, scratch)),
+                    ("images-std", lambda: standard_library(vestrac, here, scratch)),
+                    *[(f"images-{arch}", lambda arch=arch: loaded_by_system(vestrac, here, scratch, arch))
+                      for arch in SYSTEM_MACHINES if shutil.which("ld.lld")]]:
+                total += 1
+                problems = test()
+                if problems:
+                    failed += 1
+                    print(f"{name}: " + "\n  ".join(problems))
         for arch, machine in MACHINES.items():
             if wanted and "boot" not in wanted:
                 continue

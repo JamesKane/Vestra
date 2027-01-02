@@ -160,6 +160,7 @@ public final class DiagnosticEngine {
         ))
     }
 
+    public var errorCount: Int { diagnostics.count { $0.severity == .error } }
     public var hasErrors: Bool {
         diagnostics.contains { $0.severity == .error }
     }

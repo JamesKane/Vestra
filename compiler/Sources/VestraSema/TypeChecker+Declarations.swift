@@ -134,7 +134,8 @@ extension TypeChecker {
                 returnType: types.unitType
             )
             sym.isVariadic = fn.isVariadic
-            sym.isForeign = fn.body == nil && fn.attributes.contains { $0.name == "extern" }
+            sym.isOpaque = fn.isOpaque
+            sym.isForeign = fn.body == nil && !fn.isOpaque && fn.attributes.contains { $0.name == "extern" }
             sym.genericParams = collectGenericParamSymbols(fn.generics)
             let id = symbols.addSymbol(.func(sym))
             registerTopLevel(id, named: fn.name, in: moduleID, attrs: fn.attributes, at: fn.span)
@@ -165,6 +166,7 @@ extension TypeChecker {
             )
             sym.isThreadLocal = st.attributes.contains { $0.name == "thread_local" }
             sym.isExtern = st.attributes.contains { $0.name == "extern" }
+            sym.isOpaque = ast.isInterface && !sym.isExtern
             sym.isWeak = sym.isExtern && st.attributes.contains { $0.name == "weak" }
             let id = symbols.addSymbol(.staticVar(sym))
             registerTopLevel(id, named: st.name, in: moduleID, attrs: st.attributes, at: st.span)
@@ -2004,7 +2006,8 @@ extension TypeChecker {
             returnType: types.unitType
         )
         sym.isVariadic = fn.isVariadic
-        sym.isForeign = fn.body == nil && fn.attributes.contains { $0.name == "extern" }
+        sym.isOpaque = fn.isOpaque
+            sym.isForeign = fn.body == nil && !fn.isOpaque && fn.attributes.contains { $0.name == "extern" }
         sym.genericParams = collectGenericParamSymbols(fn.generics)
         let id = symbols.addSymbol(.func(sym))
         resolveFuncSignature(fn, symID: id, ownerType: ownerType)

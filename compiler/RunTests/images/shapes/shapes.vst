@@ -1,0 +1,44 @@
+module shapes
+import low
+
+public static SEEN: Atomic[Int] = Atomic(5)
+public const SIDE: Int = twice(4)
+comptime func twice(_ n: Int) -> Int { n * 2 }
+
+public struct Square { public let side: Int }
+extension Square: low.Area {
+    public func area() -> Int { self.side * self.side }
+    public func name() -> StrConst { "square" }
+}
+public func square(_ side: Int) -> Square { Square(side: side) }
+public func total(_ shape: dyn low.Area) -> Int { shape.area() + 1 }
+
+/// Its users compile it, with a helper that they cannot name.
+public struct Pair[T: Escapable & Discardable] {
+    let first: T
+    let second: T
+    public static func of(_ first: sink T, _ second: sink T) -> Pair[T] {
+        note()
+        Pair(first: first, second: second)
+    }
+    deinit { note() }
+}
+func note() { _ = SEEN.fetchAdd(1) }
+
+@inline(.always) public func bump(_ by: Int = SIDE) -> Int { hidden(by) }
+func hidden(_ n: Int) -> Int { n + 1 }
+
+public enum Trouble { case big(Int); case odd }
+public func check(_ n: Int) throws(Trouble) -> Int {
+    if n > 100 { throw .big(n) }
+    if n % 2 == 1 { throw .odd }
+    n
+}
+public func apply(_ f: fn(Int) -> Int, _ n: Int) -> Int { f(n) + f(1) }
+public func adder() -> fn(Int) -> Int { plus }
+func plus(_ n: Int) -> Int { n + 7 }
+
+extension Int { public func next() -> Int { self + 1 } }
+/// It has a body, and so calling it is no foreign call.
+@extern("C") public func shapes_add(_ a: Int32, _ b: Int32) -> Int32 { a + b }
+public func at(_ values: Span[Int], _ i: Int) -> Int { values[i] }

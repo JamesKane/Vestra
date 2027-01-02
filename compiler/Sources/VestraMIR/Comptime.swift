@@ -83,7 +83,7 @@ extension FunctionBuilder {
 
     /// `cfg.name` read as a value: what this build is, written here (§10).
     mutating func lowerConfigured(_ name: String, of type: TypeID, into destination: MIRPlace?, _ span: SourceSpan) throws {
-        guard let value = lowering.evaluator.configured(name) else { throw Unlowered(span: span, what: "this part of `cfg`") }
+        guard let value = lowering.evaluator.configured(name, in: span.fileID) else { throw Unlowered(span: span, what: "this part of `cfg`") }
         guard case .enum(_, let wanted, _) = value else {
             return try store(value, of: type, as: nil, into: destination, span)
         }

@@ -29,6 +29,9 @@ struct ManifestCheck {
     let packageOfFile: [FileID: String]
     let profile: String
 
+    /// What the build itself is checked with.
+    var activeInputs: BuildInputs { inputs(nil) }
+
     private func inputs(_ configuration: Configuration?) -> BuildInputs {
         var build = BuildInputs()
         build.profile = configuration?.profile ?? profile
@@ -38,7 +41,9 @@ struct ManifestCheck {
             build.packages[file] = config
         }
         build.noFloat = graph.root.noFloat
-        build.systems = graph.packages.keys.sorted().flatMap { graph.packages[$0]!.targets }.compactMap { graph.targets[$0]?.osName }
+        build.systems = graph.packages.keys.sorted().flatMap { name in
+            graph.packages[name]!.targets.compactMap { graph.targets[$0]?.osName } + graph.packages[name]!.systems
+        }
         return build
     }
 
@@ -117,7 +122,7 @@ struct ManifestCheck {
     /// `cfg.has` and `cfg.option` name what their own package declares, wherever
     /// they stand (§13.2).
     func checkNames(into diagnostics: DiagnosticEngine) {
-        for ast in asts {
+        for ast in asts where !ast.isInterface {
             let package = graph.packages[packageOfFile[ast.fileID]!]!.config
             let known: Set<String> = Set(["macos", "linux", "windows", "freestanding", "uefi"]
                 + graph.packages[packageOfFile[ast.fileID]!]!.targets.compactMap { graph.targets[$0]?.osName })
@@ -175,7 +180,7 @@ struct ManifestCheck {
     @discardableResult
     func run(target name: String, into diagnostics: DiagnosticEngine) -> TypedProgram? {
         let target = graph.targets[name]!
-        let branches = asts.flatMap { ast in CfgBranch.collect(ast).map { ($0, ast) } }
+        let branches = asts.filter { graph.packages[packageOfFile[$0.fileID]!]!.interfaceFolder == nil }.flatMap { ast in CfgBranch.collect(ast).map { ($0, ast) } }
         let active = checker(target, inputs(nil), DiagnosticEngine())
         let inactive = Set(branches.indices.filter { !active.takes(branches[$0].0, in: branches[$0].1) })
 
@@ -222,7 +227,7 @@ struct ManifestCheck {
     }
 
     /// The passes, keeping only the diagnostics that `wanted` picks.
-    private func pass(
+    func pass(
         _ target: TargetConfig, _ build: BuildInputs, into diagnostics: DiagnosticEngine, lower: Bool,
         wanted: (Diagnostic) -> Bool
     ) -> TypedProgram? {
@@ -279,9 +284,11 @@ struct ManifestCheck {
                         error("neither the image of a system nor a program that stands alone has `uses` or `c-libraries` (§13.3)")
                     }
                 } else {
-                    diagnostics.warning(
-                        .unimplemented, "image `\(image.name)`: what the system of `\(target)` loads is not built yet (§13.3); its packages are only checked",
-                        at: image.span)
+                    if image.kind == "c-library" {
+                        diagnostics.warning(
+                            .unimplemented, "image `\(image.name)`: a `c-library` for the system of `\(target)` is not built yet (§13.3); its packages are only checked",
+                            at: image.span)
+                    }
                     if image.kind != "c-library" {
                         if image.panic != nil { error("the system has the `@panic_handler`, so it has no `panic` (§13.3)") }
                         // What the system exports comes from there.
@@ -298,17 +305,7 @@ struct ManifestCheck {
                 if image.panic == "abort" { error("`panic = \"abort\"` needs a system the compiler knows (§13.2)") }
                 if image.main != nil || image.usesLibraries { error("`main`, `uses` and `c-libraries` need a system the compiler knows (§13.2)") }
             }
-            // What §13.1 says of them is not checked either.
-            if hosted && image.kind == "library" {
-                diagnostics.warning(
-                    .unimplemented, "image `\(image.name)`: the kind `library` is not built yet (§13.1); its packages are only checked",
-                    at: image.span)
-            }
-            if hosted && image.usesImages {
-                diagnostics.warning(
-                    .unimplemented, "image `\(image.name)`: `uses` has no effect yet (§13.1); the packages it names are linked in",
-                    at: image.span)
-            }
+            checkUses(image, target: target, error)
             if image.kind == "c-library" && program.symbols.symbols.contains(where: {
                 if case .staticVar(let s) = $0 { return s.isThreadLocal }
                 return false
@@ -359,6 +356,28 @@ struct ManifestCheck {
                 continue
             }
             checkMain(main, program, error)
+        }
+    }
+
+    /// The libraries and the copies that an image names (§13.2).
+    private func checkUses(_ image: Image, target: String, _ error: (String) -> Void) {
+        let hasInterfaces = graph.packages.values.contains { $0.interfaceFolder != nil }
+        if hasInterfaces && (image.entry != nil || image.kind == "c-library") {
+            error("a dependency given by its `interface` is for a `library`, or a `program` with `main` (§13.3)")
+        }
+        for name in image.uses {
+            let found = Images.library(name, in: graph, from: graph.root, target: target)
+            if found.isEmpty {
+                error("`uses` names `\(name)`, which is no image of this package or of one it depends on for `\(target)` (§13.2)")
+            } else if !found.contains(where: { $0.1.kind == "library" }) {
+                error("`uses` names `\(name)`, which is not a `library` (§13.2)")
+            } else if found.count > 1 {
+                error("`uses` names `\(name)`, and more than one package has an image of that name (§13.2)")
+            }
+            if image.cLibraries.contains(name) { error("two libraries named `\(name)` cannot be loaded (§13.3)") }
+        }
+        for name in image.copies where graph.packages[name] == nil {
+            error("`copies` names `\(name)`, which is not linked into it (§13.1)")
         }
     }
 

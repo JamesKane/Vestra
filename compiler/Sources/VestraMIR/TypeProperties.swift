@@ -88,13 +88,46 @@ public final class TypeProperties {
     /// qualified names (§9.6). `Never` has none, and any other type is one.
     public func members(_ type: TypeID) -> [TypeID] {
         if case .errorSet(let members) = types[type] {
-            return members.map { (qualified($0), $0) }.sorted { $0 < $1 }.map(\.1)
+            return members.map { (orderName($0), $0) }.sorted { $0 < $1 }.map(\.1)
         }
         return type == types.neverType ? [] : [type]
     }
 
     /// A type's qualified name and arguments, which order what has no other order.
-    func orderName(_ type: TypeID) -> String { qualified(type) }
+    /// Every image of a program has the same order (§13.1), so the modules of
+    /// the arguments decide where the names are equal, and no number does.
+    func orderName(_ type: TypeID) -> String { ([qualified(type)] + homes(in: type)).joined(separator: " ") }
+
+    /// The modules of the declared types in a type, in the order it names them.
+    func homes(in type: TypeID) -> [String] {
+        func written(_ argument: TypeArg) -> [String] {
+            switch argument {
+            case .pin(_, let value): return written(value)
+            case .type(let t): return homes(in: t)
+            case .const: return []
+            case .row(let r): return r.flatMap { homes(in: $0.cap) }
+            case .errors(let e): return e.flatMap { homes(in: $0) }
+            }
+        }
+        switch types[type] {
+        case .nominal(let symbol, let arguments):
+            let own: [String]
+            switch symbols[symbol] {
+            case .struct(let s): own = [symbols[s.declModuleID].fullName]
+            case .enum(let e): own = [symbols[e.declModuleID].fullName]
+            case .protocol(let p): own = [symbols[p.declModuleID].fullName]
+            default: own = []
+            }
+            return own + arguments.flatMap(written)
+        case .array(let element, _): return homes(in: element)
+        case .optional(let inner): return homes(in: inner)
+        case .tuple(let elements): return elements.flatMap { homes(in: $0) }
+        case .function(_, _, _, _, let parameters, let row, let error, let result):
+            return parameters.flatMap { homes(in: $0.type) } + row.flatMap { homes(in: $0.cap) }
+                + (error.map { homes(in: $0) } ?? []) + homes(in: result)
+        default: return []
+        }
+    }
 
     private func qualified(_ type: TypeID) -> String {
         var module = ""

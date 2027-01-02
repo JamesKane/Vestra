@@ -168,6 +168,8 @@ public struct PackageConfig: Sendable, Hashable {
     public var comptimeSteps: Int? = nil
     /// The packages its modules may import.
     public var dependencies: Set<String> = []
+    /// That of the build it comes from, if that is another (§13.1).
+    public var profile: String? = nil
 
     public init(name: String, root: String) {
         self.name = name
@@ -202,6 +204,7 @@ public struct BuildInputs: Sendable {
 
     public init() {}
 
+    public func profile(in file: FileID) -> String { packages[file]?.profile ?? profile }
     public func features(in file: FileID) -> Set<String> { packages[file]?.features ?? features }
     public func option(_ key: String, in file: FileID) -> String? {
         if let package = packages[file] { return package.options[key] }

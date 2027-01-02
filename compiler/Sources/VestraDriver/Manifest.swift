@@ -17,8 +17,10 @@ struct Image {
     /// Can be loaded at any address (§13.2).
     var pie = false
     var usesLibraries = false
-    /// Whether `uses` names one with a Vestra interface (§13.1).
-    var usesImages = false
+    /// The libraries with a Vestra interface that it is loaded with (§13.1).
+    var uses: [String] = []
+    /// The packages that each image has a copy of (§13.1).
+    var copies: [String] = []
     /// The packages whose interface it offers (§13.1).
     var exports: [String] = []
     /// The C libraries it is loaded with, in the order to be searched (§13).
@@ -31,6 +33,8 @@ struct Dependency {
     var path: String?
     /// Comes with the compiler.
     var toolchain = false
+    /// The folder with the interface files of one that was built elsewhere.
+    var interface: String? = nil
     var features: [String] = []
     var options: [(String, String)] = []
     var span: SourceSpan
@@ -44,6 +48,10 @@ struct Package {
     var targetDefinitions: [(name: String, base: String, os: String?, cpu: String?, guardSize: Int?, threadLocal: Bool?, system: TargetConfig.SystemImage?, span: SourceSpan)] = []
     var images: [Image] = []
     var noFloat = false
+    /// For a package known by its interface alone, where the files are (§13.1).
+    var interfaceFolder: String? = nil
+    /// What else `cfg.os` may be compared with in it.
+    var systems: [String] = []
     /// What a profile multiplies every stack budget by (§12.7).
     var stackFactors: [String: UInt64] = [:]
     /// The `optimize` of each profile that says.
@@ -232,14 +240,14 @@ private struct ManifestReader {
                 checkKeys(entry, ["path", "toolchain", "interface", "features", "options"], in: "a dependency")
                 let path = string(entry["path"], "`path`")
                 let toolchain = boolean(entry["toolchain"], "`toolchain`") ?? false
-                let interface = entry["interface"] != nil
-                if [path != nil, toolchain, interface].filter({ $0 }).count != 1 {
+                let interface = string(entry["interface"], "`interface`")
+                if [path != nil, toolchain, interface != nil].filter({ $0 }).count != 1 {
                     error("a dependency has one of `path`, `toolchain = true` and `interface`", offset)
                 }
-                if interface { diagnostics.error(.unimplemented, "a dependency given by an `interface` file is not yet read by this compiler (§13.1)", at: span(offset)) }
                 if toolchain && dependency != "std" && dependency != "core" { error("the toolchain has no package `\(dependency)`", offset) }
                 var read = Dependency(name: dependency, path: path, span: span(offset))
                 read.toolchain = toolchain
+                read.interface = interface
                 read.features = strings(entry["features"], "`features`")
                 if let options = table(entry["options"], "`options`") {
                     for key in options.keys { if let v = string(options[key], "an option's value") { read.options.append((key, v)) } }
@@ -287,11 +295,11 @@ private struct ManifestReader {
             read.entry = string(image["entry"], "`entry`")
             read.panic = string(image["panic"], "`panic`")
             if let p = read.panic, !["abort", "hang", "reset"].contains(p) { error("`panic` is \"abort\", \"hang\" or \"reset\"", offset) }
-            _ = strings(image["copies"], "`copies`")
+            read.copies = distinct(image["copies"], "`copies`")
+            read.uses = distinct(image["uses"], "`uses`")
             read.exports = distinct(image["exports"], "`exports`")
             for key in ["uses", "c-libraries"] where !strings(image[key], "`\(key)`").isEmpty {
                 read.usesLibraries = true
-                if key == "uses" { read.usesImages = true }
             }
             read.cLibraries = strings(image["c-libraries"], "`c-libraries`")
             for one in strings(image["objects"], "`objects`") {
@@ -402,6 +410,20 @@ extension PackageGraph {
         while let name = pending.popLast() {
             for dependency in packages[name]!.dependencies {
                 let at: String
+                if let folder = dependency.interface {
+                    // Which files there are is for the target to say.
+                    at = canonical(packages[name]!.config.root + "/" + folder)
+                    if let had = packages[dependency.name] {
+                        if had.interfaceFolder != at {
+                            diagnostics.error(.typeMismatch, "two packages are named `\(dependency.name)` (§13.2)", at: dependency.span)
+                        }
+                        continue
+                    }
+                    var known = Package(config: PackageConfig(name: dependency.name, root: at), span: dependency.span)
+                    known.interfaceFolder = at
+                    packages[dependency.name] = known
+                    continue
+                }
                 if dependency.toolchain && dependency.name == "std" {
                     guard let folder = Toolchain.standardLibrary else {
                         diagnostics.error(.ioError, "the toolchain's `std` is not found: set `VESTRA_STD` to its folder", at: dependency.span)
@@ -413,7 +435,7 @@ extension PackageGraph {
                     at = canonical(packages[name]!.config.root + "/" + path)
                 }
                 if let had = packages[dependency.name] {
-                    if had.config.root != at {
+                    if had.config.root != at || had.interfaceFolder != nil {
                         diagnostics.error(.typeMismatch, "two packages are named `\(dependency.name)` (§13.2)", at: dependency.span)
                     }
                     continue
@@ -451,6 +473,8 @@ extension PackageGraph {
         // One build of each: features are joined, and options agree.
         for name in packages.keys.sorted() {
             var package = packages[name]!
+            // Its interface says what it was built with.
+            if package.interfaceFolder != nil { continue }
             var asked: [(features: [String], options: [(String, String)], byRoot: Bool, span: SourceSpan)] = []
             for user in packages.keys.sorted() {
                 for dependency in packages[user]!.dependencies where dependency.name == name {

@@ -1,0 +1,51 @@
+module app
+import low
+import shapes
+import shapes.more
+
+struct Dot { let r: Int }
+extension Dot: low.Area {
+    func area() -> Int { self.r }
+    func name() -> StrConst { "dot" }
+}
+struct Both { let a: low.Guard; let b: low.Guard }
+
+func refusal(_ n: Int) -> Int {
+    match shapes.check(n) {
+    case .ok(let v): v
+    case .err(.big(let by)): by + 1000
+    case .err(.odd): -1
+    }
+}
+
+func main() -> Int32 {
+    // A table made here and read there, and the other way.
+    let dot = Dot(r: 4)
+    if shapes.total(dot) != 5 { return 1 }
+    let square = shapes.square(3)
+    if shapes.total(square) != 10 || square.area() != 9 { return 2 }
+    // Destroyed here by a function that is there.
+    if true {
+        let both = Both(a: low.Guard.make(1), b: low.Guard.make(2))
+        if both.b.heavy() != 20 { return 3 }
+    }
+    if low.DROPS.load() != 30 { return 4 }
+    if true {
+        var keeper = more.Keeper.around(3)
+        _ = keeper.touch()
+        if keeper.touch() != 5 { return 5 }
+    }
+    if low.DROPS.load() != 60 { return 6 }
+    if true { let pair = shapes.Pair.of(low.Guard.make(4), low.Guard.make(5)) }
+    if low.DROPS.load() != 150 { return 7 }
+    if shapes.SEEN.load() != 7 { return 8 }
+    if shapes.bump() != 9 || shapes.bump(1) != 2 { return 9 }
+    if refusal(4) != 4 || refusal(7) != -1 || refusal(200) != 1200 { return 10 }
+    if shapes.apply({ n => n + 4 }, 2) != 11 || shapes.adder()(1) != 8 { return 11 }
+    if 3.next() != 4 || shapes.shapes_add(2, 3) != 5 { return 12 }
+    let values: [3]Int = [1, 2, 3]
+    // Out of bounds there, and the handler is here.
+    if shapes.at(values.span(), 1) != 2 { return 13 }
+    _ = shapes.at(values.span(), 3)
+    0
+}

@@ -68,6 +68,12 @@ public final class CodeGenerator {
     /// images that one system loads agree, as a `dyn` value may pass between
     /// them; a `pie` image has to (§13.2).
     private var tablesHoldDistances: Bool { positionIndependent || target.system != nil }
+    /// Other images use the `@panic_handler` of this one (§13.1).
+    public var offersPanic = false
+    /// The system calls `vestra_start` itself, and there is no `main` (§13.3).
+    public var startedBySystem = false
+    /// `std.process` is in another image, with the words that hold the arguments.
+    public var argumentsElsewhere = false
     private var askedToBeSeen: Set<LLVMValueRef> = []
 
     public func size(_ type: TypeID) -> Int { properties.size(type) }
@@ -623,6 +629,7 @@ public final class CodeGenerator {
         panic = (function, type)
         if program.panicHandler == nil && choice == nil { return }
         decorate(function)
+        if offersPanic { setVisibility(function, "protected") }
         LLVMPositionBuilderAtEnd(builder, LLVMAppendBasicBlockInContext(context, function, "entry"))
         var arguments: [LLVMValueRef?] = (0..<3).map { LLVMGetParam(function, UInt32($0)) }
         if let handler = program.panicHandler {
@@ -895,6 +902,10 @@ public final class CodeGenerator {
         LLVMBuildRet(builder, returnsStatus ? result : constant(i32, 0))
         let error = LLVMAddGlobal(module.module, pointerType, "vestra_start_error")!
         LLVMSetInitializer(error, LLVMConstPointerNull(pointerType))
+        if startedBySystem {
+            for one in [start, error] { setVisibility(one, "protected") }
+            return
+        }
         // The system's `main` is given the arguments. They are kept where
         // `std.process` reads them, if the program has it (§13.2).
         var passed: [LLVMTypeRef?] = [i32, pointerType]
@@ -903,7 +914,12 @@ public final class CodeGenerator {
         decorate(entry)
         LLVMPositionBuilderAtEnd(builder, LLVMAppendBasicBlockInContext(context, entry, "entry"))
         for (index, name) in ["vestra_argc", "vestra_argv"].enumerated() {
-            if let word = LLVMGetNamedGlobal(module.module, name) { LLVMBuildStore(builder, LLVMGetParam(entry, UInt32(index)), word) }
+            var word = LLVMGetNamedGlobal(module.module, name)
+            if word == nil && argumentsElsewhere {
+                word = LLVMAddGlobal(module.module, LLVMArrayType2(byteType, index == 0 ? 4 : UInt64(pointerBytes)), name)
+                LLVMSetAlignment(word, index == 0 ? 4 : UInt32(pointerBytes))
+            }
+            if let word { LLVMBuildStore(builder, LLVMGetParam(entry, UInt32(index)), word) }
         }
         LLVMBuildRet(builder, LLVMBuildCall2(builder, startType, start, nil, 0, ""))
     }
@@ -914,7 +930,7 @@ public final class CodeGenerator {
             var values: [LLVMValueRef?] = slice.map { constant(byteType, UInt64($0)) }
             return LLVMConstArray2(byteType, &values, UInt64(values.count))
         }
-        let holdsArguments = one.symbolName == "vestra_argc" || one.symbolName == "vestra_argv"
+        let holdsArguments = MIRStatic.argumentWords.contains(one.symbolName) && !argumentsElsewhere
         let initial: LLVMValueRef?
         let type: LLVMTypeRef
         if one.strings.isEmpty || one.isCopiedWithoutAddresses {

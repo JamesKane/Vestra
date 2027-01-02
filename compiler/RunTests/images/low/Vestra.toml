@@ -1,0 +1,6 @@
+# In the library `shapes`, which exports it too.
+[package]
+name = "low"
+
+[modules]
+"low" = ["low.vst"]

@@ -291,6 +291,8 @@ public struct MIRFunction: Sendable {
     public var isLibraryExport = false
     /// An item of an interface that the image offers to others (§13.1).
     public var isInterfaceExport = false
+    /// Defined in another image (§13.1).
+    public var isImported = false
     public var isExported = false
     public var isPanicHandler = false
     /// The C ABI that `convention` `.c` follows.
@@ -336,6 +338,9 @@ public struct MIRFunction: Sendable {
 
 /// Storage that holds its value before anything runs (§4.3).
 public struct MIRStatic: Sendable {
+    /// Where `std.process` finds what the program was started with (§13.2).
+    public static let argumentWords: Set<String> = ["vestra_argc", "vestra_argv"]
+
     /// The pointer and count of a string that the value holds.
     public struct StringReference: Sendable {
         public let offset: Int
@@ -356,6 +361,8 @@ public struct MIRStatic: Sendable {
     public var isExternal = false
     /// As for a function.
     public var isInterfaceExport = false
+    /// Defined in another image (§13.1).
+    public var isImported = false
     public var isExported = false
     public var isWeak = false
     public var isThreadLocal = false

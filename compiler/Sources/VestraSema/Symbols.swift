@@ -253,6 +253,8 @@ public struct FuncSymbol: Sendable {
     public var isVariadic: Bool = false
     /// `@extern` and declared without a body: calling it needs `Extern` (§12).
     public var isForeign: Bool = false
+    /// Its body is in another image, and only its interface is here (§13.1).
+    public var isOpaque: Bool = false
     /// The bounds the generic `extension` that declares a method adds to the
     /// target's parameters, which hold in its body and are asked of a caller.
     public var extensionBounds: [SymbolID: [TypeID]] = [:]
@@ -284,6 +286,8 @@ public struct StaticSymbol: Sendable {
     public var isExtern: Bool = false
     /// `@weak`: the symbol may be missing, so its address is an Optional (§4.3).
     public var isWeak: Bool = false
+    /// Its storage is in another image (§13.1).
+    public var isOpaque: Bool = false
 }
 
 public struct TypeAliasSymbol: Sendable {
